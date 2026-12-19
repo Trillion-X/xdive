@@ -19,13 +19,83 @@ available) and never fails when live seats exceed the number of available voices
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
+
+_TOOL_ROOT = Path(__file__).resolve().parents[1]
+_NAMING_STYLES_PATH = _TOOL_ROOT / "read-data" / "naming-styles.json"
+_NAMING_STYLES_CACHE: tuple[float, dict[str, Any]] | None = None
+
+_RUST_SEATS_DIR = Path(__file__).resolve().parent / "rust" / "target" / "release"
+_RUST_LIB_EXT = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
+_RUST_LIB_PREFIX = "" if sys.platform == "win32" else "lib"
+_RUST_SEATS_BIN = _RUST_SEATS_DIR / ("seat-assigner.exe" if sys.platform == "win32" else "seat-assigner")
+_RUST_SEATS_LIB: Any = None
+
+
+def _load_rust_seats():
+    global _RUST_SEATS_LIB
+    if _RUST_SEATS_LIB is not None:
+        return _RUST_SEATS_LIB if _RUST_SEATS_LIB is not False else None
+    lib_path = _RUST_SEATS_DIR / f"{_RUST_LIB_PREFIX}seat_assigner.{_RUST_LIB_EXT}"
+    if not lib_path.is_file():
+        _RUST_SEATS_LIB = False
+        return None
+    try:
+        lib = ctypes.CDLL(str(lib_path))
+        for fn in (
+            "seat_assigner_assign_json",
+            "seat_assigner_reconcile_json",
+            "seat_assigner_generate_name_json",
+            "seat_assigner_avatar_seed_json",
+            "seat_assigner_resolve_key_json",
+            "seat_assigner_pick_voice_json",
+        ):
+            sym = getattr(lib, fn)
+            sym.argtypes = [ctypes.c_char_p]
+            sym.restype = ctypes.c_void_p
+        lib.seat_assigner_free_string.argtypes = [ctypes.c_void_p]
+        lib.seat_assigner_free_string.restype = None
+        _RUST_SEATS_LIB = lib
+        return lib
+    except (OSError, AttributeError):
+        _RUST_SEATS_LIB = False
+        return None
+
+
+def _rust_seats_call(fn_name: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    lib = _load_rust_seats()
+    if lib is not None:
+        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        ptr = getattr(lib, fn_name)(encoded)
+        if not ptr:
+            return None
+        try:
+            raw = ctypes.string_at(ptr).decode("utf-8")
+        finally:
+            lib.seat_assigner_free_string(ptr)
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and "error" not in parsed:
+            return parsed
+        return None
+    if fn_name == "seat_assigner_assign_json" and _RUST_SEATS_BIN.is_file():
+        try:
+            encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            ran = subprocess.run([str(_RUST_SEATS_BIN), "assign"], input=encoded, capture_output=True, check=True)
+            parsed = json.loads(ran.stdout.decode("utf-8"))
+            if isinstance(parsed, dict) and "error" not in parsed:
+                return parsed
+        except Exception:
+            return None
+    return None
 
 # Open phonetic syllable grammar (pure phonetic building blocks, zero hardcoded name list).
 _ONSETS: tuple[str, ...] = (
@@ -84,6 +154,9 @@ _CLIENT_SUFFIX_HEX8_RE = re.compile(r"^(?:client:)?[A-Za-z][A-Za-z0-9._-]*-([0-9
 
 def avatar_seed_for(key: str) -> str:
     """Deterministic 16-hex avatar seed derived from a seat's canonical key."""
+    res = _rust_seats_call("seat_assigner_avatar_seed_json", {"key": str(key or "")})
+    if res is not None and isinstance(res.get("avatar_seed"), str):
+        return res["avatar_seed"]
     clean = str(key or "").strip() or "xdive"
     return hashlib.blake2b(f"seat-avatar:{clean}".encode("utf-8"), digest_size=8).hexdigest()
 
@@ -262,16 +335,189 @@ def _synthesize_phonetic_candidate(key: str, probe: int) -> str:
     return "".join(parts).capitalize()
 
 
+def load_naming_styles(path: Path | None = None) -> dict[str, Any]:
+    """Load open DATA naming styles from `read-data/naming-styles.json` (cached by mtime)."""
+    global _NAMING_STYLES_CACHE
+    target = Path(path) if path is not None else _NAMING_STYLES_PATH
+    try:
+        mtime = target.stat().st_mtime
+    except OSError:
+        return {}
+    if path is None and _NAMING_STYLES_CACHE is not None and _NAMING_STYLES_CACHE[0] == mtime:
+        return _NAMING_STYLES_CACHE[1]
+    try:
+        parsed = json.loads(target.read_text(encoding="utf-8"))
+        data = parsed if isinstance(parsed, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    if path is None:
+        _NAMING_STYLES_CACHE = (mtime, data)
+    return data
+
+
+def _extract_role_topic_py(
+    raw_text: str,
+    taken_folded: set[str] | frozenset[str],
+    rules: dict[str, Any],
+    max_words: int = 2,
+    max_chars: int = 22,
+) -> str | None:
+    raw = str(raw_text or "").strip()
+    if not raw or _UUID_RE.match(raw):
+        return None
+    short_words = {str(w).lower() for w in (rules.get("short_topic_words") or ())}
+    acronyms = {str(w).lower() for w in (rules.get("acronyms") or ())}
+    stopwords = {str(w).lower() for w in (rules.get("role_stopwords") or ())} or set(_HINT_STOPWORDS)
+    tokens: list[str] = []
+    for part in re.split(r"[^A-Za-z0-9]+", raw):
+        if not part:
+            continue
+        if not _ALPHA_RE.match(part):
+            continue
+        subparts = re.findall(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z]+|[A-Z]+", part) or [part]
+        for tok in subparts:
+            low = tok.lower()
+            if not low or len(low) > 14 or low in stopwords or _PURE_HEX_ALPHA_RE.match(low):
+                continue
+            if len(low) < 3 and low not in short_words and low not in acronyms:
+                continue
+            if any(bad in low for bad in _AWKWARD_SUBSTRINGS):
+                continue
+            if low not in short_words and low not in acronyms:
+                if not _VOWEL_RE.search(low) or _TRIPLE_CHAR_RE.search(low):
+                    continue
+            formatted = low.upper() if low in acronyms else low.capitalize()
+            if tokens and tokens[-1].casefold() == formatted.casefold():
+                continue
+            tokens.append(formatted)
+            if len(tokens) >= 4:
+                break
+        if len(tokens) >= 4:
+            break
+    if not tokens:
+        return None
+    cands: list[str] = []
+    if max_words >= 2 and len(tokens) >= 2:
+        pair = f"{tokens[0]} {tokens[1]}"
+        if len(pair) <= max_chars:
+            cands.append(pair)
+    for tok in tokens:
+        if len(tok) <= max_chars:
+            cands.append(tok)
+    if max_words >= 2 and len(tokens) >= 3:
+        alt = f"{tokens[0]} {tokens[2]}"
+        if len(alt) <= max_chars:
+            cands.append(alt)
+    for cand in cands:
+        if cand.casefold() not in taken_folded:
+            return cand
+    return None
+
+
+def _pick_human_name_py(
+    key: str,
+    human_names: list[Any],
+    taken_folded: set[str] | frozenset[str],
+) -> tuple[str, str | None] | None:
+    if not human_names:
+        return None
+    n = len(human_names)
+    clean_key = str(key or "").strip()
+    start = (
+        int.from_bytes(hashlib.blake2b(f"human-name:{clean_key}".encode("utf-8"), digest_size=4).digest(), "big") % n
+        if clean_key
+        else 0
+    )
+    for i in range(n):
+        entry = human_names[(start + i) % n]
+        if isinstance(entry, dict):
+            nm = str(entry.get("name") or "").strip()
+            sex = entry.get("sex")
+        else:
+            nm = str(entry or "").strip()
+            sex = None
+        if nm and nm.casefold() not in taken_folded:
+            return nm, sex
+    return None
+
+
 def generate_call_name(
     key: str,
     taken_folded: set[str] | frozenset[str] = frozenset(),
     *,
     hint: str = "",
+    role: str = "",
+    working_on: str = "",
+    workspace_name: str = "",
+    naming_style: str | None = None,
+    custom_aliases: dict[str, str] | None = None,
+    naming_config: dict[str, Any] | None = None,
 ) -> str:
-    """Generate a unique, pronounceable spoken call-name with no finite ceiling."""
-    from_hint = extract_hint_name(hint, taken_folded)
-    if from_hint is not None:
-        return from_hint
+    """Generate a unique, readable role-first / human / call-sign name with no finite ceiling."""
+    eff_cfg = naming_config if isinstance(naming_config, dict) else load_naming_styles()
+    payload: dict[str, Any] = {
+        "key": str(key or ""),
+        "taken_folded": list(taken_folded),
+        "hint": str(hint or ""),
+        "role": str(role or ""),
+        "working_on": str(working_on or ""),
+        "workspace_name": str(workspace_name or ""),
+        "naming_style": naming_style,
+        "custom_aliases": dict(custom_aliases or {}),
+    }
+    if eff_cfg:
+        payload["naming_config"] = eff_cfg
+    res = _rust_seats_call("seat_assigner_generate_name_json", payload)
+    if res is not None and isinstance(res.get("name"), str) and res["name"]:
+        return res["name"]
+
+    style_name = (naming_style or eff_cfg.get("default_style") or "role_first").strip().lower()
+    styles = eff_cfg.get("styles") if isinstance(eff_cfg.get("styles"), dict) else {}
+    rule = styles.get(style_name) or styles.get("role_first") or {}
+    order = rule.get("order") or ["custom_aliases", "role_topic", "hint_topic", "human_names", "phonetic_fallback"]
+    max_words = int(rule.get("max_words") or 2)
+    max_chars = int(rule.get("max_chars") or 22)
+    topic_rules = eff_cfg.get("role_topic_rules") if isinstance(eff_cfg.get("role_topic_rules"), dict) else {}
+    merged_aliases = {**(eff_cfg.get("custom_aliases") or {}), **(custom_aliases or {})}
+    base_key = str(key or "").strip().split("#", 1)[0]
+
+    for step in order:
+        st = str(step).strip().lower()
+        if st in ("custom_aliases", "custom_alias"):
+            for needle in (key, base_key, role, workspace_name, working_on, hint):
+                n = str(needle or "").strip()
+                if not n:
+                    continue
+                for ak, av in merged_aliases.items():
+                    if str(ak).strip().casefold() == n.casefold():
+                        alias = str(av or "").strip()
+                        if alias and alias.casefold() not in taken_folded:
+                            return alias
+        elif st == "role_topic":
+            for src in (role, working_on, workspace_name):
+                topic = _extract_role_topic_py(src, taken_folded, topic_rules, max_words=max_words, max_chars=max_chars)
+                if topic:
+                    return topic
+        elif st == "hint_topic":
+            topic = _extract_role_topic_py(hint, taken_folded, topic_rules, max_words=max_words, max_chars=max_chars)
+            if topic:
+                return topic
+        elif st in ("hint_single", "hint"):
+            from_hint = extract_hint_name(hint, taken_folded)
+            if from_hint is not None:
+                return from_hint
+        elif st == "human_names":
+            picked = _pick_human_name_py(key, list(eff_cfg.get("human_names") or []), taken_folded)
+            if picked is not None:
+                return picked[0]
+        elif st in ("phonetic_fallback", "call_signs"):
+            probe = 0
+            while True:
+                candidate = _synthesize_phonetic_candidate(key, probe)
+                if _is_clean_spoken_name(candidate) and candidate.casefold() not in taken_folded:
+                    return candidate
+                probe += 1
+
     probe = 0
     while True:
         candidate = _synthesize_phonetic_candidate(key, probe)
@@ -288,11 +534,17 @@ class Seats:
         voices: list[dict] | None = None,
         *,
         voice_loader: Callable[[], list[dict]] | None = None,
+        naming_style: str | None = None,
+        custom_aliases: dict[str, str] | None = None,
+        naming_config: dict[str, Any] | None = None,
     ):
         self.store = Path(store)
         self.names: list[dict] = list(names or [])
         self._voices: list[dict] = list(voices or [])
         self._voice_loader: Callable[[], list[dict]] | None = voice_loader
+        self.naming_style: str | None = naming_style
+        self.custom_aliases: dict[str, str] = dict(custom_aliases or {})
+        self._naming_config: dict[str, Any] | None = dict(naming_config) if isinstance(naming_config, dict) else None
         raw_loaded: dict[str, dict] = {}
         if self.store.exists():
             try:
@@ -316,6 +568,12 @@ class Seats:
     def _load_and_reconcile(self, raw: dict[str, dict]) -> bool:
         """Populate `self.seats`, backfilling deterministic `avatar_seed` and unifying any legacy
         split entries (e.g. `session:5bab9ceb-...` + `client:t3-neon-5bab9ceb`) onto ONE seat."""
+        res = _rust_seats_call("seat_assigner_reconcile_json", {"seats": raw})
+        if res is not None and isinstance(res.get("seats"), dict):
+            for k, entry in res["seats"].items():
+                if isinstance(k, str) and isinstance(entry, dict):
+                    dict.__setitem__(self.seats, k, entry)
+            return bool(res.get("changed", False))
         changed = False
         by_tag: dict[str, list[str]] = {}
         for k in raw:
@@ -401,6 +659,18 @@ class Seats:
         voices = self.voices
         if not voices:
             return ""
+        res = _rust_seats_call(
+            "seat_assigner_pick_voice_json",
+            {
+                "seats": dict(self.seats),
+                "voices": [{"id": str(v["id"]), "sex": v.get("sex")} for v in voices],
+                "live": [str(k) for k in live],
+                "preferred_sex": preferred_sex,
+                "key": str(key or ""),
+            },
+        )
+        if res is not None and isinstance(res.get("voice"), str):
+            return res["voice"]
         live_keys = {
             resolved
             for k in live
@@ -437,10 +707,49 @@ class Seats:
         *,
         provider: str = "",
         hint: str = "",
+        role: str = "",
+        working_on: str = "",
+        workspace_name: str = "",
+        naming_style: str | None = None,
+        custom_aliases: dict[str, str] | None = None,
         name: str = "",
         explicit_name: str = "",
         avatar_seed: str = "",
     ) -> dict:
+        eff_style = naming_style if naming_style is not None else self.naming_style
+        eff_aliases = {**self.custom_aliases, **(custom_aliases or {})}
+        eff_cfg = self._naming_config if self._naming_config is not None else load_naming_styles()
+        assign_payload: dict[str, Any] = {
+            "key": str(key or ""),
+            "seats": dict(self.seats),
+            "names": [
+                {"name": str(n.get("name", "")), "sex": n.get("sex")}
+                for n in self.names
+                if isinstance(n, dict)
+            ],
+            "voices": [{"id": str(v["id"]), "sex": v.get("sex")} for v in self.voices],
+            "live": [str(k) for k in live],
+            "provider": str(provider or ""),
+            "hint": str(hint or ""),
+            "role": str(role or ""),
+            "working_on": str(working_on or ""),
+            "workspace_name": str(workspace_name or ""),
+            "naming_style": eff_style,
+            "custom_aliases": eff_aliases,
+            "name": str(name or ""),
+            "explicit_name": str(explicit_name or ""),
+            "avatar_seed": str(avatar_seed or ""),
+            "store_path": str(self.store),
+        }
+        if eff_cfg:
+            assign_payload["naming_config"] = eff_cfg
+        rust_res = _rust_seats_call("seat_assigner_assign_json", assign_payload)
+        if rust_res is not None and isinstance(rust_res.get("seat"), dict):
+            canon = str(rust_res["canonical_key"])
+            seat = dict(rust_res["seat"])
+            dict.__setitem__(self.seats, canon, seat)
+            return dict.__getitem__(self.seats, canon)
+
         clean_provider = str(provider or "").strip()
         clean_explicit = str(explicit_name or name or "").strip()
         if not clean_explicit:
@@ -491,7 +800,31 @@ class Seats:
             chosen_name = clean_explicit
             name_source = "explicit"
 
-        # 1. Optional user-owned DATA favorites next (may be empty []).
+        # 1. Custom aliases or role_first topic or favorites -> styled fallback.
+        if chosen_name is None and eff_aliases:
+            for needle in (key, store_key, role, workspace_name, working_on, hint):
+                n = str(needle or "").strip()
+                if not n:
+                    continue
+                for ak, av in eff_aliases.items():
+                    if str(ak).strip().casefold() == n.casefold():
+                        alias = str(av or "").strip()
+                        if alias and alias.casefold() not in taken_folded:
+                            chosen_name = alias
+                            name_source = "custom_alias"
+                            break
+                if chosen_name is not None:
+                    break
+
+        if chosen_name is None and (eff_style or "role_first").strip().lower() == "role_first":
+            topic_rules = eff_cfg.get("role_topic_rules") if isinstance(eff_cfg.get("role_topic_rules"), dict) else {}
+            for src in (role, working_on, workspace_name):
+                topic = _extract_role_topic_py(src, taken_folded, topic_rules)
+                if topic:
+                    chosen_name = topic
+                    name_source = "role"
+                    break
+
         if chosen_name is None:
             for entry in self.names:
                 raw_name = str(entry.get("name", "")).strip()
@@ -501,16 +834,26 @@ class Seats:
                     name_source = "favorite"
                     break
 
-        # 2. Unlimited dynamic call-name (clean hint or open phonetic syllable grammar).
+        # 2. Unlimited dynamic call-name (role/topic -> human names -> open phonetic fallback).
         if chosen_name is None:
-            chosen_name = generate_call_name(store_key, taken_folded, hint=hint)
+            chosen_name = generate_call_name(
+                store_key,
+                taken_folded,
+                hint=hint,
+                role=role,
+                working_on=working_on,
+                workspace_name=workspace_name,
+                naming_style=eff_style,
+                custom_aliases=eff_aliases,
+                naming_config=eff_cfg,
+            )
             name_source = "generated"
 
         voice = self._pick_voice(live, preferred_sex=preferred_sex, key=store_key)
         seed = str(avatar_seed or "").strip() or avatar_seed_for(store_key)
         seat: dict = {"name": chosen_name, "voice": voice, "avatar_seed": seed}
-        if name_source == "explicit":
-            seat["name_source"] = "explicit"
+        if name_source in ("explicit", "custom_alias"):
+            seat["name_source"] = name_source
         if clean_provider:
             seat["provider"] = clean_provider
         dict.__setitem__(self.seats, store_key, seat)

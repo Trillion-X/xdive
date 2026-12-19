@@ -118,16 +118,30 @@
     }
   ],
   "run_limit_s": 600,
-  "message": "The person just said this to you out loud through xdive ({heard_at}): \"{text}\"\n{seeds}\nAnswer them out loud now: call xdive_act with one say line of one or two short sentences, and keep your turn short. Do not call xdive_listen: their next spoken line reaches this chat the same way, and they may also type here at any time.",
+  "include_metadata": false,
+  "message": "[voice] {text}",
+  "message_with_metadata": "[voice · {heard_at_short}] {text}",
   "seeds": {
-    "what_this_is": "The shared seeds about the person's words (V27): the reader's brief block is filled into {seeds} before the AI reads the words. The reader is this project's copy of tool read-the-newest-seeds-about-a-subject (tools/read-the-newest-seeds-about-a-subject, recorded in tools/where-each-tool-comes-from.json); a relative path is read from the project root; XDIVE_SEEDS_READER overrides it.",
+    "what_this_is": "Optional shared-seeds context attachment (disabled by default so woken chat messages stay clean, human, and portable across all users). Opt in via enabled=true, XDIVE_WAKE_SEEDS=1, or a person-profile wake.seeds_enabled setting. mode='compact' (default) attaches at most limit compact lines with no SEEDS-READ boilerplate; mode='reference' appends a one-line tool pointer; mode='full' includes the raw brief block.",
+    "enabled": false,
+    "mode": "compact",
+    "include_read_instruction": false,
+    "compact_text_limit": 120,
     "run": [
       "python3",
       "-I",
       "tools/read-the-newest-seeds-about-a-subject/do-work/read-seeds.py"
     ],
-    "limit": 20,
-    "timeout_s": 120
+    "limit": 5,
+    "timeout_s": 120,
+    "direct_fallback": {
+      "what_this_is": "Fallback when the primary seeds reader cannot run (for example when trillion CLI is not signed in or macOS Keychain is unreachable): query public.seeds directly through this computer's local vault helper and psql service entry (no password in argv, logs, or Python memory).",
+      "database": "trillion_x_pursuits_for_who_runs_it",
+      "connection_secret": "trillion_x_pursuits_for_who_runs_it-connection",
+      "vault_reader": "~/dev/trillion-apps/scripts/read-a-held-value.sh",
+      "password_wrapper": "~/dev/trillion-workshop/tools/run-sql-in-my-database/do-work/with-the-held-password.py",
+      "citations_module": "tools/read-the-newest-seeds-about-a-subject/read-data/seed_citations.py"
+    }
   },
   "sources": [
     {

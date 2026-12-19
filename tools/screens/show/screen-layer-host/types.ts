@@ -10,6 +10,13 @@ import type {
 } from '../../../addressed-marks/read-data/addressed-marks.ts';
 import type { CanvasCamera } from '../../../graph-canvas/show/types.ts';
 
+export type ToolbarDockEdge = 'bottom' | 'top' | 'left' | 'right' | 'floating';
+
+export interface ToolbarPosition {
+  x: number;
+  y: number;
+}
+
 export interface LayerRecord {
   path: string;
   name: string;
@@ -17,6 +24,37 @@ export interface LayerRecord {
   visible: boolean;
   locked?: boolean;
   opacity?: number;
+  selected?: boolean;
+  order?: number;
+  parent_id?: string | null;
+  blend_mode?: string;
+  look_ref?: string;
+  accent?: string;
+  theme?: Record<string, unknown>;
+  merged_from_layers?: string[];
+}
+
+export interface SessionSnapshotRecord {
+  id: string;
+  name: string;
+  created_at: string;
+  event_count: number;
+  duration_ms: number;
+  operations: Record<string, unknown>[];
+  items: PlacedItemRecord[];
+  layers: LayerRecord[];
+  camera: CanvasCamera;
+}
+
+export interface ReplayState {
+  active: boolean;
+  sessionId: string | null;
+  playing: boolean;
+  atIndex: number;
+  totalEvents: number;
+  positionRatio: number;
+  atMs: number;
+  durationMs: number;
 }
 
 export interface RecipeVersionTree {
@@ -64,6 +102,7 @@ export interface ScreenLayerState {
   layers: LayerRecord[];
   activeLayerPath: string;
   soloLayerPath: string | null;
+  selectedLayerPaths: string[];
   actor: string;
   styles: MarkStyleRecord[];
   tools: MarkToolRecord[];
@@ -77,7 +116,14 @@ export interface ScreenLayerState {
   selectedItemId: string | null;
   selectedMarkRef: string | null;
   toolbarVisible: boolean;
+  toolbarDock: ToolbarDockEdge;
+  toolbarPosition: ToolbarPosition | null;
   layersHudOpen: boolean;
+  sessionsDrawerOpen: boolean;
+  sessions: SessionSnapshotRecord[];
+  replay: ReplayState;
+  themeId: string;
+  themeScheme: 'dark' | 'light';
 }
 
 export interface BridgeEvent {
@@ -102,11 +148,29 @@ export interface XdiveLayerBridge {
   setLayers(layers: LayerRecord[]): void;
   setActiveLayer(layerPath: string): void;
   toggleLayer(layerPath: string): void;
+  setLayerOpacity(layerPath: string, opacity: number): void;
+  selectLayers(layerPaths: string[]): void;
+  mergeSelectedLayers(targetName?: string): LayerRecord | null;
+  viewAllLayers(): void;
+  setLayerLook(
+    layerPath: string,
+    look: { look_ref?: string; accent?: string; theme?: Record<string, unknown> },
+  ): void;
+  setToolbarPosition(pos: ToolbarPosition | null, dock?: ToolbarDockEdge): void;
+  saveSession(name?: string): SessionSnapshotRecord;
+  listSessions(): SessionSnapshotRecord[];
+  replaySession(
+    sessionId: string,
+    options?: { positionRatio?: number; atIndex?: number; atMs?: number; play?: boolean },
+  ): void;
+  exitReplay(): void;
   patchScreenItem(itemId: string, ops: unknown[], actor?: string, note?: string): RecipeVersionNode;
   revertScreenItem(itemId: string, targetVersionId: string, actor?: string): RecipeVersionNode;
   setCamera(camera: Partial<CanvasCamera>): void;
   resetCamera(): void;
   getCamera(): CanvasCamera;
-  setTheme(theme: Record<string, unknown>): void;
+  setTheme(theme: string | Record<string, unknown>): void;
+  registerLook(id: string, theme: Record<string, unknown>): void;
+  getTheme(): { id: string; scheme: 'dark' | 'light'; palette: Record<string, string> };
   onEvent(listener: BridgeEventListener): () => void;
 }

@@ -30,6 +30,7 @@ Live discovery NEVER injects fake fixture actors.
 
 from __future__ import annotations
 
+import ctypes
 import dataclasses
 import hashlib
 import hmac
@@ -39,6 +40,7 @@ import re
 import secrets
 import shlex
 import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable
@@ -52,7 +54,37 @@ VALID_STATUSES = frozenset({"working", "idle", "dissolving"})
 
 DEFAULT_ACTIVE_WINDOW_S = 180.0
 DEFAULT_WORKING_WINDOW_S = 90.0
+DEFAULT_PROCESS_WORKING_WINDOW_S = 300.0
+DEFAULT_CPU_ACTIVE_PCT_THRESHOLD = 1.0
 DEFAULT_DISSOLVE_GRACE_S = 3.0
+
+_TOOL_ROOT = Path(__file__).resolve().parents[1]
+_ACTIVITY_TRUTH_PATH = _TOOL_ROOT / "read-data" / "activity-truth.json"
+_ACTIVITY_TRUTH_CACHE: tuple[float, dict[str, Any]] | None = None
+
+
+def load_activity_truth_config(path: Path | None = None) -> dict[str, Any]:
+    """Load DATA-driven activity truth thresholds from `read-data/activity-truth.json` (cached by mtime)."""
+    global _ACTIVITY_TRUTH_CACHE
+    target = Path(path) if path is not None else _ACTIVITY_TRUTH_PATH
+    try:
+        mtime = target.stat().st_mtime
+    except OSError:
+        return {
+            "working_window_s": DEFAULT_PROCESS_WORKING_WINDOW_S,
+            "cpu_active_pct_threshold": DEFAULT_CPU_ACTIVE_PCT_THRESHOLD,
+            "exclude_idle_zombies_from_active_strip": True,
+        }
+    if path is None and _ACTIVITY_TRUTH_CACHE is not None and _ACTIVITY_TRUTH_CACHE[0] == mtime:
+        return _ACTIVITY_TRUTH_CACHE[1]
+    try:
+        parsed = json.loads(target.read_text(encoding="utf-8"))
+        data = parsed if isinstance(parsed, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    if path is None:
+        _ACTIVITY_TRUTH_CACHE = (mtime, data)
+    return data
 DEFAULT_INBOX_DIR = Path(
     os.environ.get("ACTOR_INBOX_DIR") or (Path.home() / ".local" / "share" / "actor-sessions" / "actor-inbox")
 )
@@ -363,6 +395,12 @@ class ProcessInfo:
     stat: str
     command: str
     cwd: str | None = None
+    recent_activity_age_s: float | None = None
+    cpu_pct: float | None = None
+    etime_s: float | None = None
+    tty: str | None = None
+    on_call: bool = False
+    pinned: bool = False
 
 
 @dataclass
@@ -393,6 +431,10 @@ class LiveActor:
     explicit_name: bool = False
     subagent_role: str | None = None
     mtime: float = 0.0
+    pinned: bool = False
+    recent_activity_age_s: float | None = None
+    is_idle_zombie: bool = False
+    active_strip: bool = True
 
     def dissolving_progress(self, now: float | None = None) -> float:
         """Return 0.0..1.0 dissolve progress for smooth UI Bézier fade."""
@@ -417,6 +459,12 @@ class LiveActor:
             "voice": self.voice,
             "speaking": self.speaking,
             "on_call": self.on_call,
+            "pinned": self.pinned,
+            "recent_activity_age_s": (
+                round(self.recent_activity_age_s, 3) if self.recent_activity_age_s is not None else None
+            ),
+            "is_idle_zombie": self.is_idle_zombie,
+            "active_strip": self.active_strip,
             "source": self.source,
             "session_id": self.session_id,
             "client_id": self.client_id,
@@ -436,6 +484,9 @@ class LiveActor:
             "speaking": self.speaking,
             "provider": self.provider,
             "on_call": self.on_call,
+            "pinned": self.pinned,
+            "is_idle_zombie": self.is_idle_zombie,
+            "active_strip": self.active_strip,
         }
 
     def to_fan_row(self) -> dict[str, Any]:
@@ -566,11 +617,49 @@ def load_harness_catalog(
 # ------------------------------------------------------------------ Process Scanning
 
 
+def _parse_ps_etime_seconds(raw: str) -> float | None:
+    """Parse `ps` etime (`MM:SS`, `HH:MM:SS`, or `DD-HH:MM:SS`) into seconds."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    days = 0
+    if "-" in text:
+        d_part, text = text.split("-", 1)
+        try:
+            days = int(d_part)
+        except ValueError:
+            return None
+    parts = text.split(":")
+    try:
+        nums = [int(p) for p in parts]
+    except ValueError:
+        return None
+    if len(nums) == 2:
+        return float(days * 86400 + nums[0] * 60 + nums[1])
+    if len(nums) == 3:
+        return float(days * 86400 + nums[0] * 3600 + nums[1] * 60 + nums[2])
+    return None
+
+
+def _tty_activity_age_s(tty: str | None, wall_now: float) -> float | None:
+    """Best-effort idle age of a controlling TTY device (`/dev/<tty>`)."""
+    clean = str(tty or "").strip()
+    if not clean or clean in ("??", "?", "-"):
+        return None
+    dev = Path("/dev") / clean
+    try:
+        st = dev.stat()
+    except OSError:
+        return None
+    newest = max(st.st_mtime, st.st_atime)
+    return max(0.0, wall_now - newest)
+
+
 def default_process_scanner(*, timeout_s: float = 2.0) -> list[ProcessInfo]:
     """Read-only, non-blocking-bounded snapshot of running local processes via `ps`."""
     try:
         done = subprocess.run(
-            ["ps", "-axo", "pid=,ppid=,stat=,command="],
+            ["ps", "-axo", "pid=,ppid=,pcpu=,etime=,tty=,stat=,command="],
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -580,23 +669,55 @@ def default_process_scanner(*, timeout_s: float = 2.0) -> list[ProcessInfo]:
         return []
     if done.returncode != 0:
         return []
+    wall_now = time.time()
+    truth_cfg = load_activity_truth_config()
+    cpu_thresh = float(truth_cfg.get("cpu_active_pct_threshold", DEFAULT_CPU_ACTIVE_PCT_THRESHOLD))
+    tty_age_cache: dict[str, float | None] = {}
     out: list[ProcessInfo] = []
     for line in done.stdout.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
-        parts = stripped.split(None, 3)
-        if len(parts) < 4:
+        parts = stripped.split(None, 6)
+        if len(parts) < 7:
             continue
         try:
             pid = int(parts[0])
             ppid = int(parts[1])
+            cpu_pct = float(parts[2])
         except ValueError:
             continue
-        stat, command = parts[2], parts[3]
-        if "Z" in stat:  # zombie process
+        etime_raw, tty_raw, stat, command = parts[3], parts[4], parts[5], parts[6]
+        if "Z" in stat:  # OS defunct zombie process
             continue
-        out.append(ProcessInfo(pid=pid, ppid=ppid, stat=stat, command=command))
+        etime_s = _parse_ps_etime_seconds(etime_raw)
+        tty = None if tty_raw in ("??", "?", "-") else tty_raw
+        if cpu_pct >= cpu_thresh:
+            recent_age: float | None = 0.0
+        else:
+            tty_age: float | None = None
+            if tty is not None:
+                if tty not in tty_age_cache:
+                    tty_age_cache[tty] = _tty_activity_age_s(tty, wall_now)
+                tty_age = tty_age_cache[tty]
+            if tty_age is not None and etime_s is not None:
+                recent_age = min(tty_age, etime_s)
+            elif tty_age is not None:
+                recent_age = tty_age
+            else:
+                recent_age = etime_s
+        out.append(
+            ProcessInfo(
+                pid=pid,
+                ppid=ppid,
+                stat=stat,
+                command=command,
+                recent_activity_age_s=recent_age,
+                cpu_pct=cpu_pct,
+                etime_s=etime_s,
+                tty=tty,
+            )
+        )
     return out
 
 
@@ -717,8 +838,106 @@ def discover_process_actors(
     clock: Callable[[], float] = time.monotonic,
     own_pid: int | None = None,
     extra_ignored_executables: Iterable[str] | None = None,
+    working_window_s: float | None = None,
+    cpu_active_pct_threshold: float | None = None,
+    pinned_actor_ids: Iterable[str] | None = None,
+    on_call_actor_ids: Iterable[str] | None = None,
+    active_strip_only: bool = False,
 ) -> list[LiveActor]:
-    """Discover currently running CLI/harness agent processes."""
+    """Discover currently running CLI/harness agent processes with strict DATA-driven activity truth."""
+    truth_cfg = load_activity_truth_config()
+    eff_window = float(
+        working_window_s
+        if working_window_s is not None
+        else truth_cfg.get("working_window_s", DEFAULT_PROCESS_WORKING_WINDOW_S)
+    )
+    eff_cpu_thresh = float(
+        cpu_active_pct_threshold
+        if cpu_active_pct_threshold is not None
+        else truth_cfg.get("cpu_active_pct_threshold", DEFAULT_CPU_ACTIVE_PCT_THRESHOLD)
+    )
+    my_pid = os.getpid() if own_pid is None else own_pid
+    now = clock()
+    scanned = list(scanner())
+
+    rust_payload = {
+        "processes": [
+            {
+                "pid": int(p.pid),
+                "ppid": int(p.ppid),
+                "stat": str(p.stat or ""),
+                "command": str(p.command or ""),
+                "cwd": p.cwd,
+                "recent_activity_age_s": p.recent_activity_age_s,
+                "cpu_pct": p.cpu_pct,
+                "etime_s": p.etime_s,
+                "tty": p.tty,
+                "on_call": bool(p.on_call),
+                "pinned": bool(p.pinned),
+            }
+            for p in scanned
+        ],
+        "harness_catalog": [
+            {
+                "id": str(spec.get("id") or ""),
+                "name": spec.get("name"),
+                "provider": spec.get("provider"),
+                "binaries": list(spec.get("binaries") or []),
+                "ephemeral_flags": list(spec.get("ephemeral_flags") or []),
+                "session_flags": list(spec.get("session_flags") or []),
+                "cwd_flags": list(spec.get("cwd_flags") or []),
+            }
+            for spec in harness_catalog
+        ],
+        "own_pid": int(my_pid),
+        "extra_ignored_executables": [str(x) for x in (extra_ignored_executables or ()) if str(x).strip()],
+        "mono_now": float(now),
+        "working_window_s": eff_window,
+        "cpu_active_pct_threshold": eff_cpu_thresh,
+        "pinned_actor_ids": [str(x) for x in (pinned_actor_ids or ()) if str(x).strip()],
+        "on_call_actor_ids": [str(x) for x in (on_call_actor_ids or ()) if str(x).strip()],
+        "active_strip_only": bool(active_strip_only),
+    }
+    rust_res = _rust_actor_call(
+        "actor_discovery_filter_processes_json",
+        rust_payload,
+        cli_subcmd="filter-procs",
+    )
+    if rust_res is not None and isinstance(rust_res.get("actors"), list):
+        out: list[LiveActor] = []
+        for row in rust_res["actors"]:
+            if not isinstance(row, dict):
+                continue
+            cwd = row.get("cwd")
+            pid_val = int(row["pid"]) if row.get("pid") is not None else None
+            if cwd is None and cwd_reader is not None and pid_val is not None:
+                cwd = cwd_reader(pid_val)
+            out.append(
+                LiveActor(
+                    id=str(row["id"]),
+                    name=str(row["name"]),
+                    provider=str(row["provider"]),
+                    ephemeral=bool(row["ephemeral"]),
+                    status=str(row["status"]),
+                    transport=str(row.get("transport") or "inbox"),
+                    working_on=row.get("working_on"),
+                    on_call=bool(row.get("on_call", False)),
+                    pinned=bool(row.get("pinned", False)),
+                    recent_activity_age_s=row.get("recent_activity_age_s"),
+                    is_idle_zombie=bool(row.get("is_idle_zombie", False)),
+                    active_strip=bool(row.get("active_strip", True)),
+                    source=str(row.get("source") or "process"),
+                    session_id=row.get("session_id"),
+                    pid=pid_val,
+                    cwd=cwd,
+                    where=dict(row.get("where_map") or {}),
+                    harness_id=row.get("harness_id"),
+                    aliases=list(row.get("aliases") or []),
+                    seen_at=float(row.get("seen_at", now)),
+                )
+            )
+        return out
+
     binary_map: dict[str, dict[str, Any]] = {}
     for spec in harness_catalog:
         for binary in spec.get("binaries") or []:
@@ -730,14 +949,13 @@ def discover_process_actors(
     if extra_ignored_executables:
         ignored = ignored | frozenset(str(x).strip().lower() for x in extra_ignored_executables if str(x).strip())
 
-    my_pid = os.getpid() if own_pid is None else own_pid
-    now = clock()
+    pinned_set = {str(x).strip().lower() for x in (pinned_actor_ids or ()) if str(x).strip()}
+    on_call_set = {str(x).strip().lower() for x in (on_call_actor_ids or ()) if str(x).strip()}
+
     actors: list[LiveActor] = []
-    for proc in scanner():
+    for proc in scanned:
         if proc.pid == my_pid or "Z" in (proc.stat or ""):
             continue
-        # Skip macOS `.app` GUI bundle helpers (Crashpad, Electron Renderer/GPU/Utility helpers)
-        # whose unquoted spaces in `ps` output can falsely match short binary names like `t3` or `codex`.
         if ".app/Contents/" in proc.command:
             continue
         tokens = _split_argv(proc.command)
@@ -746,7 +964,6 @@ def discover_process_actors(
             continue
         spec, bin_idx = matched
         rest = tokens[bin_idx + 1 :]
-        # Skip transport/host server daemons (e.g. `agy acp --app-data-dir antigravity-acp`, `claude mcp`, `codex app-server`).
         first_subcmd = next((tok.lower() for tok in rest if not tok.startswith("-")), None)
         if first_subcmd in _DAEMON_SUBCOMMANDS:
             continue
@@ -782,15 +999,52 @@ def discover_process_actors(
         aliases = [display_base]
         if project:
             aliases.append(project)
+
+        actor_id_lc = actor_id.lower()
+        pid_str = str(proc.pid)
+        sid_lc = session_id.lower() if session_id else ""
+        is_on_call = bool(
+            proc.on_call
+            or actor_id_lc in on_call_set
+            or pid_str in on_call_set
+            or (sid_lc and sid_lc in on_call_set)
+        )
+        is_pinned = bool(
+            proc.pinned
+            or actor_id_lc in pinned_set
+            or pid_str in pinned_set
+            or (sid_lc and sid_lc in pinned_set)
+        )
+        if proc.recent_activity_age_s is not None:
+            eff_age: float | None = max(0.0, float(proc.recent_activity_age_s))
+        elif proc.cpu_pct is not None and float(proc.cpu_pct) >= eff_cpu_thresh:
+            eff_age = 0.0
+        elif proc.etime_s is not None:
+            eff_age = max(0.0, float(proc.etime_s))
+        else:
+            eff_age = None
+
+        recent_ok = eff_age is not None and eff_age <= eff_window
+        in_active_strip = bool(is_on_call or recent_ok or is_pinned)
+        is_idle_zombie = not in_active_strip
+        status = "idle" if (is_idle_zombie and not ephemeral) else "working"
+        if active_strip_only and not in_active_strip:
+            continue
+
         actors.append(
             LiveActor(
                 id=actor_id,
                 name=name,
                 provider=provider,
                 ephemeral=ephemeral,
-                status="working",
+                status=status,
                 transport="inbox",
                 working_on=working_on,
+                on_call=is_on_call,
+                pinned=is_pinned,
+                recent_activity_age_s=eff_age,
+                is_idle_zombie=is_idle_zombie,
+                active_strip=in_active_strip,
                 source="process",
                 session_id=session_id,
                 pid=proc.pid,
@@ -996,6 +1250,20 @@ def _extract_parent_subagent_map(
     max_bytes: int = 1_048_576,
 ) -> dict[str, dict[str, Any]]:
     """Pair parent `invoke_subagent` calls (Role) with subsequent `Created the following subagent` results."""
+    rust_map = _rust_actor_call(
+        "actor_discovery_extract_parent_map_json",
+        {
+            "parent_conv_id": str(parent_conv_id),
+            "transcript_path": str(transcript),
+            "max_bytes": int(max_bytes),
+        },
+    )
+    if rust_map is not None:
+        return {
+            str(k): dict(v)
+            for k, v in rust_map.items()
+            if isinstance(k, str) and isinstance(v, dict)
+        }
     rows = _read_jsonl_tail(transcript, max_bytes=max_bytes)
     pending_roles: list[str] = []
     mapping: dict[str, dict[str, Any]] = {}
@@ -1069,6 +1337,67 @@ def _iter_antigravity_conversations(roots: list[Path]) -> list[tuple[str, Path, 
     return found
 
 
+_RUST_ACTOR_DIR = Path(__file__).resolve().parent / "rust" / "target" / "release"
+_RUST_LIB_EXT = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
+_RUST_LIB_PREFIX = "" if sys.platform == "win32" else "lib"
+_RUST_ACTOR_BIN = _RUST_ACTOR_DIR / ("actor-discovery.exe" if sys.platform == "win32" else "actor-discovery")
+_RUST_ACTOR_LIB: Any = None
+
+
+def _load_rust_actor_discovery():
+    global _RUST_ACTOR_LIB
+    if _RUST_ACTOR_LIB is not None:
+        return _RUST_ACTOR_LIB if _RUST_ACTOR_LIB is not False else None
+    lib_path = _RUST_ACTOR_DIR / f"{_RUST_LIB_PREFIX}actor_discovery.{_RUST_LIB_EXT}"
+    if not lib_path.is_file():
+        _RUST_ACTOR_LIB = False
+        return None
+    try:
+        lib = ctypes.CDLL(str(lib_path))
+        for fn in (
+            "actor_discovery_discover_antigravity_json",
+            "actor_discovery_extract_parent_map_json",
+            "actor_discovery_filter_processes_json",
+        ):
+            sym = getattr(lib, fn)
+            sym.argtypes = [ctypes.c_char_p]
+            sym.restype = ctypes.c_void_p
+        lib.actor_discovery_free_string.argtypes = [ctypes.c_void_p]
+        lib.actor_discovery_free_string.restype = None
+        _RUST_ACTOR_LIB = lib
+        return lib
+    except (OSError, AttributeError):
+        _RUST_ACTOR_LIB = False
+        return None
+
+
+def _rust_actor_call(fn_name: str, payload: dict[str, Any], *, cli_subcmd: str | None = None) -> dict[str, Any] | None:
+    lib = _load_rust_actor_discovery()
+    if lib is not None:
+        encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        ptr = getattr(lib, fn_name)(encoded)
+        if not ptr:
+            return None
+        try:
+            raw = ctypes.string_at(ptr).decode("utf-8")
+        finally:
+            lib.actor_discovery_free_string(ptr)
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and "error" not in parsed:
+            return parsed
+        return None
+    if cli_subcmd and _RUST_ACTOR_BIN.is_file():
+        try:
+            encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            ran = subprocess.run([str(_RUST_ACTOR_BIN), cli_subcmd], input=encoded, capture_output=True, check=True)
+            parsed = json.loads(ran.stdout.decode("utf-8"))
+            if isinstance(parsed, dict) and "error" not in parsed:
+                return parsed
+        except Exception:
+            return None
+    return None
+
+
 def discover_antigravity_actors(
     *,
     roots: list[Path],
@@ -1080,6 +1409,47 @@ def discover_antigravity_actors(
     """Read-only discovery of active Antigravity subagents & persistent sessions."""
     wall_now = wall_clock()
     mono_now = clock()
+
+    rust_res = _rust_actor_call(
+        "actor_discovery_discover_antigravity_json",
+        {
+            "roots": [str(p) for p in roots],
+            "wall_now": float(wall_now),
+            "mono_now": float(mono_now),
+            "active_window_s": float(active_window_s),
+            "working_window_s": float(working_window_s),
+            "parent_tail_bytes": 1_048_576,
+        },
+        cli_subcmd="discover-agy",
+    )
+    if rust_res is not None and isinstance(rust_res.get("actors"), list):
+        out: list[LiveActor] = []
+        for row in rust_res["actors"]:
+            if not isinstance(row, dict):
+                continue
+            out.append(
+                LiveActor(
+                    id=str(row["id"]),
+                    name=str(row["name"]),
+                    provider=str(row["provider"]),
+                    ephemeral=bool(row["ephemeral"]),
+                    status=str(row["status"]),
+                    transport=str(row.get("transport") or "inbox"),
+                    working_on=row.get("working_on"),
+                    source=str(row.get("source") or "antigravity"),
+                    session_id=row.get("session_id"),
+                    cwd=row.get("cwd"),
+                    where=dict(row.get("where_map") or {}),
+                    harness_id=row.get("harness_id") or "antigravity",
+                    aliases=list(row.get("aliases") or []),
+                    seen_at=float(row.get("seen_at", mono_now)),
+                    explicit_name=bool(row.get("explicit_name", False)),
+                    subagent_role=row.get("subagent_role"),
+                    mtime=float(row.get("mtime", 0.0)),
+                )
+            )
+        return out
+
     all_convs = _iter_antigravity_conversations(roots)
     by_conv_id: dict[str, tuple[Path, Path]] = {cid: (cdir, tr) for cid, cdir, tr in all_convs}
 
@@ -1378,6 +1748,8 @@ class LiveActorRegistry:
         now_dt: Callable[[], datetime] | None = None,
         active_window_s: float = DEFAULT_ACTIVE_WINDOW_S,
         working_window_s: float = DEFAULT_WORKING_WINDOW_S,
+        process_working_window_s: float | None = None,
+        pinned_actor_ids: Iterable[str] | None = None,
         dissolve_grace_s: float = DEFAULT_DISSOLVE_GRACE_S,
         probe_v80_7: bool = True,
     ) -> None:
@@ -1402,10 +1774,46 @@ class LiveActorRegistry:
         self.now_dt = now_dt
         self.active_window_s = active_window_s
         self.working_window_s = working_window_s
+        self.process_working_window_s = process_working_window_s
+        self.pinned_actor_ids: set[str] = {
+            str(x).strip() for x in (pinned_actor_ids or ()) if str(x).strip()
+        }
         self.dissolve_grace_s = dissolve_grace_s
         self._tracked: dict[str, LiveActor] = {}
         self._bridge_hooks: dict[str, HarnessBridgeHook] = {}
         self.targeted_actor_ids: list[str] = []
+
+    def pin_actor(self, actor_id: str) -> None:
+        clean = str(actor_id or "").strip()
+        if clean:
+            self.pinned_actor_ids.add(clean)
+            existing = self.resolve_actor(clean)
+            if existing is not None:
+                existing.pinned = True
+                existing.active_strip = True
+                existing.is_idle_zombie = False
+
+    def unpin_actor(self, actor_id: str) -> None:
+        clean = str(actor_id or "").strip()
+        if clean:
+            self.pinned_actor_ids.discard(clean)
+            existing = self.resolve_actor(clean)
+            if existing is not None:
+                existing.pinned = False
+                eff_window = self._effective_process_working_window_s()
+                recent_ok = (
+                    existing.recent_activity_age_s is not None
+                    and existing.recent_activity_age_s <= eff_window
+                )
+                if existing.source == "process":
+                    existing.active_strip = bool(existing.on_call or recent_ok or existing.pinned)
+                    existing.is_idle_zombie = not existing.active_strip
+
+    def _effective_process_working_window_s(self) -> float:
+        if self.process_working_window_s is not None:
+            return float(self.process_working_window_s)
+        cfg = load_activity_truth_config()
+        return float(cfg.get("working_window_s", DEFAULT_PROCESS_WORKING_WINDOW_S))
 
     @property
     def harness_catalog(self) -> list[dict[str, Any]]:
@@ -1474,6 +1882,14 @@ class LiveActorRegistry:
         """Keep primary's higher-fidelity transport/identity while enriching missing metadata."""
         merged = dataclasses.replace(primary)
         merged.on_call = bool(primary.on_call or secondary.on_call)
+        merged.pinned = bool(primary.pinned or secondary.pinned)
+        if primary.recent_activity_age_s is not None and secondary.recent_activity_age_s is not None:
+            merged.recent_activity_age_s = min(primary.recent_activity_age_s, secondary.recent_activity_age_s)
+        elif merged.recent_activity_age_s is None:
+            merged.recent_activity_age_s = secondary.recent_activity_age_s
+        if merged.on_call or merged.pinned or primary.active_strip or secondary.active_strip:
+            merged.active_strip = True
+            merged.is_idle_zombie = False
         if merged.provider == "custom" and secondary.provider != "custom":
             merged.provider = secondary.provider
         if not merged.working_on and secondary.working_on:
@@ -1596,6 +2012,8 @@ class LiveActorRegistry:
             cwd_reader=self.cwd_reader,
             clock=self.clock,
             extra_ignored_executables=self._extra_ignored_executables,
+            working_window_s=self._effective_process_working_window_s(),
+            pinned_actor_ids=self.pinned_actor_ids,
         )
 
         unified: list[LiveActor] = []
@@ -1673,6 +2091,7 @@ class LiveActorRegistry:
         provider: str | None = None,
         ephemeral: bool | None = None,
         include_dissolving: bool = True,
+        active_strip_only: bool = False,
     ) -> list[LiveActor]:
         """Return currently tracked live actors sorted stably: speaking -> working -> idle -> dissolving."""
         rank = {"working": 1, "idle": 2, "dissolving": 3}
@@ -1684,6 +2103,8 @@ class LiveActorRegistry:
             out = [a for a in out if a.ephemeral is ephemeral]
         if not include_dissolving:
             out = [a for a in out if a.status != "dissolving"]
+        if active_strip_only:
+            out = [a for a in out if a.active_strip and not a.is_idle_zombie]
         out.sort(
             key=lambda a: (
                 0 if a.speaking else (1 if a.on_call else 2),
@@ -1695,18 +2116,53 @@ class LiveActorRegistry:
         )
         return out
 
+    def active_strip_actors(
+        self,
+        *,
+        provider: str | None = None,
+        ephemeral: bool | None = None,
+        include_dissolving: bool = True,
+    ) -> list[LiveActor]:
+        """Return live actors eligible for the active strip (excluding idle zombie OS terminal processes)."""
+        return self.actors(
+            provider=provider,
+            ephemeral=ephemeral,
+            include_dissolving=include_dissolving,
+            active_strip_only=True,
+        )
+
     def to_live_dicts(
         self,
         *,
         provider: str | None = None,
         ephemeral: bool | None = None,
         include_dissolving: bool = True,
+        active_strip_only: bool = False,
     ) -> list[dict[str, Any]]:
         now = self.clock()
         return [
             a.to_live_dict(now=now)
-            for a in self.actors(provider=provider, ephemeral=ephemeral, include_dissolving=include_dissolving)
+            for a in self.actors(
+                provider=provider,
+                ephemeral=ephemeral,
+                include_dissolving=include_dissolving,
+                active_strip_only=active_strip_only,
+            )
         ]
+
+    def to_active_strip_dicts(
+        self,
+        *,
+        provider: str | None = None,
+        ephemeral: bool | None = None,
+        include_dissolving: bool = True,
+    ) -> list[dict[str, Any]]:
+        return self.to_live_dicts(
+            provider=provider,
+            ephemeral=ephemeral,
+            include_dissolving=include_dissolving,
+            active_strip_only=True,
+        )
 
     def to_actor_seen_rows(self) -> list[dict[str, Any]]:
         """Unified live actors shaped for `actors.updated` UI roster events."""

@@ -119,7 +119,7 @@ struct ModeSegments: View {
                 .buttonStyle(TactilePressStyle())
                 .disabled(disabled)
                 .onHover { isOver in hovered = isOver ? m : (hovered == m ? nil : hovered) }
-                .help(disabled ? "Enable Take over in Settings first" : m.note)
+                .xdiveTooltip(disabled ? "Enable Take over in Settings first" : m.note, visibleTriggerLabel: m.plainLabel)
                 .accessibilityLabel(m.plainLabel)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
@@ -178,6 +178,7 @@ struct GlassActionButton: View {
     let icon: String
     var label: String? = nil
     let tooltip: String
+    var shortcut: String? = nil
     var destructive = false
     let action: () -> Void
     @ViewState private var hovered = false
@@ -204,7 +205,7 @@ struct GlassActionButton: View {
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
-        .help(tooltip)
+        .xdiveTooltip(tooltip, shortcut: shortcut, visibleTriggerLabel: label)
         .accessibilityLabel(label ?? tooltip)
     }
 }

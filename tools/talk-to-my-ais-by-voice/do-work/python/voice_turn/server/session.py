@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import struct
 import sys
 import time
@@ -19,7 +20,7 @@ from PIL import Image
 from .. import _runtime
 from . import answer, fan_out, first_response, turn_router
 from .conversation import PLANNER_NAME, Conversation, audio_identity
-from .hearing import ASK_WHICH
+from .hearing import ASK_WHICH, seat_key
 from .mic import RESUME_PHRASES, Mic
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -328,6 +329,8 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 STOP_ON_ONSET = _runtime.hearing_data()["stop_on_onset"]
 # A line the turn model did not call finished waits this long for the person's next words (hearing.json `line_join`).
 LINE_JOIN = _runtime.hearing_data()["line_join"]
+LIVE_VAD = _runtime.hearing_data().get("live_vad") or {}
+_ANON_MCP_RE = re.compile(r"^mcp_[0-9a-f]{12,}$", re.IGNORECASE)
 MAX_TALK_S = 120
 
 
@@ -400,8 +403,13 @@ class Session:
         self.sounding = False
         # A line the turn model did not call finished is held here until the person's next words join it or they stay quiet.
         self.line_join = LineJoin(LINE_JOIN["join_window_ms"] / 1000)
+        self._line_join_started_at: float | None = None  # monotonic start of the active held utterance
         self._release = None  # the task that delivers a held line
         self._ends_pending = 0  # VAD ends whose line has not begun to be heard yet
+        # Configurable Turn-Release Policy surface/profile/overrides (DATA-driven; zero closed enums).
+        self.surface: str | None = None
+        self.turn_release_profile: str | None = None
+        self.turn_release_overrides: dict | None = None
         # The talk mode answers only speech that names a listening agent
         # (session.create `addressed_only`): the agent's name is the wake word,
         # and anything else said is neither sent to an agent nor planned.
@@ -630,10 +638,51 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        surface = data.get("surface")
+        if surface is not None:
+            if not isinstance(surface, str) or len(surface) > 64 or not surface.isprintable():
+                raise ValueError("invalid surface")
+            self.surface = surface.strip() or None
+        tr_profile = data.get("turn_release_profile")
+        if tr_profile is not None:
+            if not isinstance(tr_profile, str) or len(tr_profile) > 64 or not tr_profile.isprintable():
+                raise ValueError("invalid turn_release_profile")
+            self.turn_release_profile = tr_profile.strip() or None
+        tr_overrides = data.get("turn_release")
+        if tr_overrides is not None:
+            if not isinstance(tr_overrides, dict) or any(
+                not isinstance(k, str) or type(v) is not int or not (0 <= v <= 60000)
+                for k, v in tr_overrides.items()
+            ):
+                raise ValueError("invalid turn_release")
+            self.turn_release_overrides = dict(tr_overrides)
         silence = data.get("end_on_silence_ms")
         if silence is not None and not (type(silence) is int and 200 <= silence <= 10000):
             raise ValueError("invalid end_on_silence_ms")
-        self.silence_vad = EnergyVAD(rate=24000, hangover_ms=silence, turn=self.turn_model(), silero=self.silero_model()) if silence else None
+        if silence:
+            apply_above = int(LIVE_VAD.get("apply_above_ms", 400))
+            pref_profile, pref_overrides = self._turn_release_preferences()
+            _, tr_policy = turn_router.resolve_turn_release_profile(
+                surface=self.surface,
+                profile=pref_profile,
+                overrides=pref_overrides,
+            )
+            min_hang = int(tr_policy.get("vad_min_hangover_ms") or LIVE_VAD.get("min_hangover_ms", 1350))
+            noise_esc = int(tr_policy.get("vad_noise_escape_ms") or LIVE_VAD.get("noise_escape_ms", 1650))
+            ask_floor = int(tr_policy.get("smart_turn_ask_floor_ms") or LIVE_VAD.get("turn_ask_floor_ms", 450))
+            effective_hang = max(silence, min_hang) if silence >= apply_above else silence
+            effective_esc = max(noise_esc, effective_hang) if silence >= apply_above else 750
+            effective_ask_floor = ask_floor if silence >= apply_above else 0
+            self.silence_vad = EnergyVAD(
+                rate=24000,
+                hangover_ms=effective_hang,
+                noise_escape_ms=effective_esc,
+                turn=self.turn_model(),
+                turn_ask_floor_ms=effective_ask_floor,
+                silero=self.silero_model(),
+            )
+        else:
+            self.silence_vad = None
         addressed_only = data.get("addressed_only", False)
         if type(addressed_only) is not bool:
             raise ValueError("invalid addressed_only")
@@ -885,11 +934,13 @@ class Session:
         while (wait := self.line_join.wait_s(time.monotonic())) is not None:
             if wait > 0:
                 await asyncio.sleep(wait)
-            elif self.sounding or self._ends_pending or (self.transcription and not self.transcription.done()):
+            elif self.sounding or self._ends_pending or self._utterance_queue or (self.transcription and not self.transcription.done()):
                 await asyncio.sleep(0.1)
             else:
                 text, pcm = self.line_join.take()
-                self.transcription = asyncio.create_task(self.listen(pcm, None, None, transcript=text, finished=True))
+                self.transcription = asyncio.create_task(
+                    self.listen(pcm, None, None, transcript=text, finished=True, source="held_release")
+                )
                 return
 
     async def set_mic(self, state, how: str = "app") -> None:
@@ -931,6 +982,54 @@ class Session:
             except Exception:
                 raise exc from None
 
+    def _turn_release_preferences(self) -> tuple[str | None, dict | None]:
+        """Resolve user/profile Turn-Release Policy preferences (session > config > active person profile)."""
+        profile_name = self.turn_release_profile or (str(getattr(self.cfg, "turn_release_profile", "") or "").strip() or None)
+        overrides = dict(self.turn_release_overrides) if isinstance(self.turn_release_overrides, dict) else None
+        if profile_name is None or overrides is None:
+            data_dir = getattr(self.cfg, "data_dir", "")
+            if data_dir:
+                try:
+                    pfile = os.path.join(os.path.expanduser(str(data_dir)), "actor-profiles.json")
+                    if os.path.isfile(pfile):
+                        raw = json.loads(open(pfile, encoding="utf-8").read())
+                        active_id = raw.get("active_profile_id") if isinstance(raw, dict) else None
+                        profiles = raw.get("profiles") if isinstance(raw, dict) else None
+                        active = profiles.get(active_id) if isinstance(profiles, dict) and active_id else None
+                        if isinstance(active, dict):
+                            if profile_name is None and isinstance(active.get("turn_release_profile"), str):
+                                cleaned = active["turn_release_profile"].strip()
+                                if cleaned:
+                                    profile_name = cleaned
+                            if overrides is None and isinstance(active.get("turn_release"), dict):
+                                overrides = {
+                                    str(k): v
+                                    for k, v in active["turn_release"].items()
+                                    if isinstance(k, str) and type(v) is int and 0 <= v <= 60000
+                                } or None
+                except (OSError, ValueError, TypeError):
+                    pass
+        return profile_name, overrides
+
+    def _resolved_surface(self, actor_entries: list[dict] | None = None) -> str | None:
+        """Infer the active voice surface when not explicitly declared on the session."""
+        if self.surface:
+            return self.surface
+        if self.live is not None:
+            return "live_call"
+        if actor_entries:
+            on_call_sessions: set[str] = set()
+            for entry in actor_entries:
+                if entry.get("on_call") and entry.get("status") != "dissolving":
+                    key = str(entry.get("session_key") or entry.get("id") or "").lower()
+                    if key:
+                        on_call_sessions.add(key)
+            if len(on_call_sessions) >= 2:
+                return "multiplayer"
+            if len(on_call_sessions) == 1:
+                return "agent_chat"
+        return None
+
     def listener_for(self, row: dict):
         """The listening AI this actor row is, matched by its name; None when it is not listening here."""
         if self.hearing is None or not isinstance(row.get("name"), str):
@@ -952,6 +1051,8 @@ class Session:
                 aid = f"present:{listener.client}"
                 label = listener.name or listener.kind or listener.client
                 aliases = [a for a in (getattr(listener, "chosen", None), listener.client) if isinstance(a, str) and a and a != label]
+                skey = seat_key(listener)
+                is_anon = bool(_ANON_MCP_RE.match(label) and not listener.name)
                 socket_by_id[aid] = listener
                 seen_clients.add(listener.client)
                 seen_names.add(label.casefold())
@@ -963,6 +1064,8 @@ class Session:
                         "kind": listener.kind,
                         "client_id": listener.client,
                         "session_id": next((listener.where[k] for k in turn_router.session_id_keys() if listener.where and listener.where.get(k)), None),
+                        "session_key": skey,
+                        "is_anonymous_mcp": is_anon,
                         "transport": "socket",
                         "on_call": True,
                         "waiting": listener.waiting > 0,
@@ -1002,6 +1105,8 @@ class Session:
                         "kind": actor.provider,
                         "client_id": actor.client_id,
                         "session_id": actor.session_id,
+                        "session_key": f"session:{actor.session_id}" if actor.session_id else actor.id,
+                        "is_anonymous_mcp": False,
                         "transport": actor.transport,
                         "on_call": bool(actor.on_call),
                         "waiting": False,
@@ -1028,6 +1133,8 @@ class Session:
                     "kind": row.get("provider"),
                     "client_id": None,
                     "session_id": row.get("session"),
+                    "session_key": f"session:{row['session']}" if row.get("session") else fid,
+                    "is_anonymous_mcp": False,
                     "transport": "fan_out",
                     "on_call": False,
                     "waiting": False,
@@ -1038,6 +1145,20 @@ class Session:
                 }
             )
         return entries, socket_by_id, live_by_id, fan_by_id, fan_rows
+
+    def _voice_for_target(self, target: dict | None, socket_by_id: dict) -> str | None:
+        """Resolve the primary targeted actor's consistent seat voice (falls back to PLANNER_NAME when none)."""
+        if target is None:
+            return self.agent_voice(PLANNER_NAME)
+        listener = socket_by_id.get(target.get("id"))
+        if listener is not None and self.hearing is not None and hasattr(self.hearing, "voice_for"):
+            seat_voice = self.hearing.voice_for(listener.client)
+            if seat_voice:
+                return seat_voice
+        name = target.get("name")
+        if isinstance(name, str) and name:
+            return self.agent_voice(name)
+        return self.agent_voice(PLANNER_NAME)
 
     async def _deliver_targets(
         self,
@@ -1250,10 +1371,14 @@ class Session:
                 now_mono = time.monotonic()
                 if kind in ("me", "enrolled", "open"):
                     self._last_me_at = now_mono
-                continuing = self.line_join.wait_s(now_mono) is not None or (
-                    self._last_me_at is not None and (now_mono - self._last_me_at) <= 6.0
+                speaker_busy = self.speaker is not None and bool(self.speaker.busy)
+                holding_sentence = self.line_join.wait_s(now_mono) is not None
+                continuing = holding_sentence or (
+                    not speaker_busy
+                    and self._last_me_at is not None
+                    and (now_mono - self._last_me_at) <= 6.0
                 )
-                if continuing and kind in ("unsure", "short"):
+                if continuing and (kind == "unsure" or (kind == "short" and (holding_sentence or not speaker_busy))):
                     log(f"voice gate: continued active sentence as me (was {kind})")
                     self._last_me_at = now_mono
                 elif not voice_gate.lets_through(kind, is_stop(text) or self.mic.heard_pause(text), source=source):
@@ -1302,6 +1427,7 @@ class Session:
                 await self.stop()
                 return
             # Words the person said before this, in a line they paused in, come first (audio/line_join.py).
+            was_joined = self.line_join.due is not None
             text, pcm = self.line_join.join(text, pcm)
             # A fixed command ("scroll down", "next tab") that names no agent runs with no model, before any agent is
             # woken (voice plan V5.2). addressee() returns (listener, name said in the text) or (listener, None) for
@@ -1318,13 +1444,17 @@ class Session:
                     app=self.target_app or (front if isinstance(front, str) else None),
                 )
                 if intent is not None:
+                    self._line_join_started_at = None
                     log("push to talk: a fixed command, run with no model")
                     await self.start(text, user=True)  # the one entry for a user's task: start() runs the command
                     return
             if not finished:
                 # Not called finished: the person may say more, so the line is held (released by release_held).
+                now_mono = time.monotonic()
+                if self._line_join_started_at is None:
+                    self._line_join_started_at = now_mono
                 log("push to talk: held unfinished line for continuation (line_join)")
-                self.line_join.hold(text, pcm, time.monotonic())
+                self.line_join.hold(text, pcm, now_mono)
                 self.schedule_release()
                 return
             # Unified native Rust TurnRouter (V-E2E-3): resolves arbitrary N x N targets (`0, 1, K, All`)
@@ -1338,17 +1468,52 @@ class Session:
                 cid, ct = self.hearing.talking_to
                 conv_id = f"present:{cid}"
                 conv_age = max(0.0, float(self.hearing.clock() - ct))
-            plan = turn_router.route_turn(
-                {
-                    "text": text,
-                    "spoken": True,
-                    "addressed_only": self.addressed_only,
-                    "ui_selected_ids": ui_selected_ids,
-                    "actors": actor_entries,
-                    "conversation_actor_id": conv_id,
-                    "conversation_age_s": conv_age,
-                }
+            live_vad_apply = int(LIVE_VAD.get("apply_above_ms", 400))
+            now_mono = time.monotonic()
+            held_ms_so_far = (
+                int(max(0.0, (now_mono - self._line_join_started_at) * 1000.0))
+                if self._line_join_started_at is not None
+                else 0
             )
+            pref_profile, pref_overrides = self._turn_release_preferences()
+            surface = self._resolved_surface(actor_entries)
+            route_payload = {
+                "text": text,
+                "spoken": True,
+                "addressed_only": self.addressed_only,
+                "ui_selected_ids": ui_selected_ids,
+                "actors": actor_entries,
+                "conversation_actor_id": conv_id,
+                "conversation_age_s": conv_age,
+                "source": source,
+                "live_vad": (
+                    self.silence_vad is not None
+                    and self.silence_vad.hangover_ms >= live_vad_apply
+                    and source == "live"
+                ),
+                "has_queued_continuation": bool(self._utterance_queue),
+                "is_sounding": bool(self.sounding or self._ends_pending > 0),
+                "surface": surface,
+                "turn_release_profile": pref_profile,
+                "was_joined": was_joined,
+                "held_ms_so_far": held_ms_so_far,
+            }
+            if pref_overrides:
+                route_payload["turn_release_overrides"] = pref_overrides
+            plan = turn_router.route_turn(route_payload)
+            if plan.get("hold_continuation"):
+                hold_ms = int(plan.get("hold_ms") or 1800)
+                if self._line_join_started_at is None:
+                    self._line_join_started_at = now_mono
+                self.line_join.hold(text, pcm, now_mono)
+                self.line_join.due = now_mono + (hold_ms / 1000.0)
+                log(
+                    f"push to talk: held live continuation ({plan.get('reason')}, "
+                    f"{hold_ms} ms, profile={plan.get('turn_release_profile', 'default')})"
+                )
+                self.schedule_release()
+                return
+            self._line_join_started_at = None
             plan_kind = plan.get("kind", "planner")
             ack_mode = plan.get("ack_mode", "ack_and_deliver")
             plan_targets = list(plan.get("targets") or [])
@@ -1383,6 +1548,8 @@ class Session:
                 return
 
             preview_to = ", ".join(t["name"] for t in plan_targets) if plan_targets else None
+            primary_target = plan_targets[0] if plan_targets else None
+            fast_voice = self._voice_for_target(primary_target, socket_by_id)
             fast_ready = (
                 answer.read_row(self.cfg.answer_routes) is not None
                 and not self.guard_tripped()
@@ -1396,7 +1563,7 @@ class Session:
                 self.conversation.keep("person", preview_to, text, audio=audio_identity(pcm))
                 self._fast_context = fast_ctx
                 try:
-                    fast_task = self.fast_first_words(text, clock)
+                    fast_task = self.fast_first_words(text, clock, voice=fast_voice)
                 finally:
                     self._fast_context = None
                 if fast_task is not None:
@@ -1636,16 +1803,16 @@ class Session:
             "recent_conversation": self.conversation.recent(limit=8),
         }
 
-    def fast_first_words(self, text, clock=None):
+    def fast_first_words(self, text, clock=None, *, voice=None):
         """When the answer route row is set, its model answers `text` out loud at once directly
-        (server/answer.py) with live screen/cursor/conversation context. Returns a task resolving to True
-        when the fast tier spoke a grounded reply (single voice per turn), or False when the turn should
-        proceed to the connected agent / vision-capable screen brain."""
+        (server/answer.py) with live screen/cursor/conversation context. Uses `voice` (the targeted
+        actor's seat voice) when provided so fast-tier ack and the woken actor share one voice."""
         if (row := answer.read_row(self.cfg.answer_routes)) is None or self.guard_tripped():
             return None
 
         reply = uuid.uuid4().hex  # one reply: its sentences are its keyed parts (V22)
         ctx = self._fast_context if self._fast_context is not None else self.live_context()
+        chosen_voice = voice if voice is not None else self.agent_voice(PLANNER_NAME)
         spoke = False
 
         def speak(sentence):
@@ -1653,7 +1820,7 @@ class Session:
             spoke = True
             self.conversation.keep("ai", PLANNER_NAME, sentence)
             if self.speaker is not None:
-                self.speaker.say(sentence, self.agent_voice(PLANNER_NAME), clock=clock, reply=reply)
+                self.speaker.say(sentence, chosen_voice, clock=clock, reply=reply)
 
         def timing(**stages):
             # V37: one first-response row per answered line; the line clock's marks ride along when it has them.
@@ -1751,7 +1918,9 @@ class Session:
                     self.silence_vad = EnergyVAD(
                         rate=24000,
                         hangover_ms=self.silence_vad.hangover_ms,
+                        noise_escape_ms=self.silence_vad.noise_escape_ms,
                         turn=self.silence_vad.turn,
+                        turn_ask_floor_ms=self.silence_vad.turn_ask_floor_ms,
                         silero=self.silence_vad.silero,
                     )
                     return

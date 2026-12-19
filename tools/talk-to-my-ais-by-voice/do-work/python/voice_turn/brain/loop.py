@@ -47,6 +47,7 @@ from ..commands import (
 dq = _runtime.sibling_pkg("check-an-action-before-an-ai-takes-it", "check_an_action.base")
 Decider = dq.Decider
 SCHEME = _runtime.sibling_pkg("route-model-calls", "open_links", subpath="src").SCHEME
+_action_ladder = _runtime.sibling_pkg("route-model-calls", "action_ladder", subpath="src")
 _prov_base = _runtime.sibling_pkg("route-model-calls", "providers.base", subpath="src")
 Message, Provider, ProviderError = _prov_base.Message, _prov_base.Provider, _prov_base.ProviderError
 blip_delay, next_step, unreadable_reply = _prov_base.blip_delay, _prov_base.next_step, _prov_base.unreadable_reply
@@ -493,6 +494,10 @@ class Brain:
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
         self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
         self.last_point = None  # PointResult of the last `point` line
+        self.action_ladder_interfaces: dict[str, bool] | set[str] | list[str] | None = None
+        self.action_ladder_failed_rungs: set[str] = set()
+        self.action_ladder_config: dict | None = None
+        self.last_ladder_resolution = None
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
@@ -518,6 +523,63 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+
+    def resolve_action_ladder(
+        self,
+        task: str | None = None,
+        *,
+        domain: str | None = None,
+        app: str | None = None,
+        available_interfaces=None,
+        failed_rungs=None,
+        extra_rungs=None,
+        config: dict | None = None,
+    ):
+        """Resolve the DATA-driven Action Execution Ladder (CLI/MCP/App API/AX before screen)."""
+        target_task = self.task if task is None else task
+        avail = self.action_ladder_interfaces if available_interfaces is None else available_interfaces
+        if avail is None and self.elements is not None:
+            # In a screen-planner session without explicit external interfaces, AX elements precede pixel clicks.
+            avail = {"os_ax": True, "screen_pixel": True}
+        failed = self.action_ladder_failed_rungs if failed_rungs is None else failed_rungs
+        res = _action_ladder.resolve_ladder(
+            target_task,
+            domain=domain,
+            app=app or self._plan_app,
+            available_interfaces=avail,
+            failed_rungs=failed,
+            extra_rungs=extra_rungs,
+            config=config if config is not None else self.action_ladder_config,
+        )
+        self.last_ladder_resolution = res
+        return res
+
+    async def dispatch_with_action_ladder(
+        self,
+        task: str,
+        handlers: dict,
+        *,
+        domain: str | None = None,
+        app: str | None = None,
+        available_interfaces=None,
+        extra_rungs=None,
+        config: dict | None = None,
+    ):
+        """Execute `task` down the DATA-driven ladder: structured rungs first, screen fallback only on miss/failure."""
+        outcome = await _action_ladder.execute_with_ladder_async(
+            task,
+            handlers,
+            domain=domain,
+            app=app or self._plan_app,
+            available_interfaces=available_interfaces,
+            extra_rungs=extra_rungs,
+            config=config if config is not None else self.action_ladder_config,
+        )
+        self.last_ladder_resolution = outcome.resolution
+        for attempt in outcome.attempts:
+            if not attempt.ok and attempt.structured:
+                self.action_ladder_failed_rungs.add(attempt.rung_id)
+        return outcome
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1745,6 +1807,15 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        ladder_hint = ""
+        if not self.cfg.guide and self.action_ladder_interfaces is not None:
+            ladder_hint = _action_ladder.planner_ladder_hint(
+                self.task,
+                app=self._plan_app,
+                available_interfaces=self.action_ladder_interfaces,
+                failed_rungs=self.action_ladder_failed_rungs,
+                config=self.action_ladder_config,
+            )
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1764,6 +1835,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            action_ladder_hint=ladder_hint,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.

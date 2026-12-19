@@ -1,0 +1,120 @@
+{
+  "require_known_focus": false,
+  "threshold": 0.6,
+  "levels": 5,
+  "fast_path": true,
+  "confirmations": true,
+  "typed_line_cap": 4000,
+  "typed_line_note": " (the whole typed line)",
+  "close_reason": "quits or closes",
+  "system_reason": "opens Run or locks the PC",
+  "defender_reason": "changes Microsoft Defender's protection",
+  "escaped_reason": "types text spelled in escape codes",
+  "confirm_combos": [
+    ["cmd", "delete"],
+    ["cmd", "shift", "delete"],
+    ["cmd", "option", "delete"]
+  ],
+  "windows_confirm_combos": [
+    ["shift", "forwarddelete"]
+  ],
+  "close_combos": [
+    ["cmd", "q"],
+    ["cmd", "w"]
+  ],
+  "windows_close_combos": [
+    ["option", "f4"],
+    ["control", "f4"],
+    ["control", "w"],
+    ["control", "q"]
+  ],
+  "windows_system_combos": [
+    ["cmd", "r"],
+    ["cmd", "l"]
+  ],
+  "send_combos": [
+    ["cmd", "return"],
+    ["cmd", "shift", "d"]
+  ],
+  "windows_send_combos": [
+    ["control", "return"],
+    ["option", "s"]
+  ],
+  "return_chords": [
+    ["control", "m"],
+    ["control", "j"]
+  ],
+  "focus_keys": ["return", "space"],
+  "safe_keys": ["up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"],
+  "safe_combos": [
+    ["cmd", "l"],
+    ["cmd", "t"],
+    ["cmd", "f"],
+    ["cmd", "c"],
+    ["cmd", "a"],
+    ["cmd", "z"],
+    ["cmd", "space"],
+    ["cmd", "tab"],
+    ["cmd", "shift", "t"],
+    ["cmd", "r"],
+    ["cmd", "["],
+    ["cmd", "]"],
+    ["cmd", "="],
+    ["cmd", "+"],
+    ["cmd", "-"],
+    ["shift", "tab"],
+    ["cmd", "shift", "tab"],
+    ["control", "tab"],
+    ["control", "shift", "tab"]
+  ],
+  "windows_safe_combos": [
+    ["control", "l"],
+    ["control", "t"],
+    ["control", "f"],
+    ["control", "c"],
+    ["control", "a"],
+    ["control", "z"],
+    ["control", "r"],
+    ["control", "tab"],
+    ["control", "="],
+    ["control", "+"],
+    ["control", "-"],
+    ["shift", "tab"],
+    ["option", "tab"],
+    ["control", "shift", "tab"],
+    ["control", "shift", "t"]
+  ],
+  "text_input_roles": ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox", "document"],
+  "single_line_roles": ["AXTextField", "AXSearchField", "AXComboBox", "field", "combobox"],
+  "multiline_roles": ["AXTextArea", "document"],
+  "fast_input_roles": ["AXTextField", "AXSearchField"],
+  "address_bar_ids": ["web_browser_address_and_search_field", "urlbar-input"],
+  "address_bar_names": ["address and search bar", "search or enter address"],
+  "document_apps": [
+    "com.apple.notes",
+    "com.apple.textedit",
+    "com.apple.iwork.pages",
+    "com.microsoft.word",
+    "md.obsidian",
+    "net.shinyfrog.bear"
+  ],
+  "code_editor_apps": [
+    "com.apple.dt.xcode",
+    "com.microsoft.vscode",
+    "com.todesktop.230313mzl4w4u92",
+    "com.jetbrains.intellij",
+    "com.jetbrains.intellij.ce",
+    "com.jetbrains.pycharm",
+    "com.jetbrains.pycharm.ce",
+    "com.jetbrains.webstorm",
+    "com.jetbrains.goland",
+    "com.jetbrains.clion",
+    "com.jetbrains.rider",
+    "com.jetbrains.rubymine",
+    "com.jetbrains.phpstorm",
+    "com.jetbrains.datagrip",
+    "com.jetbrains.rustrover",
+    "com.sublimetext.3",
+    "com.sublimetext.4"
+  ]
+}

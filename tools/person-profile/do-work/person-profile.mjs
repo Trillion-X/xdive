@@ -7,6 +7,7 @@
 //     face_gaze_calibration (affine matrix + accuracy receipt), gesture_bindings (preconfigured + custom editable),
 //     talk_shortcut (e.g. ⌥X, Fn, ⌥Space), and completed_calibrations (every setup returnable & re-calibratable anytime).
 //   - Pure & immutable: every mutation returns a freshly validated profile copy without mutating inputs.
+import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { text as readStdin } from 'node:stream/consumers';
 import { pathToFileURL } from 'node:url';
@@ -15,10 +16,37 @@ export const profileSchema = JSON.parse(
   readFileSync(new URL('../read-data/profile-schema.json', import.meta.url), 'utf8'),
 );
 
-const ACTOR_KINDS = new Set(profileSchema.actor_kinds);
+export const starterPacks = JSON.parse(
+  readFileSync(new URL('../read-data/starter-packs.json', import.meta.url), 'utf8'),
+);
+
 const CALIBRATION_KINDS = new Set(profileSchema.calibration_kinds);
 const TALK_MODES = new Set(profileSchema.talk_shortcut_modes);
 const FORBIDDEN_KEYS = new Set(profileSchema.forbidden_keys);
+const FACET_NAMES = profileSchema.profile_facets || [
+  'identity',
+  'trigger_bindings',
+  'naming_and_presence',
+  'cold_start_dispatch',
+  'spatial_chrome',
+  'chimes_and_audio',
+  'schedules',
+  'safety_and_privacy',
+  'memory_scope',
+  'inheritance',
+];
+const AVAILABILITY_PRIORITY = profileSchema.availability_priority || {
+  lock: 400,
+  dnd: 300,
+  knock: 200,
+  open: 100,
+};
+const AVAILABILITY_POLICIES = profileSchema.availability_policies || {
+  lock: { allow_chimes: false, allow_screen_drops: false, default_drop_channel: 'inbox' },
+  dnd: { allow_chimes: false, allow_screen_drops: false, default_drop_channel: 'inbox' },
+  knock: { allow_chimes: true, allow_screen_drops: false, default_drop_channel: 'knock_prompt' },
+  open: { allow_chimes: true, allow_screen_drops: true, default_drop_channel: 'screen_layer' },
+};
 
 const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
 const cleanText = value => (typeof value === 'string' ? value.trim() : '');
@@ -30,6 +58,86 @@ function slugify(value, maxLen = 48) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, maxLen);
+}
+
+function chimeRowKey(row) {
+  if (!isObject(row)) return null;
+  if (cleanText(row.id)) return `id:${cleanText(row.id)}`;
+  if (row.actor !== undefined && row.event !== undefined) return `ae:${row.actor}|${row.event}`;
+  return null;
+}
+
+function mergeKeyedList(baseItems, overlayItems, keyFn) {
+  const ordered = [];
+  const byKey = new Map();
+  const unkeyed = [];
+  for (const item of baseItems || []) {
+    const k = isObject(item) ? keyFn(item) : null;
+    if (k) {
+      if (!byKey.has(k)) ordered.push(k);
+      byKey.set(k, clone(item));
+    } else {
+      unkeyed.push(clone(item));
+    }
+  }
+  for (const item of overlayItems || []) {
+    const k = isObject(item) ? keyFn(item) : null;
+    if (k) {
+      if (item.$delete || item.$remove) {
+        byKey.delete(k);
+        const idx = ordered.indexOf(k);
+        if (idx >= 0) ordered.splice(idx, 1);
+        continue;
+      }
+      if (byKey.has(k) && isObject(byKey.get(k)) && !item.$replace) {
+        const merged = deepMerge(byKey.get(k), item);
+        delete merged.$replace;
+        byKey.set(k, merged);
+      } else {
+        const fresh = clone(item);
+        delete fresh.$replace;
+        if (!byKey.has(k)) ordered.push(k);
+        byKey.set(k, fresh);
+      }
+    } else {
+      unkeyed.push(clone(item));
+    }
+  }
+  return [...ordered.filter(k => byKey.has(k)).map(k => byKey.get(k)), ...unkeyed];
+}
+
+function deepMerge(base, overlay, path = []) {
+  if (overlay === undefined || overlay === null) return clone(base);
+  if (isObject(overlay)) {
+    if (overlay.$replace === true) {
+      const replaced = clone(overlay);
+      delete replaced.$replace;
+      return replaced;
+    }
+    if (!isObject(base)) return clone(overlay);
+    const out = clone(base);
+    for (const [k, v] of Object.entries(overlay)) {
+      if (k === '$replace') continue;
+      if (isObject(v) && (v.$delete || v.$remove)) {
+        delete out[k];
+        continue;
+      }
+      const nextPath = [...path, k];
+      out[k] = k in out ? deepMerge(out[k], v, nextPath) : clone(v);
+    }
+    return out;
+  }
+  if (Array.isArray(overlay) && Array.isArray(base)) {
+    const joined = path.join('.');
+    if (joined === 'trigger_bindings' || joined === 'schedules') {
+      return mergeKeyedList(base, overlay, x => cleanText(x?.id) || null);
+    }
+    if (joined === 'chimes_and_audio.matrix') {
+      return mergeKeyedList(base, overlay, chimeRowKey);
+    }
+    return clone(overlay);
+  }
+  return clone(overlay);
 }
 
 function assertNoForbiddenKeys(obj, label, depth = 0) {
@@ -170,9 +278,9 @@ export function createProfile(input = {}, options = {}) {
   const displayName = cleanText(input.display_name);
   if (!displayName) throw new Error('display_name is required');
 
-  const actorKind = input.actor_kind === undefined ? 'human' : cleanText(input.actor_kind);
-  if (!ACTOR_KINDS.has(actorKind)) {
-    throw new Error(`invalid actor_kind "${actorKind}"; allowed: ${profileSchema.actor_kinds.join(', ')}`);
+  const actorKind = input.actor_kind === undefined ? 'human' : slugify(input.actor_kind, 48);
+  if (!actorKind) {
+    throw new Error('actor_kind must be a non-empty slug');
   }
 
   const rawActorId = cleanText(input.actor_id);
@@ -212,11 +320,53 @@ export function createProfile(input = {}, options = {}) {
     };
   }
 
+  const starterBase = clone(starterPacks.bases?.[starterPacks.default_base_id || 'base:default'] || {});
+  const identityFacet = deepMerge(starterBase.identity || {}, isObject(input.identity) ? input.identity : {});
+  identityFacet.actor_id = actorId;
+  identityFacet.display_name = displayName;
+  identityFacet.actor_kind = actorKind;
+
   const profile = {
     schema_version: profileSchema.schema_version,
     display_name: displayName,
     actor_id: actorId,
     actor_kind: actorKind,
+    identity: identityFacet,
+    trigger_bindings: Array.isArray(input.trigger_bindings)
+      ? mergeKeyedList(starterBase.trigger_bindings || [], input.trigger_bindings, x => x?.id)
+      : clone(starterBase.trigger_bindings || []),
+    naming_and_presence: deepMerge(
+      starterBase.naming_and_presence || {},
+      isObject(input.naming_and_presence) ? input.naming_and_presence : {},
+    ),
+    cold_start_dispatch: deepMerge(
+      starterBase.cold_start_dispatch || {},
+      isObject(input.cold_start_dispatch) ? input.cold_start_dispatch : {},
+    ),
+    spatial_chrome: deepMerge(
+      starterBase.spatial_chrome || {},
+      isObject(input.spatial_chrome) ? input.spatial_chrome : {},
+    ),
+    chimes_and_audio: deepMerge(
+      starterBase.chimes_and_audio || {},
+      isObject(input.chimes_and_audio) ? input.chimes_and_audio : {},
+      ['chimes_and_audio'],
+    ),
+    schedules: Array.isArray(input.schedules)
+      ? mergeKeyedList(starterBase.schedules || [], input.schedules, x => x?.id)
+      : clone(starterBase.schedules || []),
+    safety_and_privacy: deepMerge(
+      starterBase.safety_and_privacy || {},
+      isObject(input.safety_and_privacy) ? input.safety_and_privacy : {},
+    ),
+    memory_scope: deepMerge(
+      starterBase.memory_scope || {},
+      isObject(input.memory_scope) ? input.memory_scope : {},
+    ),
+    inheritance: deepMerge(
+      starterBase.inheritance || { extends: [], overlay_order: [], portable_format_version: '2.0.0' },
+      isObject(input.inheritance) ? input.inheritance : {},
+    ),
     voice_signature: {
       calibrated: false,
       harmonic_bands: [],
@@ -265,8 +415,8 @@ export function validateProfile(profile) {
   }
   if (!cleanText(profile.display_name)) errors.push('display_name is required');
   if (!cleanText(profile.actor_id)) errors.push('actor_id is required');
-  if (!ACTOR_KINDS.has(cleanText(profile.actor_kind))) {
-    errors.push(`actor_kind must be one of ${profileSchema.actor_kinds.join(', ')}`);
+  if (!slugify(profile.actor_kind, 48)) {
+    errors.push('actor_kind must be a non-empty slug');
   }
   if (!isObject(profile.voice_signature)) {
     errors.push('voice_signature must be an object');
@@ -476,6 +626,346 @@ export function listReturnableSetups(profile) {
   };
 }
 
+const DAY_INDEX = {
+  mon: 0, monday: 0, '0': 0,
+  tue: 1, tues: 1, tuesday: 1, '1': 1,
+  wed: 2, weds: 2, wednesday: 2, '2': 2,
+  thu: 3, thur: 3, thurs: 3, thursday: 3, '3': 3,
+  fri: 4, friday: 4, '4': 4,
+  sat: 5, saturday: 5, '5': 5,
+  sun: 6, sunday: 6, '6': 6,
+};
+
+function getLocalParts(date, timeZone) {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: timeZone || 'UTC',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const parts = Object.fromEntries(fmt.formatToParts(date).map(p => [p.type, p.value]));
+  const hour = Number(parts.hour) % 24;
+  return {
+    dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+    weekday: DAY_INDEX[parts.weekday.toLowerCase()] ?? 0,
+    secondsOfDay: hour * 3600 + Number(parts.minute) * 60 + Number(parts.second),
+  };
+}
+
+function parseSecondsOfDay(str) {
+  const [h, m, s = '0'] = String(str).trim().split(':');
+  const hour = Number(h);
+  const minute = Number(m);
+  const second = Number(s);
+  if (hour === 24 && minute === 0 && second === 0) return 86400;
+  return hour * 3600 + minute * 60 + second;
+}
+
+function contextMatches(rule, context = {}) {
+  if (!rule.when) return true;
+  if (!isObject(rule.when)) return false;
+  for (const [key, expected] of Object.entries(rule.when)) {
+    let exists = key in context;
+    let actual = context[key];
+    if (!exists && key.includes('.')) {
+      let cur = context;
+      exists = true;
+      for (const seg of key.split('.')) {
+        if (isObject(cur) && seg in cur) cur = cur[seg];
+        else { exists = false; actual = undefined; break; }
+      }
+      if (exists) actual = cur;
+    }
+    if (isObject(expected)) {
+      for (const [op, target] of Object.entries(expected)) {
+        if (op === 'exists') { if (exists !== Boolean(target)) return false; }
+        else if (!exists) return false;
+        else if (op === 'eq' && actual !== target) return false;
+        else if (op === 'ne' && actual === target) return false;
+        else if (op === 'in' && (!Array.isArray(target) || !target.includes(actual))) return false;
+        else if (op === 'not_in' && Array.isArray(target) && target.includes(actual)) return false;
+        else if (op === 'gt' && !(typeof actual === 'number' && actual > target)) return false;
+        else if (op === 'gte' && !(typeof actual === 'number' && actual >= target)) return false;
+        else if (op === 'lt' && !(typeof actual === 'number' && actual < target)) return false;
+        else if (op === 'lte' && !(typeof actual === 'number' && actual <= target)) return false;
+        else if (op === 'contains' && !(typeof actual === 'string' ? actual.includes(String(target)) : Array.isArray(actual) && actual.includes(target))) return false;
+      }
+    } else if (!exists || actual !== expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function dayMatches(weekday, rule) {
+  if (Array.isArray(rule.days)) {
+    const allowed = new Set(rule.days.map(d => DAY_INDEX[String(d).toLowerCase()]).filter(x => x !== undefined));
+    if (!allowed.has(weekday)) return false;
+  }
+  const rec = cleanText(rule.recurrence).toLowerCase();
+  if (!rec || rec === 'always' || rec === 'daily' || rec === 'custom' || rec === 'once' || rec === 'date_range') return true;
+  if (rec === 'weekdays') return weekday < 5;
+  if (rec === 'weekends') return weekday >= 5;
+  if (rec in DAY_INDEX) return weekday === DAY_INDEX[rec];
+  return true;
+}
+
+export function evaluateAvailability(schedules = [], nowDt = new Date(), context = {}, options = {}) {
+  const dt = nowDt instanceof Date ? nowDt : new Date(nowDt || Date.now());
+  const defaultState = cleanText(options.defaultState) || 'open';
+  const priorities = { ...AVAILABILITY_PRIORITY, ...(options.priorityOrder || {}) };
+  const policies = { ...AVAILABILITY_POLICIES, ...(options.statePolicies || {}) };
+
+  const matched = [];
+  for (let idx = 0; idx < (schedules || []).length; idx += 1) {
+    const rule = schedules[idx];
+    if (!isObject(rule) || rule.enabled === false) continue;
+    if (!contextMatches(rule, context)) continue;
+    if (rule.start_at && dt < new Date(rule.start_at)) continue;
+    if (rule.end_at && dt >= new Date(rule.end_at)) continue;
+
+    const tz = cleanText(rule.timezone) || cleanText(context.timezone) || 'UTC';
+    const local = getLocalParts(dt, tz);
+    let anchorDateStr = local.dateStr;
+    let anchorWeekday = local.weekday;
+
+    if (rule.start && rule.end) {
+      const startSec = parseSecondsOfDay(rule.start);
+      const endSec = parseSecondsOfDay(rule.end);
+      if (startSec <= endSec) {
+        if (!(local.secondsOfDay >= startSec && local.secondsOfDay < endSec)) continue;
+      } else if (local.secondsOfDay >= startSec) {
+        // today
+      } else if (local.secondsOfDay < endSec) {
+        const prev = getLocalParts(new Date(dt.getTime() - 86400_000), tz);
+        anchorDateStr = prev.dateStr;
+        anchorWeekday = prev.weekday;
+      } else {
+        continue;
+      }
+    }
+
+    if (rule.start_date && anchorDateStr < String(rule.start_date).slice(0, 10)) continue;
+    if (rule.end_date && anchorDateStr > String(rule.end_date).slice(0, 10)) continue;
+    if (!dayMatches(anchorWeekday, rule)) continue;
+
+    const state = cleanText(rule.state) || 'dnd';
+    const stateRank = priorities[state] ?? 150;
+    const priority = typeof rule.priority === 'number' ? rule.priority : stateRank;
+    const overlays = [
+      ...(cleanText(rule.auto_overlay) ? [cleanText(rule.auto_overlay)] : []),
+      ...(Array.isArray(rule.overlays) ? rule.overlays.map(cleanText).filter(Boolean) : []),
+    ];
+    matched.push({
+      priority,
+      stateRank,
+      idx,
+      summary: {
+        id: cleanText(rule.id) || `rule-${idx}`,
+        label: cleanText(rule.label) || cleanText(rule.id) || `rule-${idx}`,
+        state,
+        priority,
+        overlays,
+        ...(rule.allow_chimes !== undefined ? { allow_chimes: Boolean(rule.allow_chimes) } : {}),
+        ...(rule.allow_screen_drops !== undefined ? { allow_screen_drops: Boolean(rule.allow_screen_drops) } : {}),
+        ...(cleanText(rule.drop_channel) ? { drop_channel: cleanText(rule.drop_channel) } : {}),
+      },
+    });
+  }
+
+  if (matched.length === 0) {
+    const basePol = policies[defaultState] || AVAILABILITY_POLICIES.open;
+    return {
+      state: defaultState,
+      priority: priorities[defaultState] ?? 100,
+      active_rules: [],
+      active_overlays: [],
+      allow_chimes: Boolean(basePol.allow_chimes ?? true),
+      allow_screen_drops: Boolean(basePol.allow_screen_drops ?? true),
+      default_drop_channel: basePol.default_drop_channel || 'screen_layer',
+      evaluated_at: dt.toISOString(),
+    };
+  }
+
+  matched.sort((a, b) => (b.priority - a.priority) || (b.stateRank - a.stateRank) || (a.idx - b.idx));
+  const activeRules = matched.map(m => m.summary);
+  const winner = activeRules[0];
+  const pol = policies[winner.state] || { allow_chimes: false, allow_screen_drops: false, default_drop_channel: 'inbox' };
+  const activeOverlays = [];
+  for (let i = activeRules.length - 1; i >= 0; i -= 1) {
+    for (const ov of activeRules[i].overlays) {
+      const pos = activeOverlays.indexOf(ov);
+      if (pos >= 0) activeOverlays.splice(pos, 1);
+      activeOverlays.push(ov);
+    }
+  }
+  return {
+    state: winner.state,
+    priority: winner.priority,
+    active_rules: activeRules,
+    active_overlays: activeOverlays,
+    allow_chimes: winner.allow_chimes !== undefined ? winner.allow_chimes : Boolean(pol.allow_chimes),
+    allow_screen_drops: winner.allow_screen_drops !== undefined ? winner.allow_screen_drops : Boolean(pol.allow_screen_drops),
+    default_drop_channel: winner.drop_channel || pol.default_drop_channel || 'inbox',
+    evaluated_at: dt.toISOString(),
+  };
+}
+
+export function resolveProfile(profileIdOrObj, overlays = [], context = {}, options = {}) {
+  const store = isObject(options.store) ? options.store : {};
+  const lookup = id => {
+    if (store[id]) return clone(store[id]);
+    if (starterPacks.bases?.[id]) return clone(starterPacks.bases[id]);
+    if (starterPacks.overlays?.[id]) return clone(starterPacks.overlays[id]);
+    throw new Error(`profile or overlay not found: "${id}"`);
+  };
+
+  const visited = new Set();
+  const stack = [];
+  const layers = [];
+  const visit = ref => {
+    if (isObject(ref)) {
+      assertNoForbiddenKeys(ref, 'inline_profile');
+      const lid = cleanText(ref.profile_id || ref.actor_id || ref.identity?.actor_id) || '<inline>';
+      if (stack.includes(lid)) throw new Error(`profile inheritance cycle detected: ${[...stack, lid].join(' -> ')}`);
+      stack.push(lid);
+      const exts = ref.inheritance?.extends ?? ref.extends ?? [];
+      for (const p of Array.isArray(exts) ? exts : [exts].filter(Boolean)) visit(p);
+      stack.pop();
+      layers.push([lid, clone(ref)]);
+      return;
+    }
+    const lid = cleanText(ref);
+    if (stack.includes(lid)) throw new Error(`profile inheritance cycle detected: ${[...stack, lid].join(' -> ')}`);
+    if (visited.has(lid)) return;
+    const obj = lookup(lid);
+    assertNoForbiddenKeys(obj, `profile(${lid})`);
+    stack.push(lid);
+    const exts = obj.inheritance?.extends ?? obj.extends ?? [];
+    for (const p of Array.isArray(exts) ? exts : [exts].filter(Boolean)) visit(p);
+    stack.pop();
+    visited.add(lid);
+    layers.push([lid, obj]);
+  };
+
+  const defaultBase = starterPacks.default_base_id || 'base:default';
+  if (options.includeDefaultBase !== false && starterPacks.bases?.[defaultBase]) visit(defaultBase);
+  visit(profileIdOrObj);
+
+  let effective = {};
+  const sourceChain = [];
+  for (const [lid, layer] of layers) {
+    effective = deepMerge(effective, layer);
+    sourceChain.push(lid);
+  }
+
+  const appliedOverlays = [];
+  const allOverlays = [...(effective.inheritance?.overlay_order || []), ...(overlays || [])];
+  for (let i = 0; i < allOverlays.length; i += 1) {
+    const ov = allOverlays[i];
+    if (isObject(ov)) {
+      assertNoForbiddenKeys(ov, `overlay[${i}]`);
+      effective = deepMerge(effective, ov);
+      appliedOverlays.push(cleanText(ov.overlay_id || ov.id) || `<inline-overlay-${i}>`);
+    } else if (cleanText(ov)) {
+      const ovId = cleanText(ov);
+      const ovObj = lookup(ovId);
+      assertNoForbiddenKeys(ovObj, `overlay(${ovId})`);
+      effective = deepMerge(effective, ovObj);
+      appliedOverlays.push(ovId);
+    }
+  }
+
+  const ctx = { ...context };
+  if (!ctx.timezone && effective.identity?.timezone) ctx.timezone = effective.identity.timezone;
+  const availability = evaluateAvailability(
+    effective.schedules || [],
+    options.nowDt || new Date(),
+    ctx,
+    { defaultState: effective.naming_and_presence?.default_availability_state || 'open' },
+  );
+
+  const scheduleOverlays = [];
+  for (const ovId of availability.active_overlays) {
+    if (appliedOverlays.includes(ovId)) continue;
+    try {
+      const ovObj = lookup(ovId);
+      assertNoForbiddenKeys(ovObj, `schedule_overlay(${ovId})`);
+      effective = deepMerge(effective, ovObj);
+      appliedOverlays.push(ovId);
+      scheduleOverlays.push(ovId);
+    } catch {
+      // Ignore unknown optional schedule overlays gracefully
+    }
+  }
+
+  effective._resolved = {
+    source_chain: sourceChain,
+    applied_overlays: appliedOverlays,
+    schedule_overlays: scheduleOverlays,
+    availability,
+    resolved_at: availability.evaluated_at,
+  };
+  return effective;
+}
+
+function canonicalJson(val) {
+  if (Array.isArray(val)) return `[${val.map(canonicalJson).join(',')}]`;
+  if (isObject(val)) {
+    return `{${Object.keys(val).sort().map(k => `${JSON.stringify(k)}:${canonicalJson(val[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(val);
+}
+
+export function exportPortable(profile, options = {}) {
+  assertNoForbiddenKeys(profile, 'exportPortable');
+  const keys = Array.isArray(options.facets)
+    ? options.facets
+    : FACET_NAMES.filter(k => k in profile);
+  const exported = {};
+  for (const k of keys) {
+    if (k in profile) exported[k] = clone(profile[k]);
+  }
+  const body = {
+    format: 'actor-profile-portable',
+    version: '2.0.0',
+    exported_at: (options.exportedAt instanceof Date ? options.exportedAt : new Date()).toISOString(),
+    source_actor_id: cleanText(profile.identity?.actor_id || profile.actor_id),
+    facet_keys: Object.keys(exported).sort(),
+    facets: exported,
+  };
+  const digest = `sha256:${createHash('sha256').update(canonicalJson(body)).digest('hex')}`;
+  return { ...body, digest };
+}
+
+export function importPortable(bundle, options = {}) {
+  if (!isObject(bundle)) throw new Error('portable bundle must be an object');
+  assertNoForbiddenKeys(bundle, 'importPortable');
+  if (bundle.format !== 'actor-profile-portable') {
+    throw new Error(`unsupported portable format: "${bundle.format}"`);
+  }
+  if (!isObject(bundle.facets)) throw new Error('portable bundle missing facets object');
+  if (options.verifyDigest !== false) {
+    const checkBody = { ...bundle };
+    delete checkBody.digest;
+    const expected = `sha256:${createHash('sha256').update(canonicalJson(checkBody)).digest('hex')}`;
+    if (bundle.digest !== expected) {
+      throw new Error(`portable bundle digest mismatch: expected ${expected}, got ${bundle.digest}`);
+    }
+  }
+  const base = isObject(options.targetProfile)
+    ? clone(options.targetProfile)
+    : clone(starterPacks.bases?.[starterPacks.default_base_id || 'base:default'] || {});
+  return options.mode === 'replace'
+    ? { ...base, ...clone(bundle.facets) }
+    : deepMerge(base, bundle.facets);
+}
+
 export function runCommand(input = {}) {
   if (!isObject(input)) throw new Error('input must be a JSON object');
   const verb = cleanText(input.verb);
@@ -497,8 +987,31 @@ export function runCommand(input = {}) {
   if (verb === 'tts-config') {
     return { engine: getTtsEngineConfig(input.engine_id) };
   }
+  if (verb === 'resolve') {
+    return {
+      profile: resolveProfile(input.profile_id ?? input.profile, input.overlays || [], input.context || {}, {
+        store: input.store,
+        nowDt: input.now_dt,
+      }),
+    };
+  }
+  if (verb === 'evaluate-schedules') {
+    return evaluateAvailability(input.schedules || [], input.now_dt, input.context || {});
+  }
+  if (verb === 'export-portable') {
+    return { bundle: exportPortable(input.profile, { facets: input.facets }) };
+  }
+  if (verb === 'import-portable') {
+    return {
+      profile: importPortable(input.bundle, {
+        targetProfile: input.target_profile,
+        mode: input.mode,
+        verifyDigest: input.verify_digest,
+      }),
+    };
+  }
   throw new Error(
-    `unknown verb "${verb || '(empty)'}": use create, update-calibration, set-gesture, list-setups, validate, or tts-config`,
+    `unknown verb "${verb || '(empty)'}": use create, update-calibration, set-gesture, list-setups, validate, tts-config, resolve, evaluate-schedules, export-portable, or import-portable`,
   );
 }
 

@@ -150,3 +150,12 @@ def test_no_silero_row_means_energy_only():
     assert silero_from_row({}) is None
     vad = EnergyVAD(rate=24000)
     assert [e.kind for e in vad.feed(tone(0.5))].count("start") == 1
+
+
+def test_turn_ask_floor_ms_prevents_premature_200ms_smart_turn_cut():
+    """Profile-driven `turn_ask_floor_ms` prevents SmartTurn from cutting a 200ms mid-sentence breath."""
+    model = Asked([True], points=(200,))
+    vad = EnergyVAD(rate=RATE, hangover_ms=1350, turn=model, turn_ask_floor_ms=450)
+    ended = end_ms(vad, quiet(0.2) + tone(1.0) + quiet(1.0))
+    assert len(model.asked) == 1
+    assert ended is not None and 450 <= ended - 1200 <= 500, f"expected cut near 450ms, got {ended - 1200}ms"

@@ -1,0 +1,102 @@
+{
+  "_what": "Open 3-state (auto | ask | off) tool action policy, spend budgets, and availability/DND gating rules. Pure universal DATA with glob patterns on open actor, tool, verb, availability_state, and budget_window strings; zero hardcoded tool names or closed enums.",
+  "schema_version": "1.0",
+  "default_policy": "ask",
+  "dnd_states": [
+    "dnd",
+    "lock"
+  ],
+  "on_dnd": "off",
+  "rules": [
+    {
+      "id": "safe-read-auto",
+      "actor_pattern": "*",
+      "tool_pattern": "*",
+      "verb_pattern": "read*",
+      "mode": "auto",
+      "max_cost_usd_per_call": 0.05,
+      "require_not_dnd": false,
+      "priority": 100
+    },
+    {
+      "id": "safe-list-auto",
+      "actor_pattern": "*",
+      "tool_pattern": "*",
+      "verb_pattern": "list*",
+      "mode": "auto",
+      "max_cost_usd_per_call": 0.05,
+      "require_not_dnd": false,
+      "priority": 100
+    },
+    {
+      "id": "safe-search-auto",
+      "actor_pattern": "*",
+      "tool_pattern": "*",
+      "verb_pattern": "search*",
+      "mode": "auto",
+      "max_cost_usd_per_call": 0.05,
+      "require_not_dnd": false,
+      "priority": 100
+    },
+    {
+      "id": "safe-get-auto",
+      "actor_pattern": "*",
+      "tool_pattern": "*",
+      "verb_pattern": "get*",
+      "mode": "auto",
+      "max_cost_usd_per_call": 0.05,
+      "require_not_dnd": false,
+      "priority": 100
+    },
+    {
+      "id": "interruptive-notify-respect-dnd",
+      "actor_pattern": "*",
+      "tool_pattern": "*",
+      "verb_pattern": "notify*",
+      "mode": "auto",
+      "max_cost_usd_per_call": 0.05,
+      "require_not_dnd": true,
+      "priority": 200
+    },
+    {
+      "id": "external-send-ask",
+      "actor_pattern": "*",
+      "tool_pattern": "*",
+      "verb_pattern": "send*",
+      "mode": "ask",
+      "max_cost_usd_per_call": 1.0,
+      "require_not_dnd": true,
+      "priority": 300
+    },
+    {
+      "id": "destructive-delete-ask",
+      "actor_pattern": "*",
+      "tool_pattern": "*",
+      "verb_pattern": "delete*",
+      "mode": "ask",
+      "max_cost_usd_per_call": 0.5,
+      "require_not_dnd": false,
+      "priority": 400
+    },
+    {
+      "id": "financial-spend-ask",
+      "actor_pattern": "*",
+      "tool_pattern": "*",
+      "verb_pattern": "pay*",
+      "mode": "ask",
+      "max_cost_usd_per_call": 0.0,
+      "require_not_dnd": true,
+      "priority": 500
+    }
+  ],
+  "budgets": [
+    {
+      "id": "global-default-budget",
+      "actor_pattern": "*",
+      "daily_usd": 10.0,
+      "weekly_usd": 50.0,
+      "monthly_usd": 150.0,
+      "on_exceed": "ask"
+    }
+  ]
+}

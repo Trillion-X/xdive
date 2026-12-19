@@ -8,7 +8,10 @@ use std::io::{self, Read};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use turn_router::{route_turn, ActorEntry, RouteRequest, RoutingConfig};
+use turn_router::{
+    match_trigger_bindings, route_turn, ActorEntry, OperationSpec, RouteRequest, RoutingConfig,
+    TriggerBinding,
+};
 
 fn run_route(args: &[String]) -> Result<String, String> {
     let mut cfg_path: Option<String> = None;
@@ -49,7 +52,9 @@ fn run_bench() {
             aliases: vec![format!("a{i}")],
             kind: Some("agent".to_string()),
             client_id: Some(format!("actor-{i}")),
-            session_id: None,
+            session_id: Some(format!("sess-{i}")),
+            session_key: Some(format!("session:sess-{i}")),
+            is_anonymous_mcp: false,
             transport: "socket".to_string(),
             on_call: true,
             waiting: false,
@@ -67,7 +72,21 @@ fn run_bench() {
         actors,
         conversation_actor_id: None,
         conversation_age_s: None,
-        config: cfg,
+        source: "live".to_string(),
+        live_vad: true,
+        has_queued_continuation: false,
+        is_sounding: false,
+        surface: Some("live_call".to_string()),
+        turn_release_profile: None,
+        turn_release_overrides: None,
+        was_joined: false,
+        held_ms_so_far: 0,
+        trigger_bindings: Vec::new(),
+        signal_modality: "voice_phrase".to_string(),
+        speaker_verified: true,
+        signal_confidence: Some(0.95),
+        use_config_triggers: true,
+        config: cfg.clone(),
     };
     let t0 = Instant::now();
     let mut hits = 0usize;
@@ -75,10 +94,67 @@ fn run_bench() {
         hits += route_turn(&req).targets.len();
     }
     let avg_ms = (t0.elapsed().as_secs_f64() * 1000.0) / 200.0;
+
+    let mut trig_bindings: Vec<TriggerBinding> = (0..1000)
+        .map(|i| TriggerBinding {
+            id: format!("bench:trig-{i:04}"),
+            modality: if i % 4 == 0 {
+                "voice_phrase".to_string()
+            } else if i % 4 == 1 {
+                "gesture".to_string()
+            } else if i % 4 == 2 {
+                "hotkey".to_string()
+            } else {
+                "silent_speech".to_string()
+            },
+            match_kind: if i % 3 == 0 {
+                "exact".to_string()
+            } else if i % 3 == 1 {
+                "prefix".to_string()
+            } else {
+                "contains".to_string()
+            },
+            pattern: format!("bench trigger phrase {i:04}"),
+            operations: vec![OperationSpec {
+                op: format!("op_{i}"),
+                params: serde_json::json!({}),
+                target: None,
+            }],
+            scope: "surface".to_string(),
+            enabled: true,
+            ..TriggerBinding::default()
+        })
+        .collect();
+    trig_bindings.push(TriggerBinding {
+        id: "bench:hit".to_string(),
+        modality: "voice_phrase".to_string(),
+        match_kind: "exact".to_string(),
+        pattern: "undock".to_string(),
+        operations: vec![OperationSpec {
+            op: "surface_undock".to_string(),
+            params: serde_json::json!({}),
+            target: None,
+        }],
+        scope: "surface".to_string(),
+        enabled: true,
+        ..TriggerBinding::default()
+    });
+    let mut trig_req = req;
+    trig_req.text = "undock".to_string();
+    trig_req.trigger_bindings = trig_bindings;
+    let _ = match_trigger_bindings(&trig_req);
+    let t1 = Instant::now();
+    let mut trig_hits = 0usize;
+    for _ in 0..200 {
+        trig_hits += match_trigger_bindings(&trig_req).len();
+    }
+    let trig_avg_ms = (t1.elapsed().as_secs_f64() * 1000.0) / 200.0;
     println!(
-        "{{\"ok\":true,\"runs\":200,\"targets_per_run\":{},\"avg_ms\":{:.4}}}",
+        "{{\"ok\":true,\"runs\":200,\"targets_per_run\":{},\"avg_ms\":{:.4},\"trigger_bindings\":1001,\"trigger_hits_per_run\":{},\"trigger_avg_ms\":{:.4}}}",
         hits / 200,
-        avg_ms
+        avg_ms,
+        trig_hits / 200,
+        trig_avg_ms,
     );
 }
 

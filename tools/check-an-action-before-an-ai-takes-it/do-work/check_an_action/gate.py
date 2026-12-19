@@ -25,10 +25,13 @@ shortcuts (CLOSE_COMBOS), which still ask; deny rules still apply.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import math
 import os
 import re
+import subprocess
+import sys
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -237,10 +240,144 @@ def editor_text_area(el: dict, app: str | None) -> bool:
     return True
 
 
+_RUST_GATE_DIR = Path(__file__).resolve().parents[1] / "rust" / "target" / "release"
+_RUST_LIB_EXT = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
+_RUST_LIB_PREFIX = "" if sys.platform == "win32" else "lib"
+_RUST_GATE_BIN = _RUST_GATE_DIR / ("action-gate.exe" if sys.platform == "win32" else "action-gate")
+_RUST_GATE_LIB: Any = None
+
+
+def _load_rust_gate():
+    global _RUST_GATE_LIB
+    if _RUST_GATE_LIB is not None:
+        return _RUST_GATE_LIB if _RUST_GATE_LIB is not False else None
+    lib_path = _RUST_GATE_DIR / f"{_RUST_LIB_PREFIX}action_gate.{_RUST_LIB_EXT}"
+    if not lib_path.is_file():
+        _RUST_GATE_LIB = False
+        return None
+    try:
+        lib = ctypes.CDLL(str(lib_path))
+        for fn in ("action_gate_eval_json", "action_gate_return_may_send_json", "action_gate_text_rules_json"):
+            sym = getattr(lib, fn)
+            sym.argtypes = [ctypes.c_char_p]
+            sym.restype = ctypes.c_void_p
+        for opt_fn in ("evaluate_tool_policy_json", "action_gate_evaluate_tool_policy_json"):
+            sym = getattr(lib, opt_fn, None)
+            if sym is not None:
+                sym.argtypes = [ctypes.c_char_p]
+                sym.restype = ctypes.c_void_p
+        lib.action_gate_free_string.argtypes = [ctypes.c_void_p]
+        lib.action_gate_free_string.restype = None
+        _RUST_GATE_LIB = lib
+        return lib
+    except (OSError, AttributeError):
+        _RUST_GATE_LIB = False
+        return None
+
+
+def _rust_call_json(fn_name: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    lib = _load_rust_gate()
+    if lib is not None:
+        fn = getattr(lib, fn_name, None)
+        if fn is not None:
+            try:
+                encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (TypeError, ValueError):
+                return None
+            ptr = fn(encoded)
+            if not ptr:
+                return None
+            try:
+                raw = ctypes.string_at(ptr).decode("utf-8")
+            finally:
+                lib.action_gate_free_string(ptr)
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and "error" not in parsed:
+                return parsed
+            return None
+    cli_subcmd = {
+        "action_gate_eval_json": "eval",
+        "evaluate_tool_policy_json": "policy",
+        "action_gate_evaluate_tool_policy_json": "policy",
+    }.get(fn_name)
+    if cli_subcmd is not None and _RUST_GATE_BIN.is_file():
+        try:
+            encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            ran = subprocess.run([str(_RUST_GATE_BIN), cli_subcmd], input=encoded, capture_output=True, check=True)
+            parsed = json.loads(ran.stdout.decode("utf-8"))
+            if isinstance(parsed, dict) and "error" not in parsed:
+                return parsed
+        except Exception:
+            return None
+    return None
+
+
+def _serialize_element(el: Any) -> dict[str, Any] | None:
+    if not isinstance(el, dict):
+        return None
+    out: dict[str, Any] = {}
+    for k in ("role", "subrole"):
+        v = el.get(k)
+        if v is not None:
+            out[k] = str(v)
+    for k in ("title", "label", "placeholder", "help", "id", "ancestor", "dialog", "layer", "context"):
+        v = el.get(k)
+        if isinstance(v, str):
+            out[k] = v
+    return out
+
+
+def _serialize_cmd(cmd: Any) -> dict[str, Any]:
+    verb = str(getattr(cmd, "verb", "") or "")
+    args = getattr(cmd, "args", None) or {}
+    el = command_element(cmd)
+    return {
+        "verb": verb,
+        "raw": str(getattr(cmd, "raw", "") or ""),
+        "keys": [str(k) for k in args.get("keys", ())] if verb == "press" else [],
+        "key": str(args["key"]) if args.get("key") is not None else None,
+        "text": str(args["text"]) if verb in TEXT_VERBS and args.get("text") is not None else None,
+        "modifier": bool(args.get("modifier", False)),
+        "element": _serialize_element(el),
+        "has_element": bool(el),
+    }
+
+
+def _extra_nested_agent_names() -> list[str]:
+    """Read any extra nested-agent names patched onto `_shell._FREEFALL_AGENT` by a host."""
+    pat = getattr(_shell, "_FREEFALL_AGENT", None)
+    if pat is None or not hasattr(pat, "pattern"):
+        return []
+    found: list[str] = []
+    for m in re.finditer(r"\(\?:freefall\|([A-Za-z0-9_.-]+)\)", pat.pattern):
+        name = m.group(1)
+        if name != "freefall" and name not in found:
+            found.append(name)
+    return found
+
+
+def _verdict_from_rust(row: dict[str, Any] | None) -> Verdict | None:
+    if not isinstance(row, dict):
+        return None
+    return Verdict(
+        action=str(row["action"]),
+        reason=str(row.get("reason") or ""),
+        risk=row.get("risk"),
+        decision_ms=row.get("decision_ms"),
+        backend=str(row.get("backend") or ""),
+        fast=bool(row.get("fast", False)),
+    )
+
+
 def return_may_send(el: object, app: str | None = None) -> bool:
     """A text input whose Return can send or submit."""
     if not isinstance(el, dict):
         return False
+    ser = _serialize_element(el)
+    if ser is not None:
+        res = _rust_call_json("action_gate_return_may_send_json", {"element": ser, "app": app})
+        if res is not None and "return_may_send" in res:
+            return bool(res["return_may_send"])
     if str(el.get("role") or "") not in TEXT_INPUT_ROLES or search_or_address_field(el):
         return False
     return not editor_text_area(el, app)
@@ -495,8 +632,10 @@ class SafetyGate:
         platform: str | None = None,
         fast_path: bool = True,
         require_known_focus: bool | None = None,
+        tool_policy_gate: Any | None = None,
     ):
         self.fast_path = fast_path
+        self.tool_policy_gate = tool_policy_gate
         self.require_known_focus = (
             _load_require_known_focus() if require_known_focus is None else bool(require_known_focus)
         )
@@ -587,8 +726,56 @@ class SafetyGate:
             return Verdict("confirm", f"{SYSTEM_REASON}: {combo}")
         return None
 
+    def _rust_eval_payload(
+        self,
+        cmd: Any,
+        *,
+        context: str = "",
+        under: str = "",
+        targets: Sequence[dict] = (),
+        held: Iterable[str] = (),
+        allow_fast: bool = True,
+        app: str | None = None,
+    ) -> dict[str, Any] | None:
+        ser_targets = [s for t in targets if (s := _serialize_element(t)) is not None]
+        eff_held = [str(k) for k in self.held_keys(held)]
+        if self.mouse_held(held):
+            eff_held.append("mouse")
+        eff_gate_held = [str(k) for k in self.held_keys()]
+        if self.mouse_held():
+            eff_gate_held.append("mouse")
+        return _rust_call_json(
+            "action_gate_eval_json",
+            {
+                "cmd": _serialize_cmd(cmd),
+                "platform": self.platform,
+                "mode": self.mode,
+                "threshold": float(self.threshold),
+                "levels": int(self.levels),
+                "fast_path": bool(self.fast_path),
+                "allow_fast": bool(allow_fast),
+                "confirmations": bool(self.confirmations),
+                "require_known_focus": bool(self.require_known_focus),
+                "held": eff_held,
+                "gate_held": eff_gate_held,
+                "under": str(under or ""),
+                "targets": ser_targets,
+                "app": app,
+                "context": str(context or ""),
+                "typed_line": self.typed_line,
+                "typed_overflow": bool(self.typed_overflow),
+                "extra_agent_names": _extra_nested_agent_names(),
+            },
+        )
+
     def text_rules(self, text: str) -> Verdict | None:
         """The deny and nested-agent rules for typed text."""
+        res = _rust_call_json(
+            "action_gate_text_rules_json",
+            {"text": text, "platform": self.platform, "extra_agent_names": _extra_nested_agent_names()},
+        )
+        if res is not None and "verdict" in res:
+            return _verdict_from_rust(res["verdict"])
         joined = join_continuations(text)
         if (
             DENY_TEXT.search(normalize_for_deny(text))
@@ -608,6 +795,12 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Any, held: Iterable[str] = ()) -> Verdict | None:
+        res = self._rust_eval_payload(cmd, held=held)
+        if res is not None and "rule_verdict" in res:
+            rv = _verdict_from_rust(res["rule_verdict"])
+            if rv is not None and rv.reason.startswith("starts another agent") and cmd.verb in TEXT_VERBS:
+                return self.text_rules(cmd.args["text"])
+            return rv
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
@@ -752,6 +945,49 @@ class SafetyGate:
         app: str | None = None,
     ) -> Verdict:
         """Rules + risk score, no user interaction."""
+        rust_res = self._rust_eval_payload(
+            cmd,
+            context=context,
+            under=under,
+            targets=targets,
+            held=held,
+            allow_fast=allow_fast,
+            app=app,
+        )
+        if rust_res is not None:
+            v = _verdict_from_rust(rust_res.get("rule_verdict"))
+            if v is not None and v.reason.startswith("starts another agent") and cmd.verb in TEXT_VERBS:
+                v = self.text_rules(cmd.args["text"])
+            if v is not None and v.action == "deny":
+                return v
+            if v is None and rust_res.get("needs_risk_check"):
+                why = rust_res.get("fast_allow_reason")
+                if why is not None:
+                    return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+                use_rust_local = (
+                    self.decider is None
+                    and type(self.fallback) is LocalDecider
+                    and "decide" not in self.fallback.__dict__
+                    and not self.fallback.extra_wake_words
+                    and rust_res.get("local_risk") is not None
+                )
+                if use_rust_local:
+                    score = float(rust_res["local_risk"])
+                    ms = float(rust_res.get("elapsed_us", 0)) / 1000.0
+                    backend = "local"
+                else:
+                    score, ms, backend = await self.risk(cmd, frame, context, under, targets)
+                floor_reason = str(rust_res.get("effective_floor") or "")
+                if score is None:
+                    v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
+                elif score >= self.threshold:
+                    v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+                elif floor_reason:
+                    v = Verdict("confirm", floor_reason, score, ms, backend)
+                else:
+                    v = Verdict("allow", "", score, ms, backend)
+            return v or Verdict("allow")
+
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
@@ -790,6 +1026,39 @@ class SafetyGate:
 
     async def check(self, cmd: Any, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
+
+    def check_action(
+        self,
+        actor: str,
+        tool: str,
+        verb: str,
+        *,
+        cost_usd: float = 0.0,
+        availability_state: str | None = None,
+        spent: dict[str, Any] | None = None,
+        global_spent: dict[str, Any] | None = None,
+        policy: dict[str, Any] | None = None,
+        ts: float | None = None,
+        custom_windows: dict[str, str] | None = None,
+        record_on_auto: bool = False,
+    ):
+        """Evaluate open 3-state (`auto | ask | off`) tool policy + spend + DND gating."""
+        from .tool_policy import ToolPolicyGate
+
+        gate_obj = self.tool_policy_gate if self.tool_policy_gate is not None else ToolPolicyGate()
+        return gate_obj.evaluate(
+            actor,
+            tool,
+            verb,
+            cost_usd=cost_usd,
+            availability_state=availability_state,
+            spent=spent,
+            global_spent=global_spent,
+            policy=policy,
+            ts=ts,
+            custom_windows=custom_windows,
+            record_on_auto=record_on_auto,
+        )
 
     def ordered_verdict(self, cmd: Any, v: Verdict) -> Verdict:
         if v.action == "allow":

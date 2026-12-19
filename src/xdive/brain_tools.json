@@ -61,9 +61,12 @@
         "do-work/surface_room.mjs",
         "do-work/signal_server.mjs",
         "do-work/capture_bridge.py",
+        "do-work/python/share_anything/*.py",
         "read-data/share-anything.json",
         "read-data/share-label.mjs",
         "read-data/surface-policies.json",
+        "read-data/party-policies.json",
+        "read-data/drop-channels.json",
         "show/viewer.html",
         "kits/*.json",
         "what-this-tool-does-and-how-to-run-it.json"
@@ -92,7 +95,8 @@
         "paired-surfaces.json",
         "reference-adaptation-contract.json",
         "see-through.json",
-        "read-data/tokens-on-element.json"
+        "read-data/tokens-on-element.json",
+        "read-data/overlay-look-tokens.js"
       ]
     },
     "keep-secrets-out-of-answers": {
@@ -151,9 +155,14 @@
       "files": [
         "do-work/one_actor_at_a_time.py",
         "read-data/acting-lock.json",
+        "read-data/gate-policy.json",
+        "read-data/shell-patterns.json",
+        "read-data/tool-policies.json",
         "do-work/rlcd_decision.py",
         "read-data/rlcd-decision.json",
         "do-work/check_an_action/*.py",
+        "do-work/rust/target/release/action-gate",
+        "do-work/rust/target/release/libaction_gate.dylib",
         "tool.json"
       ]
     },
@@ -211,6 +220,7 @@
     "route-model-calls": {
       "files": [
         "src/model-routes.json",
+        "src/action_ladder.py",
         "src/call_types.py",
         "src/loopback.py",
         "src/redact.py",
@@ -274,7 +284,9 @@
       "from": "registry",
       "files": [
         "do-work/person-profile.mjs",
+        "do-work/python/person_profile/*.py",
         "read-data/profile-schema.json",
+        "read-data/starter-packs.json",
         "what-this-tool-does-and-how-to-run-it.json"
       ]
     },
@@ -289,7 +301,10 @@
       "from": "registry",
       "files": [
         "do-work/capture_the_screen/*.py",
-        "read-data/capture-policy.json"
+        "do-work/rust/target/release/frame-diff-engine",
+        "do-work/rust/target/release/libframe_diff_engine.dylib",
+        "read-data/capture-policy.json",
+        "read-data/surface-providers.json"
       ]
     },
     "voice-local-server": {
@@ -315,7 +330,10 @@
       "files": [
         "produce_actor_rows.py",
         "sources.json",
-        "do-work/local_actors.py"
+        "do-work/local_actors.py",
+        "do-work/rust/target/release/actor-discovery",
+        "do-work/rust/target/release/libactor_discovery.dylib",
+        "read-data/activity-truth.json"
       ]
     },
     "read-the-newest-seeds-about-a-subject": {
@@ -327,13 +345,19 @@
     "share-cursors-between-people-and-computers": {
       "from": "registry",
       "files": [
+        "do-work/_rust_bridge.py",
         "do-work/rows.py",
         "do-work/fingers.py",
         "do-work/sync.py",
         "do-work/space_layer.py",
+        "do-work/layer_algebra.py",
+        "do-work/session_replay.py",
         "do-work/gesture_tracker.py",
         "do-work/point/*.py",
+        "do-work/rust/target/release/space-layer-engine",
+        "do-work/rust/target/release/libspace_layer_engine.dylib",
         "read-data/default-gestures.json",
+        "read-data/space-layer-policy.json",
         "read-data/*"
       ]
     },
@@ -347,17 +371,24 @@
     "give-each-ai-a-name-and-voice": {
       "from": "registry",
       "files": [
-        "do-work/seats.py"
+        "do-work/seats.py",
+        "do-work/rust/target/release/seat-assigner",
+        "do-work/rust/target/release/libseat_assigner.dylib",
+        "read-data/naming-styles.json"
       ]
     },
     "keep-a-step-log": {
       "from": "registry",
       "files": [
+        "do-work/_rust_bridge.py",
         "do-work/step_log.py",
         "do-work/event_store.py",
         "do-work/progress_switch.py",
         "do-work/watch_controller.py",
+        "do-work/rust/target/release/step-log-engine",
+        "do-work/rust/target/release/libstep_log_engine.dylib",
         "read-data/step-log.json",
+        "read-data/presence-policy.json",
         "migrations/001-room-steps.sql"
       ]
     },
@@ -378,8 +409,13 @@
       "files": [
         "do-work/blink.mjs",
         "do-work/generated-shape.mjs",
+        "do-work/avatar_catalog.py",
+        "do-work/avatar_creator.mjs",
         "read-data/agent-shapes.json",
-        "read-data/emotions.json"
+        "read-data/avatar-drivers.json",
+        "read-data/emotions.json",
+        "read-data/styles.json",
+        "what-this-tool-does-and-how-to-run-it.json"
       ]
     },
     "read-silently-mouthed-words-from-headphone-motion": {

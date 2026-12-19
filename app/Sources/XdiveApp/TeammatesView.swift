@@ -54,8 +54,11 @@ struct TeammatesView: View {
     var onRequestOpenIn: ((ActorSeen) -> Void)? = nil
     var onRequestMessage: ((ActorSeen) -> Void)? = nil
     var onSelectTargets: (([String]) -> Void)? = nil
+    var onViewSurface: ((ActorSeen) -> Void)? = nil
+    var onViewAllSurfaces: (() -> Void)? = nil
     @ViewState private var localOpenInPresented = false
     @ViewState private var localMessageExpanded = false
+    @StateObject private var hoverGlance = ActorHoverGlanceController()
     @Environment(\.popoverShotStatic) private var shotStatic
 
     init(
@@ -77,7 +80,9 @@ struct TeammatesView: View {
         onRename: ((ActorSeen) -> Void)? = nil,
         onRequestOpenIn: ((ActorSeen) -> Void)? = nil,
         onRequestMessage: ((ActorSeen) -> Void)? = nil,
-        onSelectTargets: (([String]) -> Void)? = nil
+        onSelectTargets: (([String]) -> Void)? = nil,
+        onViewSurface: ((ActorSeen) -> Void)? = nil,
+        onViewAllSurfaces: (() -> Void)? = nil
     ) {
         self.actors = actors
         self.connectedNames = connectedNames
@@ -98,6 +103,8 @@ struct TeammatesView: View {
         self.onRequestOpenIn = onRequestOpenIn
         self.onRequestMessage = onRequestMessage
         self.onSelectTargets = onSelectTargets
+        self.onViewSurface = onViewSurface
+        self.onViewAllSurfaces = onViewAllSurfaces
     }
 
     private var strip: ActiveActors.Strip {
@@ -137,12 +144,14 @@ struct TeammatesView: View {
 
     var body: some View {
         let current = strip
+        let activeSpeechLevel = current.visible.contains(where: \.speaking) ? speechLevel : 0
         if !current.visible.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 TeammatesScrollStripView(
                     visible: current.visible,
                     overflowCount: current.overflowCount,
                     connectedNames: connectedNames,
+                    speakingSpeechLevel: activeSpeechLevel,
                     attentionActorID: attentionActorID,
                     focusedActorID: focusedActorID,
                     targetedActorIDs: Set(targetedActorIDs),
@@ -152,15 +161,38 @@ struct TeammatesView: View {
                     hasInvite: onInvite != nil,
                     hasLeave: onLeave != nil,
                     hasRename: onRename != nil,
+                    hasViewSurface: onViewSurface != nil,
+                    hasViewAllSurfaces: onViewAllSurfaces != nil,
                     onTap: { actor in
+                        hoverGlance.dismissImmediately()
                         let additive = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
                         updateSelection(tapped: actor, additive: additive)
                     },
+                    onHoverActor: { actor, avatarKey, isHovering, anchorRect in
+                        guard !shotStatic else { return }
+                        if isHovering {
+                            hoverGlance.beginHover(
+                                actor: actor,
+                                avatarKey: avatarKey,
+                                anchorRect: anchorRect,
+                                connectedNames: connectedNames,
+                                needsAttention: attentionActorID == actor.id,
+                                speechLevel: actor.speaking ? speechLevel : 0
+                            )
+                        } else {
+                            hoverGlance.endHover(actorID: actor.id)
+                        }
+                    },
                     onToggleTarget: { actor in
+                        hoverGlance.dismissImmediately()
                         updateSelection(tapped: actor, additive: true)
                     },
-                    onClearTargets: clearSelection,
+                    onClearTargets: {
+                        hoverGlance.dismissImmediately()
+                        clearSelection()
+                    },
                     onOpenIn: { actor in
+                        hoverGlance.dismissImmediately()
                         withAnimation(Theme.Motion.snappy) {
                             targetedActorIDs = [actor.id]
                             focusedActorID = actor.id
@@ -174,6 +206,7 @@ struct TeammatesView: View {
                         }
                     },
                     onMessage: { actor in
+                        hoverGlance.dismissImmediately()
                         withAnimation(Theme.Motion.snappy) {
                             targetedActorIDs = [actor.id]
                             focusedActorID = actor.id
@@ -185,9 +218,26 @@ struct TeammatesView: View {
                             localMessageExpanded = true
                         }
                     },
-                    onInvite: { actor in onInvite?(actor) },
-                    onLeave: { actor in onLeave?(actor) },
-                    onRename: { actor in onRename?(actor) }
+                    onInvite: { actor in
+                        hoverGlance.dismissImmediately()
+                        onInvite?(actor)
+                    },
+                    onLeave: { actor in
+                        hoverGlance.dismissImmediately()
+                        onLeave?(actor)
+                    },
+                    onRename: { actor in
+                        hoverGlance.dismissImmediately()
+                        onRename?(actor)
+                    },
+                    onViewSurface: { actor in
+                        hoverGlance.dismissImmediately()
+                        onViewSurface?(actor)
+                    },
+                    onViewAllSurfaces: {
+                        hoverGlance.dismissImmediately()
+                        onViewAllSurfaces?()
+                    }
                 )
                 .equatable()
 
@@ -209,6 +259,9 @@ struct TeammatesView: View {
                     )
                 }
             }
+            .onDisappear {
+                hoverGlance.dismissImmediately()
+            }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Active agents")
         }
@@ -223,6 +276,7 @@ struct TeammatesScrollStripView: View, Equatable {
     let visible: [ActorSeen]
     let overflowCount: Int
     let connectedNames: Set<String>
+    var speakingSpeechLevel: Double = 0
     let attentionActorID: String?
     let focusedActorID: String?
     var targetedActorIDs: Set<String> = []
@@ -232,7 +286,10 @@ struct TeammatesScrollStripView: View, Equatable {
     let hasInvite: Bool
     let hasLeave: Bool
     let hasRename: Bool
+    var hasViewSurface: Bool = false
+    var hasViewAllSurfaces: Bool = false
     let onTap: (ActorSeen) -> Void
+    var onHoverActor: ((ActorSeen, String, Bool, CGRect?) -> Void)? = nil
     var onToggleTarget: ((ActorSeen) -> Void)? = nil
     var onClearTargets: (() -> Void)? = nil
     let onOpenIn: (ActorSeen) -> Void
@@ -240,11 +297,14 @@ struct TeammatesScrollStripView: View, Equatable {
     let onInvite: (ActorSeen) -> Void
     let onLeave: (ActorSeen) -> Void
     let onRename: (ActorSeen) -> Void
+    var onViewSurface: ((ActorSeen) -> Void)? = nil
+    var onViewAllSurfaces: (() -> Void)? = nil
 
     static func == (lhs: TeammatesScrollStripView, rhs: TeammatesScrollStripView) -> Bool {
         lhs.visible == rhs.visible
             && lhs.overflowCount == rhs.overflowCount
             && lhs.connectedNames == rhs.connectedNames
+            && abs(lhs.speakingSpeechLevel - rhs.speakingSpeechLevel) < 0.05
             && lhs.attentionActorID == rhs.attentionActorID
             && lhs.focusedActorID == rhs.focusedActorID
             && lhs.targetedActorIDs == rhs.targetedActorIDs
@@ -254,6 +314,8 @@ struct TeammatesScrollStripView: View, Equatable {
             && lhs.hasInvite == rhs.hasInvite
             && lhs.hasLeave == rhs.hasLeave
             && lhs.hasRename == rhs.hasRename
+            && lhs.hasViewSurface == rhs.hasViewSurface
+            && lhs.hasViewAllSurfaces == rhs.hasViewAllSurfaces
     }
 
     private var trailingFadeMask: some View {
@@ -279,19 +341,23 @@ struct TeammatesScrollStripView: View, Equatable {
                     actor: actor,
                     avatarKey: avatarKey,
                     isOnCall: isOnCall,
-                    speechLevel: 0,
+                    speechLevel: actor.speaking ? speakingSpeechLevel : 0,
                     needsAttention: attentionActorID == actor.id,
                     selected: isTargeted || focusedActorID == actor.id,
                     targeted: isTargeted,
                     hasAnyTargets: !targetedActorIDs.isEmpty,
+                    shotStatic: shotStatic,
                     onTap: { onTap(actor) },
+                    onHoverChange: onHoverActor.map { cb in { inside, rect in cb(actor, avatarKey, inside, rect) } },
                     onToggleTarget: onToggleTarget.map { cb in { cb(actor) } },
                     onClearTargets: onClearTargets,
                     onOpenIn: hasOpenIn ? { onOpenIn(actor) } : nil,
                     onMessage: hasMessage ? { onMessage(actor) } : nil,
                     onInvite: (!isOnCall && hasInvite) ? { onInvite(actor) } : nil,
                     onLeave: (isOnCall && hasLeave) ? { onLeave(actor) } : nil,
-                    onRename: hasRename ? { onRename(actor) } : nil
+                    onRename: hasRename ? { onRename(actor) } : nil,
+                    onViewSurface: hasViewSurface ? { onViewSurface?(actor) } : nil,
+                    onViewAllSurfaces: hasViewAllSurfaces ? { onViewAllSurfaces?() } : nil
                 )
             }
             if overflowCount > 0 {
@@ -301,7 +367,7 @@ struct TeammatesScrollStripView: View, Equatable {
                     .padding(.horizontal, 7)
                     .frame(height: 28)
                     .glassControlFace(elevated: false, cornerRadius: Theme.Radius.button)
-                    .help("\(overflowCount) more active agents")
+                    .xdiveTooltip("\(overflowCount) more active agents", visibleTriggerLabel: "+\(overflowCount)")
             }
         }
         .padding(.trailing, 14)
@@ -345,7 +411,9 @@ private struct ActorChip: View {
     var selected = false
     var targeted = false
     var hasAnyTargets = false
+    var shotStatic = false
     var onTap: () -> Void = {}
+    var onHoverChange: ((Bool, CGRect?) -> Void)? = nil
     var onToggleTarget: (() -> Void)? = nil
     var onClearTargets: (() -> Void)? = nil
     var onOpenIn: (() -> Void)? = nil
@@ -353,7 +421,10 @@ private struct ActorChip: View {
     var onInvite: (() -> Void)? = nil
     var onLeave: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
+    var onViewSurface: (() -> Void)? = nil
+    var onViewAllSurfaces: (() -> Void)? = nil
     @ViewState private var hovered = false
+    @ViewState private var hoverAnchor = ActorHoverAnchorBox()
 
     private var isWorking: Bool {
         guard let work = actor.working_on else { return false }
@@ -368,22 +439,13 @@ private struct ActorChip: View {
         ActiveActors.status(for: actor, needsAttention: needsAttention)
     }
 
-    private var tooltip: String {
-        let brandSuffix = resolvedProvider.flatMap { ProviderBrand.resolve($0)?.displayName }.map { " (\($0))" } ?? ""
-        let callTag = actor.speaking ? "speaking" : (isOnCall ? "on the call" : "not on call yet")
-        if let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines), !work.isEmpty {
-            return "\(actor.name)\(brandSuffix) (\(callTag)) — \(work)"
-        }
-        return "\(actor.name)\(brandSuffix) (\(callTag))"
-    }
-
     var body: some View {
         let isRaised = selected || actor.speaking || needsAttention || isOnCall
         return Button(action: onTap) {
             Group {
                 if let label = chipLabel {
                     HStack(spacing: 6) {
-                        ActorIdentityStack(
+                        AmbientActorIdentityStack(
                             actorId: resolvedAvatarKey,
                             size: 22,
                             status: actorStatus,
@@ -401,7 +463,7 @@ private struct ActorChip: View {
                     .padding(.leading, 4)
                     .padding(.trailing, 9)
                 } else {
-                    ActorIdentityStack(
+                    AmbientActorIdentityStack(
                         actorId: resolvedAvatarKey,
                         size: 22,
                         status: actorStatus,
@@ -419,9 +481,18 @@ private struct ActorChip: View {
                         .strokeBorder(Theme.Palette.canopy.opacity(0.65), lineWidth: 1)
                 }
             }
+            .background {
+                if !shotStatic {
+                    ActorHoverAnchorRepresentable(box: hoverAnchor)
+                        .allowsHitTesting(false)
+                }
+            }
         }
         .buttonStyle(TactilePressStyle())
-        .onHover { hovered = $0 }
+        .onHover { isInside in
+            hovered = isInside
+            onHoverChange?(isInside, isInside ? hoverAnchor.quartzScreenRect() : nil)
+        }
         .contextMenu {
             if let onToggleTarget {
                 Button {
@@ -448,6 +519,20 @@ private struct ActorChip: View {
                     onOpenIn()
                 } label: {
                     Label("Open in…", systemImage: "arrow.up.forward.app")
+                }
+            }
+            if let onViewSurface {
+                Button {
+                    onViewSurface()
+                } label: {
+                    Label("View live surface", systemImage: "rectangle.inset.filled.on.rectangle")
+                }
+            }
+            if let onViewAllSurfaces {
+                Button {
+                    onViewAllSurfaces()
+                } label: {
+                    Label("View all surfaces", systemImage: "square.grid.2x2")
                 }
             }
             if let onMessage {
@@ -480,7 +565,6 @@ private struct ActorChip: View {
                 }
             }
         }
-        .help(tooltip)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(actor.name)
         .accessibilityValue(
@@ -488,6 +572,7 @@ private struct ActorChip: View {
                 : (needsAttention ? "needs approval"
                     : (isOnCall ? "on the call" : (isWorking ? "not on call yet, working" : "not on call yet")))
         )
+        .accessibilityHint("Click to focus, Command-click to multi-select")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -19,6 +19,10 @@ from ..commands import (
 from .hands import hands_free
 
 vendors = _runtime.sibling_pkg("route-model-calls", "vendors", subpath="src")
+action_ladder = _runtime.sibling_pkg("route-model-calls", "action_ladder", subpath="src")
+resolve_action_ladder = action_ladder.resolve_ladder
+execute_with_ladder = action_ladder.execute_with_ladder
+execute_with_ladder_async = action_ladder.execute_with_ladder_async
 DryRunBackend = _runtime.sibling_pkg("operate-a-computer-screen", "operate_a_computer_screen.quartz").DryRunBackend
 _act_exec = _runtime.sibling_pkg("operate-a-computer-screen", "operate_a_computer_screen.executor")
 INPUT_VERBS, Executor, ExecResult = _act_exec.INPUT_VERBS, _act_exec.Executor, _act_exec.ExecResult

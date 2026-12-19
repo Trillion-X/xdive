@@ -1309,6 +1309,8 @@ struct ProfileSetupView: View {
             }
             returnableSetupsSection
             liveListeningSection
+            ProfileTriggersSettingsSection(store: state.profileTriggers)
+            ChimesAndSchedulesSettingsSection(store: state.chimesAndSchedules)
             if let error = controller.errorMessage {
                 Text(error)
                     .font(T.callout)

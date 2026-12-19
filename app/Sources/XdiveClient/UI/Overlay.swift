@@ -5,8 +5,9 @@ import XdiveCore
 /// Transparent panel covering one screen at screen-saver level. Click-through
 /// everywhere except over a pill (stop, cancel, now): `OverlayController`
 /// turns mouse events on only while the pointer is over one. Never activates
-/// xdive. `sharingType = .none` keeps it out of ScreenCaptureKit unless the
-/// user lets the model see xdive.
+/// xdive. `sharingType = .readOnly` keeps overlays visible to user screenshots
+/// (`Cmd+Shift+4`), while AI model capture visibility is enforced by
+/// `SCContentFilter` (`OwnWindowFilter`) in `Capture.swift`.
 final class OverlayPanel: NSPanel {
     let displayID: CGDirectDisplayID
 
@@ -22,7 +23,7 @@ final class OverlayPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        sharingType = .none
+        sharingType = .readOnly
         setFrame(screen.frame, display: false)
     }
     /// Drive mode lets clicks through this window only while it ignores mouse events.
@@ -665,11 +666,12 @@ public final class OverlayController {
         screenLayer.hide()
     }
 
-    /// Let the model see xdive: include the overlay in screen capture.
+    /// Let the model see xdive: include the overlay in AI screen capture (via `SCContentFilter`).
+    /// Overlay panels always remain `.readOnly` so user screenshots (`Cmd+Shift+4`) always work.
     public func setVisibleToCapture(_ on: Bool) {
         visibleToCapture = on
         model.hideForCapture = on
-        panels.forEach { $0.sharingType = on ? .readOnly : .none }
+        panels.forEach { $0.sharingType = .readOnly }
         floatingActorActions.setVisibleToCapture(on)
     }
 

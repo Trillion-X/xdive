@@ -16,8 +16,15 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
+from . import _rust_bridge
 from .gate import downscale, encode_jpeg
-from .policy import NormalizedBox, load_capture_policy, select_resolution
+from .policy import (
+    ClickRetryPolicy,
+    CoordinateMapper,
+    NormalizedBox,
+    load_capture_policy,
+    select_resolution,
+)
 from .ring import FrameRing
 from .types import DisplayGeometry, Frame
 
@@ -37,6 +44,8 @@ class ChangeMetrics:
     changed_pixels: int
     changed: bool
     changed_box: NormalizedBox | None = None
+    dhash: int = 0
+    dhash_hamming: int = 0
 
 
 def _make_thumb(img: Image.Image, thumb_size: tuple[int, int]) -> Image.Image:
@@ -70,6 +79,38 @@ def measure_change(
     """
     tw, th = curr_thumb.size
     total = max(1, tw * th)
+    rust_res = _rust_bridge.measure_change_raw(
+        prev_thumb.tobytes() if prev_thumb is not None else None,
+        curr_thumb.tobytes(),
+        tw,
+        th,
+        mean_threshold=mean_threshold,
+        peak_threshold=peak_threshold,
+        min_changed_fraction=min_changed_fraction,
+        norm_min=norm_min,
+        norm_max=norm_max,
+    )
+    if rust_res is not None:
+        box = (
+            NormalizedBox(
+                x1=rust_res.box_x1,
+                y1=rust_res.box_y1,
+                x2=rust_res.box_x2,
+                y2=rust_res.box_y2,
+            )
+            if rust_res.has_box
+            else None
+        )
+        return ChangeMetrics(
+            mean_diff=rust_res.mean_diff,
+            peak_diff=rust_res.peak_diff,
+            changed_fraction=rust_res.changed_fraction,
+            changed_pixels=int(rust_res.changed_pixels),
+            changed=bool(rust_res.changed),
+            changed_box=box,
+            dhash=int(rust_res.dhash_curr),
+            dhash_hamming=int(rust_res.dhash_hamming),
+        )
     if prev_thumb is None:
         return ChangeMetrics(
             mean_diff=255.0,
@@ -609,3 +650,170 @@ class ChangedFrameRingBuffer:
             ring.push(frame)
             return frame
         return None
+
+
+class DuplexFrameBridge:
+    """Canonical bridge connecting 30-60 Hz local capture to 1-2 FPS duplex Live sessions."""
+
+    def __init__(
+        self,
+        *,
+        sample_hz: float | None = None,
+        cloud_fps: float | None = None,
+        capacity: int | None = None,
+        policy: dict[str, Any] | None = None,
+        ring: FrameRing | None = None,
+        resolution_mode: str = "routine",
+        **ring_kwargs: Any,
+    ):
+        self.policy = policy if policy is not None else load_capture_policy()
+        self.buffer = ChangedFrameRingBuffer(
+            sample_hz=sample_hz,
+            cloud_fps=cloud_fps,
+            capacity=capacity,
+            policy=self.policy,
+            **ring_kwargs,
+        )
+        self.ring = ring
+        self.coordinates = CoordinateMapper(policy=self.policy)
+        self.click_retry = ClickRetryPolicy(policy=self.policy)
+        self._resolution = select_resolution(resolution_mode, policy=self.policy)
+
+    @property
+    def resolution(self) -> Any:
+        return self._resolution
+
+    @property
+    def sample_hz(self) -> float:
+        return self.buffer.sample_hz
+
+    @property
+    def cloud_fps(self) -> float:
+        return self.buffer.cloud_fps
+
+    @property
+    def stats(self) -> dict[str, int]:
+        return self.buffer.stats
+
+    def set_resolution(
+        self,
+        mode: str | None = None,
+        *,
+        task: str | None = None,
+        annotate: bool = False,
+        detail: bool = False,
+        retry_attempt: int = 0,
+    ) -> Any:
+        self._resolution = select_resolution(
+            mode,
+            task=task,
+            annotate=annotate,
+            detail=detail,
+            retry_attempt=retry_attempt,
+            policy=self.policy,
+        )
+        return self._resolution
+
+    def decide_click_retry(
+        self,
+        failed_attempt: int,
+        failure_reason: str = "no_screen_change",
+        *,
+        current_mode: str | None = None,
+    ) -> Any:
+        decision = self.click_retry.decide(
+            failed_attempt,
+            failure_reason,
+            current_mode=current_mode or self._resolution.tier,
+        )
+        if decision.should_retry:
+            self._resolution = decision.resolution
+        return decision
+
+    def ingest(
+        self,
+        img: Image.Image,
+        t: float,
+        *,
+        display: DisplayGeometry | None = None,
+        resolution_tier: str | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> BufferedFrame:
+        return self.buffer.ingest(
+            img,
+            t,
+            display=display,
+            resolution_tier=resolution_tier or self._resolution.tier,
+            meta=meta,
+        )
+
+    def next_duplex_frame(
+        self,
+        now: float,
+        *,
+        encode: bool = True,
+        max_edge: int | None = None,
+        jpeg_quality: int | None = None,
+        allow_heartbeat: bool = True,
+    ) -> Frame | BufferedFrame | None:
+        if self.ring is not None and encode:
+            return self.buffer.push_due_to_ring(
+                self.ring,
+                now,
+                max_edge=max_edge,
+                jpeg_quality=jpeg_quality,
+                allow_heartbeat=allow_heartbeat,
+            )
+        return self.buffer.next_cloud_frame(
+            now,
+            encode=encode,
+            max_edge=max_edge,
+            jpeg_quality=jpeg_quality,
+            allow_heartbeat=allow_heartbeat,
+        )
+
+    async def send_due_to_live(
+        self,
+        backend: Any,
+        now: float,
+        *,
+        note: str = "",
+        max_edge: int | None = None,
+        jpeg_quality: int | None = None,
+        allow_heartbeat: bool = True,
+    ) -> Frame | None:
+        frame = self.next_duplex_frame(
+            now,
+            encode=True,
+            max_edge=max_edge,
+            jpeg_quality=jpeg_quality,
+            allow_heartbeat=allow_heartbeat,
+        )
+        if frame is None:
+            return None
+        sent = await backend.send_frame(frame, note)
+        return frame if sent else None
+
+    def pending_count(self) -> int:
+        return self.buffer.pending_count()
+
+    def recent_frames(self, n: int = 10) -> list[BufferedFrame]:
+        return self.buffer.recent_frames(n)
+
+    def drain_keyframes(
+        self,
+        max_items: int | None = None,
+        *,
+        encode: bool = False,
+        max_edge: int | None = None,
+        jpeg_quality: int | None = None,
+    ) -> list[Any]:
+        return self.buffer.drain_keyframes(
+            max_items=max_items,
+            encode=encode,
+            max_edge=max_edge,
+            jpeg_quality=jpeg_quality,
+        )
+
+    def reset(self) -> None:
+        self.buffer.reset()

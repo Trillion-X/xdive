@@ -58,8 +58,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let popoverAnchor = PopoverAnchorState()
     private var popoverMonitors: [Any] = []
     private var popoverSpaceObserver: NSObjectProtocol?
+    private var screenParamsObserver: NSObjectProtocol?
     private var popoverScreen: NSScreen?
     private var popoverLastBubbleSize = CGSize(width: PopoverView.fixedWidth, height: 200)
+    private var headerDragStartMouse: CGPoint?
+    private var headerDragStartOrigin: CGPoint?
+    private var surfaceViewerController: SurfaceViewerWindowController?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
@@ -159,7 +163,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.openDrawingAndLayersToolbar = { [weak self] in
             self?.toggleScreenLayerInteractive()
         }
+        state.onOpenSurfaceViewer = { [weak self] actors in
+            self?.openSurfaceViewer(actors: actors)
+        }
+        state.onChromeTrigger = { [weak self] op, _ in
+            self?.handleChromeTrigger(op)
+        }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.clampFloatingPopoverToVisibleDisplays()
+        }
+        Task { @MainActor [weak self] in
+            await self?.state.partyPresence.refresh()
+        }
         registerShortcuts()
         // Hands-free opens the microphone again when the Mac wakes or its default microphone changes (AirPods in or out).
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
@@ -217,35 +237,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             p.makeKeyAndOrderFront(nil)
             return
         }
-        guard commandBoxPresentation == .popover,
-              let buttonFrame = statusItemButtonScreenFrame(),
-              let screen = statusItem?.button?.window?.screen else {
+        let savedPlacement = state.surfacePlacementStore.placement
+        let startFloating = savedPlacement.isFloating
+        let buttonFrame = statusItemButtonScreenFrame()
+        let activeScreen: NSScreen? = {
+            if !startFloating, let s = statusItem?.button?.window?.screen { return s }
+            return NSScreen.main ?? NSScreen.screens.first
+        }()
+        guard let screen = activeScreen else {
+            showCommandPanel()
+            return
+        }
+        if !startFloating && (commandBoxPresentation != .popover || buttonFrame == nil) {
             showCommandPanel()
             return
         }
         commandPanel?.close()
         popoverScreen = screen
+        popoverAnchor.isFloating = startFloating
+        popoverAnchor.isNearRedockZone = false
 
         let maxHeight = min(CommandBox.maxHeight(visibleFrame: screen.visibleFrame), PopoverView.maxCompactHeight)
-        let measured = commandView(on: screen, showArrow: true, arrowOffsetX: nil).makeController().preferredContentSize
+        let measured = commandView(on: screen, showArrow: !startFloating, arrowOffsetX: nil, isFloating: startFloating).makeController().preferredContentSize
         let initialBubbleSize = CGSize(
             width: PopoverView.fixedWidth,
             height: min(max(measured.height, 120), maxHeight)
         )
         popoverLastBubbleSize = initialBubbleSize
 
-        let placement = PopoverPlacement.compute(
-            bubbleSize: initialBubbleSize,
-            buttonFrame: buttonFrame,
-            visibleFrame: screen.visibleFrame
-        )
-        popoverAnchor.arrowOffsetX = placement.arrowOffsetX
+        let initialFrame: CGRect
+        if startFloating {
+            let displays = SurfaceDisplayMetrics.currentDisplays()
+            let primaryID = NSScreen.screens.first.map { SurfaceDisplayMetrics.displayID(for: $0, fallbackIndex: 0) }
+            let resolved = SurfacePlacementMath.resolvedFloatingFrame(
+                placement: savedPlacement,
+                bubbleSize: initialBubbleSize,
+                displays: displays,
+                primaryDisplayID: primaryID
+            )
+            popoverAnchor.arrowOffsetX = nil
+            initialFrame = resolved.frame
+        } else if let buttonFrame {
+            let placement = PopoverPlacement.compute(
+                bubbleSize: initialBubbleSize,
+                buttonFrame: buttonFrame,
+                visibleFrame: screen.visibleFrame
+            )
+            popoverAnchor.arrowOffsetX = placement.arrowOffsetX
+            initialFrame = placement.panelFrame
+        } else {
+            showCommandPanel()
+            return
+        }
 
         let hostView = PopoverPanelHostView(
             anchor: popoverAnchor,
-            buildContent: { [weak self] arrowX in
+            buildContent: { [weak self] arrowX, floating, nearRedock in
                 guard let self else { return PopoverView(state: AppState.shared) }
-                return self.commandView(on: screen, showArrow: true, arrowOffsetX: arrowX)
+                return self.commandView(
+                    on: screen,
+                    showArrow: !floating,
+                    arrowOffsetX: floating ? nil : arrowX,
+                    isFloating: floating,
+                    isNearRedockZone: nearRedock
+                )
             },
             onSizeChange: { [weak self] newSize in
                 self?.repositionPopover(bubbleSize: newSize)
@@ -257,7 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         host.view.layer?.backgroundColor = NSColor.clear.cgColor
 
         let panel = PopoverPanel(
-            contentRect: placement.panelFrame,
+            contentRect: initialFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -265,32 +320,189 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.level = .popUpMenu
+        panel.level = startFloating ? .floating : .popUpMenu
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.isMovable = false
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
+        panel.collectionBehavior = startFloating
+            ? [.moveToActiveSpace, .fullScreenAuxiliary]
+            : [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
         panel.appearance = state.appearanceMode.nsAppearance
         panel.setAccessibilityLabel("xdive popover")
         panel.onDismiss = { [weak self] in self?.closePopover() }
         panel.contentViewController = host
-        panel.setFrame(placement.panelFrame, display: true)
+        panel.setFrame(initialFrame, display: true)
 
         popoverPanel = panel
         installPopoverDismissMonitors(panel: panel)
         panel.orderFrontRegardless()
         panel.makeKey()
-        keepPopoverOnScreen()
+        if !startFloating {
+            keepPopoverOnScreen()
+        }
         state.ensureHandsFreeMicActive()
     }
 
-    func commandView(on screen: NSScreen, showArrow: Bool = true, arrowOffsetX: CGFloat? = nil) -> PopoverView {
+    func commandView(
+        on screen: NSScreen,
+        showArrow: Bool = true,
+        arrowOffsetX: CGFloat? = nil,
+        isFloating: Bool = false,
+        isNearRedockZone: Bool = false
+    ) -> PopoverView {
         PopoverView(state: state,
                     openSettings: { [weak self] in self?.show("settings") },
                     openGuide: { [weak self] in self?.openInteractiveGuide() },
                     maximumHeight: CommandBox.maxHeight(visibleFrame: screen.visibleFrame),
                     showArrow: showArrow,
-                    arrowOffsetX: arrowOffsetX)
+                    arrowOffsetX: arrowOffsetX,
+                    isFloating: isFloating,
+                    isNearRedockZone: isNearRedockZone,
+                    onToggleDock: { [weak self] in self?.togglePopoverDock() },
+                    onHeaderDragChanged: { [weak self] mouseLocation in
+                        self?.handlePopoverHeaderDragChanged(mouseLocation: mouseLocation)
+                    },
+                    onHeaderDragEnded: { [weak self] in
+                        self?.handlePopoverHeaderDragEnded()
+                    },
+                    onOpenSurfaceViewer: { [weak self] actors in
+                        self?.openSurfaceViewer(actors: actors)
+                    })
+    }
+
+    func togglePopoverDock() {
+        if popoverAnchor.isFloating {
+            dockPopover()
+        } else {
+            undockPopover()
+        }
+    }
+
+    func undockPopover() {
+        if !isPopoverShown {
+            state.surfacePlacementStore.update(
+                SurfacePlacement(anchor: SurfacePlacement.anchorFloating, x: 0.82, y: 0.88, display_id: SurfacePlacement.primaryDisplayID)
+            )
+            showCommandBox()
+            return
+        }
+        guard let panel = popoverPanel else { return }
+        popoverAnchor.isFloating = true
+        popoverAnchor.isNearRedockZone = false
+        panel.level = .floating
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        var frame = panel.frame
+        if let screen = panel.screen ?? NSScreen.main {
+            // Drop down smoothly by 28pt when detaching from the menu-bar caret so the float state feels tactile.
+            frame.origin.y -= 28
+            frame = CommandBox.clamped(frame, to: screen.visibleFrame)
+            panel.setFrame(frame, display: true, animate: true)
+        }
+        state.surfacePlacementStore.undock(at: frame)
+        panel.invalidateShadow()
+    }
+
+    func dockPopover() {
+        popoverAnchor.isFloating = false
+        popoverAnchor.isNearRedockZone = false
+        state.surfacePlacementStore.dock()
+        guard let panel = popoverPanel else { return }
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
+        keepPopoverOnScreen()
+        panel.invalidateShadow()
+    }
+
+    private func handlePopoverHeaderDragChanged(mouseLocation: CGPoint) {
+        guard let panel = popoverPanel, panel.isVisible else { return }
+        if headerDragStartMouse == nil {
+            headerDragStartMouse = mouseLocation
+            headerDragStartOrigin = panel.frame.origin
+        }
+        guard let startMouse = headerDragStartMouse, let startOrigin = headerDragStartOrigin else { return }
+        let dx = mouseLocation.x - startMouse.x
+        let dy = mouseLocation.y - startMouse.y
+
+        if !popoverAnchor.isFloating {
+            let dist = hypot(dx, dy)
+            guard SurfacePlacementMath.shouldTearOff(dragDistance: dist) else { return }
+            popoverAnchor.isFloating = true
+            panel.level = .floating
+            panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        }
+
+        let nextOrigin = CGPoint(x: (startOrigin.x + dx).rounded(), y: (startOrigin.y + dy).rounded())
+        var nextFrame = CGRect(origin: nextOrigin, size: panel.frame.size)
+        let screens = NSScreen.screens
+        if let targetVisible = CommandBox.visibleFrame(at: mouseLocation, screens: screens.map { ($0.frame, $0.visibleFrame) }) {
+            nextFrame = CommandBox.clamped(nextFrame, to: targetVisible)
+            popoverAnchor.isNearRedockZone = SurfacePlacementMath.shouldSnapToRedock(
+                panelFrame: nextFrame,
+                buttonFrame: statusItemButtonScreenFrame(),
+                visibleFrame: targetVisible
+            )
+        }
+        panel.setFrame(nextFrame, display: true)
+    }
+
+    private func handlePopoverHeaderDragEnded() {
+        defer {
+            headerDragStartMouse = nil
+            headerDragStartOrigin = nil
+        }
+        guard let panel = popoverPanel, panel.isVisible else { return }
+        if popoverAnchor.isNearRedockZone {
+            dockPopover()
+        } else if popoverAnchor.isFloating {
+            state.surfacePlacementStore.undock(at: panel.frame)
+        }
+    }
+
+    private func clampFloatingPopoverToVisibleDisplays() {
+        guard let panel = popoverPanel, panel.isVisible, popoverAnchor.isFloating else { return }
+        let displays = SurfaceDisplayMetrics.currentDisplays()
+        let primaryID = NSScreen.screens.first.map { SurfaceDisplayMetrics.displayID(for: $0, fallbackIndex: 0) }
+        let resolved = SurfacePlacementMath.resolvedFloatingFrame(
+            placement: state.surfacePlacementStore.placement,
+            bubbleSize: panel.frame.size,
+            displays: displays,
+            primaryDisplayID: primaryID
+        )
+        panel.setFrame(resolved.frame, display: true)
+        panel.invalidateShadow()
+    }
+
+    func openSurfaceViewer(actors: [ActorSeen]) {
+        if !popoverAnchor.isFloating {
+            closePopover()
+        }
+        MainActor.assumeIsolated {
+            let viewer: SurfaceViewerWindowController
+            if let existing = surfaceViewerController {
+                viewer = existing
+            } else {
+                viewer = SurfaceViewerWindowController(state: state)
+                surfaceViewerController = viewer
+            }
+            viewer.show(actors: actors)
+        }
+    }
+
+    private func handleChromeTrigger(_ rawOp: String) {
+        let op = rawOp.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch op {
+        case "undock", "undock_popover", "float_popover":
+            undockPopover()
+        case "dock", "dock_popover", "redock":
+            dockPopover()
+        case "toggle_dock":
+            togglePopoverDock()
+        case "show_everyone", "view_surfaces", "open_surface_viewer":
+            let strip = ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
+            openSurfaceViewer(actors: strip.visible)
+        default:
+            break
+        }
     }
 
     private func statusItemButtonScreenFrame() -> CGRect? {
@@ -303,6 +515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mouseMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self] _ in
             guard let self else { return }
+            if self.popoverAnchor.isFloating { return }
             if let btn = self.statusItemButtonScreenFrame(), btn.contains(NSEvent.mouseLocation) {
                 return
             }
@@ -312,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let localMouse = NSEvent.addLocalMonitorForEvents(matching: mouseMask, handler: { [weak self, weak panel] event in
             guard let self, let panel, panel.isVisible else { return event }
+            if self.popoverAnchor.isFloating { return event }
             if let btn = self.statusItemButtonScreenFrame(), btn.contains(NSEvent.mouseLocation) {
                 return event
             }
@@ -350,7 +564,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.closePopover()
+            guard let self, !self.popoverAnchor.isFloating else { return }
+            self.closePopover()
         }
     }
 
@@ -386,6 +601,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         popoverLastBubbleSize = clamped
+        if popoverAnchor.isFloating, let panel = popoverPanel {
+            let oldTop = panel.frame.maxY
+            var nextFrame = CGRect(x: panel.frame.minX, y: oldTop - clamped.height, width: clamped.width, height: clamped.height)
+            if let screen = panel.screen ?? NSScreen.main {
+                nextFrame = CommandBox.clamped(nextFrame, to: screen.visibleFrame)
+            }
+            panel.setFrame(nextFrame, display: true)
+            panel.invalidateShadow()
+            return
+        }
         keepPopoverOnScreen()
     }
 

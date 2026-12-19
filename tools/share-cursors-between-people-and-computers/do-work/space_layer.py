@@ -21,16 +21,51 @@ Architectural invariants:
 from __future__ import annotations
 
 import copy
+import importlib.util
 import json
 import os
 import platform
 import sqlite3
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
 import blake3
+
+
+def _load_rust_bridge():
+    bridge_path = Path(__file__).resolve().parent / "_rust_bridge.py"
+    if not bridge_path.is_file():
+        return None
+    name = "space_layer_rust_bridge"
+    spec = importlib.util.spec_from_file_location(name, bridge_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_layer_algebra():
+    alg_path = Path(__file__).resolve().parent / "layer_algebra.py"
+    if not alg_path.is_file():
+        return None
+    name = "space_layer_algebra_mod"
+    spec = importlib.util.spec_from_file_location(name, alg_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_RUST_BRIDGE = _load_rust_bridge()
+_LAYER_ALGEBRA = _load_layer_algebra()
+LayerNode = _LAYER_ALGEBRA.LayerNode if _LAYER_ALGEBRA is not None else None
 
 SNAPSHOT_KIND = "space-layer-snapshot-v1"
 REF_SUFFIX = ".ref"
@@ -57,6 +92,10 @@ def this_computer() -> str:
 
 def identity_of(data: bytes) -> str:
     """Content identity in Trillion's canonical `1f:<blake3-hex>` form."""
+    if _RUST_BRIDGE is not None:
+        res = _RUST_BRIDGE.identity_raw(data, "1f:")
+        if res is not None:
+            return res
     return "1f:" + blake3.blake3(data).hexdigest()
 
 
@@ -144,6 +183,26 @@ class LayerGrant:
     ) -> tuple[bool, str, str | None]:
         """Return `(is_member, state, reason)` mirroring `space-members/read-data/member-now.mjs`."""
         ts = time.time() if now is None else float(now)
+        if _RUST_BRIDGE is not None and _RUST_BRIDGE.is_loaded():
+            res = _RUST_BRIDGE.call_json(
+                "space_layer_member_now_json",
+                {
+                    "policy": _RUST_BRIDGE.load_policy(),
+                    "space_id": self.space_id,
+                    "actor_id": self.actor_id,
+                    "role": self.role,
+                    "state": self.state,
+                    "invited": bool(self.invited),
+                    "held_access": list(self.held_access),
+                    "revoked_at": self.revoked_at,
+                    "expires_at": self.expires_at,
+                    "now": ts,
+                    "space_owner": space_owner,
+                    "space_join_rows": space_join_rows,
+                },
+            )
+            if res is not None and res.get("ok"):
+                return bool(res["is_member"]), str(res["state"]), res.get("reason")
         if self.state == "left":
             return False, "left", f"{self.actor_id} left space {self.space_id}"
         if self.state in ("removed", "revoked"):
@@ -238,6 +297,10 @@ class LayerItem:
     version: int = 1
     hidden: bool = False
     deleted: bool = False
+    original_layer_id: str | None = None
+    merged_from_layers: list[str] = field(default_factory=list)
+    duplicated_from_layer_id: str | None = None
+    duplicated_from_item_id: str | None = None
 
     def __post_init__(self) -> None:
         self.item_id = _require_non_empty(self.item_id, "item_id")
@@ -256,6 +319,14 @@ class LayerItem:
         self.version = int(self.version)
         self.hidden = bool(self.hidden)
         self.deleted = bool(self.deleted)
+        self.original_layer_id = str(self.original_layer_id).strip() if self.original_layer_id else None
+        self.merged_from_layers = [str(x) for x in (self.merged_from_layers or []) if str(x).strip()]
+        self.duplicated_from_layer_id = (
+            str(self.duplicated_from_layer_id).strip() if self.duplicated_from_layer_id else None
+        )
+        self.duplicated_from_item_id = (
+            str(self.duplicated_from_item_id).strip() if self.duplicated_from_item_id else None
+        )
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -271,7 +342,7 @@ class LayerItem:
         return self.expires_at <= ts
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "item_id": self.item_id,
             "space_id": self.space_id,
             "layer_id": self.layer_id,
@@ -287,6 +358,15 @@ class LayerItem:
             "hidden": self.hidden,
             "deleted": self.deleted,
         }
+        if self.original_layer_id is not None:
+            out["original_layer_id"] = self.original_layer_id
+        if self.merged_from_layers:
+            out["merged_from_layers"] = list(self.merged_from_layers)
+        if self.duplicated_from_layer_id is not None:
+            out["duplicated_from_layer_id"] = self.duplicated_from_layer_id
+        if self.duplicated_from_item_id is not None:
+            out["duplicated_from_item_id"] = self.duplicated_from_item_id
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LayerItem:
@@ -305,6 +385,10 @@ class LayerItem:
             version=int(data.get("version", 1)),
             hidden=bool(data.get("hidden", False)),
             deleted=bool(data.get("deleted", False)),
+            original_layer_id=data.get("original_layer_id"),
+            merged_from_layers=list(data.get("merged_from_layers") or []),
+            duplicated_from_layer_id=data.get("duplicated_from_layer_id"),
+            duplicated_from_item_id=data.get("duplicated_from_item_id"),
         )
 
 
@@ -328,13 +412,44 @@ def filter_layers(
 ) -> list[Any]:
     """Generic lens filter across actor layers, spaces, layer ids, kinds, hidden & expiry flags."""
     ts = time.time() if now is None else float(now)
+    items_list = list(items)
+    if _RUST_BRIDGE is not None and _RUST_BRIDGE.is_loaded() and items_list:
+        raw_items = [
+            {
+                "space_id": _field(it, "space_id"),
+                "layer_id": _field(it, "layer_id"),
+                "actor_id": _field(it, "actor_id"),
+                "made_by": _field(it, "made_by"),
+                "kind": _field(it, "kind"),
+                "hidden": bool(_field(it, "hidden", False)),
+                "deleted": bool(_field(it, "deleted", False)),
+                "expires_at": _field(it, "expires_at", None),
+            }
+            for it in items_list
+        ]
+        res = _RUST_BRIDGE.call_json(
+            "space_layer_filter_layers_json",
+            {
+                "items": raw_items,
+                "actor_ids": list(actor_ids) if actor_ids is not None else None,
+                "space_ids": list(space_ids) if space_ids is not None else None,
+                "layer_ids": list(layer_ids) if layer_ids is not None else None,
+                "kinds": list(kinds) if kinds is not None else None,
+                "include_hidden": bool(include_hidden),
+                "include_expired": bool(include_expired),
+                "include_deleted": bool(include_deleted),
+                "now": ts,
+            },
+        )
+        if res is not None and res.get("ok") and isinstance(res.get("kept_indices"), list):
+            return [items_list[i] for i in res["kept_indices"]]
     actor_set = set(actor_ids) if actor_ids is not None else None
     space_set = set(space_ids) if space_ids is not None else None
     layer_set = set(layer_ids) if layer_ids is not None else None
     kind_set = set(kinds) if kinds is not None else None
 
     out: list[Any] = []
-    for item in items:
+    for item in items_list:
         if not include_deleted and bool(_field(item, "deleted", False)):
             continue
         if not include_hidden and bool(_field(item, "hidden", False)):
@@ -377,6 +492,10 @@ CREATE TABLE IF NOT EXISTS layer_items (
   data_json TEXT NOT NULL,
   PRIMARY KEY (space_id, layer_id, item_id)
 );
+CREATE TABLE IF NOT EXISTS layer_nodes (
+  layer_id TEXT PRIMARY KEY,
+  data_json TEXT NOT NULL
+);
 """
 
 
@@ -393,6 +512,8 @@ class SpaceLayer:
         self._spaces: dict[str, dict[str, Any]] = {}
         self._grants: dict[tuple[str, str], LayerGrant] = {}
         self._items: dict[tuple[str, str, str], LayerItem] = {}
+        self._layers: dict[str, Any] = {}
+        self._undo_stack: list[dict[str, Any]] = []
         self._db_path: Path | None = Path(path) if path is not None else None
         self._conn: sqlite3.Connection | None = None
         if self._db_path is not None:
@@ -422,6 +543,10 @@ class SpaceLayer:
         for (data_json,) in self._conn.execute("SELECT data_json FROM layer_items"):
             it = LayerItem.from_dict(json.loads(data_json))
             self._items[it.key] = it
+        if LayerNode is not None:
+            for (data_json,) in self._conn.execute("SELECT data_json FROM layer_nodes"):
+                node = LayerNode.from_dict(json.loads(data_json))
+                self._layers[node.id] = node
 
     def _persist_space(self, space_id: str) -> None:
         if self._conn is None:
@@ -458,6 +583,51 @@ class SpaceLayer:
                 "ON CONFLICT(space_id, layer_id, item_id) DO UPDATE SET data_json=excluded.data_json",
                 (item.space_id, item.layer_id, item.item_id, json.dumps(item.to_dict(), sort_keys=True)),
             )
+
+    def _persist_layer_node(self, node: Any) -> None:
+        if self._conn is None:
+            return
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO layer_nodes (layer_id, data_json) VALUES (?, ?) "
+                "ON CONFLICT(layer_id) DO UPDATE SET data_json=excluded.data_json",
+                (node.id, json.dumps(node.to_dict(), sort_keys=True)),
+            )
+
+    def _sync_algebra_result(self, res: dict[str, Any]) -> dict[str, Any]:
+        """Apply updated layers and items returned by `layer_algebra` into this store."""
+        assert LayerNode is not None
+        new_layers: dict[str, Any] = {}
+        for ldict in res.get("layers") or []:
+            node = LayerNode.from_dict(ldict)
+            new_layers[node.id] = node
+        self._layers = new_layers
+
+        new_items: dict[tuple[str, str, str], LayerItem] = {}
+        for it_dict in res.get("items") or []:
+            it = LayerItem.from_dict(it_dict)
+            new_items[it.key] = it
+        self._items = new_items
+
+        if self._conn is not None:
+            with self._conn:
+                self._conn.execute("DELETE FROM layer_nodes")
+                for node in self._layers.values():
+                    self._conn.execute(
+                        "INSERT INTO layer_nodes (layer_id, data_json) VALUES (?, ?)",
+                        (node.id, json.dumps(node.to_dict(), sort_keys=True)),
+                    )
+                self._conn.execute("DELETE FROM layer_items")
+                for it in self._items.values():
+                    self._conn.execute(
+                        "INSERT INTO layer_items (space_id, layer_id, item_id, data_json) VALUES (?, ?, ?, ?)",
+                        (it.space_id, it.layer_id, it.item_id, json.dumps(it.to_dict(), sort_keys=True)),
+                    )
+
+        undo_rec = res.get("undo_record")
+        if isinstance(undo_rec, dict):
+            self._undo_stack.append(copy.deepcopy(undo_rec))
+        return res
 
     # ---------------------------------------------------------------- space & grant ACL management
     def configure_space(
@@ -623,6 +793,13 @@ class SpaceLayer:
 
         self._items[candidate.key] = candidate
         self._persist_item(candidate)
+        if LayerNode is not None and candidate.layer_id not in self._layers:
+            self.ensure_layer(
+                candidate.layer_id,
+                space_id=candidate.space_id,
+                actor_id=candidate.actor_id,
+                made_by=candidate.made_by,
+            )
         return copy.deepcopy(candidate)
 
     def remove_item(
@@ -680,7 +857,247 @@ class SpaceLayer:
             item.version += 1
             self._persist_item(item)
             changed += 1
+        if layer_id in self._layers:
+            self._layers[layer_id].visible = not bool(hidden)
+            self._persist_layer_node(self._layers[layer_id])
         return changed
+
+    # ---------------------------------------------------------------- open LayerNode algebra
+    def ensure_layer(
+        self,
+        layer_id: str,
+        *,
+        space_id: str = "",
+        title: str | None = None,
+        parent_id: str | None = None,
+        visible: bool | None = None,
+        opacity: float | None = None,
+        blend_mode: str | None = None,
+        locked: bool | None = None,
+        selected: bool | None = None,
+        order: int | None = None,
+        look_ref: str | None = None,
+        actor_id: str | None = None,
+        made_by: str | None = None,
+        is_group: bool = False,
+        solo: bool = False,
+        metadata: dict[str, Any] | None = None,
+    ) -> Any:
+        """Create a `LayerNode` using policy defaults if missing, else return the existing copy."""
+        assert _LAYER_ALGEBRA is not None and LayerNode is not None
+        lid = _require_non_empty(layer_id, "layer_id")
+        if lid in self._layers:
+            return copy.deepcopy(self._layers[lid])
+        defs = _LAYER_ALGEBRA.layer_defaults()
+        next_order = order if order is not None else len(self._layers)
+        node = LayerNode(
+            id=lid,
+            space_id=space_id,
+            title=title if title is not None else lid,
+            parent_id=parent_id,
+            visible=defs["visible"] if visible is None else bool(visible),
+            opacity=defs["opacity"] if opacity is None else float(opacity),
+            blend_mode=defs["blend_mode"] if blend_mode is None else str(blend_mode),
+            locked=defs["locked"] if locked is None else bool(locked),
+            selected=defs["selected"] if selected is None else bool(selected),
+            order=int(next_order),
+            look_ref=defs["look_ref"] if look_ref is None else look_ref,
+            actor_id=actor_id,
+            made_by=made_by,
+            is_group=bool(is_group),
+            solo=bool(solo),
+            metadata=dict(metadata or {}),
+        )
+        self._layers[lid] = node
+        self._persist_layer_node(node)
+        return copy.deepcopy(node)
+
+    def get_layer(self, layer_id: str) -> Any | None:
+        node = self._layers.get(layer_id)
+        return copy.deepcopy(node) if node is not None else None
+
+    def list_layers(
+        self,
+        space_id: str | None = None,
+        *,
+        include_archived: bool = False,
+    ) -> list[Any]:
+        out = []
+        for node in self._layers.values():
+            if space_id is not None and node.space_id != space_id:
+                continue
+            if not include_archived and node.archived:
+                continue
+            out.append(copy.deepcopy(node))
+        return sorted(out, key=lambda l: (l.order, l.id))
+
+    def set_opacity(self, layer_id: str, opacity: float) -> dict[str, Any]:
+        assert _LAYER_ALGEBRA is not None
+        res = _LAYER_ALGEBRA.set_opacity(
+            self._layers.values(),
+            layer_id,
+            opacity,
+            items=self._items.values(),
+        )
+        return self._sync_algebra_result(res)
+
+    def select_layers(
+        self,
+        layer_ids: Iterable[str] = (),
+        mode: str = "replace",
+        *,
+        space_id: str | None = None,
+    ) -> dict[str, Any]:
+        assert _LAYER_ALGEBRA is not None
+        res = _LAYER_ALGEBRA.select_layers(
+            self._layers.values(),
+            layer_ids,
+            mode=mode,
+            space_id=space_id,
+            items=self._items.values(),
+        )
+        return self._sync_algebra_result(res)
+
+    def merge_layers(
+        self,
+        source_layer_ids: Iterable[str],
+        target_layer_id: str,
+        preserve_provenance: bool = True,
+        *,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        assert _LAYER_ALGEBRA is not None
+        res = _LAYER_ALGEBRA.merge_layers(
+            self._layers.values(),
+            self._items.values(),
+            source_layer_ids,
+            target_layer_id,
+            preserve_provenance=preserve_provenance,
+            now=now,
+        )
+        return self._sync_algebra_result(res)
+
+    def flatten_layers(
+        self,
+        space_id: str,
+        target_layer_id: str,
+        preserve_provenance: bool = True,
+        *,
+        new_title: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        assert _LAYER_ALGEBRA is not None
+        res = _LAYER_ALGEBRA.flatten_layers(
+            self._layers.values(),
+            self._items.values(),
+            space_id,
+            target_layer_id,
+            preserve_provenance=preserve_provenance,
+            new_title=new_title,
+            now=now,
+        )
+        return self._sync_algebra_result(res)
+
+    def group_layers(
+        self,
+        layer_ids: Iterable[str],
+        group_title: str,
+        *,
+        group_id: str | None = None,
+        space_id: str | None = None,
+    ) -> dict[str, Any]:
+        assert _LAYER_ALGEBRA is not None
+        res = _LAYER_ALGEBRA.group_layers(
+            self._layers.values(),
+            layer_ids,
+            group_title,
+            group_id=group_id,
+            space_id=space_id,
+            items=self._items.values(),
+        )
+        return self._sync_algebra_result(res)
+
+    def duplicate_layer(
+        self,
+        layer_id: str,
+        new_title: str | None = None,
+        *,
+        new_layer_id: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        assert _LAYER_ALGEBRA is not None
+        res = _LAYER_ALGEBRA.duplicate_layer(
+            self._layers.values(),
+            self._items.values(),
+            layer_id,
+            new_title=new_title,
+            new_layer_id=new_layer_id,
+            now=now,
+        )
+        return self._sync_algebra_result(res)
+
+    def reorder_layers(
+        self,
+        ordered_layer_ids: Iterable[str],
+        *,
+        space_id: str | None = None,
+    ) -> dict[str, Any]:
+        assert _LAYER_ALGEBRA is not None
+        res = _LAYER_ALGEBRA.reorder_layers(
+            self._layers.values(),
+            ordered_layer_ids,
+            space_id=space_id,
+            items=self._items.values(),
+        )
+        return self._sync_algebra_result(res)
+
+    def view_all(self, space_id: str | None = None) -> dict[str, Any]:
+        assert _LAYER_ALGEBRA is not None
+        res = _LAYER_ALGEBRA.view_all(
+            self._layers.values(),
+            self._items.values(),
+            space_id=space_id,
+        )
+        return self._sync_algebra_result(res)
+
+    def set_layer_look(self, layer_id: str, look_ref: str | None) -> dict[str, Any]:
+        assert _LAYER_ALGEBRA is not None
+        res = _LAYER_ALGEBRA.set_layer_look(
+            self._layers.values(),
+            layer_id,
+            look_ref,
+            items=self._items.values(),
+        )
+        return self._sync_algebra_result(res)
+
+    def undo_last_layer_op(self) -> dict[str, Any]:
+        """Restore original layers and item provenance from the latest merge/flatten undo record."""
+        assert _LAYER_ALGEBRA is not None
+        if not self._undo_stack:
+            raise ValueError("no layer undo record available")
+        undo_rec = self._undo_stack.pop()
+        restored_layers, restored_items = _LAYER_ALGEBRA.apply_undo_record(
+            self._layers.values(),
+            self._items.values(),
+            undo_rec,
+        )
+        self._sync_algebra_result({"layers": restored_layers, "items": restored_items})
+        return {
+            "ok": True,
+            "undone_op": undo_rec.get("op"),
+            "layers": restored_layers,
+            "items": restored_items,
+        }
+
+    def snapshot_state(self, space_id: str | None = None) -> dict[str, Any]:
+        """Return a plain serializable dict of current layers & active items for session snapshots."""
+        layers = [l.to_dict() for l in self.list_layers(space_id=space_id, include_archived=True)]
+        items = [
+            it.to_dict()
+            for it in sorted(self._items.values(), key=lambda x: (x.space_id, x.layer_id, x.item_id))
+            if (space_id is None or it.space_id == space_id) and not it.deleted
+        ]
+        return {"space_id": space_id, "layers": layers, "items": items}
 
     def read_space(
         self,
@@ -952,6 +1369,7 @@ __all__ = [
     "KNOWN_JOIN_KEYS",
     "LayerGrant",
     "LayerItem",
+    "LayerNode",
     "READ_ONLY_ROLES",
     "REF_SUFFIX",
     "SNAPSHOT_KIND",

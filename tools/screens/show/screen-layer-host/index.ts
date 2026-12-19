@@ -6,7 +6,8 @@
 //   3. keep-a-space-board    -> Placed items resolved strictly via item-kinds.json DATA descriptors
 //   4. show-any-file-as-itself -> Media/PDF/Audio/Markdown/Code/Note/Link renderers
 //   5. screens + build-a-screen-from-patches + screen-look -> Interactive A2UI widgets,
-//      inline "Improve this" + append-only RFC 6902 version history/Revert, authentic tokens
+//      inline "Improve this" + append-only RFC 6902 version history/Revert, canonical tokens,
+//      per-layer opacity / multi-select / merge / view-all / look_ref inheritance, and session replay.
 //
 // ZERO global OS hooks, ZERO osascript, ZERO hardcoded shape/kind switches,
 // ZERO artificial glow by default, ZERO left-click-deletes.
@@ -43,7 +44,13 @@ import {
   applyChildPatch,
   revertToVersion,
 } from '../../../build-a-screen-from-patches/read-data/recipe-versions.mjs';
-import { applyScreenLookTheme, DEFAULT_OVERLAY_THEME } from './theme.ts';
+import {
+  applyLayerLookToElement,
+  applyScreenLookTheme,
+  detectPreferredOverlayLook,
+  getCurrentOverlayTheme,
+  registerScreenLook,
+} from './theme.ts';
 import { ensureItemVersionTree } from './a2ui-renderer.ts';
 import { renderPlacedItemContent } from './renderers.ts';
 import { ScreenLayerToolbar } from './toolbar.ts';
@@ -56,14 +63,25 @@ import type {
   PlacedItemRecord,
   RecipeVersionNode,
   RecipeVersionTree,
+  ReplayState,
   ScreenLayerState,
+  SessionSnapshotRecord,
+  ToolbarDockEdge,
+  ToolbarPosition,
   XdiveLayerBridge,
 } from './types.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const TOOLBAR_STORAGE_KEY = 'sl:toolbar-placement:v1';
 
 function uid(prefix: string): string {
   return `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function clampOpacity(value: unknown, fallback = 1): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(1, Math.round(num * 1000) / 1000));
 }
 
 function pointsToSvgD(points: readonly MarkCoordinatePoint[], closed?: boolean): string {
@@ -77,6 +95,56 @@ function strokeForStyle(style: MarkStyleRecord | null): string {
   if (style?.stroke) return style.stroke;
   if (style?.strokeToken) return `var(${style.strokeToken})`;
   return 'var(--color-info)';
+}
+
+function loadPersistedToolbarPlacement(): { dock: ToolbarDockEdge; position: ToolbarPosition | null } {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { dock: 'bottom', position: null };
+    }
+    const raw = window.localStorage.getItem(TOOLBAR_STORAGE_KEY);
+    if (!raw) return { dock: 'bottom', position: null };
+    const parsed = JSON.parse(raw) as { dock?: unknown; position?: { x?: unknown; y?: unknown } | null };
+    const validDocks: ToolbarDockEdge[] = ['bottom', 'top', 'left', 'right', 'floating'];
+    const dock = validDocks.includes(parsed.dock as ToolbarDockEdge)
+      ? (parsed.dock as ToolbarDockEdge)
+      : 'bottom';
+    if (
+      dock === 'floating' &&
+      parsed.position &&
+      typeof parsed.position.x === 'number' &&
+      typeof parsed.position.y === 'number' &&
+      Number.isFinite(parsed.position.x) &&
+      Number.isFinite(parsed.position.y)
+    ) {
+      return { dock: 'floating', position: { x: parsed.position.x, y: parsed.position.y } };
+    }
+    return { dock: dock === 'floating' ? 'bottom' : dock, position: null };
+  } catch {
+    return { dock: 'bottom', position: null };
+  }
+}
+
+function persistToolbarPlacement(dock: ToolbarDockEdge, position: ToolbarPosition | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(TOOLBAR_STORAGE_KEY, JSON.stringify({ dock, position }));
+  } catch {
+    // Storage unavailable in sandboxed iframe/WebView
+  }
+}
+
+function emptyReplayState(): ReplayState {
+  return {
+    active: false,
+    sessionId: null,
+    playing: false,
+    atIndex: 0,
+    totalEvents: 0,
+    positionRatio: 1,
+    atMs: 0,
+    durationMs: 0,
+  };
 }
 
 export class ScreenLayerHostApp {
@@ -98,10 +166,12 @@ export class ScreenLayerHostApp {
   private spacePressed = false;
   private panDrag: { pointerId: number; lastX: number; lastY: number } | null = null;
   private moveMarkDrag: { ref: string; startWorldX: number; startWorldY: number; curDx: number; curDy: number } | null = null;
+  private replayTimer: number | null = null;
+  private explicitThemeOverride = false;
   private seq = 0;
 
   constructor(mount: HTMLElement) {
-    applyScreenLookTheme(DEFAULT_OVERLAY_THEME);
+    const initialResolved = applyScreenLookTheme(detectPreferredOverlayLook());
 
     const starterStyles = [...readMarkStyles(startingMarks.styles)];
     const starterTools = [...readMarkTools(startingMarks.tools)];
@@ -113,6 +183,10 @@ export class ScreenLayerHostApp {
         })
       : undefined;
     const bootParams = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+    if (bootParams.has('theme') || bootParams.has('look')) {
+      this.explicitThemeOverride = true;
+    }
+
     const initialInteractive =
       typeof bootWin?.__xdiveInitialInteractive === 'boolean'
         ? bootWin.__xdiveInitialInteractive
@@ -122,15 +196,20 @@ export class ScreenLayerHostApp {
             ? false
             : !Boolean(bootWin?.webkit?.messageHandlers?.xdiveLayer);
 
+    const persistedToolbar = loadPersistedToolbarPlacement();
+    const initialHudOpen = initialInteractive && bootParams.get('hud') === '1';
+    const initialSessionsOpen = initialInteractive && bootParams.get('sessions') === '1';
+
     this.state = {
       target: { address: 'screen:primary' },
       interactive: initialInteractive,
       camera: { ...DEFAULT_CAMERA },
       layers: [
-        { path: '/workspace/default', name: 'Default', made_by: 'actor:human', visible: true, opacity: 1 },
+        { path: '/workspace/default', name: 'Default', made_by: 'actor:human', visible: true, opacity: 1, selected: false },
       ],
       activeLayerPath: '/workspace/default',
       soloLayerPath: null,
+      selectedLayerPaths: [],
       actor: 'actor:human',
       styles: starterStyles,
       tools: starterTools,
@@ -139,13 +218,36 @@ export class ScreenLayerHostApp {
       selectedToolId: starterTools[0]?.id ?? 'tool:draw',
       selectedStyleId: starterStyles[0]?.id ?? 'style:primary-line',
       strokeWidth: 3,
-      textFontFamily: 'system-ui',
+      textFontFamily: 'Instrument Sans',
       textFontSize: 28,
       selectedItemId: null,
       selectedMarkRef: null,
       toolbarVisible: initialInteractive,
-      layersHudOpen: false,
+      toolbarDock: persistedToolbar.dock,
+      toolbarPosition: persistedToolbar.position,
+      layersHudOpen: initialHudOpen,
+      sessionsDrawerOpen: initialSessionsOpen,
+      sessions: [],
+      replay: emptyReplayState(),
+      themeId: initialResolved.id,
+      themeScheme: initialResolved.scheme,
     };
+
+    // Follow OS prefers-color-scheme changes automatically unless explicitly overridden.
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        const mq = window.matchMedia('(prefers-color-scheme: light)');
+        mq.addEventListener?.('change', () => {
+          if (this.explicitThemeOverride) return;
+          const next = applyScreenLookTheme(detectPreferredOverlayLook());
+          this.state.themeId = next.id;
+          this.state.themeScheme = next.scheme;
+          this.renderAll();
+        });
+      } catch {
+        // Ignore in headless runtimes without MediaQueryList.addEventListener
+      }
+    }
 
     // Build DOM skeleton
     mount.innerHTML = '';
@@ -194,11 +296,23 @@ export class ScreenLayerHostApp {
       onTextSizeChange: (size) => {
         this.state.textFontSize = size;
       },
+      onPositionChange: (pos, dock, committed) => {
+        this.state.toolbarDock = dock;
+        this.state.toolbarPosition = pos ? { ...pos } : null;
+        if (committed) {
+          persistToolbarPlacement(dock, this.state.toolbarPosition);
+          this.emit('toolbar:move', {
+            dock,
+            position: this.state.toolbarPosition ? { ...this.state.toolbarPosition } : null,
+          });
+        }
+      },
       onUndo: () => this.undoLastMark(),
       onClearAll: () => this.clearVisibleMarks(),
       onDone: () => {
         this.state.toolbarVisible = false;
         this.state.layersHudOpen = false;
+        this.state.sessionsDrawerOpen = false;
         this.setInteractive(false);
         this.emit('toolbar:done', {});
       },
@@ -226,6 +340,15 @@ export class ScreenLayerHostApp {
       onToggleInteractive: () => this.setInteractive(!this.state.interactive),
       onToggleHudOpen: () => {
         this.state.layersHudOpen = !this.state.layersHudOpen;
+        if (this.state.layersHudOpen) this.state.sessionsDrawerOpen = false;
+        this.renderChrome();
+      },
+      onToggleSessionsOpen: () => {
+        this.state.sessionsDrawerOpen = !this.state.sessionsDrawerOpen;
+        if (this.state.sessionsDrawerOpen) {
+          this.state.layersHudOpen = false;
+          this.emit('session:list', { count: this.state.sessions.length });
+        }
         this.renderChrome();
       },
       onSelectActiveLayer: (path) => {
@@ -237,8 +360,25 @@ export class ScreenLayerHostApp {
       onSoloLayer: (path) => {
         this.state.soloLayerPath = this.state.soloLayerPath === path ? null : path;
         this.renderAll();
+        this.emit('layer:solo', { path: this.state.soloLayerPath });
       },
+      onSetLayerOpacity: (path, opacity, committed) => this.setLayerOpacity(path, opacity, committed),
+      onToggleLayerSelect: (path, selected) => this.toggleLayerSelect(path, selected),
+      onMergeSelectedLayers: () => {
+        this.mergeSelectedLayers();
+      },
+      onViewAllLayers: () => this.viewAllLayers(),
       onCreateLayer: (name) => this.createLayer(name),
+      onSaveSession: (name) => {
+        this.saveSession(name);
+      },
+      onListSessions: () => {
+        this.listSessions();
+      },
+      onReplaySession: (sessionId, opts) => {
+        this.replaySession(sessionId, opts, true);
+      },
+      onExitReplay: () => this.exitReplay(),
     });
 
     this.rootEl.append(this.viewportEl, this.layersHud.root, this.toolbar.root);
@@ -271,13 +411,28 @@ export class ScreenLayerHostApp {
     return this.state.tools.find((t) => t.id === this.state.selectedToolId) ?? this.state.tools[0];
   }
 
+  private layerByPath(layerPath?: string): LayerRecord | undefined {
+    const path = layerPath || '/workspace/default';
+    return this.state.layers.find((l) => l.path === path);
+  }
+
+  private layerOpacity(layerPath?: string): number {
+    const found = this.layerByPath(layerPath);
+    return found ? clampOpacity(found.opacity, 1) : 1;
+  }
+
+  private isLayerLocked(layerPath?: string): boolean {
+    return Boolean(this.layerByPath(layerPath)?.locked);
+  }
+
   private isLayerVisible(layerPath?: string): boolean {
     const path = layerPath || '/workspace/default';
     if (this.state.soloLayerPath) {
-      return path === this.state.soloLayerPath;
+      return path === this.state.soloLayerPath && this.layerOpacity(path) > 0;
     }
-    const found = this.state.layers.find((l) => l.path === path);
-    return found ? found.visible : true;
+    const found = this.layerByPath(path);
+    if (!found) return true;
+    return found.visible && clampOpacity(found.opacity, 1) > 0;
   }
 
   private ensureLayerExists(layerPath: string, madeBy = this.state.actor): void {
@@ -286,7 +441,7 @@ export class ScreenLayerHostApp {
     const label = layerPath.split('/').filter(Boolean).at(-1) || layerPath;
     this.state.layers = [
       ...this.state.layers,
-      { path: layerPath, name: label, made_by: madeBy, visible: true, opacity: 1 },
+      { path: layerPath, name: label, made_by: madeBy, visible: true, opacity: 1, selected: false },
     ];
   }
 
@@ -312,11 +467,32 @@ export class ScreenLayerHostApp {
   }
 
   private wireViewportInput(): void {
-    // Track Space key locally within focused document for temporary pan gesture
+    // Track Space key for pan + Delete/Backspace to remove selected mark or item
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Space' && !this.isEditingInput(e.target)) {
+      if (this.isEditingInput(e.target)) return;
+      if (e.code === 'Space') {
         this.spacePressed = true;
         this.viewportEl.classList.add('is-pan-ready');
+      } else if (this.state.interactive && (e.key === 'Delete' || e.key === 'Backspace')) {
+        if (this.state.selectedMarkRef) {
+          e.preventDefault();
+          const ref = this.state.selectedMarkRef;
+          this.state.selectedMarkRef = null;
+          this.appendOperation({
+            id: uid('mark:delete'),
+            target: this.state.target,
+            tool_ref: 'tool:erase',
+            made_by: this.state.actor,
+            layer_path: this.state.activeLayerPath,
+            created_at: new Date().toISOString(),
+            body: { coordinate_sets: [], effects: { hide_refs: [ref] } },
+          });
+        } else if (this.state.selectedItemId) {
+          e.preventDefault();
+          const itemId = this.state.selectedItemId;
+          this.state.selectedItemId = null;
+          this.removeItem(itemId);
+        }
       }
     });
     window.addEventListener('keyup', (e) => {
@@ -332,7 +508,11 @@ export class ScreenLayerHostApp {
       (e) => {
         if (!this.state.interactive) return;
         const targetEl = e.target instanceof HTMLElement ? e.target : null;
-        if (targetEl?.closest('.sl-nested-board, .sl-md-body, .sl-code-pre, .sl-a2ui-body, .sl-layers-panel')) {
+        if (
+          targetEl?.closest(
+            '.sl-nested-board, .sl-md-body, .sl-code-pre, .sl-a2ui-body, .sl-layers-panel, .sl-sessions-panel',
+          )
+        ) {
           return;
         }
         e.preventDefault();
@@ -382,7 +562,12 @@ export class ScreenLayerHostApp {
     this.viewportEl.addEventListener('pointerdown', (e) => this.handlePointerDown(e));
     this.viewportEl.addEventListener('pointermove', (e) => this.handlePointerMove(e));
     this.viewportEl.addEventListener('pointerup', (e) => this.handlePointerUp(e));
-    this.viewportEl.addEventListener('pointercancel', () => {
+    this.viewportEl.addEventListener('pointercancel', (e) => {
+      try {
+        this.viewportEl.releasePointerCapture?.(e.pointerId);
+      } catch {
+        // ignore
+      }
       this.draftPoints = [];
       this.activePointerId = null;
       this.panDrag = null;
@@ -402,6 +587,31 @@ export class ScreenLayerHostApp {
     return { values: [w.x, w.y] };
   }
 
+  private hitTestMarkRef(pt: MarkCoordinatePoint, radius: number): string | null {
+    const visibleMaterial = this.visibleMaterial();
+    const direct = nearestMarkPathRef(visibleMaterial, pt, radius);
+    if (direct) return direct;
+
+    // Bounding-box fallback for text labels so clicking anywhere along the words selects them.
+    const px = pt.values[0] ?? 0;
+    const py = pt.values[1] ?? 0;
+    for (let i = visibleMaterial.paths.length - 1; i >= 0; i -= 1) {
+      const path = visibleMaterial.paths[i]!;
+      if (!path.text) continue;
+      const anchor = path.coordinateSet.points[0];
+      if (!anchor) continue;
+      const ax = anchor.values[0] ?? 0;
+      const ay = anchor.values[1] ?? 0;
+      const fontSize = path.text.fontSize ?? path.style?.fontSize ?? 28;
+      const estW = Math.max(fontSize * 1.5, path.text.content.length * fontSize * 0.62);
+      const estH = fontSize * 1.25;
+      if (px >= ax - radius && px <= ax + estW + radius && py >= ay - radius && py <= ay + estH + radius) {
+        return path.ref;
+      }
+    }
+    return null;
+  }
+
   private handlePointerDown(e: PointerEvent): void {
     if (!this.state.interactive) return;
     const targetEl = e.target instanceof HTMLElement ? e.target : null;
@@ -414,7 +624,11 @@ export class ScreenLayerHostApp {
     if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
       e.preventDefault();
       this.panDrag = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
-      this.viewportEl.setPointerCapture?.(e.pointerId);
+      try {
+        this.viewportEl.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore
+      }
       return;
     }
 
@@ -424,6 +638,7 @@ export class ScreenLayerHostApp {
 
     // Direct raw text placement (ZERO bubble/box by default!)
     if (tool?.mode === 'text') {
+      if (this.isLayerLocked(this.state.activeLayerPath)) return;
       e.preventDefault();
       this.openInlineRawTextEditor(pt);
       return;
@@ -431,28 +646,41 @@ export class ScreenLayerHostApp {
 
     // Select/Move tool: drag an existing mark (append-only translate_by_ref)
     if (tool?.mode === 'select-move') {
-      const visibleMaterial = this.visibleMaterial();
-      const hitRef = nearestMarkPathRef(visibleMaterial, pt, 18 / this.state.camera.zoom);
+      const hitRef = this.hitTestMarkRef(pt, 18 / this.state.camera.zoom);
       this.state.selectedMarkRef = hitRef;
       this.state.selectedItemId = null;
       if (hitRef) {
-        this.moveMarkDrag = {
-          ref: hitRef,
-          startWorldX: pt.values[0]!,
-          startWorldY: pt.values[1]!,
-          curDx: 0,
-          curDy: 0,
-        };
-        this.viewportEl.setPointerCapture?.(e.pointerId);
+        const hitPath = this.visibleMaterial().paths.find((p) => p.ref === hitRef);
+        if (!this.isLayerLocked(hitPath?.layerPath)) {
+          this.moveMarkDrag = {
+            ref: hitRef,
+            startWorldX: pt.values[0]!,
+            startWorldY: pt.values[1]!,
+            curDx: 0,
+            curDy: 0,
+          };
+          try {
+            this.viewportEl.setPointerCapture?.(e.pointerId);
+          } catch {
+            // ignore
+          }
+        }
       }
+      this.syncItemSelectionClasses();
       this.renderMarks();
       return;
     }
 
+    if (this.isLayerLocked(this.state.activeLayerPath)) return;
+
     // Start drawing or erasing stroke (ZERO single-click accidental deletion — erase requires stroke/hit with Erase tool!)
     this.activePointerId = e.pointerId;
     this.draftPoints = [pt];
-    this.viewportEl.setPointerCapture?.(e.pointerId);
+    try {
+      this.viewportEl.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
     this.renderDraft();
   }
 
@@ -481,6 +709,12 @@ export class ScreenLayerHostApp {
   }
 
   private handlePointerUp(e: PointerEvent): void {
+    try {
+      this.viewportEl.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+
     if (this.panDrag && e.pointerId === this.panDrag.pointerId) {
       this.panDrag = null;
       this.emit('camera:change', { camera: { ...this.state.camera } });
@@ -522,7 +756,10 @@ export class ScreenLayerHostApp {
       const hidden = new Set<string>();
       for (const p of pts) {
         const ref = nearestMarkPathRef(mat, p, radius);
-        if (ref) hidden.add(ref);
+        if (ref) {
+          const hit = mat.paths.find((m) => m.ref === ref);
+          if (!this.isLayerLocked(hit?.layerPath)) hidden.add(ref);
+        }
       }
       if (hidden.size > 0) {
         this.appendOperation({
@@ -637,8 +874,28 @@ export class ScreenLayerHostApp {
     editor.focus();
   }
 
+  private activeOperationsForRender(): MarkOperationRecord[] {
+    if (!this.state.replay.active) {
+      return this.state.operations;
+    }
+    const session = this.state.sessions.find((s) => s.id === this.state.replay.sessionId);
+    const sourceOps = session
+      ? [...readMarkOperationRecords(session.operations)]
+      : this.state.operations;
+    const count = Math.max(0, Math.min(sourceOps.length, this.state.replay.atIndex));
+    return sourceOps.slice(0, count);
+  }
+
+  private activeItemsForRender(): PlacedItemRecord[] {
+    if (!this.state.replay.active) {
+      return this.state.items;
+    }
+    const session = this.state.sessions.find((s) => s.id === this.state.replay.sessionId);
+    return session ? session.items : this.state.items;
+  }
+
   private visibleMaterial() {
-    const visibleOps = this.state.operations.filter((op) => this.isLayerVisible(op.layerPath));
+    const visibleOps = this.activeOperationsForRender().filter((op) => this.isLayerVisible(op.layerPath));
     return materializeMarkRecords({
       operations: visibleOps,
       styles: this.state.styles,
@@ -798,6 +1055,7 @@ export class ScreenLayerHostApp {
     const head = toolHeadSpec(tool);
     const closed = toolEmitsClosedSet(tool);
     const defaultStyleRef = tool?.defaultStyleRef ?? 'style:primary-line';
+
     const coordinateSets: Record<string, unknown>[] = [];
     if (mapped.length > 0) {
       coordinateSets.push({
@@ -927,17 +1185,331 @@ export class ScreenLayerHostApp {
     this.emit('layer:toggle', { path });
   }
 
+  private setLayerOpacity(path: string, opacity: number, committed = true): void {
+    const clamped = clampOpacity(opacity, 1);
+    const prevOpacity = this.layerOpacity(path);
+    this.state.layers = this.state.layers.map((l) =>
+      l.path === path ? { ...l, opacity: clamped } : l,
+    );
+
+    // Crossing 0 <-> >0 adds or removes SVG/item nodes; otherwise update DOM opacity in-place
+    // so dragging the range slider stays smooth without destroying the input mid-drag.
+    if ((prevOpacity === 0) !== (clamped === 0)) {
+      this.renderItems();
+      this.renderMarks();
+    } else {
+      const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(path) : path.replace(/"/g, '\\"');
+      const marks = this.marksSvgEl.querySelectorAll<SVGGElement>(`g[data-layer-path="${escaped}"]`);
+      for (const g of marks) {
+        g.style.opacity = String(clamped);
+        g.setAttribute('opacity', String(clamped));
+      }
+      const cards = this.itemsLayerEl.querySelectorAll<HTMLElement>(`.sl-item-card[data-layer-path="${escaped}"]`);
+      for (const card of cards) {
+        card.style.opacity = String(clamped);
+        card.dataset.layerOpacity = String(clamped);
+      }
+    }
+
+    this.emit('layer:opacity', { path, opacity: clamped, committed });
+    if (committed) {
+      this.transport.postRest('/api/layers', { action: 'set_opacity', path, opacity: clamped }, 'PATCH');
+    }
+  }
+
+  private toggleLayerSelect(path: string, selected: boolean): void {
+    const set = new Set(this.state.selectedLayerPaths);
+    if (selected) {
+      set.add(path);
+    } else {
+      set.delete(path);
+    }
+    this.selectLayers([...set]);
+  }
+
+  private selectLayers(layerPaths: readonly string[]): void {
+    const valid = new Set(this.state.layers.map((l) => l.path));
+    const next = [...new Set(layerPaths.filter((p) => valid.has(p)))];
+    this.state.selectedLayerPaths = next;
+    const selectedSet = new Set(next);
+    this.state.layers = this.state.layers.map((l) => ({
+      ...l,
+      selected: selectedSet.has(l.path),
+    }));
+    this.renderChrome();
+    this.emit('layer:select', { selected_paths: [...next] });
+    this.transport.postRest('/api/layers', { action: 'select_layers', paths: [...next] }, 'PATCH');
+  }
+
+  private mergeSelectedLayers(targetName?: string): LayerRecord | null {
+    const selectedSet = new Set(this.state.selectedLayerPaths);
+    const chosen = this.state.layers.filter((l) => selectedSet.has(l.path));
+    if (chosen.length < 2) return null;
+
+    const primary = chosen[0]!;
+    const sourcePaths = chosen.map((l) => l.path);
+    const removedSet = new Set(sourcePaths.slice(1));
+    const targetPath = primary.path;
+
+    const mergedFrom = [
+      ...new Set([
+        ...(primary.merged_from_layers ?? []),
+        ...sourcePaths,
+      ]),
+    ];
+
+    const mergedLayer: LayerRecord = {
+      ...primary,
+      name: targetName?.trim() || primary.name,
+      visible: true,
+      selected: false,
+      merged_from_layers: mergedFrom,
+    };
+
+    // Preserve every operation's & item's original `made_by` while reassigning `layer_path`.
+    this.state.operations = this.state.operations.map((op) => {
+      if (!op.layerPath || !removedSet.has(op.layerPath)) return op;
+      const rawCopy = {
+        ...op.raw,
+        layer_path: targetPath,
+      };
+      return {
+        ...op,
+        layerPath: targetPath,
+        raw: rawCopy,
+      };
+    });
+
+    this.state.items = this.state.items.map((item) =>
+      removedSet.has(item.layer_path) ? { ...item, layer_path: targetPath } : item,
+    );
+
+    this.state.layers = this.state.layers
+      .filter((l) => !removedSet.has(l.path))
+      .map((l) => (l.path === targetPath ? mergedLayer : { ...l, selected: false }));
+
+    this.state.selectedLayerPaths = [];
+    this.state.activeLayerPath = targetPath;
+    if (this.state.soloLayerPath && removedSet.has(this.state.soloLayerPath)) {
+      this.state.soloLayerPath = targetPath;
+    }
+
+    this.renderAll();
+    this.emit('layer:merge', {
+      source_paths: sourcePaths,
+      target_path: targetPath,
+      merged_from_layers: mergedFrom,
+    });
+    this.transport.postRest(
+      '/api/layers',
+      { action: 'merge_layers', paths: sourcePaths, target_path: targetPath, name: mergedLayer.name },
+      'POST',
+    );
+    return mergedLayer;
+  }
+
+  private viewAllLayers(): void {
+    this.state.soloLayerPath = null;
+    this.state.layers = this.state.layers.map((l) => ({
+      ...l,
+      visible: true,
+      opacity: clampOpacity(l.opacity, 1) <= 0 ? 1 : clampOpacity(l.opacity, 1),
+    }));
+    this.renderAll();
+    const paths = this.state.layers.map((l) => l.path);
+    this.emit('layer:view_all', { layer_paths: paths });
+    this.transport.postRest('/api/layers', { action: 'view_all' }, 'PATCH');
+  }
+
+  private setLayerLook(
+    path: string,
+    look: { look_ref?: string; accent?: string; theme?: Record<string, unknown> },
+  ): void {
+    this.ensureLayerExists(path);
+    this.state.layers = this.state.layers.map((l) =>
+      l.path === path
+        ? {
+            ...l,
+            ...(look.look_ref !== undefined ? { look_ref: look.look_ref } : {}),
+            ...(look.accent !== undefined ? { accent: look.accent } : {}),
+            ...(look.theme !== undefined ? { theme: look.theme } : {}),
+          }
+        : l,
+    );
+    this.renderAll();
+    this.emit('layer:look', { path, ...look });
+  }
+
   private createLayer(name: string): void {
     const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-|-$/g, '') || 'layer';
     const path = `/workspace/${slug}`;
     if (!this.state.layers.some((l) => l.path === path)) {
-      const layer: LayerRecord = { path, name, made_by: this.state.actor, visible: true, opacity: 1 };
+      const layer: LayerRecord = {
+        path,
+        name,
+        made_by: this.state.actor,
+        visible: true,
+        opacity: 1,
+        selected: false,
+      };
       this.state.layers = [...this.state.layers, layer];
       this.transport.postRest('/api/layers', { action: 'create', layer });
       this.emit('layer:create', { layer });
     }
     this.state.activeLayerPath = path;
     this.renderAll();
+  }
+
+  private computeDurationMs(rawOps: readonly Record<string, unknown>[]): number {
+    const times = rawOps
+      .map((op) => Date.parse(String(op.created_at ?? '')))
+      .filter((t) => Number.isFinite(t));
+    if (times.length < 2) return rawOps.length * 400;
+    return Math.max(0, Math.max(...times) - Math.min(...times));
+  }
+
+  private saveSession(name?: string): SessionSnapshotRecord {
+    const rawOps = this.state.operations.map((op) => structuredClone(op.raw));
+    const id = uid('session');
+    const session: SessionSnapshotRecord = {
+      id,
+      name: name?.trim() || `Session ${this.state.sessions.length + 1}`,
+      created_at: new Date().toISOString(),
+      event_count: rawOps.length,
+      duration_ms: this.computeDurationMs(rawOps),
+      operations: rawOps,
+      items: structuredClone(this.state.items),
+      layers: structuredClone(this.state.layers),
+      camera: { ...this.state.camera },
+    };
+    this.state.sessions = [session, ...this.state.sessions];
+    this.renderChrome();
+    this.emit('session:save', {
+      session_id: session.id,
+      name: session.name,
+      event_count: session.event_count,
+      duration_ms: session.duration_ms,
+      snapshot: session,
+    });
+    this.transport.postRest('/api/sessions', { action: 'save', session });
+    return session;
+  }
+
+  private listSessions(): SessionSnapshotRecord[] {
+    const snapshot = structuredClone(this.state.sessions);
+    this.emit('session:list', {
+      count: snapshot.length,
+      session_ids: snapshot.map((s) => s.id),
+    });
+    return snapshot;
+  }
+
+  private stopReplayTimer(): void {
+    if (this.replayTimer !== null) {
+      window.clearInterval(this.replayTimer);
+      this.replayTimer = null;
+    }
+  }
+
+  private replaySession(
+    sessionId: string,
+    options: { positionRatio?: number; atIndex?: number; atMs?: number; play?: boolean } = {},
+    preserveScrubberDom = false,
+  ): void {
+    this.stopReplayTimer();
+    const session = this.state.sessions.find((s) => s.id === sessionId);
+    const totalEvents = session ? session.operations.length : this.state.operations.length;
+    const durationMs = session
+      ? session.duration_ms
+      : this.computeDurationMs(this.state.operations.map((o) => o.raw));
+
+    let atIndex: number;
+    if (typeof options.atIndex === 'number' && Number.isFinite(options.atIndex)) {
+      atIndex = Math.max(0, Math.min(totalEvents, Math.round(options.atIndex)));
+    } else if (typeof options.atMs === 'number' && Number.isFinite(options.atMs) && durationMs > 0) {
+      const ratio = Math.max(0, Math.min(1, options.atMs / durationMs));
+      atIndex = Math.round(ratio * totalEvents);
+    } else if (typeof options.positionRatio === 'number' && Number.isFinite(options.positionRatio)) {
+      const ratio = Math.max(0, Math.min(1, options.positionRatio));
+      atIndex = Math.round(ratio * totalEvents);
+    } else {
+      atIndex = totalEvents;
+    }
+
+    const positionRatio = totalEvents > 0 ? atIndex / totalEvents : 1;
+    const atMs = Math.round(durationMs * positionRatio);
+    const playing = Boolean(options.play) && totalEvents > 0;
+
+    this.state.replay = {
+      active: true,
+      sessionId: session ? session.id : sessionId,
+      playing,
+      atIndex,
+      totalEvents,
+      positionRatio,
+      atMs,
+      durationMs,
+    };
+
+    this.renderItems();
+    this.renderMarks();
+    if (!preserveScrubberDom || playing) {
+      this.renderChrome();
+    }
+
+    this.emit('session:replay', {
+      session_id: this.state.replay.sessionId,
+      position_ratio: positionRatio,
+      at_index: atIndex,
+      at_ms: atMs,
+      total_events: totalEvents,
+      playing,
+    });
+
+    if (playing) {
+      this.replayTimer = window.setInterval(() => {
+        if (!this.state.replay.active || !this.state.replay.playing) {
+          this.stopReplayTimer();
+          return;
+        }
+        const nextIdx = this.state.replay.atIndex + 1;
+        if (nextIdx > this.state.replay.totalEvents) {
+          this.stopReplayTimer();
+          this.state.replay = { ...this.state.replay, playing: false };
+          this.renderChrome();
+          return;
+        }
+        const nextRatio = this.state.replay.totalEvents > 0 ? nextIdx / this.state.replay.totalEvents : 1;
+        this.state.replay = {
+          ...this.state.replay,
+          atIndex: nextIdx,
+          positionRatio: nextRatio,
+          atMs: Math.round(this.state.replay.durationMs * nextRatio),
+        };
+        this.renderMarks();
+        this.renderChrome();
+        this.emit('session:replay', {
+          session_id: this.state.replay.sessionId,
+          position_ratio: nextRatio,
+          at_index: nextIdx,
+          at_ms: this.state.replay.atMs,
+          total_events: this.state.replay.totalEvents,
+          playing: true,
+        });
+      }, 350);
+    }
+  }
+
+  private exitReplay(): void {
+    this.stopReplayTimer();
+    const prevId = this.state.replay.sessionId;
+    this.state.replay = emptyReplayState();
+    this.renderAll();
+    this.emit('session:replay', {
+      session_id: prevId,
+      live: true,
+      playing: false,
+    });
   }
 
   private putItem(raw: Partial<PlacedItemRecord> & { kind: string }, fromServer = false): PlacedItemRecord {
@@ -978,7 +1550,8 @@ export class ScreenLayerHostApp {
 
   private moveItem(id: string, x: number, y: number, fromServer = false): void {
     this.state.items = this.state.items.map((i) => (i.id === id ? { ...i, x, y } : i));
-    const el = this.itemsLayerEl.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`);
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"');
+    const el = this.itemsLayerEl.querySelector<HTMLElement>(`[data-item-id="${escaped}"]`);
     if (el) {
       el.style.left = `${x}px`;
       el.style.top = `${y}px`;
@@ -993,7 +1566,8 @@ export class ScreenLayerHostApp {
     const w = Math.max(160, width);
     const h = Math.max(96, height);
     this.state.items = this.state.items.map((i) => (i.id === id ? { ...i, width: w, height: h } : i));
-    const el = this.itemsLayerEl.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`);
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"');
+    const el = this.itemsLayerEl.querySelector<HTMLElement>(`[data-item-id="${escaped}"]`);
     if (el) {
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
@@ -1010,6 +1584,13 @@ export class ScreenLayerHostApp {
     if (!fromServer) {
       this.transport.postRest('/api/items', { action: 'remove', id }, 'DELETE');
       this.emit('item:remove', { id });
+    }
+  }
+
+  private syncItemSelectionClasses(): void {
+    const cards = this.itemsLayerEl.querySelectorAll<HTMLElement>('.sl-item-card');
+    for (const card of cards) {
+      card.classList.toggle('is-selected', card.dataset.itemId === this.state.selectedItemId);
     }
   }
 
@@ -1068,6 +1649,7 @@ export class ScreenLayerHostApp {
     } else {
       this.state.toolbarVisible = false;
       this.state.layersHudOpen = false;
+      this.state.sessionsDrawerOpen = false;
       this.draftPoints = [];
       this.activePointerId = null;
       this.panDrag = null;
@@ -1096,9 +1678,16 @@ export class ScreenLayerHostApp {
 
   private renderMaterialPath(path: MarkMaterialPath): SVGGElement {
     const g = document.createElementNS(SVG_NS, 'g');
+    const layerPath = path.layerPath || '/workspace/default';
+    const layer = this.layerByPath(layerPath);
+    const layerAlpha = this.layerOpacity(layerPath);
+
     g.setAttribute('data-mark-ref', path.ref);
     if (path.madeBy) g.setAttribute('data-made-by', path.madeBy);
-    if (path.layerPath) g.setAttribute('data-layer-path', path.layerPath);
+    g.setAttribute('data-layer-path', layerPath);
+    g.setAttribute('opacity', String(layerAlpha));
+    g.style.opacity = String(layerAlpha);
+    applyLayerLookToElement(g, layer);
     if (path.ref === this.state.selectedMarkRef) g.setAttribute('class', 'sl-mark-selected');
 
     let points = path.coordinateSet.points;
@@ -1121,7 +1710,7 @@ export class ScreenLayerHostApp {
       textEl.setAttribute('y', String(anchor?.values[1] ?? 0));
       textEl.setAttribute('fill', stroke);
       textEl.setAttribute('fill-opacity', String(opacity));
-      textEl.setAttribute('font-family', path.text.fontFamily ?? path.style?.fontFamily ?? 'system-ui');
+      textEl.setAttribute('font-family', path.text.fontFamily ?? path.style?.fontFamily ?? 'var(--font-sans)');
       textEl.setAttribute('font-size', String(path.text.fontSize ?? path.style?.fontSize ?? 28));
       textEl.setAttribute('font-weight', String(path.text.fontWeight ?? 500));
       textEl.setAttribute('dominant-baseline', 'hanging');
@@ -1170,6 +1759,11 @@ export class ScreenLayerHostApp {
     const width = style?.id === 'style:highlighter' ? (style.strokeWidth ?? 14) : this.state.strokeWidth;
     const opacity = style?.strokeOpacity ?? 1;
 
+    const activeLayer = this.layerByPath(this.state.activeLayerPath);
+    const layerAlpha = this.layerOpacity(this.state.activeLayerPath);
+    this.draftGroupEl.style.opacity = String(layerAlpha);
+    applyLayerLookToElement(this.draftGroupEl, activeLayer);
+
     const p = document.createElementNS(SVG_NS, 'path');
     p.setAttribute('d', pointsToSvgD(mapped, toolEmitsClosedSet(tool)));
     p.setAttribute('fill', 'none');
@@ -1200,18 +1794,32 @@ export class ScreenLayerHostApp {
 
   private renderItems(): void {
     this.itemsLayerEl.innerHTML = '';
-    const visibleItems = this.state.items.filter((item) => this.isLayerVisible(item.layer_path));
+    const visibleItems = this.activeItemsForRender().filter((item) => this.isLayerVisible(item.layer_path));
 
     for (const item of visibleItems) {
+      const layer = this.layerByPath(item.layer_path);
+      const layerAlpha = this.layerOpacity(item.layer_path);
+
       const card = document.createElement('div');
       card.className = `sl-item-card${this.state.selectedItemId === item.id ? ' is-selected' : ''}`;
       card.dataset.itemId = item.id;
       card.dataset.itemKind = item.kind;
+      card.dataset.layerPath = item.layer_path;
+      card.dataset.layerOpacity = String(layerAlpha);
       card.style.left = `${item.x}px`;
       card.style.top = `${item.y}px`;
       card.style.width = `${item.width}px`;
       card.style.height = `${item.height}px`;
+      card.style.opacity = String(layerAlpha);
       if (item.z_index) card.style.zIndex = String(item.z_index);
+      applyLayerLookToElement(card, layer);
+
+      card.addEventListener('pointerdown', () => {
+        if (!this.state.interactive) return;
+        this.state.selectedItemId = item.id;
+        this.state.selectedMarkRef = null;
+        this.syncItemSelectionClasses();
+      });
 
       // Subtle interactive header: drag to move + made_by + kind + title + close
       const header = document.createElement('div');
@@ -1239,31 +1847,63 @@ export class ScreenLayerHostApp {
 
       header.append(meta, closeBtn);
 
-      // Header pointer drag to move item in world coordinates
+      // Header pointer drag to move item in world coordinates with pointer capture
       header.addEventListener('pointerdown', (e) => {
-        if (!this.state.interactive || e.button !== 0) return;
+        if (!this.state.interactive || (e.button !== 0 && e.button !== undefined)) return;
+        if (this.isLayerLocked(item.layer_path)) return;
         if ((e.target as HTMLElement).closest('button')) return;
         e.preventDefault();
         e.stopPropagation();
+
         this.state.selectedItemId = item.id;
-        const startClientX = e.clientX;
-        const startClientY = e.clientY;
+        this.state.selectedMarkRef = null;
+        this.syncItemSelectionClasses();
+        card.classList.add('is-dragging');
+
+        const pointerId = e.pointerId;
+        try {
+          if (pointerId != null) header.setPointerCapture?.(pointerId);
+        } catch {
+          // ignore
+        }
+
+        const startClientX = e.clientX ?? 0;
+        const startClientY = e.clientY ?? 0;
         const baseX = item.x;
         const baseY = item.y;
+        let finished = false;
+
         const onMove = (ev: PointerEvent) => {
-          const dx = (ev.clientX - startClientX) / this.state.camera.zoom;
-          const dy = (ev.clientY - startClientY) / this.state.camera.zoom;
+          if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+          const dx = ((ev.clientX ?? startClientX) - startClientX) / this.state.camera.zoom;
+          const dy = ((ev.clientY ?? startClientY) - startClientY) / this.state.camera.zoom;
           this.moveItem(item.id, baseX + dx, baseY + dy, true);
         };
         const onUp = (ev: PointerEvent) => {
+          if (finished || (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId)) return;
+          finished = true;
+          card.classList.remove('is-dragging');
+          try {
+            if (pointerId != null) header.releasePointerCapture?.(pointerId);
+          } catch {
+            // ignore
+          }
+          header.removeEventListener('pointermove', onMove);
+          header.removeEventListener('pointerup', onUp);
+          header.removeEventListener('pointercancel', onUp);
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
-          const dx = (ev.clientX - startClientX) / this.state.camera.zoom;
-          const dy = (ev.clientY - startClientY) / this.state.camera.zoom;
+          window.removeEventListener('pointercancel', onUp);
+          const dx = ((ev.clientX ?? startClientX) - startClientX) / this.state.camera.zoom;
+          const dy = ((ev.clientY ?? startClientY) - startClientY) / this.state.camera.zoom;
           this.moveItem(item.id, baseX + dx, baseY + dy, false);
         };
+        header.addEventListener('pointermove', onMove);
+        header.addEventListener('pointerup', onUp);
+        header.addEventListener('pointercancel', onUp);
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
       });
 
       const body = document.createElement('div');
@@ -1283,32 +1923,60 @@ export class ScreenLayerHostApp {
       });
       card.dataset.rendererOwner = rendererOwner;
 
-      // Bottom-right resize handle
+      // Bottom-right resize handle with pointer capture
       const resizeHandle = document.createElement('div');
       resizeHandle.className = 'sl-item-resize';
+      resizeHandle.dataset.testid = 'item-resize-handle';
       resizeHandle.title = 'Resize';
       resizeHandle.addEventListener('pointerdown', (e) => {
-        if (!this.state.interactive || e.button !== 0) return;
+        if (!this.state.interactive || (e.button !== 0 && e.button !== undefined)) return;
+        if (this.isLayerLocked(item.layer_path)) return;
         e.preventDefault();
         e.stopPropagation();
-        const startX = e.clientX;
-        const startY = e.clientY;
+
+        const pointerId = e.pointerId;
+        try {
+          if (pointerId != null) resizeHandle.setPointerCapture?.(pointerId);
+        } catch {
+          // ignore
+        }
+
+        const startX = e.clientX ?? 0;
+        const startY = e.clientY ?? 0;
         const baseW = item.width;
         const baseH = item.height;
+        let finished = false;
+
         const onMove = (ev: PointerEvent) => {
-          const dw = (ev.clientX - startX) / this.state.camera.zoom;
-          const dh = (ev.clientY - startY) / this.state.camera.zoom;
+          if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+          const dw = ((ev.clientX ?? startX) - startX) / this.state.camera.zoom;
+          const dh = ((ev.clientY ?? startY) - startY) / this.state.camera.zoom;
           this.resizeItem(item.id, baseW + dw, baseH + dh, true);
         };
         const onUp = (ev: PointerEvent) => {
+          if (finished || (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId)) return;
+          finished = true;
+          try {
+            if (pointerId != null) resizeHandle.releasePointerCapture?.(pointerId);
+          } catch {
+            // ignore
+          }
+          resizeHandle.removeEventListener('pointermove', onMove);
+          resizeHandle.removeEventListener('pointerup', onUp);
+          resizeHandle.removeEventListener('pointercancel', onUp);
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
-          const dw = (ev.clientX - startX) / this.state.camera.zoom;
-          const dh = (ev.clientY - startY) / this.state.camera.zoom;
+          window.removeEventListener('pointercancel', onUp);
+          const dw = ((ev.clientX ?? startX) - startX) / this.state.camera.zoom;
+          const dh = ((ev.clientY ?? startY) - startY) / this.state.camera.zoom;
           this.resizeItem(item.id, baseW + dw, baseH + dh, false);
         };
+        resizeHandle.addEventListener('pointermove', onMove);
+        resizeHandle.addEventListener('pointerup', onUp);
+        resizeHandle.addEventListener('pointercancel', onUp);
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
       });
 
       card.append(header, body, resizeHandle);
@@ -1319,6 +1987,8 @@ export class ScreenLayerHostApp {
   private renderChrome(): void {
     this.toolbar.render({
       visible: this.state.toolbarVisible && this.state.interactive,
+      dock: this.state.toolbarDock,
+      position: this.state.toolbarPosition,
       tools: this.state.tools,
       styles: this.state.styles,
       selectedToolId: this.state.selectedToolId,
@@ -1332,9 +2002,14 @@ export class ScreenLayerHostApp {
       camera: this.state.camera,
       interactive: this.state.interactive,
       open: this.state.interactive && this.state.layersHudOpen,
+      sessionsOpen: this.state.interactive && this.state.sessionsDrawerOpen,
       layers: this.state.layers,
       activeLayerPath: this.state.activeLayerPath,
       soloLayerPath: this.state.soloLayerPath,
+      selectedLayerPaths: this.state.selectedLayerPaths,
+      sessions: this.state.sessions,
+      replay: this.state.replay,
+      liveOperationCount: this.state.operations.length,
     });
   }
 
@@ -1364,10 +2039,25 @@ export class ScreenLayerHostApp {
       this.seq = Math.max(this.seq, this.state.operations.length);
     }
     if (Array.isArray(snap.layers)) {
-      this.state.layers = snap.layers as LayerRecord[];
+      this.state.layers = (snap.layers as LayerRecord[]).map((l) => ({
+        ...l,
+        opacity: clampOpacity(l.opacity, 1),
+        selected: Boolean(l.selected),
+      }));
+      this.state.selectedLayerPaths = this.state.layers
+        .filter((l) => l.selected)
+        .map((l) => l.path);
     }
     if (typeof snap.activeLayerPath === 'string') {
       this.state.activeLayerPath = snap.activeLayerPath;
+    }
+    if (Array.isArray(snap.selectedLayerPaths)) {
+      const set = new Set((snap.selectedLayerPaths as unknown[]).filter((p): p is string => typeof p === 'string'));
+      this.state.selectedLayerPaths = [...set];
+      this.state.layers = this.state.layers.map((l) => ({ ...l, selected: set.has(l.path) }));
+    }
+    if (Array.isArray(snap.sessions)) {
+      this.state.sessions = snap.sessions as SessionSnapshotRecord[];
     }
     if (Array.isArray(snap.items)) {
       this.state.items = [];
@@ -1375,18 +2065,37 @@ export class ScreenLayerHostApp {
         this.putItem(raw, true);
       }
     }
+    if (snap.theme && (typeof snap.theme === 'string' || typeof snap.theme === 'object')) {
+      this.explicitThemeOverride = true;
+      const resolved = applyScreenLookTheme(snap.theme as string | Record<string, unknown>);
+      this.state.themeId = resolved.id;
+      this.state.themeScheme = resolved.scheme;
+    }
     if (!fromServer) {
       if (typeof snap.toolbarVisible === 'boolean') {
         this.state.toolbarVisible = snap.toolbarVisible;
       }
+      if (typeof snap.toolbarDock === 'string') {
+        this.state.toolbarDock = snap.toolbarDock as ToolbarDockEdge;
+      }
+      if (snap.toolbarPosition && typeof snap.toolbarPosition === 'object') {
+        const pos = snap.toolbarPosition as { x?: unknown; y?: unknown };
+        if (typeof pos.x === 'number' && typeof pos.y === 'number') {
+          this.state.toolbarPosition = { x: pos.x, y: pos.y };
+        }
+      }
       if (typeof snap.layersHudOpen === 'boolean') {
         this.state.layersHudOpen = snap.layersHudOpen;
+      }
+      if (typeof snap.sessionsDrawerOpen === 'boolean') {
+        this.state.sessionsDrawerOpen = snap.sessionsDrawerOpen;
       }
       if (typeof snap.interactive === 'boolean') {
         this.state.interactive = snap.interactive;
         if (!snap.interactive) {
           this.state.toolbarVisible = false;
           this.state.layersHudOpen = false;
+          this.state.sessionsDrawerOpen = false;
         } else if (typeof snap.toolbarVisible !== 'boolean') {
           this.state.toolbarVisible = true;
         }
@@ -1418,7 +2127,19 @@ export class ScreenLayerHostApp {
     } else if (type === 'item:remove' && typeof msg.id === 'string') {
       this.removeItem(msg.id, true);
     } else if (type === 'layers' && Array.isArray(msg.layers)) {
-      this.state.layers = msg.layers as LayerRecord[];
+      this.state.layers = (msg.layers as LayerRecord[]).map((l) => ({
+        ...l,
+        opacity: clampOpacity(l.opacity, 1),
+      }));
+      this.renderAll();
+    } else if (type === 'sessions:list' && Array.isArray(msg.sessions)) {
+      this.state.sessions = msg.sessions as SessionSnapshotRecord[];
+      this.renderChrome();
+    } else if (type === 'theme' && (typeof msg.theme === 'string' || typeof msg.theme === 'object')) {
+      this.explicitThemeOverride = true;
+      const resolved = applyScreenLookTheme(msg.theme as string | Record<string, unknown>);
+      this.state.themeId = resolved.id;
+      this.state.themeScheme = resolved.scheme;
       this.renderAll();
     } else if (type === 'interactive' && typeof msg.interactive === 'boolean') {
       this.setInteractive(msg.interactive);
@@ -1439,7 +2160,14 @@ export class ScreenLayerHostApp {
       resizeItem: (id, w, h) => this.resizeItem(id, w, h, false),
       removeItem: (id) => this.removeItem(id, false),
       setLayers: (layers) => {
-        this.state.layers = [...layers];
+        this.state.layers = layers.map((l) => ({
+          ...l,
+          opacity: clampOpacity(l.opacity, 1),
+          selected: Boolean(l.selected),
+        }));
+        this.state.selectedLayerPaths = this.state.layers
+          .filter((l) => l.selected)
+          .map((l) => l.path);
         this.renderAll();
       },
       setActiveLayer: (path) => {
@@ -1448,6 +2176,23 @@ export class ScreenLayerHostApp {
         this.renderChrome();
       },
       toggleLayer: (path) => this.toggleLayerVisibility(path),
+      setLayerOpacity: (path, opacity) => this.setLayerOpacity(path, opacity, true),
+      selectLayers: (paths) => this.selectLayers(paths),
+      mergeSelectedLayers: (targetName) => this.mergeSelectedLayers(targetName),
+      viewAllLayers: () => this.viewAllLayers(),
+      setLayerLook: (path, look) => this.setLayerLook(path, look),
+      setToolbarPosition: (pos, dock) => {
+        const nextDock: ToolbarDockEdge = dock ?? (pos ? 'floating' : 'bottom');
+        this.state.toolbarDock = nextDock;
+        this.state.toolbarPosition = pos ? { ...pos } : null;
+        persistToolbarPlacement(nextDock, this.state.toolbarPosition);
+        this.renderChrome();
+        this.emit('toolbar:move', { dock: nextDock, position: this.state.toolbarPosition });
+      },
+      saveSession: (name) => this.saveSession(name),
+      listSessions: () => this.listSessions(),
+      replaySession: (sessionId, options) => this.replaySession(sessionId, options, false),
+      exitReplay: () => this.exitReplay(),
       patchScreenItem: (itemId, ops, actor, note) => this.patchScreenItem(itemId, ops, actor, note),
       revertScreenItem: (itemId, targetVersionId, actor) => this.revertScreenItem(itemId, targetVersionId, actor),
       setCamera: (cam) => {
@@ -1466,7 +2211,19 @@ export class ScreenLayerHostApp {
       },
       getCamera: () => ({ ...this.state.camera }),
       setTheme: (theme) => {
-        applyScreenLookTheme(theme);
+        this.explicitThemeOverride = true;
+        const resolved = applyScreenLookTheme(theme);
+        this.state.themeId = resolved.id;
+        this.state.themeScheme = resolved.scheme;
+        this.renderAll();
+        this.emit('theme:change', { id: resolved.id, scheme: resolved.scheme });
+      },
+      registerLook: (id, theme) => {
+        registerScreenLook(id, theme);
+      },
+      getTheme: () => {
+        const cur = getCurrentOverlayTheme();
+        return { id: cur.id, scheme: cur.scheme, palette: { ...cur.palette } };
       },
       onEvent: (listener) => {
         this.listeners.add(listener);

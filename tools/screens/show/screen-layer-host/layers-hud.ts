@@ -1,22 +1,35 @@
 // tools/screens/show/screen-layer-host/layers-hud.ts
 //
-// Floating top-right Stacked Layers HUD & GraphCanvas camera controls.
-// Displays every actor's layers (space_layer.py compatible), supports toggle
-// visibility, solo, create new layer, switch active drawing layer, zoom % pill,
-// and 1:1 reset ({ pan_x: 0, pan_y: 0, zoom: 1 }).
+// Floating top-right Stacked Layers Algebra & Sessions/Replay HUD.
+// Supports:
+//   - Zoom % pill + 1:1 reset + Interactive toggle
+//   - Per-layer opacity slider (0%–100%) updating marks & items live without breaking drag
+//   - Multi-select checkboxes + Merge selected + View all (restores all hidden/soloed layers)
+//   - Per-layer look_ref / accent indicator inheriting screen-look tokens
+//   - Compact Sessions / Replay drawer emitting session:save, session:list, session:replay
 
 import type { CanvasCamera } from '../../../graph-canvas/show/types.ts';
-import type { LayerRecord } from './types.ts';
+import { applyLayerLookToElement } from './theme.ts';
+import type { LayerRecord, ReplayState, SessionSnapshotRecord } from './types.ts';
 
 export interface LayersHudCallbacks {
   onZoomBy: (factor: number) => void;
   onResetCamera: () => void;
   onToggleInteractive: () => void;
   onToggleHudOpen: () => void;
+  onToggleSessionsOpen: () => void;
   onSelectActiveLayer: (path: string) => void;
   onToggleLayerVisibility: (path: string) => void;
   onSoloLayer: (path: string) => void;
+  onSetLayerOpacity: (path: string, opacity: number, committed: boolean) => void;
+  onToggleLayerSelect: (path: string, selected: boolean) => void;
+  onMergeSelectedLayers: () => void;
+  onViewAllLayers: () => void;
   onCreateLayer: (name: string) => void;
+  onSaveSession: (name?: string) => void;
+  onListSessions: () => void;
+  onReplaySession: (sessionId: string, opts?: { positionRatio?: number; play?: boolean }) => void;
+  onExitReplay: () => void;
 }
 
 export interface LayersHudState {
@@ -24,9 +37,24 @@ export interface LayersHudState {
   camera: CanvasCamera;
   interactive: boolean;
   open: boolean;
+  sessionsOpen: boolean;
   layers: readonly LayerRecord[];
   activeLayerPath: string;
   soloLayerPath: string | null;
+  selectedLayerPaths: readonly string[];
+  sessions: readonly SessionSnapshotRecord[];
+  replay: ReplayState;
+  liveOperationCount: number;
+}
+
+function formatSessionTimestamp(iso: string): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return iso;
+  }
 }
 
 export class StackedLayersHud {
@@ -41,6 +69,11 @@ export class StackedLayersHud {
     this.root.dataset.noDrag = 'true';
     this.root.hidden = true;
     this.root.setAttribute('aria-hidden', 'true');
+
+    // Never let HUD interactions leak down to the drawing canvas.
+    this.root.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
   }
 
   render(state: LayersHudState): void {
@@ -50,7 +83,7 @@ export class StackedLayersHud {
     this.root.innerHTML = '';
     if (!visible) return;
 
-    // Top compact bar: zoom % pill + 1:1 reset + interactive badge + layers toggle
+    // Top compact bar: zoom % pill + 1:1 reset + interactive badge + layers toggle + sessions toggle
     const bar = document.createElement('div');
     bar.className = 'sl-hud-bar';
 
@@ -92,15 +125,61 @@ export class StackedLayersHud {
     layersBtn.textContent = `Layers (${state.layers.length})`;
     layersBtn.addEventListener('click', () => this.callbacks.onToggleHudOpen());
 
-    bar.append(zoomOut, zoomPill, zoomIn, modeBtn, layersBtn);
+    const sessionsBtn = document.createElement('button');
+    sessionsBtn.type = 'button';
+    sessionsBtn.className = `sl-hud-btn${state.sessionsOpen ? ' is-active' : ''}`;
+    sessionsBtn.dataset.testid = 'sessions-toggle';
+    sessionsBtn.title = 'Toggle sessions & replay drawer';
+    sessionsBtn.textContent = state.replay.active ? 'Replay' : 'Sessions';
+    sessionsBtn.addEventListener('click', () => this.callbacks.onToggleSessionsOpen());
+
+    bar.append(zoomOut, zoomPill, zoomIn, modeBtn, layersBtn, sessionsBtn);
     this.root.appendChild(bar);
 
-    if (!state.open) return;
+    if (state.open) {
+      this.renderLayersPanel(state);
+    }
 
-    // Stacked layers drawer
+    if (state.sessionsOpen) {
+      this.renderSessionsPanel(state);
+    }
+  }
+
+  private renderLayersPanel(state: LayersHudState): void {
+    const selectedSet = new Set(state.selectedLayerPaths);
+    const selectedCount = state.layers.filter((l) => selectedSet.has(l.path)).length;
+
     const panel = document.createElement('div');
     panel.className = 'sl-layers-panel';
     panel.dataset.testid = 'layers-list';
+
+    // Action bar: View all + Merge selected
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'sl-layers-actions';
+
+    const viewAllBtn = document.createElement('button');
+    viewAllBtn.type = 'button';
+    viewAllBtn.className = 'sl-action-btn';
+    viewAllBtn.dataset.testid = 'layers-view-all';
+    viewAllBtn.title = 'Show all layers and clear solo';
+    viewAllBtn.textContent = 'View all';
+    viewAllBtn.addEventListener('click', () => this.callbacks.onViewAllLayers());
+
+    const mergeBtn = document.createElement('button');
+    mergeBtn.type = 'button';
+    mergeBtn.className = `sl-action-btn${selectedCount >= 2 ? ' is-primary' : ''}`;
+    mergeBtn.dataset.testid = 'layers-merge-selected';
+    mergeBtn.disabled = selectedCount < 2;
+    mergeBtn.title = selectedCount >= 2
+      ? `Merge ${selectedCount} selected layers`
+      : 'Select 2 or more layers to merge';
+    mergeBtn.textContent = selectedCount >= 2 ? `Merge selected (${selectedCount})` : 'Merge selected';
+    mergeBtn.addEventListener('click', () => {
+      if (selectedCount >= 2) this.callbacks.onMergeSelectedLayers();
+    });
+
+    actionsRow.append(viewAllBtn, mergeBtn);
+    panel.appendChild(actionsRow);
 
     const list = document.createElement('div');
     list.className = 'sl-layers-items';
@@ -108,11 +187,37 @@ export class StackedLayersHud {
     for (const layer of state.layers) {
       const isActive = layer.path === state.activeLayerPath;
       const isSolo = state.soloLayerPath === layer.path;
+      const isSelected = selectedSet.has(layer.path);
       const effectivelyVisible = state.soloLayerPath ? isSolo : layer.visible;
+      const opacity = typeof layer.opacity === 'number' && Number.isFinite(layer.opacity)
+        ? Math.max(0, Math.min(1, layer.opacity))
+        : 1;
+      const opacityPct = Math.round(opacity * 100);
 
       const row = document.createElement('div');
-      row.className = `sl-layer-row${isActive ? ' is-active' : ''}${!effectivelyVisible ? ' is-hidden' : ''}`;
+      row.className = `sl-layer-row${isActive ? ' is-active' : ''}${isSelected ? ' is-selected' : ''}${!effectivelyVisible ? ' is-hidden' : ''}`;
       row.dataset.layerPath = layer.path;
+      applyLayerLookToElement(row, layer);
+
+      const topRow = document.createElement('div');
+      topRow.className = 'sl-layer-top';
+
+      // Multi-select checkbox
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.className = 'sl-layer-check';
+      checkbox.checked = isSelected;
+      checkbox.dataset.testid = 'layer-select-checkbox';
+      checkbox.dataset.layerPath = layer.path;
+      checkbox.setAttribute('aria-label', `Select layer ${layer.name || layer.path}`);
+      checkbox.addEventListener('change', (e) => {
+        e.stopPropagation();
+        this.callbacks.onToggleLayerSelect(layer.path, checkbox.checked);
+      });
+
+      const lookDot = document.createElement('span');
+      lookDot.className = 'sl-layer-look-dot';
+      lookDot.title = layer.look_ref ? `Look: ${layer.look_ref}` : 'Workspace look';
 
       const selectBtn = document.createElement('button');
       selectBtn.type = 'button';
@@ -125,13 +230,15 @@ export class StackedLayersHud {
 
       const actorEl = document.createElement('span');
       actorEl.className = 'sl-layer-actor';
-      actorEl.textContent = layer.made_by;
+      actorEl.textContent = layer.look_ref ? `${layer.made_by} · ${layer.look_ref}` : layer.made_by;
 
       selectBtn.append(nameEl, actorEl);
 
       const visBtn = document.createElement('button');
       visBtn.type = 'button';
       visBtn.className = 'sl-mini-btn';
+      visBtn.dataset.testid = 'layer-visibility-btn';
+      visBtn.dataset.layerPath = layer.path;
       visBtn.title = effectivelyVisible ? 'Hide layer' : 'Show layer';
       visBtn.textContent = effectivelyVisible ? '👁' : '◌';
       visBtn.addEventListener('click', (e) => {
@@ -142,6 +249,8 @@ export class StackedLayersHud {
       const soloBtn = document.createElement('button');
       soloBtn.type = 'button';
       soloBtn.className = `sl-mini-btn${isSolo ? ' is-active' : ''}`;
+      soloBtn.dataset.testid = 'layer-solo-btn';
+      soloBtn.dataset.layerPath = layer.path;
       soloBtn.title = isSolo ? 'Exit solo' : 'Solo this layer';
       soloBtn.textContent = 'S';
       soloBtn.addEventListener('click', (e) => {
@@ -149,7 +258,49 @@ export class StackedLayersHud {
         this.callbacks.onSoloLayer(layer.path);
       });
 
-      row.append(selectBtn, visBtn, soloBtn);
+      topRow.append(checkbox, lookDot, selectBtn, visBtn, soloBtn);
+
+      // Per-layer opacity slider (0%–100%)
+      const opacityRow = document.createElement('div');
+      opacityRow.className = 'sl-layer-opacity-row';
+
+      const opacityLabel = document.createElement('span');
+      opacityLabel.className = 'sl-layer-opacity-label';
+      opacityLabel.textContent = 'Opacity';
+
+      const opacitySlider = document.createElement('input');
+      opacitySlider.type = 'range';
+      opacitySlider.min = '0';
+      opacitySlider.max = '100';
+      opacitySlider.step = '1';
+      opacitySlider.value = String(opacityPct);
+      opacitySlider.className = 'sl-layer-opacity-slider';
+      opacitySlider.dataset.testid = 'layer-opacity-slider';
+      opacitySlider.dataset.layerPath = layer.path;
+      opacitySlider.setAttribute('aria-label', `Opacity for ${layer.name || layer.path}`);
+
+      const opacityVal = document.createElement('span');
+      opacityVal.className = 'sl-layer-opacity-val';
+      opacityVal.dataset.testid = 'layer-opacity-value';
+      opacityVal.dataset.layerPath = layer.path;
+      opacityVal.textContent = `${opacityPct}%`;
+
+      opacitySlider.addEventListener('input', (e) => {
+        e.stopPropagation();
+        const pct = Math.max(0, Math.min(100, Math.round(Number(opacitySlider.value) || 0)));
+        opacityVal.textContent = `${pct}%`;
+        this.callbacks.onSetLayerOpacity(layer.path, pct / 100, false);
+      });
+      opacitySlider.addEventListener('change', (e) => {
+        e.stopPropagation();
+        const pct = Math.max(0, Math.min(100, Math.round(Number(opacitySlider.value) || 0)));
+        opacityVal.textContent = `${pct}%`;
+        this.callbacks.onSetLayerOpacity(layer.path, pct / 100, true);
+      });
+
+      opacityRow.append(opacityLabel, opacitySlider, opacityVal);
+
+      row.append(topRow, opacityRow);
       list.appendChild(row);
     }
 
@@ -174,6 +325,163 @@ export class StackedLayersHud {
     createForm.append(input, addBtn);
 
     panel.append(list, createForm);
+    this.root.appendChild(panel);
+  }
+
+  private renderSessionsPanel(state: LayersHudState): void {
+    const panel = document.createElement('div');
+    panel.className = 'sl-sessions-panel';
+    panel.dataset.testid = 'sessions-drawer';
+
+    const header = document.createElement('div');
+    header.className = 'sl-panel-header';
+
+    const title = document.createElement('span');
+    title.className = 'sl-panel-title';
+    title.textContent = 'Sessions & replay';
+
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'sl-mini-btn';
+    refreshBtn.dataset.testid = 'session-list-btn';
+    refreshBtn.title = 'Refresh saved sessions';
+    refreshBtn.textContent = 'Refresh';
+    refreshBtn.addEventListener('click', () => this.callbacks.onListSessions());
+
+    header.append(title, refreshBtn);
+
+    // Save current session form
+    const saveForm = document.createElement('form');
+    saveForm.className = 'sl-session-save-form';
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'sl-mini-input';
+    nameInput.dataset.testid = 'session-name-input';
+    nameInput.placeholder = 'Session name…';
+    nameInput.setAttribute('aria-label', 'Session name');
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.className = 'sl-action-btn is-primary';
+    saveBtn.dataset.testid = 'session-save-btn';
+    saveBtn.textContent = 'Save session';
+
+    saveForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.callbacks.onSaveSession(nameInput.value.trim() || undefined);
+      nameInput.value = '';
+    });
+    saveForm.append(nameInput, saveBtn);
+
+    // Saved sessions list
+    const list = document.createElement('div');
+    list.className = 'sl-sessions-list';
+    list.dataset.testid = 'sessions-list';
+
+    if (state.sessions.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'sl-sessions-empty';
+      empty.textContent = 'No saved sessions yet.';
+      list.appendChild(empty);
+    } else {
+      for (const session of state.sessions) {
+        const isReplaying = state.replay.active && state.replay.sessionId === session.id;
+        const row = document.createElement('div');
+        row.className = `sl-session-row${isReplaying ? ' is-active' : ''}`;
+        row.dataset.sessionId = session.id;
+
+        const meta = document.createElement('div');
+        meta.className = 'sl-session-meta';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'sl-session-name';
+        nameEl.textContent = session.name;
+
+        const infoEl = document.createElement('span');
+        infoEl.className = 'sl-session-info';
+        infoEl.textContent = `${session.event_count} ops · ${formatSessionTimestamp(session.created_at)}`;
+
+        meta.append(nameEl, infoEl);
+
+        const replayBtn = document.createElement('button');
+        replayBtn.type = 'button';
+        replayBtn.className = `sl-mini-btn${isReplaying ? ' is-active' : ''}`;
+        replayBtn.dataset.testid = 'session-replay-select';
+        replayBtn.dataset.sessionId = session.id;
+        replayBtn.textContent = isReplaying ? 'Active' : 'Replay';
+        replayBtn.addEventListener('click', () => {
+          this.callbacks.onReplaySession(session.id, { positionRatio: 1, play: false });
+        });
+
+        row.append(meta, replayBtn);
+        list.appendChild(row);
+      }
+    }
+
+    // Timeline scrubber controls
+    const replayBox = document.createElement('div');
+    replayBox.className = 'sl-replay-controls';
+    replayBox.dataset.testid = 'session-replay-controls';
+
+    const activeSessionId = state.replay.sessionId ?? state.sessions[0]?.id ?? 'live';
+    const total = state.replay.active ? state.replay.totalEvents : state.liveOperationCount;
+    const currentIndex = state.replay.active ? state.replay.atIndex : total;
+    const ratioPct = total > 0 ? Math.round((currentIndex / total) * 100) : 100;
+
+    const replayBar = document.createElement('div');
+    replayBar.className = 'sl-replay-bar';
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = `sl-mini-btn${state.replay.playing ? ' is-active' : ''}`;
+    playBtn.dataset.testid = 'session-replay-play';
+    playBtn.title = state.replay.playing ? 'Pause replay' : 'Play session timeline';
+    playBtn.textContent = state.replay.playing ? '❚❚' : '▶';
+    playBtn.addEventListener('click', () => {
+      this.callbacks.onReplaySession(activeSessionId, {
+        positionRatio: state.replay.playing ? state.replay.positionRatio : 0,
+        play: !state.replay.playing,
+      });
+    });
+
+    const scrubber = document.createElement('input');
+    scrubber.type = 'range';
+    scrubber.min = '0';
+    scrubber.max = '100';
+    scrubber.step = '1';
+    scrubber.value = String(ratioPct);
+    scrubber.className = 'sl-replay-scrubber';
+    scrubber.dataset.testid = 'session-replay-scrubber';
+    scrubber.setAttribute('aria-label', 'Session replay timeline');
+
+    const readout = document.createElement('span');
+    readout.className = 'sl-replay-readout';
+    readout.dataset.testid = 'session-replay-readout';
+    readout.textContent = `${currentIndex} / ${total}`;
+
+    scrubber.addEventListener('input', () => {
+      const pct = Math.max(0, Math.min(100, Number(scrubber.value) || 0));
+      const nextIdx = total > 0 ? Math.round((pct / 100) * total) : 0;
+      readout.textContent = `${nextIdx} / ${total}`;
+      this.callbacks.onReplaySession(activeSessionId, { positionRatio: pct / 100, play: false });
+    });
+
+    replayBar.append(playBtn, scrubber, readout);
+
+    if (state.replay.active) {
+      const liveBtn = document.createElement('button');
+      liveBtn.type = 'button';
+      liveBtn.className = 'sl-mini-btn';
+      liveBtn.dataset.testid = 'session-replay-live';
+      liveBtn.textContent = 'Live';
+      liveBtn.addEventListener('click', () => this.callbacks.onExitReplay());
+      replayBar.appendChild(liveBtn);
+    }
+
+    replayBox.appendChild(replayBar);
+
+    panel.append(header, saveForm, list, replayBox);
     this.root.appendChild(panel);
   }
 }

@@ -24,6 +24,13 @@
     "toggle",
     "hold_or_tap"
   ],
+  "default_turn_release_profile": "thoughtful",
+  "recommended_turn_release_profiles": [
+    "snappy",
+    "balanced",
+    "thoughtful",
+    "deliberate"
+  ],
   "silent_speech_tool_id": "tool:read-silently-mouthed-words-from-headphone-motion",
   "default_tts_engine": "caramel-2",
   "tts_engines": {
@@ -183,5 +190,49 @@
     "exec",
     "shell",
     "eval"
-  ]
+  ],
+  "profile_facets": [
+    "identity",
+    "trigger_bindings",
+    "naming_and_presence",
+    "cold_start_dispatch",
+    "spatial_chrome",
+    "chimes_and_audio",
+    "schedules",
+    "safety_and_privacy",
+    "memory_scope",
+    "inheritance"
+  ],
+  "availability_priority": {
+    "lock": 400,
+    "dnd": 300,
+    "knock": 200,
+    "open": 100
+  },
+  "availability_policies": {
+    "lock": {
+      "allow_chimes": false,
+      "allow_screen_drops": false,
+      "default_drop_channel": "inbox"
+    },
+    "dnd": {
+      "allow_chimes": false,
+      "allow_screen_drops": false,
+      "default_drop_channel": "inbox"
+    },
+    "knock": {
+      "allow_chimes": true,
+      "allow_screen_drops": false,
+      "default_drop_channel": "knock_prompt"
+    },
+    "open": {
+      "allow_chimes": true,
+      "allow_screen_drops": true,
+      "default_drop_channel": "screen_layer"
+    }
+  },
+  "portable_format": {
+    "format": "actor-profile-portable",
+    "version": "2.0.0"
+  }
 }

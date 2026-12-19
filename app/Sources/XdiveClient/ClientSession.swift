@@ -125,6 +125,8 @@ public struct SessionEvents {
     public var guide: (GuideMark) -> Void = { _ in }
     /// Speech was heard while `Only my voice` was on, but it did not match the enrolled voiceprint.
     public var voiceGateRejected: (VoiceGateRejectedEvent) -> Void = { _ in }
+    /// Open trigger-dispatched chrome/host operation (`undock`, `dock`, `show_everyone`, etc.).
+    public var triggerOperation: (TriggerOperationEvent) -> Void = { _ in }
     public init() {}
 }
 
@@ -1000,6 +1002,14 @@ public final class ClientSession {
             if let a = try? env.payload(AgentsUpdated.self) { events.agents(a.agents) }
         case EventType.actorsUpdated:
             if let a = try? env.payload(ActorsUpdated.self) { events.actors(a.actors) }
+        case EventType.triggerOperation, EventType.surfacePlacement:
+            if let trig = try? env.payload(TriggerOperationEvent.self), !trig.resolvedOperation.isEmpty {
+                events.triggerOperation(trig)
+            } else if case .object(let map) = env.data,
+                      case .string(let anchor) = map["anchor"] {
+                let op = anchor == "floating" ? "undock" : "dock"
+                events.triggerOperation(TriggerOperationEvent(operation: op, args: map))
+            }
         case EventType.placedUpdated:
             if let p = try? env.payload(PlacedUpdated.self) {
                 overlay?.model.setPlacedItems(p.items)

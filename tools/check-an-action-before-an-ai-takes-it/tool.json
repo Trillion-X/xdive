@@ -16,7 +16,8 @@
     "local": "do-work/check_an_action/local.py",
     "structured": "do-work/check_an_action/structured.py",
     "rlcd": "do-work/check_an_action/rlcd.py",
-    "registry": "do-work/check_an_action/registry.py"
+    "registry": "do-work/check_an_action/registry.py",
+    "tool_policy": "do-work/check_an_action/tool_policy.py"
   },
   "composes": [
     "tool:judge-a-shell-command-before-it-runs"

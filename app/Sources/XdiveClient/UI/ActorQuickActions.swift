@@ -158,11 +158,21 @@ public enum ActiveActors {
     public struct Strip: Equatable {
         public let visible: [ActorSeen]
         public let overflowCount: Int
+        public let idleZombies: [ActorSeen]
 
-        public init(visible: [ActorSeen], overflowCount: Int) {
+        public init(visible: [ActorSeen], overflowCount: Int, idleZombies: [ActorSeen] = []) {
             self.visible = visible
             self.overflowCount = overflowCount
+            self.idleZombies = idleZombies
         }
+    }
+
+    /// True when an actor is marked as an idle background zombie terminal/process
+    /// and is neither speaking nor actively connected on the live call.
+    public static func isIdleZombie(_ actor: ActorSeen, connectedNames: Set<String> = []) -> Bool {
+        if actor.speaking { return false }
+        if isOnCall(actor, connectedNames: connectedNames) { return false }
+        return actor.is_idle_zombie == true
     }
 
     /// True when an agent is actively connected to the live xdive call (`present` / MCP / socket)
@@ -306,12 +316,17 @@ public enum ActiveActors {
     public static func strip(
         from actors: [ActorSeen],
         connectedNames: Set<String> = [],
-        limit: Int? = nil
+        limit: Int? = nil,
+        includeIdleZombies: Bool = false
     ) -> Strip {
-        let live = actors.filter { !isHistoricalTranscript($0, connectedNames: connectedNames) }
-        guard !live.isEmpty else { return Strip(visible: [], overflowCount: 0) }
+        let nonHistorical = actors.filter { !isHistoricalTranscript($0, connectedNames: connectedNames) }
+        let zombies = nonHistorical.filter { isIdleZombie($0, connectedNames: connectedNames) }
+        let live = includeIdleZombies
+            ? nonHistorical
+            : nonHistorical.filter { !isIdleZombie($0, connectedNames: connectedNames) }
+        guard !live.isEmpty else { return Strip(visible: [], overflowCount: 0, idleZombies: zombies) }
         if let limit, limit <= 0 {
-            return Strip(visible: [], overflowCount: 0)
+            return Strip(visible: [], overflowCount: 0, idleZombies: zombies)
         }
 
         let ranked = live.enumerated().sorted { lhs, rhs in
@@ -329,9 +344,9 @@ public enum ActiveActors {
 
         if let limit {
             let capped = Array(unique.prefix(limit))
-            return Strip(visible: capped, overflowCount: max(0, unique.count - capped.count))
+            return Strip(visible: capped, overflowCount: max(0, unique.count - capped.count), idleZombies: zombies)
         }
-        return Strip(visible: unique, overflowCount: 0)
+        return Strip(visible: unique, overflowCount: 0, idleZombies: zombies)
     }
 
     private static func priority(_ actor: ActorSeen, connectedNames: Set<String>) -> Int {
@@ -502,12 +517,14 @@ public struct FocusedActorDetailStrip: View {
     public var onInvite: ((ActorSeen) -> Void)?
     public var onLeave: ((ActorSeen) -> Void)?
     public var onRename: ((ActorSeen) -> Void)?
+    public var onViewSurface: ((ActorSeen) -> Void)?
 
     @ViewState private var messageDraft: String
     @ViewState private var sending: Bool = false
     @ViewState private var sentNotice: Bool = false
     @ViewState private var openInHovered: Bool = false
     @ViewState private var msgHovered: Bool = false
+    @ViewState private var viewSurfaceHovered: Bool = false
     @ViewState private var callActionHovered: Bool = false
     @FocusState private var composerFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -530,7 +547,8 @@ public struct FocusedActorDetailStrip: View {
         onDidSendMessage: (() -> Void)? = nil,
         onInvite: ((ActorSeen) -> Void)? = nil,
         onLeave: ((ActorSeen) -> Void)? = nil,
-        onRename: ((ActorSeen) -> Void)? = nil
+        onRename: ((ActorSeen) -> Void)? = nil,
+        onViewSurface: ((ActorSeen) -> Void)? = nil
     ) {
         self.actor = actor
         self.connectedNames = connectedNames
@@ -549,6 +567,7 @@ public struct FocusedActorDetailStrip: View {
         self.onInvite = onInvite
         self.onLeave = onLeave
         self.onRename = onRename
+        self.onViewSurface = onViewSurface
         self._messageDraft = ViewState(initialValue: initialMessageDraft)
     }
 
@@ -656,8 +675,25 @@ public struct FocusedActorDetailStrip: View {
                                 onOpenIn?(actor, chosen)
                             }
                         }
-                        .help("Open \(shortName) in an installed app or terminal")
+                        .xdiveTooltip("Open \(shortName) in an installed app or terminal", visibleTriggerLabel: "Open in")
                         .accessibilityLabel("Open \(shortName) in")
+                    }
+
+                    if let onViewSurface {
+                        Button {
+                            onViewSurface(actor)
+                        } label: {
+                            Image(systemName: "rectangle.inset.filled.on.rectangle")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(viewSurfaceHovered ? Theme.Palette.ink : Theme.Palette.ink2)
+                                .frame(minWidth: 26, minHeight: 24)
+                                .frame(height: 24)
+                                .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                        }
+                        .buttonStyle(TactilePressStyle())
+                        .onHover { viewSurfaceHovered = $0 }
+                        .xdiveTooltip("View \(shortName)'s live surface")
+                        .accessibilityLabel("View \(shortName) live surface")
                     }
 
                     if onSendMessage != nil {
@@ -682,7 +718,7 @@ public struct FocusedActorDetailStrip: View {
                         }
                         .buttonStyle(TactilePressStyle())
                         .onHover { msgHovered = $0 }
-                        .help("Message \(shortName)")
+                        .xdiveTooltip("Message \(shortName)", visibleTriggerLabel: embeddedInCard ? (sentNotice ? "Sent" : "Message") : nil)
                         .accessibilityLabel("Message \(shortName)")
                     }
 
@@ -700,12 +736,12 @@ public struct FocusedActorDetailStrip: View {
                             }
                             .buttonStyle(TactilePressStyle())
                             .onHover { callActionHovered = $0 }
-                            .help("Disconnect \(shortName) from this live call")
+                            .xdiveTooltip("Disconnect \(shortName) from this live call", visibleTriggerLabel: "Leave")
                             .accessibilityLabel("Leave call for \(shortName)")
                         } else if let onRename {
                             Button("Rename") { onRename(actor) }
                                 .buttonStyle(LinkButton(color: Theme.Palette.ink2))
-                                .help("Rename \(actor.name)")
+                                .xdiveTooltip("Rename \(actor.name)", visibleTriggerLabel: "Rename")
                         }
                     } else if let onInvite {
                         Button {
@@ -719,7 +755,7 @@ public struct FocusedActorDetailStrip: View {
                                 .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
                         }
                         .buttonStyle(TactilePressStyle())
-                        .help("Copy 1-line call invite and attach installed harnesses")
+                        .xdiveTooltip("Copy 1-line call invite and attach installed harnesses", visibleTriggerLabel: inviteCopied ? "Copied invite" : "Invite")
                         .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite \(shortName) to call")
                     }
                 }
@@ -808,12 +844,14 @@ public struct MultiTargetActorDetailStrip: View {
     public let actors: [ActorSeen]
     @Binding public var messageExpanded: Bool
     public var onSendMessage: (([ActorSeen], String) async -> Bool)?
+    public var onViewSurfaces: (([ActorSeen]) -> Void)?
     public var onTargetAll: () -> Void
 
     @ViewState private var messageDraft: String = ""
     @ViewState private var sending: Bool = false
     @ViewState private var sentNotice: Bool = false
     @ViewState private var msgHovered: Bool = false
+    @ViewState private var viewHovered: Bool = false
     @ViewState private var allHovered: Bool = false
     @FocusState private var composerFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -823,11 +861,13 @@ public struct MultiTargetActorDetailStrip: View {
         actors: [ActorSeen],
         messageExpanded: Binding<Bool>,
         onSendMessage: (([ActorSeen], String) async -> Bool)? = nil,
+        onViewSurfaces: (([ActorSeen]) -> Void)? = nil,
         onTargetAll: @escaping () -> Void
     ) {
         self.actors = actors
         self._messageExpanded = messageExpanded
         self.onSendMessage = onSendMessage
+        self.onViewSurfaces = onViewSurfaces
         self.onTargetAll = onTargetAll
     }
 
@@ -899,6 +939,27 @@ public struct MultiTargetActorDetailStrip: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 4) {
+                    if let onViewSurfaces {
+                        Button {
+                            onViewSurfaces(actors)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "square.grid.2x2")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text("View \(actors.count)")
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(viewHovered ? Theme.Palette.ink : Theme.Palette.ink2)
+                            .padding(.horizontal, 7)
+                            .frame(height: 24)
+                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                        }
+                        .buttonStyle(TactilePressStyle())
+                        .onHover { viewHovered = $0 }
+                        .xdiveTooltip("Open \(actors.count) live surfaces side-by-side", visibleTriggerLabel: "View \(actors.count)")
+                        .accessibilityLabel("View \(actors.count) surfaces")
+                    }
+
                     if onSendMessage != nil {
                         Button {
                             withAnimation(Theme.Motion.snappy) {
@@ -914,7 +975,7 @@ public struct MultiTargetActorDetailStrip: View {
                         }
                         .buttonStyle(TactilePressStyle())
                         .onHover { msgHovered = $0 }
-                        .help("Message \(actors.count) targeted agents")
+                        .xdiveTooltip("Message \(actors.count) targeted agents")
                         .accessibilityLabel("Message \(actors.count) targeted agents")
                     }
 
@@ -928,7 +989,7 @@ public struct MultiTargetActorDetailStrip: View {
                     }
                     .buttonStyle(TactilePressStyle())
                     .onHover { allHovered = $0 }
-                    .help("Return to talking to all live agents")
+                    .xdiveTooltip("Return to talking to all live agents", visibleTriggerLabel: "All")
                     .accessibilityLabel("Target all agents")
                 }
                 .fixedSize()
@@ -1085,7 +1146,7 @@ public struct ActorQuickActionCard: View {
         VStack(alignment: .leading, spacing: 10) {
             // Compact actor identity header
             HStack(spacing: 9) {
-                ActorIdentityStack(
+                AmbientActorIdentityStack(
                     actorId: shortName,
                     size: 24,
                     status: actorStatus,
@@ -1123,7 +1184,7 @@ public struct ActorQuickActionCard: View {
                     }
                     .buttonStyle(TactilePressStyle())
                     .onHover { closeHovered = $0 }
-                    .help("Close (Esc)")
+                    .xdiveTooltip("Close", shortcut: "Esc")
                     .accessibilityLabel("Close \(shortName) actions")
                 }
             }
@@ -1318,7 +1379,7 @@ final class FloatingActorActionPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = false
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        sharingType = .none
+        sharingType = .readOnly
     }
 
     override var canBecomeKey: Bool { true }
@@ -1434,7 +1495,8 @@ public final class FloatingActorActionController {
 
     public func setVisibleToCapture(_ on: Bool) {
         visibleToCapture = on
-        panel?.sharingType = on ? .readOnly : .none
+        // Always stay .readOnly so user screenshots work; AI capture is controlled via SCContentFilter.
+        panel?.sharingType = .readOnly
     }
 
     /// Presents the floating quick-action card anchored to `anchorRect` (Quartz global points).
@@ -1562,7 +1624,7 @@ public final class FloatingActorActionController {
         }
 
         let p = FloatingActorActionPanel(contentRect: placement.panelFrameAppKit)
-        p.sharingType = visibleToCapture ? .readOnly : .none
+        p.sharingType = .readOnly
         p.onDismiss = { [weak self] in self?.dismiss() }
 
         let hostView = FloatingActorActionHostView(
@@ -1726,5 +1788,306 @@ public final class FloatingActorActionController {
     private static func screenContaining(quartzPoint: CGPoint, screens: [NSScreen], mainDisplayHeight: CGFloat) -> NSScreen? {
         let appKitPoint = CGPoint(x: quartzPoint.x, y: mainDisplayHeight - quartzPoint.y)
         return screens.first { $0.frame.contains(appKitPoint) }
+    }
+}
+
+// MARK: - Pre-Click Ambient Activity Ring (Zero-Clutter Peripheral Presence)
+
+/// Pure deterministic motion & visual parameters for an actor chip's peripheral avatar ring.
+/// Communicates 4 distinct pre-click states with ZERO text badges or noisy `"LIVE"` pills:
+/// - `idle`     -> calm neutral hairline ring (0 Hz, zero outer halo)
+/// - `working`  -> subtle smooth living emerald pulse + rotating orbital activity sheen
+/// - `needsYou` -> warm amber breathing pulse (peripheral attention without focus steal)
+/// - `speaking` -> crisp canopy audio-reactive ring + acoustic wave echo
+public struct ActorAmbientRingSpec: Equatable, Sendable {
+    public let status: ActorAvatarStatus
+    public let isAnimated: Bool
+    public let frameInterval: TimeInterval
+    public let innerStrokeWidth: CGFloat
+    public let orbitalAngleDegrees: Double
+    public let pulseScale: CGFloat
+    public let haloOpacity: Double
+    public let showsOrbitalSheen: Bool
+    public let showsAmberPulse: Bool
+    public let showsAudioEchoRing: Bool
+
+    public static let workingOrbitPeriod: Double = 2.6
+    public static let needsYouBreathPeriod: Double = 1.8
+    public static let speakingWavePeriod: Double = 0.72
+
+    public static func sample(
+        status: ActorAvatarStatus,
+        time: Double,
+        speechLevel: Double = 0,
+        reduceMotion: Bool = false
+    ) -> ActorAmbientRingSpec {
+        let safeTime = time.isFinite ? max(0, time) : 0
+        let clampedSpeech = speechLevel.isFinite ? min(1.0, max(0.0, speechLevel)) : 0
+
+        switch status {
+        case .idle:
+            return ActorAmbientRingSpec(
+                status: .idle,
+                isAnimated: false,
+                frameInterval: 0,
+                innerStrokeWidth: 1.0,
+                orbitalAngleDegrees: 0,
+                pulseScale: 1.0,
+                haloOpacity: 0,
+                showsOrbitalSheen: false,
+                showsAmberPulse: false,
+                showsAudioEchoRing: false
+            )
+
+        case .working:
+            if reduceMotion {
+                return ActorAmbientRingSpec(
+                    status: .working,
+                    isAnimated: false,
+                    frameInterval: 0,
+                    innerStrokeWidth: 1.5,
+                    orbitalAngleDegrees: 45,
+                    pulseScale: 1.04,
+                    haloOpacity: 0.24,
+                    showsOrbitalSheen: true,
+                    showsAmberPulse: false,
+                    showsAudioEchoRing: false
+                )
+            }
+            let orbitPhase = (safeTime.truncatingRemainder(dividingBy: workingOrbitPeriod)) / workingOrbitPeriod
+            let breath = 0.5 - 0.5 * cos(orbitPhase * 2.0 * .pi)
+            return ActorAmbientRingSpec(
+                status: .working,
+                isAnimated: true,
+                frameInterval: 1.0 / 24.0,
+                innerStrokeWidth: 1.5,
+                orbitalAngleDegrees: orbitPhase * 360.0,
+                pulseScale: CGFloat(1.02 + 0.08 * breath),
+                haloOpacity: 0.18 + 0.24 * (1.0 - breath * 0.45),
+                showsOrbitalSheen: true,
+                showsAmberPulse: false,
+                showsAudioEchoRing: false
+            )
+
+        case .needsYou:
+            if reduceMotion {
+                return ActorAmbientRingSpec(
+                    status: .needsYou,
+                    isAnimated: false,
+                    frameInterval: 0,
+                    innerStrokeWidth: 1.75,
+                    orbitalAngleDegrees: 0,
+                    pulseScale: 1.08,
+                    haloOpacity: 0.42,
+                    showsOrbitalSheen: false,
+                    showsAmberPulse: true,
+                    showsAudioEchoRing: false
+                )
+            }
+            let phase = (safeTime.truncatingRemainder(dividingBy: needsYouBreathPeriod)) / needsYouBreathPeriod
+            let wave = 0.5 - 0.5 * cos(phase * 2.0 * .pi)
+            return ActorAmbientRingSpec(
+                status: .needsYou,
+                isAnimated: true,
+                frameInterval: 1.0 / 24.0,
+                innerStrokeWidth: 1.75,
+                orbitalAngleDegrees: 0,
+                pulseScale: CGFloat(1.0 + 0.16 * wave),
+                haloOpacity: 0.18 + 0.46 * (1.0 - wave * 0.65),
+                showsOrbitalSheen: false,
+                showsAmberPulse: true,
+                showsAudioEchoRing: false
+            )
+
+        case .speaking:
+            let harmonic = 0.5 + 0.5 * sin((safeTime / speakingWavePeriod) * 2.0 * .pi)
+            let organicFloor = reduceMotion ? 0.42 : (0.34 + 0.36 * harmonic)
+            let drive = max(clampedSpeech, organicFloor)
+            if reduceMotion {
+                return ActorAmbientRingSpec(
+                    status: .speaking,
+                    isAnimated: false,
+                    frameInterval: 0,
+                    innerStrokeWidth: 1.85,
+                    orbitalAngleDegrees: 0,
+                    pulseScale: 1.08,
+                    haloOpacity: 0.44,
+                    showsOrbitalSheen: false,
+                    showsAmberPulse: false,
+                    showsAudioEchoRing: true
+                )
+            }
+            return ActorAmbientRingSpec(
+                status: .speaking,
+                isAnimated: true,
+                frameInterval: 1.0 / 30.0,
+                innerStrokeWidth: CGFloat(1.75 + 0.45 * drive),
+                orbitalAngleDegrees: 0,
+                pulseScale: CGFloat(1.03 + 0.15 * drive),
+                haloOpacity: 0.24 + 0.48 * drive,
+                showsOrbitalSheen: false,
+                showsAmberPulse: false,
+                showsAudioEchoRing: true
+            )
+        }
+    }
+}
+
+/// Peripheral activity ring rendered strictly around the avatar circle.
+/// Creates zero `TimelineView` overhead when `status == .idle` or when motion is paused.
+public struct AmbientAvatarActivityRing: View {
+    public let size: CGFloat
+    public let status: ActorAvatarStatus
+    public let speechLevel: Double
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.livingAvatarStatic) private var avatarStatic
+
+    public init(size: CGFloat, status: ActorAvatarStatus, speechLevel: Double = 0) {
+        self.size = size
+        self.status = status
+        self.speechLevel = speechLevel
+    }
+
+    public var body: some View {
+        let paused = reduceMotion || avatarStatic
+        let staticSpec = ActorAmbientRingSpec.sample(
+            status: status,
+            time: 0,
+            speechLevel: speechLevel,
+            reduceMotion: true
+        )
+
+        if status == .idle {
+            EmptyView()
+        } else if paused || !staticSpec.isAnimated && paused {
+            ringLayer(for: staticSpec)
+        } else {
+            let interval = ActorAmbientRingSpec.sample(
+                status: status,
+                time: 0,
+                speechLevel: speechLevel,
+                reduceMotion: false
+            ).frameInterval
+            TimelineView(.periodic(from: .now, by: max(1.0 / 30.0, interval))) { ctx in
+                let spec = ActorAmbientRingSpec.sample(
+                    status: status,
+                    time: ctx.date.timeIntervalSinceReferenceDate,
+                    speechLevel: speechLevel,
+                    reduceMotion: false
+                )
+                ringLayer(for: spec)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func ringLayer(for spec: ActorAmbientRingSpec) -> some View {
+        ZStack {
+            if spec.showsOrbitalSheen {
+                let emerald = Theme.Palette.landed
+                let mintHighlight = colorScheme == .dark
+                    ? Color(.sRGB, red: 0.62, green: 0.98, blue: 0.80, opacity: 1.0)
+                    : Color(.sRGB, red: 0.20, green: 0.86, blue: 0.60, opacity: 1.0)
+
+                Circle()
+                    .stroke(emerald.opacity(spec.haloOpacity), lineWidth: 1.25)
+                    .frame(width: size, height: size)
+                    .scaleEffect(spec.pulseScale)
+
+                Circle()
+                    .strokeBorder(
+                        AngularGradient(
+                            gradient: Gradient(stops: [
+                                .init(color: emerald.opacity(0.18), location: 0.0),
+                                .init(color: emerald.opacity(0.45), location: 0.58),
+                                .init(color: mintHighlight, location: 0.88),
+                                .init(color: emerald.opacity(0.18), location: 1.0),
+                            ]),
+                            center: .center,
+                            angle: .degrees(spec.orbitalAngleDegrees)
+                        ),
+                        lineWidth: spec.innerStrokeWidth
+                    )
+                    .frame(width: size, height: size)
+            } else if spec.showsAmberPulse {
+                let amber = ActorAvatarStatus.needsYou.ringColor
+                Circle()
+                    .stroke(amber.opacity(spec.haloOpacity), lineWidth: 1.75)
+                    .frame(width: size, height: size)
+                    .scaleEffect(spec.pulseScale)
+
+                Circle()
+                    .strokeBorder(amber, lineWidth: spec.innerStrokeWidth)
+                    .frame(width: size, height: size)
+            } else if spec.showsAudioEchoRing {
+                let canopy = Theme.Palette.canopy
+                Circle()
+                    .stroke(canopy.opacity(spec.haloOpacity), lineWidth: 1.4)
+                    .frame(width: size, height: size)
+                    .scaleEffect(spec.pulseScale)
+
+                Circle()
+                    .strokeBorder(canopy, lineWidth: spec.innerStrokeWidth)
+                    .frame(width: size, height: size)
+            }
+        }
+        .frame(width: size, height: size)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Drop-in identity stack combining `ActorIdentityStack` (`[Avatar]⫘[ProviderLogo]`)
+/// with the live pre-click `AmbientAvatarActivityRing` aligned strictly onto the avatar circle.
+public struct AmbientActorIdentityStack: View {
+    public let actorId: String
+    public let size: CGFloat
+    public let status: ActorAvatarStatus
+    public let speechLevel: Double
+    public let provider: String?
+    public let lookOverride: CGPoint?
+    public let blinkOverride: Double?
+    public let mouthOverride: Double?
+
+    public init(
+        actorId: String,
+        size: CGFloat = 22,
+        status: ActorAvatarStatus = .idle,
+        speechLevel: Double = 0,
+        provider: String? = nil,
+        lookOverride: CGPoint? = nil,
+        blinkOverride: Double? = nil,
+        mouthOverride: Double? = nil
+    ) {
+        self.actorId = actorId
+        self.size = size
+        self.status = status
+        self.speechLevel = speechLevel
+        self.provider = provider
+        self.lookOverride = lookOverride
+        self.blinkOverride = blinkOverride
+        self.mouthOverride = mouthOverride
+    }
+
+    public var body: some View {
+        ActorIdentityStack(
+            actorId: actorId,
+            size: size,
+            status: status,
+            speechLevel: speechLevel,
+            provider: provider,
+            lookOverride: lookOverride,
+            blinkOverride: blinkOverride,
+            mouthOverride: mouthOverride
+        )
+        .overlay(alignment: .leading) {
+            AmbientAvatarActivityRing(
+                size: size,
+                status: status,
+                speechLevel: speechLevel
+            )
+        }
     }
 }

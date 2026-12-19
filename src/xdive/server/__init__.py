@@ -43,6 +43,7 @@ from . import (
 from .hearing import Hearing, clean_name, listener_id
 from .seats import from_config as seats_from_config
 from .seats import greet as seats_greet
+from .. import action_ladder
 from .. import marks_adapter
 from ..audio import voice_gate
 from ..config import persist_config_bool
@@ -236,8 +237,11 @@ class Hub:
             except Exception as exc:
                 log(f"byo models restore skipped: {exc}")
         self._space_layer_store = None  # canonical SpaceLayer (share-cursors-between-people-and-computers)
+        self._session_replay_store = None  # canonical SessionReplayStore (share-cursors-between-people-and-computers)
         self._gesture_bindings = None  # canonical GestureBindingTable (read-data/default-gestures.json)
         self._shared_surface = None  # canonical SharedSurfaceSession (share-live-screens-and-surfaces)
+        self._party_store = None  # canonical PartyRoomStore (tools/share-anything)
+        self._drop_store = None  # canonical DropStore (tools/share-anything)
         self._active_wakes: set[str] = set()  # listener client ids currently running a wake turn
         self._present_writers: dict[str, set] = {}  # client id -> held `present` stream writers (for actor_leave)
         # Unified Two-Way Live Actor Space (V80-18): ONE actor registry combining
@@ -275,19 +279,15 @@ class Hub:
         self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
         self._screen_layer_bridge: screen_layer_bridge.ScreenLayerBridge | None = None
 
-    _ANON_MCP_TRANSPORT_RE = re.compile(r"^mcp_[0-9a-f]{12,}$", re.IGNORECASE)
+    _ANON_MCP_TRANSPORT_RE = re.compile(r"^mcp_[0-9a-f]{8,}$", re.IGNORECASE)
 
     @classmethod
     def _is_anonymous_mcp_transport_row(cls, row: dict) -> bool:
         name = str(row.get("name") or "").strip()
         if not cls._ANON_MCP_TRANSPORT_RE.match(name):
             return False
-        prov = str(row.get("provider") or "").strip().lower()
-        if prov and prov != "custom":
-            return False
-        work = str(row.get("working_on") or "").strip()
-        if work and work not in ("Connected live", "Listening live"):
-            return False
+        # Raw `mcp_<hex>` transport handles must never leak into the UI regardless of
+        # whether their provider resolved to `custom`, `t3-code`, `claude`, etc.
         return True
 
     @classmethod
@@ -593,6 +593,16 @@ class Hub:
             self._space_layer_store = space_layers.new_store()
         return self._space_layer_store
 
+    def _layer_algebra_and_replay(self):
+        from .. import _budag
+
+        la = _budag.load_tool_file("share-cursors-between-people-and-computers", "do-work/layer_algebra.py")
+        sr = _budag.load_tool_file("share-cursors-between-people-and-computers", "do-work/session_replay.py")
+        if self._session_replay_store is None:
+            base = (Path(getattr(self.cfg, "data_dir", Path.home() / ".xdive")).expanduser() / "session-replays") if self.cfg is not None else None
+            self._session_replay_store = sr.SessionReplayStore(base)
+        return la, sr, self._session_replay_store
+
     def gesture_bindings(self):
         """Lazily load canonical per-profile GestureBindingTable."""
         if self._gesture_bindings is None:
@@ -615,6 +625,63 @@ class Hub:
                 space_store=self.space_layer_store(),
             )
         return self._screen_layer_bridge
+
+    def _party_and_drop_stores(self):
+        from .. import _budag
+
+        _budag.ensure_tool_path("share-anything", "do-work/python")
+        import share_anything
+
+        if self._party_store is None or self._drop_store is None:
+            data_dir = (
+                Path(getattr(self.cfg, "data_dir", Path.home() / ".xdive")).expanduser()
+                if self.cfg is not None
+                else None
+            )
+            grants = self._shared_surface.grants if self._shared_surface is not None else None
+            self._party_store = share_anything.PartyRoomStore(
+                store_path=(data_dir / "party-state.json") if data_dir is not None else None,
+                grants_store=grants,
+            )
+
+            def _put_screen_drop(item_payload: dict) -> dict:
+                if self._screen_layer_bridge is not None:
+                    item = self._screen_layer_bridge._put_board_item(item_payload)
+                    try:
+                        task = asyncio.get_running_loop().create_task(
+                            self._screen_layer_bridge.broadcast({"type": "item:put", "item": item})
+                        )
+                        self._telling.add(task)
+                        task.add_done_callback(self._telling.discard)
+                    except RuntimeError:
+                        pass
+                    return {"delivered": True, "bridge_item_id": item["id"], "layer_path": item.get("layer_path")}
+                return {"delivered": True, "queued_for_screen_layer": True}
+
+            self._drop_store = share_anything.DropStore(
+                store_path=(data_dir / "drops-state.json") if data_dir is not None else None,
+                party_store=self._party_store,
+                screen_layer_put_fn=_put_screen_drop,
+            )
+        elif self._shared_surface is not None and self._party_store.grants_store is None:
+            self._party_store.grants_store = self._shared_surface.grants
+        return share_anything, self._party_store, self._drop_store
+
+    def _handle_profile_resolve(self, req: dict) -> dict:
+        from .. import _budag
+
+        _budag.ensure_tool_path("person-profile", "do-work/python")
+        import person_profile
+
+        target = req.get("profile") or req.get("profile_id") or req.get("actor_id") or self.active_profile_id or "base:default"
+        resolved = person_profile.resolve_profile(
+            target,
+            overlays=req.get("overlays"),
+            context=req.get("context"),
+            store=self.profiles if self.profiles else None,
+            now_dt=req.get("now_dt") or req.get("now"),
+        )
+        return {"ok": True, "profile": resolved, "resolved": resolved.get("_resolved")}
 
     def seat_of_session(self, session_id):
         """The seat's {name, voice} for an AI session id, or None (no seat yet for it)."""
@@ -719,6 +786,13 @@ class Hub:
         task.add_done_callback(self._telling.discard)
         return True
 
+    def _wake_message(self, heard: dict, name: str) -> str:
+        profile = None
+        if getattr(self, "active_profile_id", None) and isinstance(getattr(self, "profiles", None), dict):
+            profile = self.profiles.get(self.active_profile_id)
+        include_seeds = True if getattr(self.cfg, "wake_seeds", False) else None
+        return wake.message(heard, name, include_seeds=include_seeds, profile=profile)
+
     async def _wake_or_spawn(self, listener, argv, heard: dict, name: str) -> None:
         spoken = str(heard.get("text") or "").strip()
         # Voice launch or control of canonical guided-tours (returnable onboarding anytime)
@@ -750,7 +824,7 @@ class Hub:
                 spawn_argv = wake.spawn_command(title=heard.get("text", "Voice task")[:60])
                 if spawn_argv is not None:
                     actor = actions[0].get("actor") or "worker"
-                    words = await asyncio.to_thread(wake.message, heard, actor)
+                    words = await asyncio.to_thread(self._wake_message, heard, actor)
                     tid, err = await wake.spawn(spawn_argv, words)
                     if err is None:
                         log(f"push to talk: auto-spawned parallel thread {tid or actor} while {redact(name)} was busy")
@@ -761,7 +835,7 @@ class Hub:
     async def _wake_chat(self, listener, argv, heard: dict, name: str) -> None:
         self._active_wakes.add(listener.client)
         try:
-            words = await asyncio.to_thread(wake.message, heard, name)
+            words = await asyncio.to_thread(self._wake_message, heard, name)
             failed = await wake.run(argv, words, listener.client)
             if failed is not None:
                 log(f"push to talk: could not wake {redact(name)}'s chat ({failed}): kept for its next listen")
@@ -818,7 +892,7 @@ class Hub:
                     spawn_argv = wake.spawn_command(project=project, title=text[:60])
                     if spawn_argv is None:
                         raise ValueError("no spawn command configured in wake.json")
-                    words = await asyncio.to_thread(wake.message, heard, act.get("actor") or "worker")
+                    words = await asyncio.to_thread(self._wake_message, heard, act.get("actor") or "worker")
                     tid, err = await wake.spawn(spawn_argv, words)
                     if err is not None:
                         raise ValueError(f"spawn failed: {err}")
@@ -1526,6 +1600,24 @@ class Hub:
         )
         return {"ok": True, **out}
 
+    async def handle_action_ladder_resolve(self, req: dict) -> dict:
+        task = str(req.get("task") or "")
+        res = await asyncio.to_thread(
+            action_ladder.resolve_ladder,
+            task,
+            domain=req.get("domain") if isinstance(req.get("domain"), str) else None,
+            app=req.get("app") if isinstance(req.get("app"), str) else None,
+            available_interfaces=req.get("available_interfaces"),
+            failed_rungs=req.get("failed_rungs"),
+            extra_rungs=req.get("extra_rungs") if isinstance(req.get("extra_rungs"), list) else None,
+            config=req.get("config") if isinstance(req.get("config"), dict) else None,
+        )
+        return {"ok": True, **res.to_dict()}
+
+    async def handle_action_ladder_config(self, _req: dict) -> dict:
+        cfg = await asyncio.to_thread(action_ladder.load_ladder_config)
+        return {"ok": True, "config": cfg}
+
     async def handle_byo_models_list(self, req: dict) -> dict:
         providers = await asyncio.to_thread(harnesses_and_byo.list_byo_provider_templates)
         return {
@@ -1882,7 +1974,7 @@ class Hub:
                 elif req.get("op") == "present":
                     await self.stay_present(reader, writer, client, req)
                     return
-                if req.get("op") == "listen":
+                elif req.get("op") == "listen":
                     result = {"value": (heard := await self.listen(reader, client, req))}
                 elif req.get("op") == "mic":  # the one row a gesture writes: {"op": "mic", "state": "paused"|"open"}
                     for s in list(self.sessions):
@@ -1957,6 +2049,10 @@ class Hub:
                     result = {"value": await self.handle_profile_returnable_setups(req)}
                 elif req.get("op") == "harnesses_list":
                     result = {"value": await self.handle_harnesses_list(req)}
+                elif req.get("op") == "action_ladder_resolve":
+                    result = {"value": await self.handle_action_ladder_resolve(req)}
+                elif req.get("op") == "action_ladder_config":
+                    result = {"value": await self.handle_action_ladder_config(req)}
                 elif req.get("op") == "installed_harnesses":
                     result = {"value": await self.handle_installed_harnesses(req)}
                 elif req.get("op") == "actor_open_in":
@@ -1998,6 +2094,22 @@ class Hub:
                     result = {"value": space_layers.space_layer_filter(store, req)}
                 elif req.get("op") == "gesture_bindings_resolve":
                     result = {"value": space_layers.gesture_bindings_resolve(self.gesture_bindings(), req)}
+                elif req.get("op") in (
+                    "layer_set_opacity",
+                    "layer_select",
+                    "layer_merge",
+                    "layer_flatten",
+                    "layer_group",
+                    "layer_duplicate",
+                    "layer_reorder",
+                    "layer_view_all",
+                    "layer_set_look",
+                ):
+                    la, _, sr_store = self._layer_algebra_and_replay()
+                    result = {"value": la.dispatch_layer_op(self.space_layer_store(), req["op"], req, replay_store=sr_store)}
+                elif req.get("op") in ("session_save", "session_list", "session_replay"):
+                    _, sr, sr_store = self._layer_algebra_and_replay()
+                    result = {"value": sr.dispatch_session_op(sr_store, req["op"], req, space_store=self.space_layer_store())}
                 elif req.get("op") == "surface_share":
                     result = {"value": await asyncio.to_thread(self.shared_surface_session().share, req)}
                 elif req.get("op") == "surface_publish":
@@ -2029,6 +2141,22 @@ class Hub:
                     result = {"value": await asyncio.to_thread(self.shared_surface_session().grants.access, grant=req["grant"])}
                 elif req.get("op") == "share_list":
                     result = {"value": {"grants": await asyncio.to_thread(self.shared_surface_session().grants.list_grants)}}
+                elif req.get("op") in (
+                    "party_status",
+                    "party_set_mode",
+                    "party_knock",
+                    "party_respond",
+                    "roster_list",
+                    "roster_upsert",
+                    "drop_send",
+                    "drop_list",
+                    "drop_ack",
+                ):
+                    sa_mod, pstore, dstore = self._party_and_drop_stores()
+                    op_req = {**req, **({"kind": kind} if kind is not None and "kind" not in req and (req.get("op") in ("roster_upsert", "drop_send") or client is None) else {})}
+                    result = {"value": sa_mod.dispatch_op(req["op"], op_req, party_store=pstore, drop_store=dstore, default_actor=client)}
+                elif req.get("op") == "profile_resolve":
+                    result = {"value": self._handle_profile_resolve(req)}
                 elif req.get("op") == "act" and isinstance(req.get("lines"), list) and req["lines"] and all(
                     isinstance(ln, str) and (ln.strip().split(None, 1)[0].lower() in marks_adapter.ALL_DRAW_VERBS or ln.strip().split(None, 1)[0].lower() in ("clear", "undo"))
                     for ln in req["lines"] if isinstance(ln, str) and ln.strip()

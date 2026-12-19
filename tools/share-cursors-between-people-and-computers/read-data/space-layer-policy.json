@@ -1,0 +1,47 @@
+{
+  "_what": "Pure DATA policy for tools/share-cursors-between-people-and-computers (space-layer-engine): fail-closed ACL roles/states/join-rules, BLAKE3 snapshot identity format, and multi-cursor live/palette algebra.",
+  "snapshot_kind": "space-layer-snapshot-v1",
+  "identity_prefix": "1f:",
+  "read_only_roles": ["read-only", "subscriber", "viewer"],
+  "write_roles": ["owner", "member"],
+  "role_aliases": {
+    "readonly": "read-only"
+  },
+  "valid_states": ["member", "lapsed", "left", "removed", "revoked", "none"],
+  "known_join_keys": ["free", "invited", "access"],
+  "cursor_live_s": 1.5,
+  "cursor_palette": [
+    "#E8590C",
+    "#1971C2",
+    "#2F9E44",
+    "#9C36B5",
+    "#C2255C",
+    "#0B7285",
+    "#F08C00",
+    "#5F3DC4"
+  ],
+  "layer_defaults": {
+    "visible": true,
+    "opacity": 1.0,
+    "blend_mode": "normal",
+    "locked": false,
+    "selected": false,
+    "look_ref": null
+  },
+  "blend_modes": [
+    "normal",
+    "multiply",
+    "screen",
+    "overlay",
+    "darken",
+    "lighten",
+    "color-dodge",
+    "color-burn",
+    "hard-light",
+    "soft-light",
+    "difference",
+    "exclusion"
+  ],
+  "select_modes": ["replace", "add", "toggle", "all", "none"],
+  "opacity_range": [0.0, 1.0]
+}

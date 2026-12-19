@@ -1,0 +1,162 @@
+{
+  "_what": "Canonical open DATA contract for ActorSurface providers and demand-tiered frame streaming in tools/capture-the-screen (Phase S1/S2/S3). Uniform across every actor (human, coworker, friend, AI, script, remote peer) with zero human-vs-AI branches or closed provider enums.",
+  "schema_version": "1.0.0",
+  "actor_symmetry": true,
+  "hover_glance": {
+    "delay_ms": 180,
+    "dismiss_grace_ms": 90,
+    "thumbnail_max_edge_px": 320,
+    "preview_aspect_ratio": 1.6,
+    "fallback_provider_id": "activity_canvas",
+    "hint_text": "Click to focus · ⌘-click to multi-select"
+  },
+  "demand_tiers": {
+    "dormant": {
+      "id": "dormant",
+      "max_fps": 0,
+      "max_edge_px": 0,
+      "capture_enabled": false,
+      "dirty_frame_cache": false,
+      "zero_copy_surface": false,
+      "purpose": "Default unviewed actor surface — strictly 0 Hz capture and zero GPU/CPU decode cost."
+    },
+    "glance": {
+      "id": "glance",
+      "max_fps": 2,
+      "max_edge_px": 320,
+      "capture_enabled": true,
+      "dirty_frame_cache": true,
+      "zero_copy_surface": false,
+      "purpose": "0-click hover preview card (>= 180ms dwell) — low-rate dirty thumbnail captured off-main-thread."
+    },
+    "live": {
+      "id": "live",
+      "max_fps": 60,
+      "max_edge_px": 1920,
+      "capture_enabled": true,
+      "dirty_frame_cache": false,
+      "zero_copy_surface": true,
+      "purpose": "Active 1 / K / All live interactive surface viewer (PiP, mosaic grid, or spatial canvas)."
+    }
+  },
+  "providers": [
+    {
+      "id": "virtual_display",
+      "label": "Virtual Display",
+      "icon": "display",
+      "priority": 1,
+      "locality": "local",
+      "requires_screen_recording": true,
+      "isolates_user_desktop": true,
+      "supports_live_frames": true,
+      "supports_input_routing": true,
+      "platforms": [
+        "macos"
+      ],
+      "backend_api": "CGVirtualDisplay+ScreenCaptureKit",
+      "supported_tiers": [
+        "dormant",
+        "glance",
+        "live"
+      ],
+      "description": "Dedicated off-screen virtual display owned by an actor so background work never crowds or hijacks the user's visible desktop."
+    },
+    {
+      "id": "desktop_independent_window",
+      "label": "App Window",
+      "icon": "macwindow",
+      "priority": 2,
+      "locality": "local",
+      "requires_screen_recording": true,
+      "isolates_user_desktop": false,
+      "supports_live_frames": true,
+      "supports_input_routing": true,
+      "platforms": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "backend_api": "SCContentFilter.desktopIndependentWindow",
+      "supported_tiers": [
+        "dormant",
+        "glance",
+        "live"
+      ],
+      "description": "Single window captured independently of desktop stacking order via ScreenCaptureKit, WGC, or PipeWire."
+    },
+    {
+      "id": "webrtc_peer",
+      "label": "Remote Screen",
+      "icon": "video",
+      "priority": 3,
+      "locality": "remote",
+      "requires_screen_recording": false,
+      "isolates_user_desktop": true,
+      "supports_live_frames": true,
+      "supports_input_routing": true,
+      "platforms": [
+        "macos",
+        "windows",
+        "linux",
+        "ios",
+        "web"
+      ],
+      "backend_api": "share-anything.webrtc",
+      "supported_tiers": [
+        "dormant",
+        "glance",
+        "live"
+      ],
+      "description": "Peer-to-peer WebRTC video and interaction stream from a remote computer, phone, or coworker over share-anything."
+    },
+    {
+      "id": "activity_canvas",
+      "label": "Activity View",
+      "icon": "terminal",
+      "priority": 4,
+      "locality": "universal",
+      "requires_screen_recording": false,
+      "isolates_user_desktop": true,
+      "supports_live_frames": false,
+      "supports_input_routing": false,
+      "platforms": [
+        "macos",
+        "windows",
+        "linux",
+        "ios",
+        "web",
+        "headless"
+      ],
+      "backend_api": "screens.activity_projection",
+      "supported_tiers": [
+        "dormant",
+        "glance",
+        "live"
+      ],
+      "description": "Clean structured live activity projection for CLI subagents, voice-only actors, or ungranted surfaces — never renders a blank black rectangle."
+    }
+  ],
+  "viewer_layouts": [
+    {
+      "id": "single_pip",
+      "label": "Single view",
+      "min_surfaces": 1,
+      "max_surfaces": 1,
+      "default_tier": "live"
+    },
+    {
+      "id": "multi_grid",
+      "label": "Live grid",
+      "min_surfaces": 2,
+      "max_surfaces": 9,
+      "default_tier": "live"
+    },
+    {
+      "id": "spatial_canvas",
+      "label": "Team space",
+      "min_surfaces": 1,
+      "max_surfaces": 64,
+      "default_tier": "live"
+    }
+  ]
+}

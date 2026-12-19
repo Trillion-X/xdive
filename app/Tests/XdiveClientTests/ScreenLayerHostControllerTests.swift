@@ -21,6 +21,103 @@ import WebKit
         #expect(panel.collectionBehavior.contains(.canJoinAllSpaces))
         #expect(panel.collectionBehavior.contains(.fullScreenAuxiliary))
         #expect(panel.level.rawValue == NSWindow.Level.screenSaver.rawValue - 1)
+        #expect(panel.sharingType == .readOnly)
+    }
+
+    @MainActor
+    @Test func interactiveModeRaisesPanelWithNonZeroHitBackingAndRestoresCleanly() {
+        _ = NSApplication.shared
+        let ctrl = ScreenLayerHostController()
+        ctrl.rebuild()
+        defer { ctrl.hide() }
+
+        #expect(!ctrl.hostedPanels.isEmpty)
+        for panel in ctrl.hostedPanels {
+            #expect(panel.backgroundColor == .clear)
+            #expect(panel.backgroundColor.alphaComponent == 0)
+            #expect(panel.level == ScreenLayerPanel.restingLevel)
+            #expect(panel.ignoresMouseEvents)
+            #expect(!panel.allowKeyFocus)
+            #expect(!panel.canBecomeKey)
+            #expect(panel.sharingType == .readOnly)
+        }
+        for webView in ctrl.hostedWebViews {
+            #expect(webView.acceptsFirstMouse(for: nil))
+        }
+
+        ctrl.setInteractive(true)
+        #expect(ctrl.isInteractive)
+        for panel in ctrl.hostedPanels {
+            #expect(panel.backgroundColor.alphaComponent > 0)
+            #expect(panel.backgroundColor == ScreenLayerPanel.interactiveBackingColor)
+            #expect(panel.level.rawValue > NSWindow.Level.screenSaver.rawValue)
+            #expect(panel.level == ScreenLayerPanel.interactiveLevel)
+            #expect(!panel.ignoresMouseEvents)
+            #expect(panel.allowKeyFocus)
+            #expect(panel.canBecomeKey)
+            #expect(!panel.becomesKeyOnlyIfNeeded)
+            #expect(panel.sharingType == .readOnly)
+        }
+
+        ctrl.setInteractive(false)
+        #expect(!ctrl.isInteractive)
+        for panel in ctrl.hostedPanels {
+            #expect(panel.backgroundColor == .clear)
+            #expect(panel.backgroundColor.alphaComponent == 0)
+            #expect(panel.level == ScreenLayerPanel.restingLevel)
+            #expect(panel.ignoresMouseEvents)
+            #expect(!panel.allowKeyFocus)
+            #expect(!panel.canBecomeKey)
+            #expect(panel.becomesKeyOnlyIfNeeded)
+            #expect(panel.sharingType == .readOnly)
+        }
+    }
+
+    @MainActor
+    @Test func allOverlayPanelsDefaultToReadOnlySharingWhileCaptureFilterControlsModelVisibility() {
+        _ = NSApplication.shared
+        let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)
+        let rect = CGRect(x: 0, y: 0, width: 240, height: 120)
+
+        let screenLayerPanel = ScreenLayerPanel(display: display, mainHeight: 900)
+        let hoverCardPanel = ActorHoverGlancePanel(contentRect: rect)
+        let tooltipPanel = XdiveTooltipPanel(contentRect: rect)
+        let quickActionPanel = FloatingActorActionPanel(contentRect: rect)
+
+        #expect(screenLayerPanel.sharingType == .readOnly)
+        #expect(hoverCardPanel.sharingType == .readOnly)
+        #expect(tooltipPanel.sharingType == .readOnly)
+        #expect(quickActionPanel.sharingType == .readOnly)
+
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let overlayPanel = OverlayPanel(screen: screen, displayID: CGMainDisplayID())
+            #expect(overlayPanel.sharingType == .readOnly)
+        }
+
+        let overlay = OverlayController()
+        overlay.show()
+        defer { overlay.hide() }
+
+        overlay.setVisibleToCapture(false)
+        for panel in overlay.panels {
+            #expect(panel.sharingType == .readOnly)
+        }
+
+        overlay.screenLayer.setVisibleToModel(false)
+        for panel in overlay.screenLayer.hostedPanels {
+            #expect(panel.sharingType == .readOnly)
+        }
+        let drawLayer = OwnWindows.drawLayer()
+        #expect(!drawLayer.visible)
+        let filter = OwnWindowFilter.choose(
+            includeOwn: false,
+            drawVisible: drawLayer.visible,
+            drawWindows: drawLayer.ids
+        )
+        for winID in drawLayer.ids {
+            #expect(!filter.shows(winID, isOurs: true))
+        }
+        overlay.screenLayer.setVisibleToModel(true)
     }
 
     @MainActor

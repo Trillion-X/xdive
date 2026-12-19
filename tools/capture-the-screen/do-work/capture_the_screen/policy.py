@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from . import _rust_bridge
 from .types import DisplayGeometry
 
 DEFAULT_POLICY_PATH = Path(__file__).resolve().parents[2] / "read-data" / "capture-policy.json"
@@ -68,6 +69,26 @@ def select_resolution(
     6. Policy default_tier (routine, 1024px)
     """
     cfg = policy if policy is not None else load_capture_policy()
+    rust_res = _rust_bridge.call_json(
+        "frame_diff_select_resolution_json",
+        {
+            "policy": cfg,
+            "mode": mode,
+            "task": task,
+            "annotate": bool(annotate),
+            "detail": bool(detail),
+            "retry_attempt": int(retry_attempt),
+        },
+    )
+    if rust_res is not None:
+        if "error" in rust_res:
+            raise ValueError(str(rust_res["error"]))
+        return ResolutionSpec(
+            tier=str(rust_res["tier"]),
+            max_edge_px=int(rust_res["max_edge_px"]),
+            jpeg_quality=int(rust_res["jpeg_quality"]),
+            reason=str(rust_res["reason"]),
+        )
     res_cfg = cfg["resolution"]
     tiers: dict[str, dict[str, Any]] = res_cfg["tiers"]
     task_map: dict[str, str] = res_cfg.get("task_tier_map", {})
@@ -187,8 +208,31 @@ class CoordinateMapper:
     def normalize_point(self, nx: float, ny: float) -> NormalizedPoint:
         return NormalizedPoint(self._bound_norm(nx, "x"), self._bound_norm(ny, "y"))
 
+    def _rust_coords(self, op: str, **kwargs: Any) -> dict[str, Any] | None:
+        payload: dict[str, Any] = {
+            "op": op,
+            "norm_min": self.norm_min,
+            "norm_max": self.norm_max,
+            "clamp": self.clamp,
+            "clamp_inside_bounds": self.clamp_inside_bounds,
+            **kwargs,
+        }
+        res = _rust_bridge.call_json("frame_diff_coords_json", payload)
+        if res is not None and "error" in res:
+            raise ValueError(str(res["error"]))
+        return res
+
     def to_frame_pixels(self, nx: float, ny: float, frame_width: int, frame_height: int) -> tuple[int, int]:
         """Convert 0-1000 normalized point into pixel coordinates on a captured frame."""
+        res = self._rust_coords(
+            "to_frame_pixels",
+            x=float(nx),
+            y=float(ny),
+            frame_width=int(frame_width),
+            frame_height=int(frame_height),
+        )
+        if res is not None and res.get("px") is not None and res.get("py") is not None:
+            return int(res["px"]), int(res["py"])
         if frame_width <= 0 or frame_height <= 0:
             raise ValueError(f"frame dimensions must be positive: {frame_width}x{frame_height}")
         pt = self.normalize_point(nx, ny)
@@ -203,6 +247,15 @@ class CoordinateMapper:
 
     def from_frame_pixels(self, px: float, py: float, frame_width: int, frame_height: int) -> NormalizedPoint:
         """Convert frame pixel coordinates into 0-1000 normalized space."""
+        res = self._rust_coords(
+            "from_frame_pixels",
+            x=float(px),
+            y=float(py),
+            frame_width=int(frame_width),
+            frame_height=int(frame_height),
+        )
+        if res is not None and res.get("x") is not None and res.get("y") is not None:
+            return NormalizedPoint(float(res["x"]), float(res["y"]))
         if frame_width <= 0 or frame_height <= 0:
             raise ValueError(f"frame dimensions must be positive: {frame_width}x{frame_height}")
         nx = (float(px) / float(frame_width)) * self.norm_span + self.norm_min
@@ -214,6 +267,19 @@ class CoordinateMapper:
 
         Supports multi-monitor layouts including negative display origins.
         """
+        res = self._rust_coords(
+            "to_display_points",
+            x=float(nx),
+            y=float(ny),
+            display={
+                "x": float(display.x),
+                "y": float(display.y),
+                "width_pt": float(display.width_pt),
+                "height_pt": float(display.height_pt),
+            },
+        )
+        if res is not None and res.get("x") is not None and res.get("y") is not None:
+            return float(res["x"]), float(res["y"])
         if display.width_pt <= 0 or display.height_pt <= 0:
             raise ValueError(f"display dimensions must be positive: {display.width_pt}x{display.height_pt}")
         pt = self.normalize_point(nx, ny)
@@ -230,6 +296,19 @@ class CoordinateMapper:
 
     def from_display_points(self, x: float, y: float, display: DisplayGeometry) -> NormalizedPoint:
         """Convert global display coordinates into 0-1000 normalized space."""
+        res = self._rust_coords(
+            "from_display_points",
+            x=float(x),
+            y=float(y),
+            display={
+                "x": float(display.x),
+                "y": float(display.y),
+                "width_pt": float(display.width_pt),
+                "height_pt": float(display.height_pt),
+            },
+        )
+        if res is not None and res.get("x") is not None and res.get("y") is not None:
+            return NormalizedPoint(float(res["x"]), float(res["y"]))
         if display.width_pt <= 0 or display.height_pt <= 0:
             raise ValueError(f"display dimensions must be positive: {display.width_pt}x{display.height_pt}")
         nx = ((float(x) - display.x) / display.width_pt) * self.norm_span + self.norm_min
@@ -255,6 +334,18 @@ class CoordinateMapper:
         frame_height: int,
     ) -> tuple[int, int, int, int]:
         """Convert a 0-1000 bounding box to (x1, y1, x2, y2) frame pixel coordinates."""
+        res = self._rust_coords(
+            "box_to_frame_pixels",
+            x1=float(box.x1),
+            y1=float(box.y1),
+            x2=float(box.x2),
+            y2=float(box.y2),
+            frame_width=int(frame_width),
+            frame_height=int(frame_height),
+        )
+        if res is not None and isinstance(res.get("box_px"), list) and len(res["box_px"]) == 4:
+            b = res["box_px"]
+            return int(b[0]), int(b[1]), int(b[2]), int(b[3])
         if frame_width <= 0 or frame_height <= 0:
             raise ValueError(f"frame dimensions must be positive: {frame_width}x{frame_height}")
         p1 = self.normalize_point(min(box.x1, box.x2), min(box.y1, box.y2))
@@ -276,6 +367,22 @@ class CoordinateMapper:
         display: DisplayGeometry,
     ) -> tuple[float, float, float, float]:
         """Convert a 0-1000 bounding box to (x1, y1, x2, y2) global display coordinates."""
+        res = self._rust_coords(
+            "box_to_display_points",
+            x1=float(box.x1),
+            y1=float(box.y1),
+            x2=float(box.x2),
+            y2=float(box.y2),
+            display={
+                "x": float(display.x),
+                "y": float(display.y),
+                "width_pt": float(display.width_pt),
+                "height_pt": float(display.height_pt),
+            },
+        )
+        if res is not None and isinstance(res.get("box_pt"), list) and len(res["box_pt"]) == 4:
+            b = res["box_pt"]
+            return float(b[0]), float(b[1]), float(b[2]), float(b[3])
         if display.width_pt <= 0 or display.height_pt <= 0:
             raise ValueError(f"display dimensions must be positive: {display.width_pt}x{display.height_pt}")
         p1 = self.normalize_point(min(box.x1, box.x2), min(box.y1, box.y2))
@@ -331,6 +438,33 @@ class ClickRetryPolicy:
         """Decide whether to retry after `failed_attempt` (1-based) and at what delay + resolution."""
         if failed_attempt < 1:
             raise ValueError(f"failed_attempt must be >= 1, got {failed_attempt}")
+
+        rust_res = _rust_bridge.call_json(
+            "frame_diff_click_retry_json",
+            {
+                "policy": self._policy,
+                "failed_attempt": int(failed_attempt),
+                "failure_reason": str(failure_reason),
+                "current_mode": str(current_mode),
+            },
+        )
+        if rust_res is not None:
+            if "error" in rust_res:
+                raise ValueError(str(rust_res["error"]))
+            rspec = rust_res["resolution"]
+            return RetryDecision(
+                should_retry=bool(rust_res["should_retry"]),
+                next_attempt=int(rust_res["next_attempt"]),
+                delay_ms=float(rust_res["delay_ms"]),
+                resolution=ResolutionSpec(
+                    tier=str(rspec["tier"]),
+                    max_edge_px=int(rspec["max_edge_px"]),
+                    jpeg_quality=int(rspec["jpeg_quality"]),
+                    reason=str(rspec["reason"]),
+                ),
+                verify_change_timeout_ms=float(rust_res["verify_change_timeout_ms"]),
+                reason=str(rust_res["reason"]),
+            )
 
         base_res = select_resolution(current_mode, policy=self._policy)
 

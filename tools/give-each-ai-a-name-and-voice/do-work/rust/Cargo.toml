@@ -1,0 +1,30 @@
+[package]
+name = "seat-assigner"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Deterministic seat assignment, collision-free pronounceable call-name synthesis, session/client key reconciliation, 16-hex BLAKE2b avatar seeds, and atomic JSON persistence"
+
+[lib]
+name = "seat_assigner"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "seat-assigner"
+path = "src/main.rs"
+
+[dependencies]
+blake2 = "0.10"
+indexmap = { version = "2", features = ["serde"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

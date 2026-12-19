@@ -67,6 +67,10 @@ public enum EventType {
     public static let clockSyncReply = "clock.sync.reply"
     /// Speech was heard while `Only my voice` was on, but it did not match the enrolled voiceprint.
     public static let voiceGateRejected = "voice_gate_rejected"
+    /// Open trigger-dispatched host operation (e.g. "undock", "dock", "show_everyone", custom profile triggers).
+    public static let triggerOperation = "trigger.operation"
+    /// Explicit surface placement update from profile/control trigger.
+    public static let surfacePlacement = "surface.placement"
     public static let error = "error"
 }
 
@@ -605,6 +609,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     /// True when actively connected to the live xdive call (`present` / MCP / live socket session);
     /// false when merely discovered passively as a disk process or transcript.
     public var on_call: Bool?
+    /// True when an idle background terminal/process is marked as an idle zombie by actor discovery.
+    public var is_idle_zombie: Bool?
 
     /// Resolved call status: explicit `on_call` when provided by the brain, else inferred from live socket id or speech.
     public var isOnCall: Bool {
@@ -619,7 +625,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         working_on: String?,
         speaking: Bool,
         provider: String? = nil,
-        on_call: Bool? = nil
+        on_call: Bool? = nil,
+        is_idle_zombie: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -628,6 +635,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.speaking = speaking
         self.provider = provider
         self.on_call = on_call
+        self.is_idle_zombie = is_idle_zombie
     }
 }
 
@@ -990,6 +998,34 @@ public struct VoiceGateRejectedEvent: Codable, Equatable, Sendable {
         self.kind = kind
         self.source = source
         self.message = message
+    }
+}
+
+/// Open trigger-dispatched host shell operation emitted by the brain (`trigger.operation` / `surface.placement`).
+public struct TriggerOperationEvent: Codable, Equatable, Sendable {
+    public var operation: String
+    public var op: String?
+    public var args: [String: JSONValue]?
+
+    public var resolvedOperation: String {
+        let trimmed = operation.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return (op ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(operation: String, op: String? = nil, args: [String: JSONValue]? = nil) {
+        self.operation = operation
+        self.op = op
+        self.args = args
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedOp = try c.decodeIfPresent(String.self, forKey: .op)
+        let decodedOperation = try c.decodeIfPresent(String.self, forKey: .operation)
+        self.operation = decodedOperation ?? decodedOp ?? ""
+        self.op = decodedOp
+        self.args = try c.decodeIfPresent([String: JSONValue].self, forKey: .args)
     }
 }
 

@@ -1,0 +1,21 @@
+{
+  "_what": "Pure DATA policy for sub-millisecond presence-state merge, dedupe, anonymous transport filtering, on-call derivation, and stale-actor garbage collection in step-log-engine.",
+  "stale_after_s": 180.0,
+  "dissolving_after_s": 90.0,
+  "anonymous_name_prefixes": ["mcp_"],
+  "anonymous_name_min_hex_len": 8,
+  "on_call_sources": ["socket"],
+  "on_call_transports": ["socket"],
+  "on_call_id_prefixes": ["present:"],
+  "preserve_fields": [
+    "name",
+    "voice",
+    "provider",
+    "working_on",
+    "avatar_seed",
+    "source",
+    "transport",
+    "where",
+    "kind"
+  ]
+}

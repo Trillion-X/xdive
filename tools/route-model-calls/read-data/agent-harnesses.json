@@ -300,6 +300,64 @@
       "default_socket_env": "MASTRA_SOCKET"
     },
     {
+      "id": "gemini-cli",
+      "aliases": ["cli:gemini"],
+      "name": "Gemini CLI",
+      "provider": "gemini",
+      "category": "cli",
+      "binaries": ["gemini"],
+      "app_bundles": [],
+      "protocols": ["mcp", "acp", "unix-socket"],
+      "status_args": ["--version"],
+      "cli_resume_flag": ["--resume"],
+      "connect_hint": "Register xdive in ~/.gemini/settings.json MCP servers or connect via ACP.",
+      "default_socket_env": "GEMINI_CLI_SOCKET",
+      "mcp_config": {
+        "config_path": ".gemini/settings.json",
+        "detect_dirs": [".gemini"],
+        "format": "json",
+        "servers_key": "mcpServers",
+        "entry_style": "standard",
+        "auto_attach": false
+      }
+    },
+    {
+      "id": "amp",
+      "name": "Amp",
+      "provider": "amp",
+      "category": "cli",
+      "binaries": ["amp"],
+      "app_bundles": [],
+      "protocols": ["mcp", "unix-socket"],
+      "status_args": ["--version"],
+      "connect_hint": "Register xdive inside Amp MCP configuration.",
+      "default_socket_env": "AMP_SOCKET"
+    },
+    {
+      "id": "qwen-code",
+      "name": "Qwen Code",
+      "provider": "qwen",
+      "category": "cli",
+      "binaries": ["qwen"],
+      "app_bundles": [],
+      "protocols": ["mcp", "openai-compat", "unix-socket"],
+      "status_args": ["--version"],
+      "connect_hint": "Connect Qwen Code via MCP or OpenAI-compatible route.",
+      "default_socket_env": "QWEN_CODE_SOCKET"
+    },
+    {
+      "id": "github-copilot-cli",
+      "name": "GitHub Copilot CLI",
+      "provider": "github",
+      "category": "cli",
+      "binaries": ["copilot", "github-copilot-cli"],
+      "app_bundles": [],
+      "protocols": ["mcp", "unix-socket"],
+      "status_args": ["--version"],
+      "connect_hint": "Register xdive in GitHub Copilot CLI MCP settings.",
+      "default_socket_env": "GITHUB_COPILOT_SOCKET"
+    },
+    {
       "id": "custom-mcp",
       "name": "Custom MCP",
       "category": "protocol",

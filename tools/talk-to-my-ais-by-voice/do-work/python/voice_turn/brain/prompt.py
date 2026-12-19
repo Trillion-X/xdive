@@ -324,6 +324,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    action_ladder_hint: str = "",
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -344,6 +345,8 @@ def build_context(
         )
     for h in hints or []:
         lines.append(h)
+    if action_ladder_hint:
+        lines.append(action_ladder_hint)
     if tasks_summary and tasks_summary != "none":
         lines.append("Tasks:\n" + tasks_summary)
     if notes:

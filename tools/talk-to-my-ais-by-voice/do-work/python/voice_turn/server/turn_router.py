@@ -50,6 +50,82 @@ def load_routing_config(path: Path | None = None) -> dict[str, Any]:
     return data
 
 
+def resolve_turn_release_profile(
+    *,
+    surface: str | None = None,
+    profile: str | None = None,
+    overrides: dict[str, Any] | None = None,
+    config: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Resolve the active DATA Turn-Release Policy profile for VAD & turn-release timing."""
+    cfg = config if isinstance(config, dict) else load_routing_config()
+    tr = cfg.get("turn_release") if isinstance(cfg.get("turn_release"), dict) else {}
+    profiles = tr.get("profiles") if isinstance(tr.get("profiles"), dict) else {}
+    surface_map = tr.get("surface_profiles") if isinstance(tr.get("surface_profiles"), dict) else {}
+    default_name = str(tr.get("default_profile") or "thoughtful").strip() or "thoughtful"
+
+    def _lookup_ci(table: dict[str, Any], key: str | None) -> tuple[str, Any] | None:
+        needle = str(key or "").strip()
+        if not needle:
+            return None
+        if needle in table:
+            return needle, table[needle]
+        needle_cf = needle.casefold()
+        for k, v in table.items():
+            if str(k).casefold() == needle_cf:
+                return str(k), v
+        return None
+
+    chosen_name = default_name
+    chosen_body: dict[str, Any] | None = None
+
+    if profile:
+        hit = _lookup_ci(profiles, profile)
+        if hit is not None and isinstance(hit[1], dict):
+            chosen_name, chosen_body = hit[0], dict(hit[1])
+        else:
+            mapped = _lookup_ci(surface_map, profile)
+            if mapped is not None:
+                hit2 = _lookup_ci(profiles, str(mapped[1]))
+                if hit2 is not None and isinstance(hit2[1], dict):
+                    chosen_name, chosen_body = hit2[0], dict(hit2[1])
+    elif surface:
+        mapped = _lookup_ci(surface_map, surface)
+        if mapped is not None:
+            hit = _lookup_ci(profiles, str(mapped[1]))
+            if hit is not None and isinstance(hit[1], dict):
+                chosen_name, chosen_body = hit[0], dict(hit[1])
+        if chosen_body is None:
+            hit = _lookup_ci(profiles, surface)
+            if hit is not None and isinstance(hit[1], dict):
+                chosen_name, chosen_body = hit[0], dict(hit[1])
+
+    if chosen_body is None:
+        hit = _lookup_ci(profiles, default_name)
+        if hit is not None and isinstance(hit[1], dict):
+            chosen_name, chosen_body = hit[0], dict(hit[1])
+        else:
+            chosen_body = {
+                "pause_budget_ms": 2400,
+                "coalesce_grace_ms": 1300,
+                "incomplete_hold_ms": 3200,
+                "hesitation_bonus_ms": 900,
+                "joined_fragment_bonus_ms": 700,
+                "queued_chunk_hold_ms": 250,
+                "vad_min_hangover_ms": 1350,
+                "vad_noise_escape_ms": 1650,
+                "smart_turn_ask_floor_ms": 450,
+                "max_total_hold_ms": 8500,
+            }
+
+    if isinstance(overrides, dict):
+        for k, v in overrides.items():
+            if isinstance(k, str) and type(v) is int and v >= 0:
+                chosen_body[k] = v
+
+    return chosen_name, chosen_body
+
+
 def session_id_keys() -> tuple[str, ...]:
     """Open DATA list of session-id env keys (merged from `turn-routing.json` + `wake.json` routes)."""
     seen: list[str] = []

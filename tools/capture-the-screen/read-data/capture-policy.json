@@ -93,5 +93,11 @@
       "gpt-live-1.2",
       "gemini-live"
     ]
+  },
+  "perceptual_hash": {
+    "algorithm": "dhash64",
+    "grid_width": 9,
+    "grid_height": 8,
+    "hamming_similar_max": 6
   }
 }

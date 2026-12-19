@@ -88,9 +88,7 @@ let expectedLabels: [OnboardingStep: [String]] = [
              "Reply voice: On this Mac", "Reply voice: OpenAI", "Play a test reply", "Back", "Continue"],
     .personalize: ["Step 5 of 5: Personalize", "Personalize xdive", "First name", "Last name",
                    "Voice:", "Face:", "Silent speech:", "Custom gestures:", "Back", "Continue"],
-    .practice: ["Practice, optional", "Try it safely", "Show me", "Practice: ", "on your screen", "Mode: Background",
-                "Mode: Guide", "Press Escape twice to stop everything", "asks first", "to open xdive from any app",
-                "Open xdive at login", "Remember my recent tasks", "Back", "Done"],
+    .practice: ["All five steps done", "You're ready.", "Press Escape twice anytime to stop", "Back", "Done"],
 ]
 
 @MainActor
@@ -169,5 +167,25 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(outcomes.allSatisfy { $0.connected })
     for id in ids {
         #expect(HarnessMCPInstaller.isConnected(harnessID: id, home: tmpHome.path))
+    }
+}
+
+@MainActor
+@Test func finalOnboardingStepIsCalmWithoutRetiredClutter() async {
+    let state = onboardingState()
+    let entries = await spoken(.practice, state)
+    let labels = entries.map(\.label)
+
+    #expect(labels.contains("You're ready."))
+    #expect(labels.contains { $0.contains("Press Escape twice anytime to stop") })
+    #expect(labels.contains { $0.contains("asks before sending, deleting, or paying") })
+    #expect(labels.contains("Done"))
+    #expect(labels.contains("Back"))
+
+    // Retired 8-widget sensory-overload clutter must never reappear on the finish screen.
+    for forbidden in ["Try it safely", "Show me", "Run again", "Typing Jev",
+                      "Mode: Background", "Mode: Guide", "Open xdive at login",
+                      "Remember my recent tasks", "on your screen", "to open xdive from any app"] {
+        #expect(!labels.contains { $0.contains(forbidden) }, "Unexpected legacy clutter on finish step: \(forbidden)")
     }
 }

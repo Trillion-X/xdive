@@ -1,57 +1,110 @@
 // tools/screens/show/screen-layer-host/theme.ts
 //
-// Applies canonical screen-look palette tokens onto :root while preserving a
-// 100% transparent document canvas for desktop overlay hosting.
+// Applies canonical screen-look palette tokens onto :root (and optional per-layer
+// look_ref / accent overrides onto layer elements) while preserving a 100% transparent
+// document canvas for desktop overlay hosting.
 
-import { resolveScreenLookPalette } from '../../../screen-look/read-data/resolve-screen-look-palette.js';
+import {
+  CANONICAL_DARK_LOOK,
+  CANONICAL_LIGHT_LOOK,
+  DEFAULT_LOOK_CATALOG,
+  resolveLayerLookOverrides,
+  resolveOverlayLookTokens,
+} from '../../../screen-look/read-data/overlay-look-tokens.js';
+import type { LayerRecord } from './types.ts';
 
-export const DEFAULT_OVERLAY_THEME = {
-  id: 'screen-layer-overlay-dark',
-  mode: 'dark',
-  tokens: [
-    { key: 'bgPrimary', value: '#0f1117' },
-    { key: 'bgSecondary', value: '#171a23' },
-    { key: 'bgTertiary', value: '#222634' },
-    { key: 'textPrimary', value: '#f3f5f9' },
-    { key: 'textSecondary', value: '#a5afc2' },
-    { key: 'textMuted', value: '#7c869c' },
-    { key: 'accentPrimary', value: '#6366f1' },
-    { key: 'colorInfo', value: '#3b82f6' },
-    { key: 'colorSuccess', value: '#22c55e' },
-    { key: 'colorWarning', value: '#f59e0b' },
-    { key: 'colorError', value: '#ef4444' },
-    { key: 'borderPrimary', value: 'rgba(255, 255, 255, 0.14)' },
-  ],
+export interface ResolvedOverlayTheme {
+  id: string;
+  scheme: 'dark' | 'light';
+  palette: Record<string, string>;
+}
+
+const customLookCatalog: Record<string, Record<string, unknown>> = {
+  ...DEFAULT_LOOK_CATALOG,
 };
 
+let currentResolvedTheme: ResolvedOverlayTheme = resolveOverlayLookTokens(
+  CANONICAL_DARK_LOOK,
+  customLookCatalog,
+) as ResolvedOverlayTheme;
+
+export const DEFAULT_OVERLAY_THEME = CANONICAL_DARK_LOOK;
+export const DEFAULT_LIGHT_OVERLAY_THEME = CANONICAL_LIGHT_LOOK;
+
+export function registerScreenLook(id: string, theme: Record<string, unknown>): void {
+  const key = id.trim().toLowerCase();
+  if (!key) return;
+  customLookCatalog[key] = { ...theme, id: key };
+}
+
+export function detectPreferredOverlayLook(): typeof CANONICAL_DARK_LOOK | typeof CANONICAL_LIGHT_LOOK {
+  if (typeof window === 'undefined') return CANONICAL_DARK_LOOK;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const explicit = (params.get('theme') ?? params.get('look') ?? '').trim().toLowerCase();
+    if (explicit === 'light' || explicit === 'trillion-light' || explicit === 'paper') {
+      return CANONICAL_LIGHT_LOOK;
+    }
+    if (explicit === 'dark' || explicit === 'trillion-black' || explicit === 'charcoal') {
+      return CANONICAL_DARK_LOOK;
+    }
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      return CANONICAL_LIGHT_LOOK;
+    }
+  } catch {
+    // Fallback to dark look in constrained runtimes
+  }
+  return CANONICAL_DARK_LOOK;
+}
+
+export function getCurrentOverlayTheme(): ResolvedOverlayTheme {
+  return currentResolvedTheme;
+}
+
 export function applyScreenLookTheme(
-  theme: Record<string, unknown> = DEFAULT_OVERLAY_THEME,
+  theme: string | Record<string, unknown> = detectPreferredOverlayLook(),
   doc: Document = document,
-): Record<string, string> {
-  const palette = resolveScreenLookPalette(theme) as Record<string, string>;
+): ResolvedOverlayTheme {
+  const resolved = resolveOverlayLookTokens(theme, customLookCatalog) as ResolvedOverlayTheme;
+  currentResolvedTheme = resolved;
+
   const root = doc.documentElement;
-  for (const [name, value] of Object.entries(palette)) {
+  root.dataset.lookScheme = resolved.scheme;
+  root.dataset.lookId = resolved.id;
+
+  for (const [name, value] of Object.entries(resolved.palette)) {
     if (name.startsWith('--') && typeof value === 'string' && value.length > 0) {
       root.style.setProperty(name, value);
     }
   }
-  // Ensure starter token defaults always resolve cleanly even in minimal custom themes.
-  const guarantees: Record<string, string> = {
-    '--color-info': palette['--color-info'] || '#3b82f6',
-    '--accent-primary': palette['--accent-primary'] || '#6366f1',
-    '--color-success': palette['--color-success'] || '#22c55e',
-    '--color-warning': palette['--color-warning'] || '#f59e0b',
-    '--color-error': palette['--color-error'] || '#ef4444',
-    '--text-primary': palette['--text-primary'] || '#f3f5f9',
-    '--text-secondary': palette['--text-secondary'] || '#a5afc2',
-    '--border-primary': palette['--border-primary'] || 'rgba(255, 255, 255, 0.16)',
-    '--sl-glass-bg': 'rgba(18, 21, 30, 0.88)',
-    '--sl-glass-surface': 'rgba(22, 26, 36, 0.94)',
-    '--sl-glass-hover': 'rgba(255, 255, 255, 0.09)',
-    '--sl-shadow': '0 12px 32px rgba(0, 0, 0, 0.34), 0 1px 0 rgba(255, 255, 255, 0.06) inset',
-  };
-  for (const [k, v] of Object.entries(guarantees)) {
-    root.style.setProperty(k, v);
+
+  return resolved;
+}
+
+export function resolveLayerLook(layer?: LayerRecord | null): {
+  lookId: string;
+  scheme: 'dark' | 'light';
+  vars: Record<string, string>;
+} | null {
+  if (!layer) return null;
+  return resolveLayerLookOverrides(layer, currentResolvedTheme, customLookCatalog) as {
+    lookId: string;
+    scheme: 'dark' | 'light';
+    vars: Record<string, string>;
+  } | null;
+}
+
+export function applyLayerLookToElement(
+  el: HTMLElement | SVGElement,
+  layer?: LayerRecord | null,
+): void {
+  const override = resolveLayerLook(layer);
+  if (!override) {
+    delete el.dataset.lookRef;
+    return;
   }
-  return palette;
+  el.dataset.lookRef = override.lookId;
+  for (const [name, value] of Object.entries(override.vars)) {
+    el.style.setProperty(name, value);
+  }
 }

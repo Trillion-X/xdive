@@ -1,14 +1,15 @@
 {
-  "what": "Draws an AI as a living face: a VRM avatar of any style row, or a generated shape, colour and motion state per agent id (kind generated, original work, no model download), speaking a WAV with mouth shapes from lip sync and an expression from a declared emotion, rendered as a PNG frame sequence and an MP4.",
-  "how_to_run": "npm install, then node do-work/render.mjs --style ID --wav FILE.wav --text TEXT --emotion EMOTION --rhubarb PATH --out DIR (see README.md); for a generated face add --agent AGENT_ID and optionally --state STATE",
+  "what": "Draws any actor (human, friend, coworker, AI, or any other actor) as a living face: renders VRM, generated, or glob avatars with lip sync and emotion, and provides an open DATA catalog of swappable real-time local lip-sync drivers plus choose-preset, bring-your-own, and describe-and-create AvatarAsset pipelines.",
+  "how_to_run": "npm install, then node do-work/render.mjs --style ID --wav FILE.wav --text TEXT --emotion EMOTION --rhubarb PATH --out DIR (see README.md); for open driver selection and AvatarAsset creation run node do-work/avatar_creator.mjs <list-presets|choose-preset|import|create-recipe|select-driver> JSON or import do-work/avatar_catalog.py",
   "inputs": {
     "style": "a row id in read-data/styles.json (a vrm row names its model URL and sha256; a generated row names its agent table)",
-    "agent": "for a generated row: the agent id; the same id always gives the same shape, colour and state set",
-    "state": "for a generated row: one of the agent's state set (default: the row's default_state)",
+    "agent": "for a generated row: the actor id; the same id always gives the same shape, colour and state set",
+    "state": "for a generated row: one of the actor's state set (default: the row's default_state)",
     "wav": "a RIFF WAVE file of the line (the voice server makes one: do-work/voice.mjs)",
     "emotion": "a row id in read-data/emotions.json",
     "text": "the line's words, for the sentence marks",
-    "rhubarb": "optional Rhubarb Lip Sync binary; without it the mouth follows the loudness"
+    "rhubarb": "optional Rhubarb Lip Sync binary; without it the mouth follows the loudness",
+    "avatar_drivers": "open DATA catalog in read-data/avatar-drivers.json declaring swappable real-time lip-sync and fallback drivers"
   },
-  "owner_reason": "Only this tool turns a style row, an emotion and a WAV into a face timeline and a render. Speech is the voice server's (voice-local-8179); seats and names are give-each-ai-a-name-and-voice; styles, emotions and visemes are rows here, not constants in code."
+  "owner_reason": "Only this tool owns living-face rendering, open real-time lip-sync driver selection, and portable AvatarAsset creation/registration. Styles, emotions, visemes, and lip-sync drivers are DATA rows here, never hardcoded constants in code."
 }

@@ -3,13 +3,14 @@
 // Compiles the composable Screen-Layer Host into a zero-external-CDN,
 // self-contained browser bundle under tools/screens/show/built/:
 //   - screen-layer-host.js
-//   - screen-layer-host.css
+//   - screen-layer-host.css (with canonical screen-look dark/light token declarations)
 //   - screen-layer-host.html
 
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildOverlayThemeStylesheet } from '../../screen-look/read-data/overlay-look-tokens.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCREENS_ROOT = resolve(HERE, '..');
@@ -55,7 +56,10 @@ export function buildScreenLayerHost() {
     { stdio: 'inherit' },
   );
 
-  copyFileSync(SRC_CSS, OUT_CSS);
+  // Compose built CSS directly from canonical tools/screen-look tokens + component stylesheet.
+  const tokenCss = buildOverlayThemeStylesheet();
+  const componentCss = readFileSync(SRC_CSS, 'utf8');
+  writeFileSync(OUT_CSS, `${tokenCss}\n${componentCss}`, 'utf8');
 
   const html = `<!doctype html>
 <html lang="en">

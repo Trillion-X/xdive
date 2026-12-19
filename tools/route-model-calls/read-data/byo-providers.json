@@ -118,6 +118,30 @@
       ]
     },
     {
+      "id": "eco-slop-local",
+      "name": "EcoSlop-9B (Local AI-Slop Detector)",
+      "kind": "local",
+      "default_base_url": "http://127.0.0.1:8186/v1",
+      "api_style": "openai-compatible",
+      "requires_api_key": false,
+      "notes": "Open-weight 9B AI-slop detector (97% AI essays, 61% humanized AI, 0% human false flags, ~16 ms local GPU); fits Apple Silicon for live no-ai-slop / marketing-copy-scorecard checks",
+      "example_models": [
+        "ecogpt/dualdet-v3-9b"
+      ]
+    },
+    {
+      "id": "eco-human-gpu",
+      "name": "EcoHuman-1 (122.6B NVFP4 Humanizer)",
+      "kind": "cloud",
+      "default_base_url": "http://127.0.0.1:8187/v1",
+      "api_style": "openai-compatible",
+      "requires_api_key": false,
+      "notes": "Open-weight 122.6B NVFP4 humanizer (30/30 vs GPTZero/Pangram/Prism, 100% factual); NVFP4 requires NVIDIA Blackwell/CUDA GPU or Eco hosted API (not native Metal without MLX/GGUF requant)",
+      "example_models": [
+        "ecogpt/humanizer-v195b-nvfp4"
+      ]
+    },
+    {
       "id": "vllm",
       "name": "vLLM",
       "kind": "local",

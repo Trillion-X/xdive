@@ -35,7 +35,11 @@
                 "set-gesture",
                 "list-setups",
                 "validate",
-                "tts-config"
+                "tts-config",
+                "resolve",
+                "evaluate-schedules",
+                "export-portable",
+                "import-portable"
               ]
             },
             "profile": {
@@ -77,7 +81,11 @@
                 "package": "person-profile",
                 "paths": [
                   "do-work/person-profile.mjs",
-                  "read-data/profile-schema.json"
+                  "do-work/python/person_profile/__init__.py",
+                  "do-work/python/person_profile/resolver.py",
+                  "do-work/python/person_profile/schedules.py",
+                  "read-data/profile-schema.json",
+                  "read-data/starter-packs.json"
                 ],
                 "at": "/opt/person-profile"
               }

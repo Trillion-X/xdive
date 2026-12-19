@@ -1,0 +1,381 @@
+{
+  "version": "1.0.0",
+  "about": "DATA-driven Action Execution Ladder (V68 Gray Newfield rule): resolve structured interfaces (CLI, MCP/Trillion tools, native app APIs/AppleScript/IPC, OS Accessibility elements) BEFORE pixel-vision screen clicking. Open map with zero closed enums: any app, domain, or caller can declare new rung kinds, reorder tiers, or add overrides in DATA without editing code.",
+  "policy": {
+    "structured_first": true,
+    "screen_only_on_fallback": true,
+    "fallback_on_structured_failure": true,
+    "screen_rung_id": "screen_pixel"
+  },
+  "default_ladder": [
+    "cli",
+    "mcp",
+    "app_api",
+    "os_ax",
+    "screen_pixel"
+  ],
+  "rungs": {
+    "cli": {
+      "label": "Command Line / Shell",
+      "structured": true,
+      "is_screen_fallback": false,
+      "default_rank": 10,
+      "typical_latency_ms": 5,
+      "capabilities": [
+        "batch",
+        "filesystem",
+        "git",
+        "process",
+        "network",
+        "deterministic"
+      ],
+      "command_hint": "Use a direct shell command or CLI binary (atomic, batch-capable, millisecond-scale).",
+      "description": "Direct CLI or shell execution (mv, git, python3, curl, open, trillion). Preferred for batch, file, repo, build, and system operations."
+    },
+    "mcp": {
+      "label": "MCP / Registered Tool",
+      "structured": true,
+      "is_screen_fallback": false,
+      "default_rank": 20,
+      "typical_latency_ms": 25,
+      "capabilities": [
+        "typed_schema",
+        "auth_scoped",
+        "data_query",
+        "service_integration"
+      ],
+      "command_hint": "Call a registered tool:... or MCP tool directly instead of driving an app window.",
+      "description": "Structured Model Context Protocol or Trillion registered tool call with typed inputs and outputs."
+    },
+    "app_api": {
+      "label": "Native App API / AppleScript / IPC / URL Scheme",
+      "structured": true,
+      "is_screen_fallback": false,
+      "default_rank": 30,
+      "typical_latency_ms": 35,
+      "capabilities": [
+        "app_control",
+        "applescript",
+        "jxa",
+        "url_scheme",
+        "local_ipc"
+      ],
+      "command_hint": "Use the app's native API, AppleScript/JXA, local HTTP/IPC socket, or URL scheme before touching UI controls.",
+      "description": "Programmatic application interface (AppleScript, JXA, DBus, local HTTP/WebSocket RPC, or URL scheme)."
+    },
+    "os_ax": {
+      "label": "OS Accessibility / Keyboard Shortcut",
+      "structured": true,
+      "is_screen_fallback": false,
+      "default_rank": 40,
+      "typical_latency_ms": 4,
+      "capabilities": [
+        "ax_press",
+        "ax_type",
+        "ax_focus",
+        "keyboard_shortcut"
+      ],
+      "command_hint": "Use accessibility element commands (press #N, type #N, focus #N) or keyboard shortcuts rather than pixel coordinates.",
+      "description": "Structured OS Accessibility tree action (AXUIElementPerformAction, UIA) or native keyboard shortcut."
+    },
+    "screen_pixel": {
+      "label": "Screen / Pixel Vision Control (Fallback Only)",
+      "structured": false,
+      "is_screen_fallback": true,
+      "default_rank": 100,
+      "typical_latency_ms": 550,
+      "capabilities": [
+        "pixel_click",
+        "drag",
+        "vision_grounding",
+        "canvas_draw"
+      ],
+      "command_hint": "Fallback ONLY when no structured CLI, MCP, app API, or accessibility element interface exists or all higher rungs failed.",
+      "description": "Last-resort pixel-coordinate GUI interaction driven by screenshot vision."
+    }
+  },
+  "domains": {
+    "filesystem": {
+      "about": "Bulk or single file/folder rename, move, copy, delete, archive, search, and permission operations.",
+      "patterns": [
+        "\\b(?:rename|mv|move|copy|cp|delete|remove|rm|mkdir|chmod|chown|tar|zip|unzip|rsync|symlink)\\b.{0,80}\\b(?:file|files|folder|folders|dir|directory|directories|path|paths|downloads|desktop|documents)\\b",
+        "\\b(?:file|files|folder|folders|dir|directory|directories)\\b.{0,60}\\b(?:rename|move|copy|delete|remove|sort|organize|count|list|find|search|batch)\\b",
+        "\\b(?:1000|hundreds|thousands|bulk|batch|all)\\s+(?:of\\s+)?(?:the\\s+)?(?:files|folders|images|pdfs|documents)\\b"
+      ],
+      "ladder": [
+        "cli",
+        "mcp",
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "preferred_tools": [
+        "mv",
+        "python3",
+        "find",
+        "rsync",
+        "tool:your-files"
+      ],
+      "rationale": "Renaming or moving files via CLI runs in milliseconds; clicking through Finder scales linearly at ~500 ms+ per file."
+    },
+    "git_and_code": {
+      "about": "Version control, builds, test suites, linting, package management, and codebase search.",
+      "patterns": [
+        "\\b(?:git|commit|rebase|cherry-pick|checkout|branch|merge|pull\\s+request|pytest|cargo|npm|pnpm|swift\\s+build|ripgrep|grep|diff|status)\\b"
+      ],
+      "ladder": [
+        "cli",
+        "mcp",
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "preferred_tools": [
+        "git",
+        "rg",
+        "pytest",
+        "cargo",
+        "gh"
+      ],
+      "rationale": "Developer tooling is natively CLI and MCP first; never click IDE menus for git, tests, or search."
+    },
+    "database_and_data": {
+      "about": "SQL queries, database migrations, JSON/CSV transforms, and structured API lookups.",
+      "patterns": [
+        "\\b(?:sql|postgres|psql|sqlite|query|select\\s+from|table|row|rows|database|schema|migration|csv|json|jq)\\b"
+      ],
+      "ladder": [
+        "mcp",
+        "cli",
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "preferred_tools": [
+        "tool:run-sql-in-my-database",
+        "psql",
+        "jq",
+        "python3"
+      ],
+      "rationale": "Direct SQL or tool calls return exact structured rows in milliseconds without GUI scraping."
+    },
+    "browser_and_web": {
+      "about": "Reading web pages, opening URLs, tab management, and calling web APIs.",
+      "patterns": [
+        "\\b(?:url|website|webpage|http://|https://|browser|tab|tabs|bookmark|dom|fetch|curl|api\\s+endpoint)\\b"
+      ],
+      "ladder": [
+        "mcp",
+        "app_api",
+        "cli",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "preferred_tools": [
+        "tool:read-a-page-in-a-browser",
+        "open",
+        "curl"
+      ],
+      "rationale": "Browser tools, AppleScript/CDP, and HTTP APIs avoid fragile pixel clicks on dynamic web layouts."
+    },
+    "macos_apps": {
+      "about": "Controlling native desktop apps (Calendar, Mail, Notes, Finder, Reminders, Music, System Settings).",
+      "patterns": [
+        "\\b(?:finder|mail|notes|calendar|reminders|safari|messages|music|spotify|xcode|system\\s+settings|applescript|osascript|open\\s+app)\\b"
+      ],
+      "ladder": [
+        "app_api",
+        "cli",
+        "mcp",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "preferred_tools": [
+        "osascript",
+        "open",
+        "defaults",
+        "shortcuts"
+      ],
+      "rationale": "Native AppleScript/JXA, URL schemes, and CLI utilities drive macOS apps reliably without stealing cursor focus."
+    },
+    "canvas_and_drawing": {
+      "about": "Freehand sketching, painting, spatial layout, and visual markup where pixel geometry is the task itself.",
+      "patterns": [
+        "\\b(?:draw|sketch|paint|brush|freehand|whiteboard|canvas|lasso|crop\\s+visually|bezier)\\b"
+      ],
+      "ladder": [
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "preferred_tools": [
+        "os_ax",
+        "screen_pixel"
+      ],
+      "rationale": "Use app API or accessibility controls if exposed, otherwise pixel strokes are genuinely required for freehand canvas work."
+    },
+    "general": {
+      "about": "Default fallback domain for any unclassified action: always try structured interfaces before screen pixels.",
+      "patterns": [],
+      "ladder": [
+        "cli",
+        "mcp",
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "preferred_tools": [],
+      "rationale": "Structured interfaces (CLI, MCP, app API, OS Accessibility) are faster, deterministic, and batch-safe compared to pixel clicks."
+    }
+  },
+  "apps": {
+    "com.apple.finder": {
+      "aliases": [
+        "finder",
+        "Finder"
+      ],
+      "domain": "filesystem",
+      "ladder": [
+        "cli",
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "interfaces": {
+        "cli": "mv / cp / rm / find / open -R",
+        "app_api": "osascript -e 'tell application \"Finder\" ...'",
+        "os_ax": "AXUIElementPerformAction / keyboard shortcuts"
+      },
+      "rationale": "Never automate bulk Finder operations via pixel clicks when shell commands or AppleScript finish in milliseconds."
+    },
+    "com.apple.safari": {
+      "aliases": [
+        "safari",
+        "Safari"
+      ],
+      "domain": "browser_and_web",
+      "ladder": [
+        "mcp",
+        "app_api",
+        "cli",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "interfaces": {
+        "mcp": "tool:read-a-page-in-a-browser",
+        "app_api": "osascript -e 'tell application \"Safari\" ...'",
+        "cli": "open -a Safari <url>"
+      }
+    },
+    "company.thebrowser.dia": {
+      "aliases": [
+        "dia",
+        "Dia"
+      ],
+      "domain": "browser_and_web",
+      "ladder": [
+        "mcp",
+        "app_api",
+        "cli",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "interfaces": {
+        "mcp": "tool:read-a-page-in-a-browser",
+        "cli": "open -a Dia <url>"
+      }
+    },
+    "com.apple.terminal": {
+      "aliases": [
+        "terminal",
+        "Terminal",
+        "iterm",
+        "iTerm2",
+        "ghostty",
+        "Ghostty"
+      ],
+      "domain": "git_and_code",
+      "ladder": [
+        "cli",
+        "mcp",
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "interfaces": {
+        "cli": "direct subprocess execution without typing into a terminal window"
+      }
+    },
+    "com.apple.mail": {
+      "aliases": [
+        "mail",
+        "Mail"
+      ],
+      "domain": "macos_apps",
+      "ladder": [
+        "mcp",
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "interfaces": {
+        "app_api": "osascript -e 'tell application \"Mail\" ...' or mailto:"
+      }
+    },
+    "com.apple.notes": {
+      "aliases": [
+        "notes",
+        "Notes"
+      ],
+      "domain": "macos_apps",
+      "ladder": [
+        "app_api",
+        "mcp",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "interfaces": {
+        "app_api": "osascript -e 'tell application \"Notes\" ...'"
+      }
+    },
+    "com.tinyspeck.slackmacgap": {
+      "aliases": [
+        "slack",
+        "Slack"
+      ],
+      "domain": "macos_apps",
+      "ladder": [
+        "mcp",
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "interfaces": {
+        "mcp": "Slack MCP / Web API",
+        "app_api": "slack:// URL scheme"
+      }
+    },
+    "com.figma.desktop": {
+      "aliases": [
+        "figma",
+        "Figma"
+      ],
+      "domain": "canvas_and_drawing",
+      "ladder": [
+        "mcp",
+        "app_api",
+        "os_ax",
+        "screen_pixel"
+      ],
+      "interfaces": {
+        "mcp": "Figma MCP / REST API",
+        "app_api": "Figma Plugin API"
+      }
+    }
+  },
+  "planner_guidance": {
+    "header": "Action Execution Ladder (structured interfaces BEFORE screen pixels):",
+    "structured_rule": "Prefer {selected_label} ({selected_id}) first; ordered ladder: {ordered_ids}. Use screen pixel coordinates ONLY if no structured interface exists or the structured call fails.",
+    "fallback_rule": "No structured interface is available for this action ({fallback_summary}); screen fallback ({selected_id}) is authorized."
+  }
+}

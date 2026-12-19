@@ -358,6 +358,12 @@ final class AppState: ObservableObject {
     /// Opens the Drawing & Layers toolbar (⌘⇧D). Set by the app delegate.
     var openDrawingAndLayersToolbar: () -> Void = {}
 
+    /// Handles chrome/host trigger operations (`undock`, `dock`, `toggle_dock`, `show_everyone`, `view_surfaces`).
+    var onChromeTrigger: ((String, [String: JSONValue]) -> Void)?
+
+    /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
+    var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
+
     /// Active layer selected in the Space Layers switcher (V80-2).
     @Published var activeSpaceLayerID: String?
 
@@ -372,6 +378,28 @@ final class AppState: ObservableObject {
     /// Shared Space Layers (V80-2) and Live Screen Sharing (V80-22) controllers.
     @MainActor lazy var spaceLayers: SpaceLayersController = SpaceLayersController(appState: self)
     @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self)
+
+    /// Plan 2 thin open-DATA controllers (Party presence, Profile triggers, Chimes & schedules, 3-state Gate & spend, Spatial chrome placement).
+    @MainActor lazy var partyPresence: PartyPresenceController = PartyPresenceController { [weak self] payload in
+        guard let self else { return [:] }
+        return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
+    }
+    @MainActor lazy var profileTriggers: ProfileTriggersStore = ProfileTriggersStore { [weak self] payload in
+        guard let self else { return [:] }
+        return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
+    }
+    @MainActor lazy var chimesAndSchedules: ChimesAndSchedulesStore = ChimesAndSchedulesStore { [weak self] payload in
+        guard let self else { return [:] }
+        return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
+    }
+    @MainActor lazy var permissionsAndSpend: PermissionsAndSpendStore = PermissionsAndSpendStore { [weak self] payload in
+        guard let self else { return [:] }
+        return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
+    }
+    lazy var surfacePlacementStore: SurfacePlacementStore = SurfacePlacementStore { [weak self] payload in
+        guard let self else { return [:] }
+        return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
+    }
 
     /// Shortcuts, microphone and memory (one JSON value in UserDefaults).
     @Published var companion: CompanionSettings {
@@ -1299,6 +1327,18 @@ final class AppState: ObservableObject {
                 self?.handleVoiceGateRejected(event)
             }
         }
+        s.events.triggerOperation = { [weak self] event in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let op = event.resolvedOperation
+                if op.hasPrefix("party_set_mode:") {
+                    let mode = String(op.dropFirst("party_set_mode:".count))
+                    Task { @MainActor in await self.partyPresence.setMode(mode) }
+                    return
+                }
+                self.onChromeTrigger?(op, event.args ?? [:])
+            }
+        }
         s.events.log = { NSLog("xdive: %@", $0) }
     }
 
@@ -2005,6 +2045,24 @@ final class AppState: ObservableObject {
         ]
         let reply = try? await controlSocketSend(socketPath, payload, 5.0)
         return (reply?["ok"] as? Bool) ?? false
+    }
+
+    /// Sends a quick Locket note/drop to `actor` via `drop_send` (gracefully degrades if backend has not restarted yet).
+    func sendQuickDrop(to actor: ActorSeen, text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let socketPath = controlSocketPath
+        let payload: [String: Any] = [
+            "op": "drop_send",
+            "target_actor_id": actor.id,
+            "kind": "note",
+            "text": trimmed,
+        ]
+        if let reply = try? await controlSocketSend(socketPath, payload, 5.0),
+           (reply["ok"] as? Bool) == true || reply["drop_id"] != nil {
+            return true
+        }
+        return await steerActor(actor, text: trimmed)
     }
 
     /// Copies the 1-line group call invite to the clipboard and asks the brain to auto-attach installed harnesses.

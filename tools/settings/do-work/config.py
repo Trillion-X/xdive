@@ -53,6 +53,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "speak",
         "answer_routes",
         "voice_gate_enabled",
+        "wake_seeds",
         "live_provider",
         "grounder",
         "data_dir",
@@ -207,6 +208,8 @@ class Config:
     voice: str = ""
     answer_routes: str = ""
     voice_gate_enabled: bool = True
+    turn_release_profile: str = ""
+    wake_seeds: bool = False
 
     # live mode
     live_provider: str = field(default_factory=_default_live_provider)

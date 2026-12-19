@@ -348,13 +348,13 @@ struct SettingsView: View {
             case .history:
                 return ["history", "tasks", "runs", "log", "logs", "recent", "replay", "timing", "conversations"]
             case .profiles:
-                return ["profiles", "profile", "voice signature", "face", "silent speech", "gestures", "biometrics", "account", "person"]
+                return ["profiles", "profile", "voice signature", "face", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
                 return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local"]
             case .models:
                 return ["models", "model", "provider", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "mlx", "byo", "harness", "harnesses", "api key", "keychain", "chatgpt", "brain"]
             case .safety:
-                return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance"]
+                return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance", "permissions", "auto", "ask", "off", "spend", "budget", "cap"]
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
@@ -863,6 +863,8 @@ struct SettingsView: View {
                     .frame(width: 216)
                 }
             }
+
+            PermissionsAndSpendSettingsSection(store: state.permissionsAndSpend)
         }
     }
 

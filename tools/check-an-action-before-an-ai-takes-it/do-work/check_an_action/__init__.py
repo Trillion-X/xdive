@@ -15,6 +15,7 @@ from . import (
     registry,
     rlcd,
     structured,
+    tool_policy,
 )
 from .base import (
     Answer,
@@ -30,6 +31,7 @@ from .base import (
 from .gate import SafetyGate, TypedLine, Verdict, terminal_confirm
 from .local import LocalDecider, risky
 from .registry import DECIDERS, get_decider
+from .tool_policy import SpendLedger, ToolPolicyDecision, ToolPolicyGate, evaluate_tool_policy
 
 __all__ = [
     "Answer",
@@ -39,6 +41,9 @@ __all__ = [
     "MalformedDecision",
     "Question",
     "SafetyGate",
+    "SpendLedger",
+    "ToolPolicyDecision",
+    "ToolPolicyGate",
     "TypedLine",
     "Verdict",
     "_http",
@@ -46,6 +51,7 @@ __all__ = [
     "base",
     "egress",
     "elements",
+    "evaluate_tool_policy",
     "fake",
     "gate",
     "gemini_decisions",
@@ -63,4 +69,5 @@ __all__ = [
     "structured",
     "target",
     "terminal_confirm",
+    "tool_policy",
 ]

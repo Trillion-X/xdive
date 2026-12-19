@@ -1,0 +1,291 @@
+{
+  "schema_version": "1.0.0",
+  "catalog_date": "2026-12",
+  "what_this_is": "Open DATA catalog of swappable real-time lip-sync and living-avatar drivers, platform aliases, and guided creation flow metadata. Zero closed enums: any caller can append custom drivers, asset kinds, generators, or actor kinds in DATA with zero code changes.",
+  "platform_aliases": {
+    "apple-silicon": "macos-arm64",
+    "darwin-arm64": "macos-arm64",
+    "arm64-apple-darwin": "macos-arm64",
+    "mac-arm64": "macos-arm64",
+    "macos-apple-silicon": "macos-arm64",
+    "darwin-x64": "macos-x64",
+    "mac-x64": "macos-x64",
+    "linux-x86_64-cuda": "linux-cuda",
+    "linux-nvidia": "linux-cuda",
+    "win32-cuda": "windows-cuda",
+    "windows-nvidia": "windows-cuda",
+    "browser": "web",
+    "webgl": "web",
+    "none": "headless",
+    "cpu": "headless"
+  },
+  "extension_asset_kinds": {
+    ".png": "photo",
+    ".jpg": "photo",
+    ".jpeg": "photo",
+    ".webp": "photo",
+    ".avif": "photo",
+    ".heic": "photo",
+    ".mp4": "video",
+    ".mov": "video",
+    ".webm": "video",
+    ".m4v": "video",
+    ".vrm": "vrm",
+    ".glb": "glb",
+    ".gltf": "glb",
+    ".svg": "svg",
+    ".json": "sprite"
+  },
+  "preset_kind_default_drivers": {
+    "vrm": "vrm-3d",
+    "glb": "vrm-3d",
+    "generated": "procedural-svg",
+    "globs": "procedural-svg",
+    "procedural": "procedural-svg",
+    "svg": "procedural-svg"
+  },
+  "extra_presets": [
+    {
+      "id": "illustrated-character",
+      "name": "Illustrated Character",
+      "asset_kind": "procedural",
+      "description": "Deterministic hand-drawn minimalist ink portrait with natural eye tracking, blinking, and mouth movement for any actor.",
+      "source_ref": "read-data/agent-shapes.json#illustrated_character",
+      "recommended_driver_id": "procedural-svg",
+      "local_only_ready": true
+    },
+    {
+      "id": "clean-portrait-slot",
+      "name": "Clean Portrait (Live Lip-Sync Ready)",
+      "asset_kind": "photo",
+      "description": "Front-facing portrait slot designed for real-time local lip-sync drivers such as MuseTalk 1.5 MLX, AvatarForcing, or AudioAvatar 3DGS.",
+      "source_ref": "slot:clean-portrait",
+      "recommended_driver_id": "auto",
+      "local_only_ready": true
+    }
+  ],
+  "guided_creation_flow": {
+    "title": "Create or choose a living avatar",
+    "actor_symmetry_note": "Works identically for yourself, friends, coworkers, AIs, scripts, or any other actor.",
+    "modes": [
+      {
+        "id": "choose_preset",
+        "label": "Choose from presets",
+        "summary": "Pick an instant living face, illustrated character, animated glob, 3D VRM rig, or clean portrait slot."
+      },
+      {
+        "id": "bring_your_own",
+        "label": "Bring your own",
+        "summary": "Drop in any photo (PNG/JPG/WebP), portrait video (MP4/MOV), 3D rig (VRM/GLB), sprite sheet, or custom asset kind."
+      },
+      {
+        "id": "describe_and_create",
+        "label": "Describe & create your own",
+        "summary": "Describe who or what you want in plain words; builds a provider-agnostic recipe for whichever generator you configure."
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "id": "pick_mode",
+        "prompt": "How would you like to start — pick a preset, bring a file/link, or describe something new?"
+      },
+      {
+        "step": 2,
+        "id": "shape_look",
+        "prompt": "Describe the vibe, framing, and lighting (or attach a reference image or style link)."
+      },
+      {
+        "step": 3,
+        "id": "select_driver",
+        "prompt": "Match a real-time animation driver automatically to this computer's platform and RAM, or pick any driver from the catalog."
+      },
+      {
+        "step": 4,
+        "id": "attach_profile",
+        "prompt": "Save the portable AvatarAsset record to identity.avatar_asset on the actor's profile."
+      }
+    ],
+    "lip_sync_framing_tips": [
+      "Keep the face front-facing or within a gentle 15-degree angle.",
+      "Use soft even lighting with an unobstructed mouth and relaxed neutral expression for clean phoneme inpainting.",
+      "Center head and shoulders on a calm background so overlays and circular crops stay crisp."
+    ],
+    "example_generators": [
+      {
+        "id": "configured-default",
+        "label": "Caller-configured default generator",
+        "asset_kinds": ["photo", "video", "vrm", "glb", "sprite"]
+      },
+      {
+        "id": "flux",
+        "label": "FLUX open-weight image generator (local or hosted)",
+        "asset_kinds": ["photo", "sprite"]
+      },
+      {
+        "id": "nano-banana",
+        "label": "Nano Banana image generator",
+        "asset_kinds": ["photo", "sprite"]
+      },
+      {
+        "id": "muse",
+        "label": "Muse portrait/character generator",
+        "asset_kinds": ["photo", "video", "sprite"]
+      },
+      {
+        "id": "local-model",
+        "label": "Any local MLX / Diffusion / 3D generator",
+        "asset_kinds": ["photo", "video", "vrm", "glb", "sprite"]
+      }
+    ]
+  },
+  "drivers": [
+    {
+      "id": "musetalk-1.5-mlx",
+      "name": "MuseTalk 1.5 MLX (Apple Silicon Real-Time)",
+      "license": "MIT",
+      "local_capable": true,
+      "platforms": ["macos-arm64", "apple-silicon"],
+      "min_ram_gb": 16,
+      "working_memory_gb": [4, 7],
+      "realtime_fps": 34,
+      "latency_ms": 30,
+      "input_asset_kinds": ["photo", "video"],
+      "audio_driven": true,
+      "priority": 100,
+      "quantizations": ["q4", "q8"],
+      "fallback_driver_id": "procedural-svg",
+      "source_url": "https://github.com/TMElyralab/MuseTalk",
+      "setup_hint": "Install torch-free Apple MLX native MuseTalk-1.5-MLX (q4/q8) weights for single-step latent inpainting at >30 fps (~34 faces/sec) in 4-7 GB unified RAM."
+    },
+    {
+      "id": "avatar-forcing",
+      "name": "AvatarForcing (Causal Diffusion Forcing)",
+      "license": "Open-Weight (TaekyungKi/AvatarForcing)",
+      "local_capable": true,
+      "platforms": ["linux-cuda", "windows-cuda", "edge-gpu"],
+      "min_ram_gb": 24,
+      "realtime_fps": 25,
+      "latency_ms": 500,
+      "input_asset_kinds": ["photo", "video"],
+      "audio_driven": true,
+      "full_duplex": true,
+      "priority": 95,
+      "fallback_driver_id": "echo-avatar",
+      "source_url": "https://github.com/TaekyungKi/AvatarForcing",
+      "setup_hint": "Run TaekyungKi/AvatarForcing on a CUDA or edge GPU for ~500 ms causal diffusion forcing with reactive nods, speech, and full-duplex micro-expressions."
+    },
+    {
+      "id": "audio-avatar-3dgs",
+      "name": "AudioAvatar 3DGS (Direct Audio-to-Gaussian Splatting)",
+      "license": "Open-Weight",
+      "local_capable": true,
+      "platforms": ["linux-cuda", "windows-cuda", "macos-arm64", "apple-silicon"],
+      "min_ram_gb": 24,
+      "realtime_fps": 30,
+      "latency_ms": 45,
+      "input_asset_kinds": ["photo"],
+      "audio_driven": true,
+      "priority": 90,
+      "fallback_driver_id": "musetalk-1.5-mlx",
+      "source_url": "https://arxiv.org/search/?query=AudioAvatar+3D+Gaussian+Splatting&searchtype=all",
+      "setup_hint": "Synthesize a 3D Gaussian Splatting head from a single portrait photo and deform particles directly from audio for high-frequency bilabials, jaw motion, and micro-expressions."
+    },
+    {
+      "id": "echo-avatar",
+      "name": "EchoAvatar (Unified Speech-to-Avatar Streaming)",
+      "license": "Open-Weight",
+      "local_capable": true,
+      "platforms": ["linux-cuda", "windows-cuda", "cloud-gpu"],
+      "min_ram_gb": 16,
+      "realtime_fps": 30,
+      "latency_ms": 120,
+      "input_asset_kinds": ["photo", "video"],
+      "audio_driven": true,
+      "priority": 85,
+      "fallback_driver_id": "live-portrait",
+      "source_url": "https://arxiv.org/search/?query=EchoAvatar+speech+to+avatar&searchtype=all",
+      "setup_hint": "Attach EchoAvatar's unified speech-to-avatar streaming decoder directly to a live voice pipeline."
+    },
+    {
+      "id": "latentsync-1.6",
+      "name": "LatentSync 1.6 (Cinematic Diffusion Lip-Sync)",
+      "license": "Apache-2.0",
+      "local_capable": true,
+      "platforms": ["linux-cuda", "windows-cuda", "cloud-gpu"],
+      "min_ram_gb": 24,
+      "realtime_fps": 18,
+      "latency_ms": 350,
+      "input_asset_kinds": ["video", "photo"],
+      "audio_driven": true,
+      "priority": 75,
+      "fallback_driver_id": "live-portrait",
+      "source_url": "https://github.com/bytedance/LatentSync",
+      "setup_hint": "Use LatentSync 1.6 on NVIDIA GPU or cloud workers for cinematic diffusion lip-sync renders."
+    },
+    {
+      "id": "live-portrait",
+      "name": "LivePortrait (Driving-Video Motion Transfer)",
+      "license": "MIT",
+      "local_capable": true,
+      "platforms": ["linux-cuda", "windows-cuda", "macos-arm64", "apple-silicon"],
+      "min_ram_gb": 16,
+      "realtime_fps": 28,
+      "latency_ms": 60,
+      "input_asset_kinds": ["photo", "video"],
+      "audio_driven": false,
+      "priority": 70,
+      "fallback_driver_id": "procedural-svg",
+      "source_url": "https://github.com/KwaiVGI/LivePortrait",
+      "setup_hint": "Animate a portrait photo or video using driving-video motion transfer with stitching and eye/lip retargeting."
+    },
+    {
+      "id": "vrm-3d",
+      "name": "VRM / GLB 3D Blendshape Viseme Driver",
+      "license": "MIT",
+      "local_capable": true,
+      "platforms": ["macos-arm64", "apple-silicon", "macos-x64", "linux-cuda", "linux-x64", "windows-cuda", "windows-x64", "web", "*"],
+      "min_ram_gb": 2,
+      "realtime_fps": 60,
+      "latency_ms": 16,
+      "input_asset_kinds": ["vrm", "glb"],
+      "audio_driven": true,
+      "priority": 95,
+      "fallback_driver_id": "procedural-svg",
+      "source_url": "https://github.com/pixiv/three-vrm",
+      "setup_hint": "0 GB neural weights; drives VRM/GLB blendshape visemes in real time on any GPU or WebGL canvas."
+    },
+    {
+      "id": "procedural-svg",
+      "name": "Procedural SVG Living Face / Orb",
+      "license": "MIT",
+      "local_capable": true,
+      "platforms": ["*"],
+      "min_ram_gb": 0,
+      "realtime_fps": 60,
+      "latency_ms": 4,
+      "input_asset_kinds": ["generated", "procedural", "svg", "globs", "sprite", "*"],
+      "audio_driven": true,
+      "priority": 40,
+      "fallback_driver_id": "static-image",
+      "source_url": "local:do-work/generated-shape.mjs",
+      "setup_hint": "Zero-RAM instant reactive procedural face, illustrated character, or animated glob; universal fallback for low-RAM, headless, or 0-GPU devices."
+    },
+    {
+      "id": "static-image",
+      "name": "Static Portrait / Badge",
+      "license": "MIT",
+      "local_capable": true,
+      "platforms": ["*"],
+      "min_ram_gb": 0,
+      "realtime_fps": 60,
+      "latency_ms": 1,
+      "input_asset_kinds": ["photo", "image", "sprite", "svg", "*"],
+      "audio_driven": false,
+      "priority": 10,
+      "fallback_driver_id": null,
+      "source_url": "local:static-image",
+      "setup_hint": "Crisp zero-compute portrait photo or badge fallback when live animation is disabled or unavailable."
+    }
+  ]
+}

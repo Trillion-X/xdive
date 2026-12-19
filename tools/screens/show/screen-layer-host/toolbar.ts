@@ -1,6 +1,7 @@
 // tools/screens/show/screen-layer-host/toolbar.ts
 //
-// Dockable/draggable DATA-driven MarkToolbar backed by addressed-marks records.
+// Dockable/draggable DATA-driven MarkToolbar backed by addressed-marks records
+// and styled strictly with tools/screen-look tokens.
 // Zero hardcoded tool/shape/color lists: tools come from MarkToolRecord rows,
 // styles come from MarkStyleRecord rows, custom colors and custom N-gon polygons
 // save live as canonical DATA records.
@@ -9,10 +10,14 @@ import type {
   MarkStyleRecord,
   MarkToolRecord,
 } from '../../../addressed-marks/read-data/addressed-marks.ts';
+import { getCurrentOverlayTheme } from './theme.ts';
+import type { ToolbarDockEdge, ToolbarPosition } from './types.ts';
 
 const STROKE_WIDTH_CHOICES = [2, 3, 6, 12] as const;
+const VIEWPORT_MARGIN = 8;
 
 const SYSTEM_FONTS = [
+  'Instrument Sans',
   'system-ui',
   'SF Pro Display',
   'Helvetica Neue',
@@ -45,6 +50,7 @@ export interface ToolbarCallbacks {
   onSaveTool: (tool: { id: string; label: string; icon: string; order: number; body: Record<string, unknown> }) => void;
   onTextFontChange: (fontFamily: string) => void;
   onTextSizeChange: (fontSize: number) => void;
+  onPositionChange: (pos: ToolbarPosition | null, dock: ToolbarDockEdge, committed: boolean) => void;
   onUndo: () => void;
   onClearAll: () => void;
   onDone: () => void;
@@ -52,6 +58,8 @@ export interface ToolbarCallbacks {
 
 export interface ToolbarRenderState {
   visible: boolean;
+  dock: ToolbarDockEdge;
+  position: ToolbarPosition | null;
   tools: readonly MarkToolRecord[];
   styles: readonly MarkStyleRecord[];
   selectedToolId: string;
@@ -61,13 +69,39 @@ export interface ToolbarRenderState {
   textFontSize: number;
 }
 
+function createGripIcon(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('viewBox', '0 0 12 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const coords: Array<[number, number]> = [
+    [3.5, 3],
+    [8.5, 3],
+    [3.5, 8],
+    [8.5, 8],
+    [3.5, 13],
+    [8.5, 13],
+  ];
+  for (const [cx, cy] of coords) {
+    const circle = document.createElementNS(ns, 'circle');
+    circle.setAttribute('cx', String(cx));
+    circle.setAttribute('cy', String(cy));
+    circle.setAttribute('r', '1.35');
+    circle.setAttribute('fill', 'currentColor');
+    svg.appendChild(circle);
+  }
+  return svg;
+}
+
 export class ScreenLayerToolbar {
   readonly root: HTMLDivElement;
-  private dock: 'bottom' | 'top' | 'left' | 'right' | 'floating' = 'bottom';
-  private floatPos = { x: 140, y: 120 };
+  private dock: ToolbarDockEdge = 'bottom';
+  private floatPos: ToolbarPosition | null = null;
   private colorPopoverOpen = false;
   private shapePopoverOpen = false;
-  private draftColor = '#38bdf8';
+  private draftColor: string | null = null;
   private draftColorLabel = '';
   private draftSides = 6;
   private callbacks: ToolbarCallbacks;
@@ -81,6 +115,25 @@ export class ScreenLayerToolbar {
     this.root.dataset.noDrag = 'true';
     this.root.hidden = true;
     this.root.setAttribute('aria-hidden', 'true');
+
+    // Never let toolbar clicks/drags leak to the underlying drawing viewport.
+    this.root.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', () => {
+        if (this.dock === 'floating' && this.floatPos) {
+          this.floatPos = this.clampPosition(this.floatPos.x, this.floatPos.y);
+          this.applyPlacement();
+          this.callbacks.onPositionChange({ ...this.floatPos }, 'floating', false);
+        }
+      });
+    }
+  }
+
+  private defaultAccentColor(): string {
+    return getCurrentOverlayTheme().palette['--accent-primary'] || '#ff1d1d';
   }
 
   private styleSwatchColor(style: MarkStyleRecord): string {
@@ -89,25 +142,41 @@ export class ScreenLayerToolbar {
     return 'var(--color-info)';
   }
 
+  private clampPosition(x: number, y: number): ToolbarPosition {
+    const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
+    const rect = this.root.getBoundingClientRect();
+    const width = rect.width > 0 ? rect.width : 420;
+    const height = rect.height > 0 ? rect.height : 48;
+    const maxX = Math.max(VIEWPORT_MARGIN, vw - width - VIEWPORT_MARGIN);
+    const maxY = Math.max(VIEWPORT_MARGIN, vh - height - VIEWPORT_MARGIN);
+    return {
+      x: Math.round(Math.min(maxX, Math.max(VIEWPORT_MARGIN, x))),
+      y: Math.round(Math.min(maxY, Math.max(VIEWPORT_MARGIN, y))),
+    };
+  }
+
   private applyPlacement(): void {
     this.root.dataset.dock = this.dock;
-    if (this.dock === 'floating') {
-      this.root.style.left = `${this.floatPos.x}px`;
-      this.root.style.top = `${this.floatPos.y}px`;
-      this.root.style.right = 'auto';
-      this.root.style.bottom = 'auto';
-      this.root.style.transform = 'none';
+    if (this.dock === 'floating' && this.floatPos) {
+      const clamped = this.clampPosition(this.floatPos.x, this.floatPos.y);
+      this.floatPos = clamped;
+      this.root.style.setProperty('--sl-toolbar-x', `${clamped.x}px`);
+      this.root.style.setProperty('--sl-toolbar-y', `${clamped.y}px`);
+      this.root.dataset.toolbarX = String(clamped.x);
+      this.root.dataset.toolbarY = String(clamped.y);
     } else {
-      this.root.style.left = '';
-      this.root.style.top = '';
-      this.root.style.right = '';
-      this.root.style.bottom = '';
-      this.root.style.transform = '';
+      this.root.style.removeProperty('--sl-toolbar-x');
+      this.root.style.removeProperty('--sl-toolbar-y');
+      delete this.root.dataset.toolbarX;
+      delete this.root.dataset.toolbarY;
     }
   }
 
   render(state: ToolbarRenderState): void {
     this.lastState = state;
+    this.dock = state.dock;
+    this.floatPos = state.position ? { ...state.position } : null;
     this.root.hidden = !state.visible;
     this.root.setAttribute('aria-hidden', state.visible ? 'false' : 'true');
     this.root.innerHTML = '';
@@ -116,7 +185,6 @@ export class ScreenLayerToolbar {
       this.shapePopoverOpen = false;
       return;
     }
-    this.applyPlacement();
 
     const activeTool = state.tools.find((t) => t.id === state.selectedToolId) ?? state.tools[0];
 
@@ -182,7 +250,7 @@ export class ScreenLayerToolbar {
 
       const colorInput = document.createElement('input');
       colorInput.type = 'color';
-      colorInput.value = this.draftColor;
+      colorInput.value = this.draftColor ?? this.defaultAccentColor();
       colorInput.className = 'sl-color-input';
       colorInput.addEventListener('input', () => {
         this.draftColor = colorInput.value;
@@ -200,9 +268,9 @@ export class ScreenLayerToolbar {
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
       saveBtn.className = 'sl-action-btn is-primary';
-      saveBtn.textContent = 'Save Color';
+      saveBtn.textContent = 'Save color';
       saveBtn.addEventListener('click', () => {
-        const hex = this.draftColor;
+        const hex = this.draftColor ?? this.defaultAccentColor();
         const id = `style:custom:${hex.replace('#', '')}:${Date.now().toString(36)}`;
         this.callbacks.onSaveStyle({
           id,
@@ -245,7 +313,7 @@ export class ScreenLayerToolbar {
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
       saveBtn.className = 'sl-action-btn is-primary';
-      saveBtn.textContent = 'Save Shape';
+      saveBtn.textContent = 'Save shape';
       saveBtn.addEventListener('click', () => {
         const sides = this.draftSides;
         this.callbacks.onSaveTool({
@@ -270,33 +338,94 @@ export class ScreenLayerToolbar {
     const pill = document.createElement('div');
     pill.className = 'sl-toolbar-pill';
 
-    // Grip for dragging into floating mode
+    // Tactile drag handle for smooth viewport-clamped floating movement
     const grip = document.createElement('button');
     grip.type = 'button';
     grip.className = 'sl-grip';
-    grip.title = 'Drag toolbar';
-    grip.textContent = '⋮⋮';
-    grip.addEventListener('pointerdown', (e) => {
+    grip.dataset.testid = 'toolbar-drag-handle';
+    grip.title = 'Drag toolbar (double-click to dock bottom)';
+    grip.setAttribute('aria-label', 'Drag drawing toolbar');
+    grip.appendChild(createGripIcon());
+
+    grip.addEventListener('dblclick', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const rect = this.root.getBoundingClientRect();
-      this.dock = 'floating';
-      this.floatPos = { x: rect.left, y: rect.top };
+      this.dock = 'bottom';
+      this.floatPos = null;
       this.applyPlacement();
-      const startX = e.clientX;
-      const startY = e.clientY;
+      this.callbacks.onPositionChange(null, 'bottom', true);
+    });
+
+    grip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.button !== undefined) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = this.root.getBoundingClientRect();
+      const startLeft = rect.width > 0 ? rect.left : (this.floatPos?.x ?? 120);
+      const startTop = rect.height > 0 ? rect.top : (this.floatPos?.y ?? 120);
+
+      this.dock = 'floating';
+      this.floatPos = this.clampPosition(startLeft, startTop);
+      this.applyPlacement();
+      this.callbacks.onPositionChange({ ...this.floatPos }, 'floating', false);
+      grip.classList.add('is-dragging');
+
+      const pointerId = e.pointerId;
+      try {
+        if (pointerId != null) grip.setPointerCapture?.(pointerId);
+      } catch {
+        // Synthetic PointerEvents may not support capture
+      }
+
+      const startX = e.clientX ?? 0;
+      const startY = e.clientY ?? 0;
       const baseX = this.floatPos.x;
       const baseY = this.floatPos.y;
-      const onMove = (ev: PointerEvent) => {
-        this.floatPos = { x: baseX + (ev.clientX - startX), y: baseY + (ev.clientY - startY) };
+      let finished = false;
+
+      const updatePos = (clientX: number, clientY: number) => {
+        const next = this.clampPosition(baseX + (clientX - startX), baseY + (clientY - startY));
+        this.floatPos = next;
         this.applyPlacement();
+        this.callbacks.onPositionChange({ ...next }, 'floating', false);
       };
-      const onUp = () => {
+
+      const onMove = (ev: PointerEvent) => {
+        if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+        updatePos(ev.clientX ?? startX, ev.clientY ?? startY);
+      };
+
+      const finish = (ev?: PointerEvent) => {
+        if (finished) return;
+        if (ev && pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+        finished = true;
+        grip.classList.remove('is-dragging');
+        try {
+          if (pointerId != null) grip.releasePointerCapture?.(pointerId);
+        } catch {
+          // ignore
+        }
+        grip.removeEventListener('pointermove', onMove);
+        grip.removeEventListener('pointerup', finish);
+        grip.removeEventListener('pointercancel', finish);
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        if (ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
+          updatePos(ev.clientX, ev.clientY);
+        }
+        if (this.floatPos) {
+          this.callbacks.onPositionChange({ ...this.floatPos }, 'floating', true);
+        }
       };
+
+      grip.addEventListener('pointermove', onMove);
+      grip.addEventListener('pointerup', finish);
+      grip.addEventListener('pointercancel', finish);
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
     });
     pill.appendChild(grip);
 
@@ -304,13 +433,16 @@ export class ScreenLayerToolbar {
     const dockBtn = document.createElement('button');
     dockBtn.type = 'button';
     dockBtn.className = 'sl-tool-btn';
+    dockBtn.dataset.testid = 'toolbar-dock-cycle';
     dockBtn.title = 'Cycle dock edge';
     dockBtn.textContent = '⊞';
     dockBtn.addEventListener('click', () => {
       const order: Array<'bottom' | 'left' | 'top' | 'right'> = ['bottom', 'left', 'top', 'right'];
       const curIdx = order.indexOf(this.dock as 'bottom');
       this.dock = order[(curIdx + 1) % order.length]!;
+      this.floatPos = null;
       this.applyPlacement();
+      this.callbacks.onPositionChange(null, this.dock, true);
     });
     pill.appendChild(dockBtn);
 
@@ -390,7 +522,7 @@ export class ScreenLayerToolbar {
     addColorBtn.className = `sl-tool-btn${this.colorPopoverOpen ? ' is-active' : ''}`;
     addColorBtn.dataset.testid = 'open-color-menu';
     addColorBtn.title = 'Save custom color style';
-    addColorBtn.textContent = '+🎨';
+    addColorBtn.textContent = '+●';
     addColorBtn.addEventListener('click', () => {
       this.colorPopoverOpen = !this.colorPopoverOpen;
       this.shapePopoverOpen = false;
@@ -424,11 +556,13 @@ export class ScreenLayerToolbar {
     const doneBtn = document.createElement('button');
     doneBtn.type = 'button';
     doneBtn.className = 'sl-action-btn';
+    doneBtn.dataset.testid = 'toolbar-done';
     doneBtn.textContent = 'Done';
     doneBtn.addEventListener('click', () => this.callbacks.onDone());
     pill.appendChild(doneBtn);
 
     this.root.appendChild(pill);
+    this.applyPlacement();
   }
 
   private divider(): HTMLSpanElement {

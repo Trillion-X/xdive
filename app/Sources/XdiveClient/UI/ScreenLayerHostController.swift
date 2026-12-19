@@ -7,6 +7,12 @@ import XdiveCore
 /// Click-through at rest (`ignoresMouseEvents = true`); switches to interactive only when explicitly toggled
 /// (`⌘⇧D`, Settings > Layers button, or menu-bar item). Never activates xdive or steals focus from desktop apps.
 public final class ScreenLayerPanel: NSPanel {
+    public static let restingLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
+    public static let interactiveLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+    /// Visually invisible micro-alpha hit-test surface so macOS WindowServer delivers 100% of clicks and drags
+    /// across transparent canvas pixels to WKWebView while interactive (alpha 0.0 passes mouse events through).
+    public static let interactiveBackingColor = NSColor.black.withAlphaComponent(0.004)
+
     public let display: DisplayGeometry
     public var allowKeyFocus = false
     public var onEscape: (() -> Void)?
@@ -20,7 +26,7 @@ public final class ScreenLayerPanel: NSPanel {
             backing: .buffered,
             defer: false
         )
-        level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
+        level = Self.restingLevel
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -29,8 +35,25 @@ public final class ScreenLayerPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         isMovable = false
+        sharingType = .readOnly
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         setFrame(frame, display: false)
+    }
+
+    public func applyInteractiveMode(_ interactive: Bool) {
+        if interactive {
+            backgroundColor = Self.interactiveBackingColor
+            level = Self.interactiveLevel
+            ignoresMouseEvents = false
+            allowKeyFocus = true
+            becomesKeyOnlyIfNeeded = false
+        } else {
+            backgroundColor = .clear
+            level = Self.restingLevel
+            ignoresMouseEvents = true
+            allowKeyFocus = false
+            becomesKeyOnlyIfNeeded = true
+        }
     }
 
     public override var canBecomeKey: Bool { allowKeyFocus }
@@ -42,6 +65,14 @@ public final class ScreenLayerPanel: NSPanel {
 
     public override func cancelOperation(_ sender: Any?) {
         onEscape?()
+    }
+}
+
+/// Transparent `WKWebView` subclass that accepts the very first click even before its hosting panel is key,
+/// preventing double-click friction on multi-display canvases and floating toolbars.
+final class ScreenLayerWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
     }
 }
 
@@ -168,11 +199,15 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     public var panelCount: Int { hosts.count }
+    internal var hostedPanels: [ScreenLayerPanel] { hosts.map(\.panel) }
+    internal var hostedWebViews: [WKWebView] { hosts.map(\.webView) }
 
     public func setVisibleToModel(_ on: Bool) {
         visibleToModel = on
+        // Keep sharingType = .readOnly so users can ALWAYS screenshot/record their layers (Cmd+Shift+4).
+        // AI model capture visibility is strictly enforced by ScreenCaptureKit's SCContentFilter (OwnWindows).
         for host in hosts {
-            host.panel.sharingType = on ? .readOnly : .none
+            host.panel.sharingType = .readOnly
         }
         publishWindows()
     }
@@ -206,11 +241,11 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         let targetDaemon = Self.daemonURL()
         let fallback = Self.bundledFallbackURL()
 
+        let pointerAppKit = NSEvent.mouseLocation
         hosts = displays.map { display in
             let panel = ScreenLayerPanel(display: display, mainHeight: mainH)
-            panel.sharingType = visibleToModel ? .readOnly : .none
-            panel.ignoresMouseEvents = !isInteractive
-            panel.allowKeyFocus = isInteractive
+            panel.sharingType = .readOnly
+            panel.applyInteractiveMode(isInteractive)
             panel.onEscape = { [weak self] in self?.setInteractive(false) }
 
             let webView = makeTransparentWebView(frame: CGRect(origin: .zero, size: panel.frame.size))
@@ -220,6 +255,10 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             OwnWindows.set(panel.windowNumber, ignoresMouseEvents: panel.ignoresMouseEvents)
 
             return HostedPanel(panel: panel, webView: webView, ready: false, loadedLiveDaemon: false)
+        }
+        if isInteractive, let keyHost = hosts.first(where: { $0.panel.frame.contains(pointerAppKit) }) ?? hosts.first {
+            keyHost.panel.makeKey()
+            keyHost.panel.makeFirstResponder(keyHost.webView)
         }
 
         // Load bundled local fallback immediately so zero latency occurs, then upgrade to live daemon if reachable.
@@ -291,7 +330,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         config.userContentController.addUserScript(
             WKUserScript(source: scriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
-        let webView = WKWebView(frame: frame, configuration: config)
+        let webView = ScreenLayerWebView(frame: frame, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         webView.wantsLayer = true
         webView.layer?.backgroundColor = NSColor.clear.cgColor
@@ -313,9 +352,22 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public func setInteractive(_ interactive: Bool, notifyWebView: Bool = true) {
         let changed = isInteractive != interactive
         isInteractive = interactive
+        let pointerAppKit = NSEvent.mouseLocation
+        let keyHost = hosts.first(where: { $0.panel.frame.contains(pointerAppKit) }) ?? hosts.first
         for host in hosts {
-            host.panel.ignoresMouseEvents = !interactive
-            host.panel.allowKeyFocus = interactive
+            host.panel.applyInteractiveMode(interactive)
+            if interactive {
+                host.panel.orderFrontRegardless()
+                if host.panel === keyHost?.panel {
+                    host.panel.makeKey()
+                    host.panel.makeFirstResponder(host.webView)
+                }
+            } else {
+                if host.panel.isKeyWindow {
+                    host.panel.resignKey()
+                }
+                host.panel.orderBack(nil)
+            }
         }
         if interactive {
             let rects = displays.map(OverlayGeometry.frame(of:))

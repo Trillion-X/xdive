@@ -33,11 +33,22 @@ struct PopoverView: View {
     /// Step trace is collapsed by default so the active card reads cleanly in 0.5 seconds.
     var initialStepsExpanded: Bool = false
     /// Whether to include the seamless top arrow caret (true in the menu-bar popover
-    /// and screenshots; false in the detached floating fallback window).
+    /// and screenshots; false in the detached floating panel).
     var showArrow: Bool = true
     /// Horizontal center of the top arrow caret in local coordinates (`0...fixedWidth`).
     /// `nil` centers the caret at `fixedWidth / 2`.
     var arrowOffsetX: CGFloat? = nil
+    /// True when detached from the menu bar into a sleek floating glass panel.
+    var isFloating: Bool = false
+    /// True while dragging a floating panel inside the menu-bar snap-to-redock zone.
+    var isNearRedockZone: Bool = false
+    /// Toggle between docked (`menu_bar`) and floating (`floating`) placement.
+    var onToggleDock: (() -> Void)? = nil
+    /// Screen-space header drag callbacks (`NSEvent.mouseLocation`) for tear-off & floating move.
+    var onHeaderDragChanged: ((CGPoint) -> Void)? = nil
+    var onHeaderDragEnded: (() -> Void)? = nil
+    /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = all active).
+    var onOpenSurfaceViewer: (([ActorSeen]) -> Void)? = nil
 
     @ViewState private var activityHeight: CGFloat = 0
     @ViewState private var stepsExpanded: Bool
@@ -62,7 +73,13 @@ struct PopoverView: View {
         maximumHeight: CGFloat? = nil,
         initialStepsExpanded: Bool = false,
         showArrow: Bool = true,
-        arrowOffsetX: CGFloat? = nil
+        arrowOffsetX: CGFloat? = nil,
+        isFloating: Bool = false,
+        isNearRedockZone: Bool = false,
+        onToggleDock: (() -> Void)? = nil,
+        onHeaderDragChanged: ((CGPoint) -> Void)? = nil,
+        onHeaderDragEnded: (() -> Void)? = nil,
+        onOpenSurfaceViewer: (([ActorSeen]) -> Void)? = nil
     ) {
         self.state = state
         self.openSettings = openSettings
@@ -71,6 +88,12 @@ struct PopoverView: View {
         self.initialStepsExpanded = initialStepsExpanded
         self.showArrow = showArrow
         self.arrowOffsetX = arrowOffsetX
+        self.isFloating = isFloating
+        self.isNearRedockZone = isNearRedockZone
+        self.onToggleDock = onToggleDock
+        self.onHeaderDragChanged = onHeaderDragChanged
+        self.onHeaderDragEnded = onHeaderDragEnded
+        self.onOpenSurfaceViewer = onOpenSurfaceViewer
         _stepsExpanded = ViewState(initialValue: initialStepsExpanded)
     }
 
@@ -92,7 +115,7 @@ struct PopoverView: View {
     }
 
     private var hasActivity: Bool {
-        state.answer != nil || state.current != nil
+        (state.answerIsProblem && state.answer != nil) || state.current != nil
     }
 
     private var isLiveOn: Bool { state.live || state.handsFree }
@@ -287,9 +310,22 @@ struct PopoverView: View {
         )
         .overlay(
             bubbleShape
-                .strokeBorder(P.glassBorder, lineWidth: 0.75)
+                .strokeBorder(isNearRedockZone ? P.canopy.opacity(0.85) : P.glassBorder, lineWidth: isNearRedockZone ? 1.5 : 0.75)
                 .allowsHitTesting(false)
         )
+        .overlay(alignment: .top) {
+            if isNearRedockZone {
+                Text("Release to dock")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(P.buttonPrimaryText)
+                    .padding(.horizontal, 8)
+                    .frame(height: 18)
+                    .background(Capsule().fill(P.canopy))
+                    .padding(.top, 4)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
         .contentShape(bubbleShape)
         .animation(.easeOut(duration: 0.18), value: stepsExpanded)
         .animation(Theme.Motion.snappy, value: focusedActorID)
@@ -381,8 +417,8 @@ struct PopoverView: View {
 
     private var activity: some View {
         VStack(spacing: 10) {
-            if let a = state.answer {
-                answerCard(a)
+            if state.answerIsProblem, let a = state.answer {
+                problemCard(a)
             }
             if let t = state.current {
                 now(t)
@@ -413,45 +449,57 @@ struct PopoverView: View {
         }
     }
 
-    // MARK: - Header (1 clean line: brand + quiet utility icons; zero redundant pills)
+    // MARK: - Header (1 clean line: brand + quiet Party pill + utility icons; drag to tear off / redock)
+
+    private func openSurfaceViewer(_ actors: [ActorSeen]) {
+        if let onOpenSurfaceViewer {
+            onOpenSurfaceViewer(actors)
+        } else {
+            state.onOpenSurfaceViewer?(actors)
+        }
+    }
 
     var header: some View {
         let status = statusText
         let showProblem = (state.status != .connected) || (state.menuBarActivity.displayLabel == .error)
-        return HStack(spacing: 8) {
+        let headerRow = HStack(spacing: 6) {
             XdiveMark(size: 22)
             Text("xdive")
                 .font(.system(size: 14.5, weight: .semibold))
                 .tracking(-0.3)
                 .foregroundStyle(P.ink)
+                .fixedSize()
 
             if showProblem {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Circle()
                         .fill(status.color)
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
                     Text(status.word)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(P.ink2)
+                        .lineLimit(1)
                 }
-                .help(state.brainNote ?? "Not connected")
+                .xdiveTooltip(state.brainNote ?? "Not connected", visibleTriggerLabel: status.word)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Status: \(status.word)")
+            } else {
+                PartyPresencePill(controller: state.partyPresence)
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
             Button(action: copyInviteAndAttach) {
-                HStack(spacing: 4) {
+                HStack(spacing: 3.5) {
                     Image(systemName: inviteCopied ? "checkmark" : "plus")
                         .font(.system(size: 9.5, weight: .semibold))
-                    Text(inviteCopied ? "Copied invite" : "Invite")
+                    Text(inviteCopied ? "Copied" : "Invite")
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
                 }
                 .foregroundStyle(inviteCopied ? P.landed : (inviteHovered ? P.ink : P.ink2))
-                .padding(.horizontal, 7)
+                .padding(.horizontal, 6)
                 .frame(height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
@@ -461,14 +509,51 @@ struct PopoverView: View {
             }
             .buttonStyle(TactilePressStyle())
             .onHover { inviteHovered = $0 }
-            .help("Copy 1-line invite to drop into any chat and attach installed harnesses")
+            .xdiveTooltip(
+                "Copy 1-line invite to drop into any chat and attach installed harnesses",
+                visibleTriggerLabel: inviteCopied ? "Copied" : "Invite"
+            )
             .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite chat")
 
-            HStack(spacing: 2) {
-                GlassActionButton(icon: "gearshape", tooltip: "Settings (⌘,)", action: openSettings)
-                GlassActionButton(icon: "power", tooltip: "Quit xdive (⌘Q)", destructive: true) {
+            HStack(spacing: 1) {
+                if !liveAgents.visible.isEmpty {
+                    CompactHeaderIconButton(
+                        icon: "square.grid.2x2",
+                        tooltip: targetedActors.isEmpty ? "View all live actor surfaces" : "View \(targetedActors.count) selected actor surfaces"
+                    ) {
+                        openSurfaceViewer(targetedActors.isEmpty ? liveAgents.visible : targetedActors)
+                    }
+                }
+                if let onToggleDock {
+                    CompactHeaderIconButton(
+                        icon: isFloating ? "arrow.up.to.line" : "macwindow.on.rectangle",
+                        tooltip: isFloating ? "Dock back to menu bar" : "Undock as floating panel"
+                    ) {
+                        onToggleDock()
+                    }
+                }
+                CompactHeaderIconButton(icon: "gearshape", tooltip: "Settings", shortcut: "⌘,", action: openSettings)
+                CompactHeaderIconButton(icon: "power", tooltip: "Quit xdive", shortcut: "⌘Q", destructive: true) {
                     NSApp.terminate(nil)
                 }
+            }
+        }
+        .contentShape(Rectangle())
+
+        return Group {
+            if let onHeaderDragChanged {
+                headerRow
+                    .gesture(
+                        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                            .onChanged { _ in
+                                onHeaderDragChanged(NSEvent.mouseLocation)
+                            }
+                            .onEnded { _ in
+                                onHeaderDragEnded?()
+                            }
+                    )
+            } else {
+                headerRow
             }
         }
     }
@@ -569,17 +654,15 @@ struct PopoverView: View {
         .accessibilityElement(children: .contain)
     }
 
-    // MARK: - Active Task & Answer Cards (calm, spacious, zero duplication)
+    // MARK: - Active Task & Problem Banner (zero spoken-reply Copy/Insert dictation relic)
 
-    func answerCard(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+    func problemCard(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
-                if state.answerIsProblem {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(P.cutaway)
-                        .padding(.top, 3)
-                }
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(P.cutaway)
+                    .padding(.top, 3)
                 Text(text)
                     .font(.system(size: 13.5, weight: .regular))
                     .lineSpacing(4.5)
@@ -599,27 +682,10 @@ struct PopoverView: View {
             HStack(spacing: 4) {
                 AnswerMicroActionButton(
                     icon: "doc.on.doc",
-                    label: "Copy",
-                    tooltip: "Copy answer"
+                    label: "Copy report",
+                    tooltip: DiagnosticReport.contents
                 ) {
-                    state.copyAnswer()
-                }
-                if !state.answerIsProblem {
-                    AnswerMicroActionButton(
-                        icon: "arrow.turn.down.left",
-                        label: "Insert",
-                        tooltip: "Types the answer into the focused field through the safety checks."
-                    ) {
-                        state.insertAnswer()
-                    }
-                } else {
-                    AnswerMicroActionButton(
-                        icon: "doc.on.doc",
-                        label: "Copy report",
-                        tooltip: DiagnosticReport.contents
-                    ) {
-                        state.copyReport()
-                    }
+                    state.copyReport()
                 }
                 Spacer(minLength: 8)
                 if let note = state.answerNote {
@@ -635,7 +701,7 @@ struct PopoverView: View {
         .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(P.glassWell))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                .strokeBorder(state.answerIsProblem ? P.cutaway.opacity(0.4) : P.glassBorder, lineWidth: 0.5)
+                .strokeBorder(P.cutaway.opacity(0.4), lineWidth: 0.5)
         )
     }
 
@@ -798,7 +864,7 @@ struct PopoverView: View {
                         }
                         .buttonStyle(TactilePressStyle())
                         .accessibilityLabel("Stop task")
-                        .help("Stop (Esc twice)")
+                        .xdiveTooltip("Stop", shortcut: "Esc ×2", visibleTriggerLabel: "Stop")
                     }
                 }
 
@@ -847,7 +913,7 @@ struct PopoverView: View {
                         .onHover { stepsHovered = $0 }
                         .accessibilityLabel(stepsExpanded ? "Hide \(t.steps.count) steps" : "Show \(t.steps.count) steps")
                         .accessibilityValue(stepsExpanded ? "Expanded" : "Collapsed")
-                        .help(stepsExpanded ? "Hide step trace" : "Inspect \(t.steps.count) steps")
+                        .xdiveTooltip(stepsExpanded ? "Hide step trace" : "Inspect \(t.steps.count) steps")
                     }
                 }
                 .padding(.top, 12)
@@ -871,7 +937,7 @@ struct PopoverView: View {
                         }
                         .buttonStyle(TactilePressStyle())
                         .accessibilityLabel("Allow")
-                        .help("Approve now (auto-runs in \(countdownSecs) s)")
+                        .xdiveTooltip("Approve now (auto-runs in \(countdownSecs) s)", visibleTriggerLabel: "Allow")
 
                         Button { state.stop() } label: {
                             Text("Stop")
@@ -883,7 +949,7 @@ struct PopoverView: View {
                         }
                         .buttonStyle(TactilePressStyle())
                         .accessibilityLabel("Stop task")
-                        .help("Stop (Esc twice)")
+                        .xdiveTooltip("Stop", shortcut: "Esc ×2", visibleTriggerLabel: "Stop")
                     }
                     .padding(.top, 14)
                 }
@@ -957,7 +1023,7 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .padding(.horizontal, -6)
             .accessibilityLabel("Allow \(s.text)")
-            .help("Click to allow \(s.text) now")
+            .xdiveTooltip("Click to allow \(s.text) now")
         } else {
             content
                 .accessibilityElement(children: .combine)
@@ -993,6 +1059,12 @@ struct PopoverView: View {
                         },
                         onSelectTargets: { nextTargets in
                             syncTargetedActorsToBrain(nextTargets)
+                        },
+                        onViewSurface: { actor in
+                            openSurfaceViewer([actor])
+                        },
+                        onViewAllSurfaces: {
+                            openSurfaceViewer(liveAgents.visible)
                         }
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1025,6 +1097,7 @@ struct PopoverView: View {
                     actors: targetedActors,
                     messageExpanded: $multiMessageExpanded,
                     onSendMessage: { targets, text in await sendMessage(to: targets, text: text) },
+                    onViewSurfaces: { targets in openSurfaceViewer(targets) },
                     onTargetAll: clearTargets
                 )
             } else if let selected = focusedActor {
@@ -1041,7 +1114,8 @@ struct PopoverView: View {
                     onSendMessage: { actor, text in await sendMessage(to: actor, text: text) },
                     onInvite: { _ in copyInviteAndAttach() },
                     onLeave: { leaveCall(for: $0) },
-                    onRename: { state.promptRenameActor($0) }
+                    onRename: { state.promptRenameActor($0) },
+                    onViewSurface: { actor in openSurfaceViewer([actor]) }
                 )
             }
         }
@@ -1116,7 +1190,7 @@ struct PopoverLiveWaveView: View {
         }
         .buttonStyle(TactilePressStyle())
         .accessibilityLabel(active ? "Stop listening" : "Talk to xdive")
-        .help(active ? "Click to stop listening" : "Click or hold \(shortcutWords) to talk")
+        .xdiveTooltip(active ? "Click to stop listening" : "Click or hold to talk", shortcut: active ? nil : shortcutWords)
     }
 }
 
@@ -1147,7 +1221,7 @@ private struct FooterLiveButton: View {
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
-        .help(tooltip)
+        .xdiveTooltip(tooltip, visibleTriggerLabel: label)
         .accessibilityLabel(label)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -1173,7 +1247,7 @@ private struct AnswerDismissButton: View {
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
         .accessibilityLabel("Dismiss")
-        .help("Dismiss")
+        .xdiveTooltip("Dismiss")
     }
 }
 
@@ -1206,16 +1280,46 @@ private struct AnswerMicroActionButton: View {
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
-        .help(tooltip)
+        .xdiveTooltip(tooltip, visibleTriggerLabel: label)
         .accessibilityLabel(label)
     }
 }
 
-/// Live horizontal arrow-caret anchor shared between `AppDelegate`'s borderless
-/// `PopoverPanel` and SwiftUI `PopoverView` so clamping near display edges updates
-/// the caret offset seamlessly without tearing down the view hierarchy.
+/// Ultra-compact 24×24 glass header icon button keeping the 360pt popover header uncrowded.
+private struct CompactHeaderIconButton: View {
+    let icon: String
+    let tooltip: String
+    var shortcut: String? = nil
+    var destructive = false
+    let action: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(destructive && hovered ? P.cutaway : (hovered ? P.ink : P.ink2))
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                        .fill(hovered ? (destructive ? P.cutaway.opacity(0.12) : P.glassHover) : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+        }
+        .buttonStyle(TactilePressStyle())
+        .onHover { hovered = $0 }
+        .xdiveTooltip(tooltip, shortcut: shortcut)
+        .accessibilityLabel(tooltip)
+    }
+}
+
+/// Live horizontal arrow-caret and dock/floating anchor shared between `AppDelegate`'s borderless
+/// `PopoverPanel` and SwiftUI `PopoverView` so clamping near display edges or tearing off into
+/// a floating panel updates seamlessly without tearing down the view hierarchy.
 final class PopoverAnchorState: ObservableObject {
     @Published var arrowOffsetX: CGFloat?
+    @Published var isFloating: Bool = false
+    @Published var isNearRedockZone: Bool = false
 }
 
 /// Native macOS AppKit `.popover` visual-effect backdrop behind `P.popoverGlassBacking`
@@ -1243,11 +1347,11 @@ private struct PopoverVisualEffectBackdrop: NSViewRepresentable {
 /// around `PopoverBubbleShape`'s alpha channel.
 struct PopoverPanelHostView: View {
     @ObservedObject var anchor: PopoverAnchorState
-    let buildContent: (CGFloat?) -> PopoverView
+    let buildContent: (CGFloat?, Bool, Bool) -> PopoverView
     let onSizeChange: (CGSize) -> Void
 
     var body: some View {
-        buildContent(anchor.arrowOffsetX)
+        buildContent(anchor.arrowOffsetX, anchor.isFloating, anchor.isNearRedockZone)
             .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
                 guard size.width > 0, size.height > 0 else { return }
                 onSizeChange(size)

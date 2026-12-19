@@ -10,12 +10,28 @@ Rows live in one SQLite file: CURSOR_ROWS_FILE, else ~/.freefall/cursors.sqlite.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import platform
 import sqlite3
 import time
 import zlib
 from pathlib import Path
+
+
+def _load_rust_bridge():
+    bridge_path = Path(__file__).resolve().parent / "_rust_bridge.py"
+    if not bridge_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("xdive_space_layer_rust_bridge", bridge_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_RUST_BRIDGE = _load_rust_bridge()
 
 FILE_NAME = "cursors.sqlite"
 # A row is live while its writer keeps updating it; older rows are not shown as where a pointer is.
@@ -62,6 +78,19 @@ def this_computer() -> str:
 
 
 def colour_for(key: str) -> str:
+    if _RUST_BRIDGE is not None and _RUST_BRIDGE.is_loaded():
+        res = _RUST_BRIDGE.call_json(
+            "space_layer_cursor_algebra_json",
+            {
+                "policy": _RUST_BRIDGE.load_policy(),
+                "now": 0.0,
+                "local_computer": "",
+                "colour_key": str(key),
+                "rows": [],
+            },
+        )
+        if res is not None and res.get("ok") and isinstance(res.get("colour"), str) and res["colour"]:
+            return res["colour"]
     return PALETTE[zlib.crc32(key.encode("utf-8")) % len(PALETTE)]
 
 

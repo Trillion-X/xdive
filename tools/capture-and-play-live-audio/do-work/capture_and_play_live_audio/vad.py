@@ -55,6 +55,7 @@ class EnergyVAD:
     max_utterance_s: float = 20.0
     noise_db: float = -60.0
     turn: Any = None  # audio/turn.Turn: asked at its ask_after_ms quiet points whether the line is finished
+    turn_ask_floor_ms: int = 0  # optional profile-driven minimum quiet ms before asking `turn` (0: use turn.ask_after_ms as-is)
     silero: Any = None  # SileroGate (silero_from_row): a chunk is speech only when this one also hears speech
     _asked: int = 0  # how many of the turn model's quiet points this pause has passed
     _voiced_samples: int = 0
@@ -133,7 +134,11 @@ class EnergyVAD:
             self._asked = 0
             return False
         quiet_ms = self._silent_samples * 1000 / self.rate
+        if self.turn_ask_floor_ms > 0 and quiet_ms < self.turn_ask_floor_ms:
+            return False
         points = self.turn.ask_after_ms
+        if self.turn_ask_floor_ms > 0:
+            points = tuple(p for p in points if p >= self.turn_ask_floor_ms) or (self.turn_ask_floor_ms,)
         passed = self._asked
         while passed < len(points) and quiet_ms >= points[passed]:
             passed += 1

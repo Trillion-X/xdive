@@ -1,0 +1,221 @@
+{
+  "schema_version": "1.0.0",
+  "what_this_is": "Open DATA catalog for subtle procedural micro-chimes, custom audio file URIs, and external/AI sound-generation recipes. Pure DATA — zero closed enums.",
+  "default_sample_rate_hz": 24000,
+  "default_volume": 0.55,
+  "default_sound": "chime:soft-marimba",
+  "supported_uri_schemes": [
+    "chime:",
+    "file://",
+    "generate:",
+    "silent"
+  ],
+  "presets": {
+    "chime:soft-marimba": {
+      "kind": "procedural",
+      "label": "Soft Marimba",
+      "description": "Warm two-note major third micro-chime for completed tasks.",
+      "notes": [
+        {
+          "freq_hz": 523.25,
+          "start_ms": 0.0,
+          "duration_ms": 110.0,
+          "gain": 0.72,
+          "attack_ms": 4.0,
+          "decay_ms": 75.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.18},
+            {"ratio": 4.0, "gain": 0.06}
+          ]
+        },
+        {
+          "freq_hz": 659.25,
+          "start_ms": 58.0,
+          "duration_ms": 140.0,
+          "gain": 0.8,
+          "attack_ms": 4.0,
+          "decay_ms": 95.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.16},
+            {"ratio": 4.0, "gain": 0.05}
+          ]
+        }
+      ]
+    },
+    "chime:gentle-bell": {
+      "kind": "procedural",
+      "label": "Gentle Bell",
+      "description": "Clear crystalline bell ping for confirmation requests.",
+      "notes": [
+        {
+          "freq_hz": 783.99,
+          "start_ms": 0.0,
+          "duration_ms": 185.0,
+          "gain": 0.78,
+          "attack_ms": 3.0,
+          "decay_ms": 135.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.22},
+            {"ratio": 2.76, "gain": 0.11}
+          ]
+        }
+      ]
+    },
+    "chime:low-pulse": {
+      "kind": "procedural",
+      "label": "Low Pulse",
+      "description": "Soft muted descending pulse for errors or blocks.",
+      "notes": [
+        {
+          "freq_hz": 329.63,
+          "start_ms": 0.0,
+          "duration_ms": 95.0,
+          "gain": 0.75,
+          "attack_ms": 5.0,
+          "decay_ms": 65.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.12}
+          ]
+        },
+        {
+          "freq_hz": 261.63,
+          "start_ms": 72.0,
+          "duration_ms": 130.0,
+          "gain": 0.72,
+          "attack_ms": 5.0,
+          "decay_ms": 90.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.1}
+          ]
+        }
+      ]
+    },
+    "chime:wood-knock": {
+      "kind": "procedural",
+      "label": "Wood Knock",
+      "description": "Subtle double percussive tap for incoming party knocks.",
+      "notes": [
+        {
+          "freq_hz": 440.0,
+          "start_ms": 0.0,
+          "duration_ms": 48.0,
+          "gain": 0.85,
+          "attack_ms": 1.5,
+          "decay_ms": 28.0,
+          "harmonics": [
+            {"ratio": 1.58, "gain": 0.25},
+            {"ratio": 2.4, "gain": 0.1}
+          ]
+        },
+        {
+          "freq_hz": 493.88,
+          "start_ms": 78.0,
+          "duration_ms": 52.0,
+          "gain": 0.82,
+          "attack_ms": 1.5,
+          "decay_ms": 30.0,
+          "harmonics": [
+            {"ratio": 1.58, "gain": 0.22},
+            {"ratio": 2.4, "gain": 0.09}
+          ]
+        }
+      ]
+    },
+    "chime:water-drop": {
+      "kind": "procedural",
+      "label": "Water Drop",
+      "description": "Quick rising droplet tone for incoming drops or pins.",
+      "notes": [
+        {
+          "freq_hz": 587.33,
+          "freq_end_hz": 880.0,
+          "start_ms": 0.0,
+          "duration_ms": 85.0,
+          "gain": 0.78,
+          "attack_ms": 3.0,
+          "decay_ms": 55.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.12}
+          ]
+        }
+      ]
+    },
+    "chime:rising-third": {
+      "kind": "procedural",
+      "label": "Rising Third",
+      "description": "Airy ascending interval for actor join or ready state.",
+      "notes": [
+        {
+          "freq_hz": 440.0,
+          "start_ms": 0.0,
+          "duration_ms": 95.0,
+          "gain": 0.65,
+          "attack_ms": 4.0,
+          "decay_ms": 65.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.15}
+          ]
+        },
+        {
+          "freq_hz": 554.37,
+          "start_ms": 55.0,
+          "duration_ms": 125.0,
+          "gain": 0.72,
+          "attack_ms": 4.0,
+          "decay_ms": 85.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.14}
+          ]
+        }
+      ]
+    },
+    "chime:subtle-tick": {
+      "kind": "procedural",
+      "label": "Subtle Tick",
+      "description": "Ultra-short tactile click for low-distraction feedback.",
+      "notes": [
+        {
+          "freq_hz": 1200.0,
+          "start_ms": 0.0,
+          "duration_ms": 22.0,
+          "gain": 0.55,
+          "attack_ms": 1.0,
+          "decay_ms": 12.0,
+          "harmonics": []
+        }
+      ]
+    },
+    "silent": {
+      "kind": "silent",
+      "label": "Silent",
+      "description": "Explicitly mute audio feedback for the matched actor and event."
+    }
+  },
+  "generator_protocols": {
+    "diffusers-audio": {
+      "label": "Local Diffusers.js Audio Generator",
+      "default_duration_s": 0.6,
+      "default_sample_rate_hz": 24000,
+      "required_fields": [
+        "prompt"
+      ],
+      "fallback_sound": "chime:soft-marimba"
+    },
+    "ace-step": {
+      "label": "ACE-Step Local Audio Synthesizer",
+      "default_duration_s": 0.8,
+      "default_sample_rate_hz": 24000,
+      "required_fields": [
+        "prompt"
+      ],
+      "fallback_sound": "chime:gentle-bell"
+    },
+    "custom": {
+      "label": "Custom Registered Generator Hook",
+      "default_duration_s": 0.5,
+      "default_sample_rate_hz": 24000,
+      "required_fields": [],
+      "fallback_sound": "chime:soft-marimba"
+    }
+  }
+}

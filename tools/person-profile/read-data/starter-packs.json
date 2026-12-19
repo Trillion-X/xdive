@@ -1,0 +1,377 @@
+{
+  "schema_version": "2.0.0",
+  "what_this_is": "Zero-setup turn-1 starter packs and composable context overlays for open 10-facet actor profiles. Pure DATA — every actor (human, coworker, AI, service, or any other actor) shares the exact same schema.",
+  "default_base_id": "base:default",
+  "bases": {
+    "base:default": {
+      "profile_id": "base:default",
+      "schema_version": "2.0.0",
+      "identity": {
+        "actor_id": "actor:default",
+        "display_name": "Default Actor",
+        "actor_kind": "human",
+        "role": "member",
+        "tags": [],
+        "locale": "en-US",
+        "timezone": "UTC"
+      },
+      "trigger_bindings": [
+        {
+          "id": "voice:undock",
+          "modality": "voice_phrase",
+          "match": {
+            "phrase": "undock",
+            "aliases": [
+              "tear off",
+              "float panel"
+            ],
+            "case_sensitive": false
+          },
+          "operations": [
+            {
+              "op": "surface_undock",
+              "args": {}
+            }
+          ],
+          "scope": "self",
+          "require_speaker_match": true,
+          "enabled": true
+        },
+        {
+          "id": "voice:dock",
+          "modality": "voice_phrase",
+          "match": {
+            "phrase": "dock",
+            "aliases": [
+              "snap back",
+              "redock"
+            ],
+            "case_sensitive": false
+          },
+          "operations": [
+            {
+              "op": "surface_dock",
+              "args": {}
+            }
+          ],
+          "scope": "self",
+          "require_speaker_match": true,
+          "enabled": true
+        },
+        {
+          "id": "voice:show-everyone",
+          "modality": "voice_phrase",
+          "match": {
+            "phrase": "show everyone",
+            "aliases": [
+              "show all surfaces"
+            ],
+            "case_sensitive": false
+          },
+          "operations": [
+            {
+              "op": "surface_viewer_mode",
+              "args": {
+                "mode": "all"
+              }
+            }
+          ],
+          "scope": "workspace",
+          "require_speaker_match": true,
+          "enabled": true
+        },
+        {
+          "id": "voice:quiet-mode",
+          "modality": "voice_phrase",
+          "match": {
+            "phrase": "quiet mode",
+            "aliases": [
+              "do not disturb"
+            ],
+            "case_sensitive": false
+          },
+          "operations": [
+            {
+              "op": "profile_overlay_enable",
+              "args": {
+                "overlay_id": "overlay:focus"
+              }
+            }
+          ],
+          "scope": "self",
+          "require_speaker_match": true,
+          "enabled": true
+        },
+        {
+          "id": "hotkey:talk",
+          "modality": "hotkey",
+          "match": {
+            "shortcut": "⌥Space",
+            "mode": "hold_or_tap"
+          },
+          "operations": [
+            {
+              "op": "mic_toggle",
+              "args": {}
+            }
+          ],
+          "scope": "self",
+          "require_speaker_match": false,
+          "enabled": true
+        },
+        {
+          "id": "gesture:open-palm-stop",
+          "modality": "hand_gesture",
+          "match": {
+            "gesture_id": "open-palm-stop"
+          },
+          "operations": [
+            {
+              "op": "pause_mic",
+              "args": {}
+            }
+          ],
+          "scope": "self",
+          "require_speaker_match": false,
+          "enabled": true
+        }
+      ],
+      "naming_and_presence": {
+        "naming_style": "role_first",
+        "hide_idle_processes": true,
+        "working_window_s": 300,
+        "show_pinned_when_idle": true,
+        "default_availability_state": "open"
+      },
+      "cold_start_dispatch": {
+        "on_zero_actors": "spawn_default",
+        "preferred_harness": "default",
+        "model_cascade": [
+          "local-fast",
+          "balanced",
+          "frontier"
+        ],
+        "default_target_scope": "workspace",
+        "max_auto_spawn": 1
+      },
+      "spatial_chrome": {
+        "surface_placements": {
+          "primary_popover": {
+            "anchor": "menubar",
+            "docked": true,
+            "x": null,
+            "y": null,
+            "width": 380,
+            "height": 480,
+            "monitor_id": "primary"
+          }
+        },
+        "hide_floating_overlays": false
+      },
+      "chimes_and_audio": {
+        "enabled": true,
+        "master_volume": 0.55,
+        "spatial_pan_enabled": true,
+        "respect_availability_dnd": true,
+        "default_sound": "chime:soft-marimba",
+        "matrix": [
+          {
+            "id": "default:task_completed",
+            "actor": "*",
+            "event": "task_completed",
+            "sound": "chime:soft-marimba",
+            "volume": 0.55
+          },
+          {
+            "id": "default:needs_confirmation",
+            "actor": "*",
+            "event": "needs_confirmation",
+            "sound": "chime:gentle-bell",
+            "volume": 0.65
+          },
+          {
+            "id": "default:error",
+            "actor": "*",
+            "event": "error",
+            "sound": "chime:low-pulse",
+            "volume": 0.6
+          },
+          {
+            "id": "default:party_knock",
+            "actor": "*",
+            "event": "party_knock",
+            "sound": "chime:wood-knock",
+            "volume": 0.55
+          },
+          {
+            "id": "default:drop_received",
+            "actor": "*",
+            "event": "drop_received",
+            "sound": "chime:water-drop",
+            "volume": 0.5
+          },
+          {
+            "id": "default:actor_joined",
+            "actor": "*",
+            "event": "actor_joined",
+            "sound": "chime:rising-third",
+            "volume": 0.45
+          }
+        ]
+      },
+      "schedules": [
+        {
+          "id": "schedule:meeting-auto-dnd",
+          "label": "Do Not Disturb during meetings",
+          "enabled": true,
+          "state": "dnd",
+          "when": {
+            "in_meeting": true
+          },
+          "overlays": [
+            "overlay:quiet"
+          ]
+        },
+        {
+          "id": "schedule:streaming-lock",
+          "label": "Lock notifications while streaming or screen sharing",
+          "enabled": true,
+          "state": "lock",
+          "when": {
+            "streaming": true
+          },
+          "overlays": [
+            "overlay:streaming"
+          ]
+        },
+        {
+          "id": "schedule:cafe-posture",
+          "label": "Quiet cafe posture",
+          "enabled": true,
+          "state": "knock",
+          "when": {
+            "location": "cafe"
+          },
+          "overlays": [
+            "overlay:cafe"
+          ]
+        },
+        {
+          "id": "schedule:overnight-quiet-template",
+          "label": "Overnight quiet hours (opt-in template)",
+          "enabled": false,
+          "state": "dnd",
+          "recurrence": "daily",
+          "start": "22:00",
+          "end": "08:00",
+          "overlays": [
+            "overlay:quiet"
+          ]
+        }
+      ],
+      "safety_and_privacy": {
+        "default_tool_policy": "ask",
+        "party_default_state": "knock",
+        "drop_fallback_channel": "inbox",
+        "require_grant_for_screen_drop": true,
+        "require_speaker_match_for_privileged_triggers": true
+      },
+      "memory_scope": {
+        "read_scopes": [
+          "self",
+          "workspace"
+        ],
+        "write_scopes": [
+          "self"
+        ],
+        "retention_days": 90,
+        "share_with_party": false
+      },
+      "inheritance": {
+        "extends": [],
+        "overlay_order": [],
+        "portable_format_version": "2.0.0"
+      }
+    }
+  },
+  "overlays": {
+    "overlay:work": {
+      "overlay_id": "overlay:work",
+      "label": "Work",
+      "naming_and_presence": {
+        "naming_style": "role_first",
+        "hide_idle_processes": true
+      },
+      "safety_and_privacy": {
+        "party_default_state": "knock"
+      }
+    },
+    "overlay:focus": {
+      "overlay_id": "overlay:focus",
+      "label": "Focus",
+      "chimes_and_audio": {
+        "enabled": false
+      },
+      "safety_and_privacy": {
+        "party_default_state": "dnd",
+        "drop_fallback_channel": "inbox"
+      }
+    },
+    "overlay:quiet": {
+      "overlay_id": "overlay:quiet",
+      "label": "Quiet",
+      "chimes_and_audio": {
+        "enabled": false,
+        "master_volume": 0.0
+      }
+    },
+    "overlay:cafe": {
+      "overlay_id": "overlay:cafe",
+      "label": "Cafe",
+      "chimes_and_audio": {
+        "enabled": false
+      },
+      "safety_and_privacy": {
+        "party_default_state": "lock",
+        "drop_fallback_channel": "inbox"
+      },
+      "spatial_chrome": {
+        "hide_floating_overlays": true
+      },
+      "trigger_bindings": [
+        {
+          "id": "silent-speech:confirm",
+          "modality": "silent_speech",
+          "match": {
+            "word": "yes"
+          },
+          "operations": [
+            {
+              "op": "confirm_pending",
+              "args": {}
+            }
+          ],
+          "scope": "self",
+          "require_speaker_match": false,
+          "enabled": true
+        }
+      ]
+    },
+    "overlay:streaming": {
+      "overlay_id": "overlay:streaming",
+      "label": "Streaming",
+      "chimes_and_audio": {
+        "enabled": false,
+        "master_volume": 0.0
+      },
+      "safety_and_privacy": {
+        "party_default_state": "lock",
+        "drop_fallback_channel": "inbox",
+        "require_grant_for_screen_drop": true
+      },
+      "spatial_chrome": {
+        "hide_floating_overlays": true
+      }
+    }
+  }
+}

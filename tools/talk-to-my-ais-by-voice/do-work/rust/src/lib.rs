@@ -7,12 +7,129 @@
 //! silently cancel waking/delivering to connected actors.
 
 use regex::{Regex, RegexBuilder};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+// ------------------------------------------------------------------ Open SignalEvent -> OperationSpec[] Triggers
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct OperationSpec {
+    pub op: String,
+    #[serde(default)]
+    pub params: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+impl Default for OperationSpec {
+    fn default() -> Self {
+        Self {
+            op: String::new(),
+            params: Value::Object(serde_json::Map::new()),
+            target: None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OperationSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum RawOp {
+            Str(String),
+            Obj {
+                #[serde(alias = "action", alias = "kind", default)]
+                op: String,
+                #[serde(alias = "args", default = "default_empty_obj")]
+                params: Value,
+                #[serde(default)]
+                target: Option<String>,
+            },
+        }
+        match RawOp::deserialize(deserializer)? {
+            RawOp::Str(s) => Ok(OperationSpec {
+                op: s,
+                params: default_empty_obj(),
+                target: None,
+            }),
+            RawOp::Obj { op, params, target } => Ok(OperationSpec { op, params, target }),
+        }
+    }
+}
+
+fn default_empty_obj() -> Value {
+    Value::Object(serde_json::Map::new())
+}
+
+fn default_signal_modality() -> String {
+    "voice_phrase".to_string()
+}
+
+fn default_match_kind() -> String {
+    "exact".to_string()
+}
+
+fn default_trigger_scope() -> String {
+    "global".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct TriggerBinding {
+    pub id: String,
+    #[serde(alias = "trigger_modality")]
+    pub modality: String,
+    pub modalities: Vec<String>,
+    #[serde(alias = "match", alias = "match_type", alias = "matcher")]
+    pub match_kind: String,
+    #[serde(alias = "phrase", alias = "key", alias = "signal")]
+    pub pattern: String,
+    #[serde(alias = "phrases", alias = "keys")]
+    pub patterns: Vec<String>,
+    pub operations: Vec<OperationSpec>,
+    pub scope: String,
+    pub require_speaker_match: bool,
+    pub min_confidence: Option<f64>,
+    pub enabled: bool,
+    pub priority: i32,
+}
+
+impl Default for TriggerBinding {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            modality: default_signal_modality(),
+            modalities: Vec::new(),
+            match_kind: default_match_kind(),
+            pattern: String::new(),
+            patterns: Vec::new(),
+            operations: Vec::new(),
+            scope: default_trigger_scope(),
+            require_speaker_match: false,
+            min_confidence: None,
+            enabled: true,
+            priority: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MatchedTrigger {
+    pub id: String,
+    pub operations: Vec<OperationSpec>,
+    pub scope: String,
+    pub modality: String,
+    pub match_kind: String,
+    pub matched_pattern: String,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -76,15 +193,121 @@ impl Default for IntentPatterns {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
+pub struct TurnReleaseProfile {
+    pub pause_budget_ms: u64,
+    pub coalesce_grace_ms: u64,
+    pub incomplete_hold_ms: u64,
+    pub hesitation_bonus_ms: u64,
+    pub joined_fragment_bonus_ms: u64,
+    pub queued_chunk_hold_ms: u64,
+    pub vad_min_hangover_ms: u64,
+    pub vad_noise_escape_ms: u64,
+    pub smart_turn_ask_floor_ms: u64,
+    pub max_total_hold_ms: u64,
+}
+
+impl Default for TurnReleaseProfile {
+    fn default() -> Self {
+        Self {
+            pause_budget_ms: 2400,
+            coalesce_grace_ms: 1300,
+            incomplete_hold_ms: 3200,
+            hesitation_bonus_ms: 900,
+            joined_fragment_bonus_ms: 700,
+            queued_chunk_hold_ms: 250,
+            vad_min_hangover_ms: 1350,
+            vad_noise_escape_ms: 1650,
+            smart_turn_ask_floor_ms: 450,
+            max_total_hold_ms: 8500,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct TurnReleaseOverrides {
+    pub pause_budget_ms: Option<u64>,
+    pub coalesce_grace_ms: Option<u64>,
+    pub incomplete_hold_ms: Option<u64>,
+    pub hesitation_bonus_ms: Option<u64>,
+    pub joined_fragment_bonus_ms: Option<u64>,
+    pub queued_chunk_hold_ms: Option<u64>,
+    pub vad_min_hangover_ms: Option<u64>,
+    pub vad_noise_escape_ms: Option<u64>,
+    pub smart_turn_ask_floor_ms: Option<u64>,
+    pub max_total_hold_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct TurnReleaseConfig {
+    pub default_profile: String,
+    pub surface_profiles: HashMap<String, String>,
+    pub profiles: HashMap<String, TurnReleaseProfile>,
+}
+
+impl Default for TurnReleaseConfig {
+    fn default() -> Self {
+        Self {
+            default_profile: "thoughtful".to_string(),
+            surface_profiles: HashMap::new(),
+            profiles: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ContinuationRule {
+    pub hold_continuation_ms: u64,
+    pub queued_chunk_hold_ms: u64,
+    pub short_unterminated_max_words: usize,
+    pub hesitation_words: Vec<String>,
+    pub mid_clause_trailing_chars: Vec<String>,
+    pub incomplete_trailing_words: Vec<String>,
+}
+
+impl Default for ContinuationRule {
+    fn default() -> Self {
+        Self {
+            hold_continuation_ms: 2400,
+            queued_chunk_hold_ms: 250,
+            short_unterminated_max_words: 5,
+            hesitation_words: vec![
+                "um", "uh", "uhh", "umm", "er", "erm", "hmm", "hm", "ah", "ahh", "eh",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            mid_clause_trailing_chars: vec![",", ";", ":", "-", "—", "–", "…"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            incomplete_trailing_words: vec![
+                "actually", "to", "and", "but", "or", "so", "because", "like", "that", "with",
+                "for", "if", "when", "just", "gonna", "want", "um", "uh",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
 pub struct RoutingConfig {
     pub default_scope: String,
     pub conversation_s: f64,
     pub fast_tier_policy: String,
+    pub turn_release: TurnReleaseConfig,
+    pub continuation: ContinuationRule,
     pub session_id_keys: Vec<String>,
     pub hand_out: HandOutRule,
     pub all_actor_patterns: Vec<String>,
     pub fit: FitRule,
     pub intent_patterns: IntentPatterns,
+    pub trigger_bindings: Vec<TriggerBinding>,
 }
 
 impl Default for RoutingConfig {
@@ -93,6 +316,8 @@ impl Default for RoutingConfig {
             default_scope: "all_on_call".to_string(),
             conversation_s: 180.0,
             fast_tier_policy: "ack_and_deliver".to_string(),
+            turn_release: TurnReleaseConfig::default(),
+            continuation: ContinuationRule::default(),
             session_id_keys: vec![
                 "CLAUDE_CODE_SESSION_ID".to_string(),
                 "T3CODE_THREAD_ID".to_string(),
@@ -108,6 +333,7 @@ impl Default for RoutingConfig {
             ],
             fit: FitRule::default(),
             intent_patterns: IntentPatterns::default(),
+            trigger_bindings: Vec::new(),
         }
     }
 }
@@ -124,6 +350,10 @@ pub struct ActorEntry {
     pub client_id: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub session_key: Option<String>,
+    #[serde(default)]
+    pub is_anonymous_mcp: bool,
     #[serde(default = "default_transport")]
     pub transport: String,
     #[serde(default)]
@@ -160,6 +390,34 @@ pub struct RouteRequest {
     #[serde(default)]
     pub conversation_age_s: Option<f64>,
     #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub live_vad: bool,
+    #[serde(default)]
+    pub has_queued_continuation: bool,
+    #[serde(default)]
+    pub is_sounding: bool,
+    #[serde(default)]
+    pub surface: Option<String>,
+    #[serde(default)]
+    pub turn_release_profile: Option<String>,
+    #[serde(default)]
+    pub turn_release_overrides: Option<TurnReleaseOverrides>,
+    #[serde(default)]
+    pub was_joined: bool,
+    #[serde(default)]
+    pub held_ms_so_far: u64,
+    #[serde(default)]
+    pub trigger_bindings: Vec<TriggerBinding>,
+    #[serde(default = "default_signal_modality")]
+    pub signal_modality: String,
+    #[serde(default)]
+    pub speaker_verified: bool,
+    #[serde(default)]
+    pub signal_confidence: Option<f64>,
+    #[serde(default = "default_true")]
+    pub use_config_triggers: bool,
+    #[serde(default)]
     pub config: RoutingConfig,
 }
 
@@ -182,6 +440,8 @@ pub struct TargetDecision {
     pub transport: String,
     pub client_id: Option<String>,
     pub matched_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,10 +452,18 @@ pub struct RoutePlan {
     pub hand_out_tasks: Vec<String>,
     pub ambiguous_names: Vec<String>,
     pub fallback_to_planner: bool,
+    pub hold_continuation: bool,
+    pub hold_ms: u64,
+    pub turn_release_profile: String,
+    pub coalesce_grace_ms: u64,
     pub intent: IntentClassification,
+    pub matched_triggers: Vec<MatchedTrigger>,
+    pub signal_modality: String,
     pub reason: String,
     pub elapsed_us: u64,
 }
+
+pub type RouteDecision = RoutePlan;
 
 static REGEX_CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
 
@@ -212,12 +480,207 @@ fn compile_ci(pattern: &str) -> Option<Regex> {
         .build()
         .ok();
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 2048 {
+        if guard.len() > 8192 {
             guard.clear();
         }
         guard.insert(pattern.to_string(), built.clone());
     }
     built
+}
+
+fn normalize_trigger_text(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches(|c: char| {
+        matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\'' | '”' | '’')
+    });
+    let mut out = String::with_capacity(trimmed.len());
+    let mut prev_ws = false;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_ws = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn binding_matches_modality(binding: &TriggerBinding, modality: &str) -> bool {
+    let m = binding.modality.trim();
+    if m == "*" || m.eq_ignore_ascii_case(modality) {
+        return true;
+    }
+    for extra in &binding.modalities {
+        let em = extra.trim();
+        if em == "*" || em.eq_ignore_ascii_case(modality) {
+            return true;
+        }
+    }
+    false
+}
+
+fn pattern_matches(match_kind: &str, pattern: &str, raw_lc: &str, norm_lc: &str, raw_orig: &str) -> bool {
+    let pat_trimmed = pattern.trim();
+    if pat_trimmed.is_empty() {
+        return false;
+    }
+    match match_kind.trim().to_ascii_lowercase().as_str() {
+        "exact" => {
+            if raw_lc == pat_trimmed.to_lowercase() {
+                return true;
+            }
+            let pat_norm = normalize_trigger_text(pat_trimmed);
+            !pat_norm.is_empty() && norm_lc == pat_norm
+        }
+        "prefix" => {
+            let pat_norm = normalize_trigger_text(pat_trimmed);
+            if pat_norm.is_empty() {
+                return false;
+            }
+            if let Some(rest) = norm_lc.strip_prefix(pat_norm.as_str()) {
+                let pat_ends_alnum = pat_norm
+                    .chars()
+                    .next_back()
+                    .map(|c| c.is_alphanumeric())
+                    .unwrap_or(false);
+                if !pat_ends_alnum {
+                    return true;
+                }
+                rest.is_empty()
+                    || rest
+                        .chars()
+                        .next()
+                        .map(|c| !c.is_alphanumeric())
+                        .unwrap_or(true)
+            } else {
+                raw_lc.starts_with(&pat_trimmed.to_lowercase())
+            }
+        }
+        "contains" => {
+            let pat_norm = normalize_trigger_text(pat_trimmed);
+            (!pat_norm.is_empty() && norm_lc.contains(pat_norm.as_str()))
+                || raw_lc.contains(&pat_trimmed.to_lowercase())
+        }
+        "regex" => compile_ci(pat_trimmed)
+            .map(|re| re.is_match(raw_orig))
+            .unwrap_or(false),
+        _ => {
+            // Open fallback: treat unknown match_kind cleanly as exact match.
+            let pat_norm = normalize_trigger_text(pat_trimmed);
+            !pat_norm.is_empty() && norm_lc == pat_norm
+        }
+    }
+}
+
+/// Evaluate open `SignalEvent -> OperationSpec[]` trigger bindings in `<0.2 ms` across 1,000+ bindings.
+pub fn match_trigger_bindings(req: &RouteRequest) -> Vec<MatchedTrigger> {
+    let modality = {
+        let m = req.signal_modality.trim();
+        if m.is_empty() {
+            "voice_phrase"
+        } else {
+            m
+        }
+    };
+    let raw_orig = req.text.trim();
+    if raw_orig.is_empty() {
+        return Vec::new();
+    }
+    let raw_lc = raw_orig.to_lowercase();
+    let norm_lc = normalize_trigger_text(raw_orig);
+
+    let mut override_ids: HashSet<&str> = HashSet::new();
+    if !req.trigger_bindings.is_empty() && req.use_config_triggers && !req.config.trigger_bindings.is_empty() {
+        for b in &req.trigger_bindings {
+            if !b.id.is_empty() {
+                override_ids.insert(b.id.as_str());
+            }
+        }
+    }
+
+    let mut scored: Vec<(i32, usize, MatchedTrigger)> = Vec::new();
+    let mut seq = 0usize;
+
+    let mut eval_binding = |binding: &TriggerBinding| {
+        seq += 1;
+        if !binding.enabled {
+            return;
+        }
+        if binding.require_speaker_match && !req.speaker_verified {
+            return;
+        }
+        if let (Some(min_c), Some(sig_c)) = (binding.min_confidence, req.signal_confidence) {
+            if sig_c < min_c {
+                return;
+            }
+        }
+        if !binding_matches_modality(binding, modality) {
+            return;
+        }
+        let mk = if binding.match_kind.trim().is_empty() {
+            "exact"
+        } else {
+            binding.match_kind.trim()
+        };
+
+        let mut hit_pattern: Option<&str> = None;
+        if !binding.pattern.trim().is_empty()
+            && pattern_matches(mk, &binding.pattern, &raw_lc, &norm_lc, raw_orig)
+        {
+            hit_pattern = Some(binding.pattern.as_str());
+        } else {
+            for pat in &binding.patterns {
+                if !pat.trim().is_empty() && pattern_matches(mk, pat, &raw_lc, &norm_lc, raw_orig) {
+                    hit_pattern = Some(pat.as_str());
+                    break;
+                }
+            }
+        }
+
+        if let Some(matched_pat) = hit_pattern {
+            scored.push((
+                binding.priority,
+                seq,
+                MatchedTrigger {
+                    id: binding.id.clone(),
+                    operations: binding.operations.clone(),
+                    scope: if binding.scope.trim().is_empty() {
+                        "global".to_string()
+                    } else {
+                        binding.scope.clone()
+                    },
+                    modality: modality.to_string(),
+                    match_kind: mk.to_ascii_lowercase(),
+                    matched_pattern: matched_pat.to_string(),
+                },
+            ));
+        }
+    };
+
+    for binding in &req.trigger_bindings {
+        eval_binding(binding);
+    }
+    if req.use_config_triggers {
+        for binding in &req.config.trigger_bindings {
+            if !binding.id.is_empty() && override_ids.contains(binding.id.as_str()) {
+                continue;
+            }
+            eval_binding(binding);
+        }
+    }
+
+    if scored.len() > 1 {
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    }
+    scored.into_iter().map(|(_, _, m)| m).collect()
 }
 
 fn any_matches(patterns: &[String], text: &str) -> bool {
@@ -310,6 +773,22 @@ pub fn classify_intent(text: &str, patterns: &IntentPatterns) -> IntentClassific
     }
 }
 
+fn canonical_session_key(actor: &ActorEntry) -> Option<String> {
+    if let Some(sk) = actor.session_key.as_deref() {
+        let trimmed = sk.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_lowercase());
+        }
+    }
+    if let Some(sid) = actor.session_id.as_deref() {
+        let trimmed = sid.trim();
+        if !trimmed.is_empty() {
+            return Some(format!("session:{}", trimmed.to_lowercase()));
+        }
+    }
+    None
+}
+
 fn to_target(actor: &ActorEntry, matched_by: &str) -> TargetDecision {
     TargetDecision {
         id: actor.id.clone(),
@@ -317,7 +796,299 @@ fn to_target(actor: &ActorEntry, matched_by: &str) -> TargetDecision {
         transport: actor.transport.clone(),
         client_id: actor.client_id.clone(),
         matched_by: matched_by.to_string(),
+        session_key: canonical_session_key(actor),
     }
+}
+
+/// Deduplicate delivery targets sharing the same underlying `session_key` (e.g. named `Neon`
+/// and anonymous `mcp_<hex>` attached to the same T3 thread), keeping ONLY ONE target per
+/// underlying session and strictly preferring named, non-anonymous actors over `mcp_<hex>`.
+fn dedupe_targets_by_session(pairs: Vec<(&ActorEntry, TargetDecision)>) -> Vec<TargetDecision> {
+    let mut order: Vec<String> = Vec::new();
+    let mut best: HashMap<String, (u8, u8, u8, i64, TargetDecision)> = HashMap::new();
+
+    for (actor, target) in pairs {
+        let key = canonical_session_key(actor).unwrap_or_else(|| format!("id:{}", actor.id.to_lowercase()));
+        let non_anon: u8 = if actor.is_anonymous_mcp { 0 } else { 1 };
+        let explicit: u8 = match target.matched_by.as_str() {
+            "addressed_name" | "ui_selected" => 2,
+            "work_fit" | "conversation" => 1,
+            _ => 0,
+        };
+        let waiting: u8 = if actor.waiting { 1 } else { 0 };
+        let active_key: i64 = (actor.active * 1000.0) as i64;
+        let rank = (non_anon, explicit, waiting, active_key);
+
+        if let Some(existing) = best.get_mut(&key) {
+            if rank > (existing.0, existing.1, existing.2, existing.3) {
+                *existing = (rank.0, rank.1, rank.2, rank.3, target);
+            }
+        } else {
+            order.push(key.clone());
+            best.insert(key, (rank.0, rank.1, rank.2, rank.3, target));
+        }
+    }
+
+    order
+        .into_iter()
+        .filter_map(|k| best.remove(&k).map(|entry| entry.4))
+        .collect()
+}
+
+fn lookup_ci<'a, V>(map: &'a HashMap<String, V>, key: &str) -> Option<(&'a str, &'a V)> {
+    let needle = key.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    if let Some((k, v)) = map.get_key_value(needle) {
+        return Some((k.as_str(), v));
+    }
+    map.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(needle))
+        .map(|(k, v)| (k.as_str(), v))
+}
+
+/// Resolve the active Turn-Release Policy profile from DATA (`turn_release.profiles` +
+/// `turn_release.surface_profiles`), applying any explicit user/session overrides.
+pub fn resolve_turn_release_profile(req: &RouteRequest) -> (String, TurnReleaseProfile) {
+    let tr = &req.config.turn_release;
+    let fallback_profile = || {
+        let rule = &req.config.continuation;
+        let hold = if rule.hold_continuation_ms == 0 {
+            2400
+        } else {
+            rule.hold_continuation_ms
+        };
+        let queued = if rule.queued_chunk_hold_ms == 0 {
+            250
+        } else {
+            rule.queued_chunk_hold_ms
+        };
+        TurnReleaseProfile {
+            pause_budget_ms: hold,
+            coalesce_grace_ms: 0,
+            incomplete_hold_ms: hold,
+            hesitation_bonus_ms: 750,
+            joined_fragment_bonus_ms: 500,
+            queued_chunk_hold_ms: queued,
+            vad_min_hangover_ms: 1150,
+            vad_noise_escape_ms: 1400,
+            smart_turn_ask_floor_ms: 350,
+            max_total_hold_ms: 8500,
+        }
+    };
+
+    let (mut name, mut profile) = if let Some(explicit) = req.turn_release_profile.as_deref() {
+        if let Some((k, p)) = lookup_ci(&tr.profiles, explicit) {
+            (k.to_string(), p.clone())
+        } else if let Some((_, mapped)) = lookup_ci(&tr.surface_profiles, explicit) {
+            if let Some((k, p)) = lookup_ci(&tr.profiles, mapped) {
+                (k.to_string(), p.clone())
+            } else {
+                (explicit.trim().to_string(), fallback_profile())
+            }
+        } else if let Some((k, p)) = lookup_ci(&tr.profiles, &tr.default_profile) {
+            (k.to_string(), p.clone())
+        } else {
+            (tr.default_profile.clone(), fallback_profile())
+        }
+    } else if let Some(surface) = req.surface.as_deref() {
+        if let Some((_, mapped)) = lookup_ci(&tr.surface_profiles, surface) {
+            if let Some((k, p)) = lookup_ci(&tr.profiles, mapped) {
+                (k.to_string(), p.clone())
+            } else {
+                (mapped.clone(), fallback_profile())
+            }
+        } else if let Some((k, p)) = lookup_ci(&tr.profiles, surface) {
+            (k.to_string(), p.clone())
+        } else if let Some((k, p)) = lookup_ci(&tr.profiles, &tr.default_profile) {
+            (k.to_string(), p.clone())
+        } else {
+            (tr.default_profile.clone(), fallback_profile())
+        }
+    } else if let Some((k, p)) = lookup_ci(&tr.profiles, &tr.default_profile) {
+        (k.to_string(), p.clone())
+    } else {
+        ("default".to_string(), fallback_profile())
+    };
+
+    if name.trim().is_empty() {
+        name = "default".to_string();
+    }
+
+    if let Some(ov) = &req.turn_release_overrides {
+        if let Some(v) = ov.pause_budget_ms {
+            profile.pause_budget_ms = v;
+        }
+        if let Some(v) = ov.coalesce_grace_ms {
+            profile.coalesce_grace_ms = v;
+        }
+        if let Some(v) = ov.incomplete_hold_ms {
+            profile.incomplete_hold_ms = v;
+        }
+        if let Some(v) = ov.hesitation_bonus_ms {
+            profile.hesitation_bonus_ms = v;
+        }
+        if let Some(v) = ov.joined_fragment_bonus_ms {
+            profile.joined_fragment_bonus_ms = v;
+        }
+        if let Some(v) = ov.queued_chunk_hold_ms {
+            profile.queued_chunk_hold_ms = v;
+        }
+        if let Some(v) = ov.vad_min_hangover_ms {
+            profile.vad_min_hangover_ms = v;
+        }
+        if let Some(v) = ov.vad_noise_escape_ms {
+            profile.vad_noise_escape_ms = v;
+        }
+        if let Some(v) = ov.smart_turn_ask_floor_ms {
+            profile.smart_turn_ask_floor_ms = v;
+        }
+        if let Some(v) = ov.max_total_hold_ms {
+            profile.max_total_hold_ms = v;
+        }
+    }
+
+    (name, profile)
+}
+
+/// Decide whether a hands-free live utterance should be held in `line_join` and coalesced with
+/// the person's next words before waking any actor, governed by the resolved DATA Turn-Release Policy.
+pub fn should_hold_continuation(
+    req: &RouteRequest,
+    intent: &IntentClassification,
+    profile: &TurnReleaseProfile,
+) -> (bool, u64, u64, &'static str) {
+    let src = req.source.trim().to_ascii_lowercase();
+    if src == "push_to_talk" || src == "held_release" || !req.spoken {
+        return (false, 0, 0, "immediate");
+    }
+    let rule = &req.config.continuation;
+    let queued_ms = if profile.queued_chunk_hold_ms == 0 {
+        rule.queued_chunk_hold_ms.max(50)
+    } else {
+        profile.queued_chunk_hold_ms
+    };
+    let incomplete_ms = if profile.incomplete_hold_ms == 0 {
+        rule.hold_continuation_ms.max(500)
+    } else {
+        profile.incomplete_hold_ms
+    };
+
+    // 1. Another live speech chunk is already queued behind this one -> always merge before waking!
+    if req.has_queued_continuation {
+        return (true, queued_ms, 0, "queued_continuation_chunk");
+    }
+
+    let cap = |ms: u64| -> u64 {
+        if profile.max_total_hold_ms > 0 {
+            ms.min(profile.max_total_hold_ms.saturating_sub(req.held_ms_so_far))
+        } else {
+            ms
+        }
+    };
+
+    // Respect max_total_hold_ms safety ceiling so a thought never stalls unboundedly.
+    if profile.max_total_hold_ms > 0 && req.held_ms_so_far >= profile.max_total_hold_ms {
+        return (false, 0, 0, "max_hold_budget_reached");
+    }
+
+    let trimmed = req.text.trim();
+    let tokens = word_tokens(trimmed);
+
+    // 2. Person is actively speaking again right now -> merge before waking!
+    if req.is_sounding {
+        let ms = cap(incomplete_ms.max(profile.coalesce_grace_ms));
+        if ms > 0 {
+            return (true, ms, profile.coalesce_grace_ms, "speaker_still_talking");
+        }
+        return (false, 0, 0, "max_hold_budget_reached");
+    }
+
+    // 3. Remaining clause/grace heuristics apply only on continuous hands-free VAD streams (`live_vad == true`),
+    //    and never delay pure local mic check-ins or cursor queries.
+    if !req.live_vad || intent.is_local_only_intent {
+        return (false, 0, 0, "complete");
+    }
+    if trimmed.is_empty() || tokens.is_empty() {
+        return (false, 0, 0, "empty");
+    }
+
+    // 3a. Ends on an incomplete trailing word (e.g. "I want you to actually", "and", "to", "um")
+    if let Some(last) = tokens.last() {
+        if rule
+            .incomplete_trailing_words
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(last))
+        {
+            let ms = cap(incomplete_ms);
+            if ms > 0 {
+                return (true, ms, profile.coalesce_grace_ms, "incomplete_trailing_word");
+            }
+        }
+    }
+
+    // Strip trailing quotes/brackets/whitespace to inspect true trailing punctuation.
+    let unquoted = trimmed.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '”' | '’')
+    });
+    let ends_with_ellipsis = unquoted.ends_with("...") || unquoted.ends_with('…');
+
+    // 3b. Ends on mid-clause punctuation (comma, dash, colon, semicolon, ellipsis)
+    let has_mid_clause_punct = ends_with_ellipsis
+        || rule
+            .mid_clause_trailing_chars
+            .iter()
+            .any(|s| !s.is_empty() && unquoted.ends_with(s.as_str()));
+    if has_mid_clause_punct {
+        let ms = cap(incomplete_ms);
+        if ms > 0 {
+            return (true, ms, profile.coalesce_grace_ms, "mid_clause_punctuation");
+        }
+    }
+
+    // 3c. Short clause with no terminal sentence punctuation (. ? !)
+    let has_terminal_punct = !ends_with_ellipsis
+        && unquoted
+            .chars()
+            .next_back()
+            .map(|c| matches!(c, '.' | '?' | '!'))
+            .unwrap_or(false);
+    if !has_terminal_punct && tokens.len() <= rule.short_unterminated_max_words {
+        let ms = cap(incomplete_ms);
+        if ms > 0 {
+            return (true, ms, profile.coalesce_grace_ms, "short_unterminated_clause");
+        }
+    }
+
+    // 4. Coalescing grace window + hesitation/disfluency & joined-fragment extension:
+    //    Protects multi-part thoughts ("Please see my um What's on my clipboard?" -> "And then start an agent to...")
+    //    across all surfaces according to the active DATA Turn-Release Policy.
+    let has_hesitation = tokens.iter().any(|tok| {
+        rule.hesitation_words
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(tok))
+    });
+    let mut grace = profile.coalesce_grace_ms;
+    if has_hesitation {
+        grace = grace.saturating_add(profile.hesitation_bonus_ms);
+    }
+    if req.was_joined {
+        grace = grace.saturating_add(profile.joined_fragment_bonus_ms);
+    }
+    let capped_grace = cap(grace);
+    if capped_grace > 0 {
+        let reason = if has_hesitation {
+            "hesitation_coalesce_grace"
+        } else if req.was_joined {
+            "joined_coalesce_grace"
+        } else {
+            "coalesce_grace"
+        };
+        return (true, capped_grace, capped_grace, reason);
+    }
+
+    (false, 0, 0, "complete")
 }
 
 fn active_actors(actors: &[ActorEntry]) -> Vec<&ActorEntry> {
@@ -328,7 +1099,24 @@ fn active_actors(actors: &[ActorEntry]) -> Vec<&ActorEntry> {
 }
 
 fn on_call_actors<'a>(actors: &[&'a ActorEntry]) -> Vec<&'a ActorEntry> {
-    actors.iter().copied().filter(|a| a.on_call).collect()
+    // Collect session keys already represented by a named, non-anonymous on-call actor so
+    // an anonymous `mcp_<hex>` bridge socket sharing the same thread never duplicates it.
+    let named_sessions: HashSet<String> = actors
+        .iter()
+        .filter(|a| a.on_call && !a.is_anonymous_mcp)
+        .filter_map(|a| canonical_session_key(a))
+        .collect();
+    actors
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.on_call
+                && !(a.is_anonymous_mcp
+                    && canonical_session_key(a)
+                        .map(|sk| named_sessions.contains(&sk))
+                        .unwrap_or(false))
+        })
+        .collect()
 }
 
 fn select_ack_mode(config: &RoutingConfig, intent: &IntentClassification, explicit_multi_or_pinned: bool) -> String {
@@ -353,6 +1141,25 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
     let cfg = &req.config;
     let active = active_actors(&req.actors);
     let intent = classify_intent(&req.text, &cfg.intent_patterns);
+    let signal_modality = {
+        let m = req.signal_modality.trim();
+        if m.is_empty() {
+            "voice_phrase".to_string()
+        } else {
+            m.to_string()
+        }
+    };
+    let matched_triggers = match_trigger_bindings(req);
+
+    let (profile_name, release_profile) = resolve_turn_release_profile(req);
+    let is_voice_phrase = signal_modality.eq_ignore_ascii_case("voice_phrase");
+    let (hold_continuation, hold_ms, coalesce_grace_ms, hold_reason) = if !is_voice_phrase {
+        (false, 0, 0, "non_voice_signal")
+    } else if !matched_triggers.is_empty() && !req.has_queued_continuation && !req.is_sounding {
+        (false, 0, 0, "matched_trigger")
+    } else {
+        should_hold_continuation(req, &intent, &release_profile)
+    };
 
     let finish = |kind: &str,
                   ack_mode: String,
@@ -368,11 +1175,34 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
             hand_out_tasks,
             ambiguous_names,
             fallback_to_planner,
+            hold_continuation,
+            hold_ms,
+            turn_release_profile: profile_name.clone(),
+            coalesce_grace_ms,
             intent: intent.clone(),
-            reason: reason.to_string(),
+            matched_triggers: matched_triggers.clone(),
+            signal_modality: signal_modality.clone(),
+            reason: if hold_continuation {
+                hold_reason.to_string()
+            } else {
+                reason.to_string()
+            },
             elapsed_us: t0.elapsed().as_micros() as u64,
         }
     };
+
+    // 0. If this is an unfinished hands-free live continuation fragment, hold & merge before routing/waking!
+    if hold_continuation {
+        return finish(
+            "hold_continuation",
+            "silent_ack".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            false,
+            hold_reason,
+        );
+    }
 
     // 1. Hand-out syntax (`hand out: task1 | task2`)
     if let Some(re) = compile_ci(&cfg.hand_out.prefix_pattern) {
@@ -388,11 +1218,13 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            let routable: Vec<TargetDecision> = active
-                .iter()
-                .filter(|a| a.has_route || a.transport == "socket")
-                .map(|a| to_target(a, "hand_out"))
-                .collect();
+            let routable = dedupe_targets_by_session(
+                active
+                    .iter()
+                    .filter(|a| a.has_route || a.transport == "socket")
+                    .map(|a| (*a, to_target(a, "hand_out")))
+                    .collect(),
+            );
             return finish(
                 "hand_out",
                 "silent_ack".to_string(),
@@ -410,7 +1242,9 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         let on_call = on_call_actors(&active);
         let pool = if !on_call.is_empty() { on_call } else { active.clone() };
         if !pool.is_empty() {
-            let targets: Vec<TargetDecision> = pool.iter().map(|a| to_target(a, "broadcast")).collect();
+            let targets = dedupe_targets_by_session(
+                pool.iter().map(|a| (*a, to_target(a, "broadcast"))).collect(),
+            );
             let ack = select_ack_mode(cfg, &intent, true);
             return finish(
                 "broadcast",
@@ -472,12 +1306,13 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         }
 
         let mut seen = HashSet::new();
-        let mut targets = Vec::new();
+        let mut pairs = Vec::new();
         for (_, _, actor) in name_hits {
             if seen.insert(actor.id.clone()) {
-                targets.push(to_target(actor, "addressed_name"));
+                pairs.push((actor, to_target(actor, "addressed_name")));
             }
         }
+        let targets = dedupe_targets_by_session(pairs);
         let explicit_multi = targets.len() >= 2;
         let ack = select_ack_mode(cfg, &intent, explicit_multi);
         return finish(
@@ -515,10 +1350,10 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         let is_all_token = clean_selected
             .iter()
             .any(|s| s == "*" || s.eq_ignore_ascii_case("all"));
-        let targets: Vec<TargetDecision> = if is_all_token {
+        let pairs: Vec<(&ActorEntry, TargetDecision)> = if is_all_token {
             let on_call = on_call_actors(&active);
             let pool = if !on_call.is_empty() { on_call } else { active.clone() };
-            pool.iter().map(|a| to_target(a, "ui_selected_all")).collect()
+            pool.iter().map(|a| (*a, to_target(a, "ui_selected_all"))).collect()
         } else {
             let wanted: HashSet<String> = clean_selected.iter().map(|s| s.to_lowercase()).collect();
             active
@@ -535,9 +1370,10 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
                             .unwrap_or(false)
                         || wanted.contains(&a.name.to_lowercase())
                 })
-                .map(|a| to_target(a, "ui_selected"))
+                .map(|a| (*a, to_target(a, "ui_selected")))
                 .collect()
         };
+        let targets = dedupe_targets_by_session(pairs);
         if !targets.is_empty() {
             let ack = select_ack_mode(cfg, &intent, true);
             return finish(
@@ -566,14 +1402,16 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
                 .filter(|w| w.chars().count() >= cfg.fit.min_chars.max(1) && !stop.contains(w))
                 .collect();
             if !line_words.is_empty() {
-                let fitted: Vec<TargetDecision> = on_call
-                    .iter()
-                    .filter(|a| {
-                        let blob = format!("{} {}", a.working_on.as_deref().unwrap_or(""), a.name);
-                        word_tokens(&blob).iter().any(|w| line_words.contains(w))
-                    })
-                    .map(|a| to_target(a, "work_fit"))
-                    .collect();
+                let fitted = dedupe_targets_by_session(
+                    on_call
+                        .iter()
+                        .filter(|a| {
+                            let blob = format!("{} {}", a.working_on.as_deref().unwrap_or(""), a.name);
+                            word_tokens(&blob).iter().any(|w| line_words.contains(w))
+                        })
+                        .map(|a| (*a, to_target(a, "work_fit")))
+                        .collect(),
+                );
                 if !fitted.is_empty() {
                     return finish(
                         "default",
@@ -628,8 +1466,10 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
             }
         }
 
-        // Default `all_on_call`: deliver to ALL connected on-call actors (1 -> that 1, K -> all K)!
-        let targets: Vec<TargetDecision> = on_call.iter().map(|a| to_target(a, "all_on_call")).collect();
+        // Default `all_on_call`: deliver to ALL distinct connected on-call sessions (NEVER wake same session twice)!
+        let targets = dedupe_targets_by_session(
+            on_call.iter().map(|a| (*a, to_target(a, "all_on_call"))).collect(),
+        );
         return finish(
             "default",
             ack,
@@ -709,6 +1549,8 @@ mod tests {
                 None
             },
             session_id: None,
+            session_key: None,
+            is_anonymous_mcp: false,
             transport: transport.to_string(),
             on_call,
             waiting: false,
@@ -716,6 +1558,33 @@ mod tests {
             working_on: None,
             status: Some("working".to_string()),
             has_route: true,
+        }
+    }
+
+    fn base_req(text: &str, actors: Vec<ActorEntry>, cfg: RoutingConfig) -> RouteRequest {
+        RouteRequest {
+            text: text.to_string(),
+            spoken: true,
+            addressed_only: false,
+            ui_selected_ids: Vec::new(),
+            actors,
+            conversation_actor_id: None,
+            conversation_age_s: None,
+            source: "live".to_string(),
+            live_vad: false,
+            has_queued_continuation: false,
+            is_sounding: false,
+            surface: None,
+            turn_release_profile: None,
+            turn_release_overrides: None,
+            was_joined: false,
+            held_ms_so_far: 0,
+            trigger_bindings: Vec::new(),
+            signal_modality: "voice_phrase".to_string(),
+            speaker_verified: false,
+            signal_confidence: None,
+            use_config_triggers: true,
+            config: cfg,
         }
     }
 
@@ -729,32 +1598,14 @@ mod tests {
         ];
 
         // Single explicit name -> Neon, ack_and_deliver (NEVER skipped slow wake!)
-        let r1 = route_turn(&RouteRequest {
-            text: "Neon, fix the voice router".to_string(),
-            spoken: true,
-            addressed_only: false,
-            ui_selected_ids: Vec::new(),
-            actors: actors.clone(),
-            conversation_actor_id: None,
-            conversation_age_s: None,
-            config: cfg.clone(),
-        });
+        let r1 = route_turn(&base_req("Neon, fix the voice router", actors.clone(), cfg.clone()));
         assert_eq!(r1.kind, "addressed");
         assert_eq!(r1.ack_mode, "ack_and_deliver");
         assert_eq!(r1.targets.len(), 1);
         assert_eq!(r1.targets[0].id, "a1");
 
         // Multi explicit names across transports -> Neon + Codex!
-        let r2 = route_turn(&RouteRequest {
-            text: "Neon and Codex check the tests".to_string(),
-            spoken: true,
-            addressed_only: false,
-            ui_selected_ids: Vec::new(),
-            actors: actors.clone(),
-            conversation_actor_id: None,
-            conversation_age_s: None,
-            config: cfg.clone(),
-        });
+        let r2 = route_turn(&base_req("Neon and Codex check the tests", actors.clone(), cfg.clone()));
         assert_eq!(r2.kind, "addressed");
         assert_eq!(r2.ack_mode, "ack_and_deliver");
         assert_eq!(
@@ -763,16 +1614,7 @@ mod tests {
         );
 
         // Broadcast "everyone" -> all on-call actors (a1, a2)
-        let r3 = route_turn(&RouteRequest {
-            text: "Hey everyone, give me a quick status".to_string(),
-            spoken: true,
-            addressed_only: false,
-            ui_selected_ids: Vec::new(),
-            actors: actors.clone(),
-            conversation_actor_id: None,
-            conversation_age_s: None,
-            config: cfg.clone(),
-        });
+        let r3 = route_turn(&base_req("Hey everyone, give me a quick status", actors, cfg));
         assert_eq!(r3.kind, "broadcast");
         assert_eq!(r3.ack_mode, "ack_and_deliver");
         assert_eq!(
@@ -791,16 +1633,9 @@ mod tests {
         ];
 
         // UI selected subset [a1, a3]
-        let r_sub = route_turn(&RouteRequest {
-            text: "check why the build failed".to_string(),
-            spoken: true,
-            addressed_only: false,
-            ui_selected_ids: vec!["a1".to_string(), "a3".to_string()],
-            actors: actors.clone(),
-            conversation_actor_id: None,
-            conversation_age_s: None,
-            config: cfg.clone(),
-        });
+        let mut req_sub = base_req("check why the build failed", actors.clone(), cfg.clone());
+        req_sub.ui_selected_ids = vec!["a1".to_string(), "a3".to_string()];
+        let r_sub = route_turn(&req_sub);
         assert_eq!(r_sub.kind, "selected");
         assert_eq!(r_sub.ack_mode, "ack_and_deliver");
         assert_eq!(
@@ -809,16 +1644,7 @@ mod tests {
         );
 
         // UI selected empty ([] = ALL) -> delivers to ALL 3 on-call actors!
-        let r_all = route_turn(&RouteRequest {
-            text: "i am saying so many words".to_string(),
-            spoken: true,
-            addressed_only: false,
-            ui_selected_ids: Vec::new(),
-            actors: actors.clone(),
-            conversation_actor_id: None,
-            conversation_age_s: None,
-            config: cfg.clone(),
-        });
+        let r_all = route_turn(&base_req("i am saying so many words", actors, cfg));
         assert_eq!(r_all.kind, "default");
         assert_eq!(r_all.ack_mode, "ack_and_deliver");
         assert_eq!(r_all.targets.len(), 3);
@@ -830,43 +1656,402 @@ mod tests {
         let cfg = load_shipped_config();
         let actors = vec![actor("a1", "Clive", true, "socket")];
 
-        let r_checkin = route_turn(&RouteRequest {
-            text: "Clive, can you hear me".to_string(),
-            spoken: true,
-            addressed_only: false,
-            ui_selected_ids: Vec::new(),
-            actors: actors.clone(),
-            conversation_actor_id: None,
-            conversation_age_s: None,
-            config: cfg.clone(),
-        });
+        let r_checkin = route_turn(&base_req("Clive, can you hear me", actors.clone(), cfg.clone()));
         assert_eq!(r_checkin.ack_mode, "local_only");
         assert!(r_checkin.intent.is_voice_checkin);
 
-        let r_cursor = route_turn(&RouteRequest {
-            text: "Do you see my cursor?".to_string(),
-            spoken: true,
-            addressed_only: false,
-            ui_selected_ids: Vec::new(),
-            actors: actors.clone(),
-            conversation_actor_id: None,
-            conversation_age_s: None,
-            config: cfg.clone(),
-        });
+        let r_cursor = route_turn(&base_req("Do you see my cursor?", actors.clone(), cfg.clone()));
         assert_eq!(r_cursor.ack_mode, "local_only");
         assert!(r_cursor.intent.is_cursor_query);
 
-        let r_work = route_turn(&RouteRequest {
-            text: "Clive, run the full build".to_string(),
-            spoken: true,
-            addressed_only: false,
-            ui_selected_ids: Vec::new(),
-            actors,
-            conversation_actor_id: None,
-            conversation_age_s: None,
-            config: cfg,
-        });
+        let r_work = route_turn(&base_req("Clive, run the full build", actors, cfg));
         assert_eq!(r_work.ack_mode, "ack_and_deliver");
         assert_eq!(r_work.targets.len(), 1);
+    }
+
+    #[test]
+    fn dedupes_targets_sharing_same_session_key_preferring_named_over_anonymous_mcp() {
+        let cfg = load_shipped_config();
+        let mut neon = actor("present:t3-neon-5bab9ceb", "Neon", true, "socket");
+        neon.session_key = Some("session:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d".to_string());
+        neon.is_anonymous_mcp = false;
+
+        let mut anon = actor(
+            "present:mcp_a132cb78fcb742afb47ae942f047d706",
+            "mcp_a132cb78fcb742afb47ae942f047d706",
+            true,
+            "socket",
+        );
+        anon.session_key = Some("session:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d".to_string());
+        anon.is_anonymous_mcp = true;
+        anon.active = 999.0; // even if more recently touched, named Neon MUST win!
+
+        let mut claude = actor("present:claude-2", "Claude", true, "socket");
+        claude.session_key = Some("session:claude-session-99".to_string());
+
+        // Anonymous appears first in input order; Neon still wins and thread is NEVER woken twice!
+        let r = route_turn(&base_req(
+            "Okay, let's continue all the work.",
+            vec![anon, neon, claude],
+            cfg,
+        ));
+        assert_eq!(r.targets.len(), 2);
+        assert_eq!(
+            r.targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["Neon", "Claude"]
+        );
+    }
+
+    #[test]
+    fn holds_unfinished_live_continuations_and_never_holds_ptt_or_held_release() {
+        let cfg = load_shipped_config();
+        let actors = vec![actor("a1", "Neon", true, "socket")];
+
+        // 1. Live VAD trailing incomplete word ("I want you to actually") -> HOLD with thoughtful profile (3200 ms)!
+        let mut req_trailing = base_req("I want you to actually", actors.clone(), cfg.clone());
+        req_trailing.live_vad = true;
+        req_trailing.surface = Some("agent_chat".to_string());
+        let r1 = route_turn(&req_trailing);
+        assert!(r1.hold_continuation);
+        assert_eq!(r1.kind, "hold_continuation");
+        assert_eq!(r1.reason, "incomplete_trailing_word");
+        assert_eq!(r1.turn_release_profile, "thoughtful");
+        assert_eq!(r1.hold_ms, 3200);
+
+        // 2. Queued continuation chunk waiting -> HOLD & merge immediately!
+        let mut req_queued = base_req("Okay, let's continue all the work.", actors.clone(), cfg.clone());
+        req_queued.live_vad = true;
+        req_queued.has_queued_continuation = true;
+        let r2 = route_turn(&req_queued);
+        assert!(r2.hold_continuation);
+        assert_eq!(r2.reason, "queued_continuation_chunk");
+
+        // 3. Complete merged sentence on snappy live_call -> IMMEDIATE DELIVER (0 ms grace)!
+        let mut req_snappy = base_req(
+            "Okay, let's continue all the work. I want you to actually finish everything.",
+            actors.clone(),
+            cfg.clone(),
+        );
+        req_snappy.live_vad = true;
+        req_snappy.surface = Some("live_call".to_string());
+        let r3 = route_turn(&req_snappy);
+        assert!(!r3.hold_continuation);
+        assert_eq!(r3.turn_release_profile, "snappy");
+        assert_eq!(r3.targets.len(), 1);
+
+        // 4. Held release or Push-to-Talk NEVER re-holds even on incomplete word!
+        let mut req_release = base_req("I want you to actually", actors.clone(), cfg.clone());
+        req_release.live_vad = true;
+        req_release.source = "held_release".to_string();
+        assert!(!route_turn(&req_release).hold_continuation);
+
+        let mut req_ptt = base_req("I want you to actually", actors, cfg);
+        req_ptt.live_vad = true;
+        req_ptt.source = "push_to_talk".to_string();
+        assert!(!route_turn(&req_ptt).hold_continuation);
+    }
+
+    #[test]
+    fn turn_release_policy_protects_hesitations_across_all_surfaces_and_honors_custom_profiles() {
+        let mut cfg = load_shipped_config();
+        let actors = vec![actor("a1", "Neon", true, "socket")];
+
+        // Exact Dec 19 15:18 live failure: "Please see my um What's on my clipboard?" (was_joined=true on agent_chat)
+        // Must hold with hesitation + joined-fragment coalescing grace (1300 + 900 + 700 = 2900 ms) instead of firing early!
+        let mut req_clip = base_req("Please see my um What's on my clipboard?", actors.clone(), cfg.clone());
+        req_clip.live_vad = true;
+        req_clip.surface = Some("agent_chat".to_string());
+        req_clip.was_joined = true;
+        let r_clip = route_turn(&req_clip);
+        assert!(r_clip.hold_continuation);
+        assert_eq!(r_clip.reason, "hesitation_coalesce_grace");
+        assert_eq!(r_clip.turn_release_profile, "thoughtful");
+        assert_eq!(r_clip.hold_ms, 2900);
+
+        // Second half "And then start an agent to" -> trailing incomplete word holds 3200 ms!
+        let mut req_to = base_req("And then start an agent to", actors.clone(), cfg.clone());
+        req_to.live_vad = true;
+        req_to.surface = Some("agent_chat".to_string());
+        let r_to = route_turn(&req_to);
+        assert!(r_to.hold_continuation);
+        assert_eq!(r_to.reason, "incomplete_trailing_word");
+        assert_eq!(r_to.hold_ms, 3200);
+
+        // Mid-clause punctuation (comma / ellipsis) -> holds!
+        let mut req_comma = base_req("First check my clipboard,", actors.clone(), cfg.clone());
+        req_comma.live_vad = true;
+        req_comma.surface = Some("live_call".to_string());
+        let r_comma = route_turn(&req_comma);
+        assert!(r_comma.hold_continuation);
+        assert_eq!(r_comma.reason, "mid_clause_punctuation");
+        assert_eq!(r_comma.hold_ms, 1600);
+
+        let mut req_ellip = base_req("Check my clipboard...", actors.clone(), cfg.clone());
+        req_ellip.live_vad = true;
+        req_ellip.surface = Some("live_call".to_string());
+        assert_eq!(route_turn(&req_ellip).reason, "mid_clause_punctuation");
+
+        // Snappy live_call STILL gives hesitation grace when speaker says "um", while releasing clean lines at 0 ms!
+        let mut req_snappy_um = base_req("Check my um clipboard please.", actors.clone(), cfg.clone());
+        req_snappy_um.live_vad = true;
+        req_snappy_um.surface = Some("live_call".to_string());
+        let r_snappy_um = route_turn(&req_snappy_um);
+        assert!(r_snappy_um.hold_continuation);
+        assert_eq!(r_snappy_um.reason, "hesitation_coalesce_grace");
+        assert_eq!(r_snappy_um.hold_ms, 600);
+
+        // Pure local check-in ("Can you hear me?") NEVER waits for coalescing grace even on thoughtful surface!
+        let mut req_checkin = base_req("Can you hear me?", actors.clone(), cfg.clone());
+        req_checkin.live_vad = true;
+        req_checkin.surface = Some("agent_chat".to_string());
+        let r_checkin = route_turn(&req_checkin);
+        assert!(!r_checkin.hold_continuation);
+        assert_eq!(r_checkin.ack_mode, "local_only");
+
+        // Dictation surface resolves deliberate profile (2200 ms coalesce grace, 4500 ms incomplete hold).
+        let mut req_dict = base_req("Here is paragraph one.", actors.clone(), cfg.clone());
+        req_dict.live_vad = true;
+        req_dict.surface = Some("dictation".to_string());
+        let r_dict = route_turn(&req_dict);
+        assert!(r_dict.hold_continuation);
+        assert_eq!(r_dict.turn_release_profile, "deliberate");
+        assert_eq!(r_dict.hold_ms, 2200);
+
+        // Max total hold budget guarantees bounded release (never holds forever).
+        let mut req_cap = base_req("Please see my um What's on my clipboard?", actors.clone(), cfg.clone());
+        req_cap.live_vad = true;
+        req_cap.surface = Some("agent_chat".to_string());
+        req_cap.held_ms_so_far = 8500;
+        let r_cap = route_turn(&req_cap);
+        assert!(!r_cap.hold_continuation);
+        assert_eq!(r_cap.targets.len(), 1);
+
+        // Open DATA profile map (zero closed enums) + per-user overrides work without touching code!
+        cfg.turn_release.profiles.insert(
+            "studio-podcast".to_string(),
+            TurnReleaseProfile {
+                coalesce_grace_ms: 1750,
+                incomplete_hold_ms: 3500,
+                hesitation_bonus_ms: 500,
+                ..TurnReleaseProfile::default()
+            },
+        );
+        let mut req_custom = base_req("This is a test sentence.", actors, cfg);
+        req_custom.live_vad = true;
+        req_custom.turn_release_profile = Some("studio-podcast".to_string());
+        req_custom.turn_release_overrides = Some(TurnReleaseOverrides {
+            coalesce_grace_ms: Some(1900),
+            ..TurnReleaseOverrides::default()
+        });
+        let r_custom = route_turn(&req_custom);
+        assert!(r_custom.hold_continuation);
+        assert_eq!(r_custom.turn_release_profile, "studio-podcast");
+        assert_eq!(r_custom.hold_ms, 1900);
+    }
+
+    #[test]
+    fn matches_open_signal_triggers_across_modalities_and_enforces_speaker_verification() {
+        let cfg = load_shipped_config();
+        let actors = vec![actor("a1", "Maya", true, "socket")];
+
+        // 1. Starter DATA binding ("undock") matches immediately even under live_vad!
+        let mut req_undock = base_req("Undock.", actors.clone(), cfg.clone());
+        req_undock.live_vad = true;
+        req_undock.surface = Some("agent_chat".to_string());
+        let r_undock = route_turn(&req_undock);
+        assert!(!r_undock.hold_continuation);
+        assert_eq!(r_undock.matched_triggers.len(), 1);
+        assert_eq!(r_undock.matched_triggers[0].id, "starter:surface-undock");
+        assert_eq!(r_undock.matched_triggers[0].operations[0].op, "surface_undock");
+        assert_eq!(r_undock.matched_triggers[0].scope, "surface");
+
+        // 2. require_speaker_match blocks when speaker_verified == false, allows when true!
+        let mut req_party_unverified = base_req("party lock", actors.clone(), cfg.clone());
+        req_party_unverified.speaker_verified = false;
+        assert!(route_turn(&req_party_unverified).matched_triggers.is_empty());
+
+        let mut req_party_verified = base_req("party lock", actors.clone(), cfg.clone());
+        req_party_verified.speaker_verified = true;
+        let r_party = route_turn(&req_party_verified);
+        assert_eq!(r_party.matched_triggers.len(), 1);
+        assert_eq!(r_party.matched_triggers[0].id, "starter:party-lock");
+        assert_eq!(r_party.matched_triggers[0].scope, "party");
+
+        // 3. Open modalities + prefix/contains/regex matching
+        let custom_bindings = vec![
+            TriggerBinding {
+                id: "gesture:pinch".into(),
+                modality: "gesture".into(),
+                match_kind: "exact".into(),
+                pattern: "pinch-confirm".into(),
+                operations: vec![OperationSpec {
+                    op: "approve_suggestion".into(),
+                    params: serde_json::json!({"source": "hand"}),
+                    target: None,
+                }],
+                scope: "surface".into(),
+                require_speaker_match: false,
+                enabled: true,
+                priority: 50,
+                ..TriggerBinding::default()
+            },
+            TriggerBinding {
+                id: "silent:quiet".into(),
+                modality: "silent_speech".into(),
+                match_kind: "prefix".into(),
+                pattern: "cafe".into(),
+                operations: vec![OperationSpec {
+                    op: "profile_overlay_activate".into(),
+                    params: serde_json::json!({"overlay": "cafe"}),
+                    target: None,
+                }],
+                scope: "profile".into(),
+                require_speaker_match: false,
+                enabled: true,
+                priority: 60,
+                ..TriggerBinding::default()
+            },
+            TriggerBinding {
+                id: "hotkey:viewer".into(),
+                modality: "hotkey".into(),
+                match_kind: "contains".into(),
+                pattern: "cmd+shift+e".into(),
+                operations: vec![OperationSpec {
+                    op: "surface_viewer_toggle".into(),
+                    params: serde_json::json!({}),
+                    target: None,
+                }],
+                scope: "surface".into(),
+                require_speaker_match: false,
+                enabled: true,
+                priority: 40,
+                ..TriggerBinding::default()
+            },
+            TriggerBinding {
+                id: "vocal:bonk".into(),
+                modality: "vocal_sound".into(),
+                match_kind: "regex".into(),
+                pattern: r"^s2[-_]bonk\b".into(),
+                operations: vec![OperationSpec {
+                    op: "pause_mic".into(),
+                    params: serde_json::json!({}),
+                    target: None,
+                }],
+                scope: "global".into(),
+                require_speaker_match: true,
+                enabled: true,
+                priority: 80,
+                ..TriggerBinding::default()
+            },
+        ];
+
+        // Gesture exact
+        let mut req_g = base_req("pinch-confirm", actors.clone(), cfg.clone());
+        req_g.signal_modality = "gesture".into();
+        req_g.trigger_bindings = custom_bindings.clone();
+        let rg = route_turn(&req_g);
+        assert_eq!(rg.matched_triggers.len(), 1);
+        assert_eq!(rg.matched_triggers[0].id, "gesture:pinch");
+        assert_eq!(rg.signal_modality, "gesture");
+
+        // Silent speech prefix
+        let mut req_s = base_req("cafe posture now", actors.clone(), cfg.clone());
+        req_s.signal_modality = "silent_speech".into();
+        req_s.trigger_bindings = custom_bindings.clone();
+        let rs = route_turn(&req_s);
+        assert_eq!(rs.matched_triggers.len(), 1);
+        assert_eq!(rs.matched_triggers[0].id, "silent:quiet");
+
+        // Hotkey contains
+        let mut req_h = base_req("press cmd+shift+e", actors.clone(), cfg.clone());
+        req_h.signal_modality = "hotkey".into();
+        req_h.trigger_bindings = custom_bindings.clone();
+        let rh = route_turn(&req_h);
+        assert_eq!(rh.matched_triggers.len(), 1);
+        assert_eq!(rh.matched_triggers[0].id, "hotkey:viewer");
+
+        // Vocal sound regex + require_speaker_match
+        let mut req_v_unverified = base_req("S2-Bonk", actors.clone(), cfg.clone());
+        req_v_unverified.signal_modality = "vocal_sound".into();
+        req_v_unverified.speaker_verified = false;
+        req_v_unverified.trigger_bindings = custom_bindings.clone();
+        assert!(route_turn(&req_v_unverified).matched_triggers.is_empty());
+
+        let mut req_v_verified = req_v_unverified;
+        req_v_verified.speaker_verified = true;
+        let rv = route_turn(&req_v_verified);
+        assert_eq!(rv.matched_triggers.len(), 1);
+        assert_eq!(rv.matched_triggers[0].id, "vocal:bonk");
+    }
+
+    #[test]
+    fn matches_1000_open_trigger_bindings_within_sub_200us_budget() {
+        let cfg = load_shipped_config();
+        let actors = vec![actor("a1", "Maya", true, "socket")];
+        let mut bindings: Vec<TriggerBinding> = (0..1000)
+            .map(|i| TriggerBinding {
+                id: format!("custom:trig-{i:04}"),
+                modality: if i % 4 == 0 {
+                    "voice_phrase".into()
+                } else if i % 4 == 1 {
+                    "gesture".into()
+                } else if i % 4 == 2 {
+                    "hotkey".into()
+                } else {
+                    "silent_speech".into()
+                },
+                match_kind: if i % 3 == 0 {
+                    "exact".into()
+                } else if i % 3 == 1 {
+                    "prefix".into()
+                } else {
+                    "contains".into()
+                },
+                pattern: format!("command trigger phrase {i:04}"),
+                operations: vec![OperationSpec {
+                    op: format!("custom_op_{i}"),
+                    params: serde_json::json!({"idx": i}),
+                    target: None,
+                }],
+                scope: "surface".into(),
+                enabled: true,
+                priority: i as i32,
+                ..TriggerBinding::default()
+            })
+            .collect();
+        bindings.push(TriggerBinding {
+            id: "custom:hit-1000".into(),
+            modality: "voice_phrase".into(),
+            match_kind: "exact".into(),
+            pattern: "deploy fleet".into(),
+            operations: vec![OperationSpec {
+                op: "fleet_deploy".into(),
+                params: serde_json::json!({}),
+                target: None,
+            }],
+            scope: "global".into(),
+            enabled: true,
+            priority: 9999,
+            ..TriggerBinding::default()
+        });
+
+        let mut req = base_req("deploy fleet", actors, cfg);
+        req.trigger_bindings = bindings;
+
+        // Warm once, then measure 20 runs
+        let warm = match_trigger_bindings(&req);
+        assert_eq!(warm.len(), 1);
+        assert_eq!(warm[0].id, "custom:hit-1000");
+
+        let t0 = Instant::now();
+        for _ in 0..20 {
+            let hits = match_trigger_bindings(&req);
+            assert_eq!(hits.len(), 1);
+        }
+        let avg_us = (t0.elapsed().as_micros() as f64) / 20.0;
+        #[cfg(not(debug_assertions))]
+        assert!(avg_us < 200.0, "1001 trigger bindings took {avg_us:.1} us (> 200 us)");
+        #[cfg(debug_assertions)]
+        assert!(avg_us < 5000.0, "debug 1001 trigger bindings took {avg_us:.1} us");
     }
 }

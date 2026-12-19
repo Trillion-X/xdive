@@ -184,13 +184,12 @@ struct OnboardingView: View {
 
     // MARK: - Layout
 
-    /// The sky band with art; welcome, agent, voice, and personalize pages carry none.
+    /// The sky band with art; welcome, agent, voice, personalize, and ready pages carry none.
     var heroHeight: CGFloat {
         switch flow.step {
-        case .welcome, .agent, .voice, .personalize: return 0
+        case .welcome, .agent, .voice, .personalize, .practice: return 0
         case .share: return 160
         case .permissions: return 132
-        case .practice: return Self.practiceHeight
         }
     }
 
@@ -241,6 +240,9 @@ struct OnboardingView: View {
             topBar.padding(.horizontal, 36).padding(.top, 24).padding(.bottom, 12)
             if flow.step == .welcome {
                 welcomeStep
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            } else if flow.step == .practice {
+                practiceStep
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             } else {
                 if heroHeight > 0 {
@@ -326,7 +328,7 @@ struct OnboardingView: View {
     }
 
     var progressLabel: String {
-        guard let tab = flow.step.tab else { return "All five steps done. Practice, optional." }
+        guard let tab = flow.step.tab else { return "All five steps done. Ready to start." }
         return "Step \(tab.number) of \(OnboardingFlow.tabCount): \(tab.name)"
             + (flow.step == .share ? ", what is sent" : "")
     }
@@ -394,7 +396,7 @@ struct OnboardingView: View {
                 : Copy(title: "Let xdive see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Private on this Mac, or instant in the cloud.")
         case .personalize: return Copy(title: "Personalize xdive", subtitle: "")
-        case .practice: return Copy(title: "Try it safely", subtitle: "Optional. A practice app, right here; nothing on your Mac is touched.")
+        case .practice: return Copy(title: "You're ready.", subtitle: "Press Esc twice anytime to stop. xdive always asks before sending, deleting, or paying.")
         }
     }
 
@@ -606,59 +608,49 @@ struct OnboardingView: View {
         }
     }
 
-    // MARK: - Practice (optional)
+    // MARK: - Ready (calm finish)
 
     @ViewBuilder var practiceStep: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Button { runGuide() } label: {
-                    Label(guide == .idle ? "Show me" : "Run again", systemImage: "play.fill").labelStyle(.titleAndIcon)
+        VStack(spacing: 0) {
+            Spacer(minLength: 48)
+            VStack(spacing: 20) {
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [P.landed.opacity(0.24), P.prismCobalt.opacity(0.10), Color.clear],
+                                center: .center,
+                                startRadius: 6,
+                                endRadius: 56
+                            )
+                        )
+                        .frame(width: 112, height: 112)
+                        .blur(radius: 12)
+                        .accessibilityHidden(true)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 52, weight: .regular))
+                        .foregroundStyle(P.landed)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(OBSecondaryButton())
-                .disabled(guide.running)
-                .obControl(guide == .idle ? "Show me" : "Run again",
-                           hint: "xdive searches a practice directory in the picture above. Nothing on your Mac is touched.")
-                Text(guide.caption).font(.system(.body, weight: .medium)).foregroundStyle(OB.ink2)
-                    .obLabel("Practice: \(guide.caption)")
+
+                Text("You're ready.")
+                    .font(.system(size: 32, weight: .bold))
+                    .tracking(-0.7)
+                    .foregroundStyle(OB.ink)
+                    .obLabel("You're ready.")
+                    .accessibilityAddTraits(.isHeader)
+
+                Text("Press Esc twice anytime to stop. xdive always asks before sending, deleting, or paying.")
+                    .font(.system(size: subtitleSize))
+                    .foregroundStyle(OB.ink2)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 440)
+                    .obLabel("Press Escape twice anytime to stop. xdive always asks before sending, deleting, or paying.")
             }
-            HStack(spacing: 10) {
-                Button(hasKey ? "Or try a dry run on your own screen" : "Or try \u{201C}\(AppState.instantDemoText)\u{201D} on your screen") {
-                    hasKey ? state.runDemo() : state.runInstantDemo()
-                }
-                .buttonStyle(OBTextButton(accent: true))
-                .disabled(!flow.maySend(facts) || state.demo == .running)
-                .obControl(hasKey ? "Try a dry run on your own screen" : "Try \(AppState.instantDemoText) on your screen",
-                           hint: "Dry run: xdive looks and plans on your real screen, and clicks nothing. Uses the model you picked.")
-                if let line = demoLine { Text(line).font(.callout).foregroundStyle(OB.ink2).lineLimit(2) }
-            }
-            HStack(spacing: 12) {
-                Text("Mode").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
-                OBSegments(label: "Mode", options: [(InputMode.background, "Background: acts for you"),
-                                                    (.guide, "Guide: points, you click")],
-                           selection: $state.mode)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                safetyRow(lead: HStack(spacing: 4) { OBKeycap(text: "esc", small: true); OBKeycap(text: "esc", small: true) },
-                          text: "Press Esc twice to stop everything, any time.",
-                          spoken: "Press Escape twice to stop everything, any time.")
-                safetyRow(lead: Image(systemName: "hand.raised.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(OB.ink),
-                          text: state.confirmRisky
-                            ? "It asks first before sends, deletes, purchases, payments and passwords."
-                            : "Asking first is off. Turn it on in Settings > Safety.")
-            }
-            VStack(spacing: 10) {
-                OBSwitch(title: "Open xdive at login", detail: launchNote,
-                         isOn: Binding(get: { launchAtLogin }, set: { on in
-                             state.loginItem.set(on)
-                             launchAtLogin = state.loginItem.isOn
-                             launchNote = state.loginItem.note
-                         }), hint: "Starts xdive when you log in")
-                OBSwitch(title: "Remember my recent tasks", detail: "Kept on this Mac. A short summary goes with each request.",
-                         isOn: $state.companion.memoryEnabled, hint: "Memory of your recent tasks and stated preferences")
-            }
-            .padding(12)
-            .obGlassCard(selected: false, cornerRadius: Theme.Radius.card)
-            openLine
+            .padding(.horizontal, 48)
+            Spacer(minLength: 72)
         }
     }
 
@@ -723,10 +715,9 @@ struct OnboardingView: View {
         ZStack {
             OB.sky(scheme)
             switch flow.step {
-            case .welcome, .agent, .voice, .personalize: EmptyView()
+            case .welcome, .agent, .voice, .personalize, .practice: EmptyView()
             case .share: ShareArt(recipients: state.shownRecipients, privateApp: state.captureMode == .app ? (state.sharedApp ?? "One app") : nil)
             case .permissions: PermissionsArt(granted: grants)
-            case .practice: PracticeStage(phase: guide)
             }
         }
     }

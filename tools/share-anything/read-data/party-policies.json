@@ -1,0 +1,96 @@
+{
+  "_what": "Open DATA policies for multiplayer PartyRoom postures, priority resolution, grant scopes, and actor presence statuses. Add or modify rows here to extend postures, aliases, scopes, or statuses without touching code. Every actor (human, AI, script, remote peer) follows the exact same rows.",
+  "schema_version": "party-policies-v1",
+  "default_posture": "knock",
+  "knock_ttl_seconds": 900,
+  "default_grant_scope": "view_draw",
+  "default_presence_status": "online",
+  "posture_priority": {
+    "lock": 400,
+    "dnd": 300,
+    "knock": 200,
+    "open": 100
+  },
+  "schedule_aliases": {
+    "locked": "lock",
+    "private": "lock",
+    "closed": "lock",
+    "do_not_disturb": "dnd",
+    "busy": "dnd",
+    "focus": "dnd",
+    "out_of_office": "dnd",
+    "ooo": "dnd",
+    "meeting": "dnd",
+    "streaming": "lock",
+    "ask": "knock",
+    "request": "knock",
+    "available": "open",
+    "free": "open"
+  },
+  "postures": {
+    "open": {
+      "priority": 100,
+      "label": "Open",
+      "auto_join_with_grant": true,
+      "allow_knock": true,
+      "allow_screen_drop": true,
+      "allow_screen_drop_in_live_session": true,
+      "divert_drop_to_channel": null,
+      "offer_inbox": true,
+      "refusal_message": null,
+      "description": "Granted actors join immediately and may drop onto the live screen layer."
+    },
+    "knock": {
+      "priority": 200,
+      "label": "Knock",
+      "auto_join_with_grant": false,
+      "allow_knock": true,
+      "allow_screen_drop": false,
+      "allow_screen_drop_in_live_session": true,
+      "divert_drop_to_channel": "inbox",
+      "offer_inbox": true,
+      "refusal_message": null,
+      "description": "Actors knock to ask before joining; drops without an active live session divert silently to inbox."
+    },
+    "dnd": {
+      "priority": 300,
+      "label": "Do Not Disturb",
+      "auto_join_with_grant": false,
+      "allow_knock": false,
+      "allow_screen_drop": false,
+      "allow_screen_drop_in_live_session": false,
+      "divert_drop_to_channel": "inbox",
+      "offer_inbox": true,
+      "refusal_message": "Recipient is in Do Not Disturb; please leave an inbox drop instead.",
+      "description": "Politely refuses knocks with an inbox option and diverts all screen drops to inbox."
+    },
+    "lock": {
+      "priority": 400,
+      "label": "Locked",
+      "auto_join_with_grant": false,
+      "allow_knock": false,
+      "allow_screen_drop": false,
+      "allow_screen_drop_in_live_session": false,
+      "divert_drop_to_channel": "inbox",
+      "offer_inbox": true,
+      "refusal_message": "Room is locked right now; you can leave an inbox drop instead.",
+      "description": "Locked room: refuses live knocks politely with an inbox option and diverts all screen drops to inbox."
+    }
+  },
+  "grant_scopes": {
+    "view": ["view", "inbox"],
+    "view_draw": ["view", "draw", "cursor", "drop", "inbox"],
+    "draw": ["view", "draw", "cursor", "drop", "inbox"],
+    "drop": ["drop", "inbox"],
+    "inbox": ["inbox"],
+    "control": ["view", "draw", "cursor", "control", "drop", "inbox"]
+  },
+  "presence_statuses": {
+    "online": { "online": true, "label": "Online", "rank": 10 },
+    "working": { "online": true, "label": "Working", "rank": 20 },
+    "playing": { "online": true, "label": "Playing", "rank": 25 },
+    "away": { "online": true, "label": "Away", "rank": 40 },
+    "dnd": { "online": true, "label": "Do Not Disturb", "rank": 50 },
+    "offline": { "online": false, "label": "Offline", "rank": 100 }
+  }
+}
