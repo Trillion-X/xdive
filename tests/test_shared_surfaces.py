@@ -1,11 +1,13 @@
-"""Tests for V80-22 live shared screens & surfaces integration in xdive.
+"""Tests for canonical `tools/share-anything` sharing (grants + live shared screens & surfaces).
 
 Verifies:
-1. `brain_tools.json` declares `share-live-screens-and-surfaces` as `"from": "registry"`.
-2. `tools/where-each-tool-comes-from.json` records provenance for `share-live-screens-and-surfaces`.
-3. Missing canonical registry tool fails closed with `FileNotFoundError`.
+1. `brain_tools.json` declares `share-anything` as the single canonical owner of grants and
+   live surface sharing, and `share-live-screens-and-surfaces` is retired.
+2. `tools/where-each-tool-comes-from.json` records provenance for `share-anything` and no
+   longer carries retired duplicate `share-live-screens-and-surfaces`.
+3. Missing canonical `share-anything` tool fails closed with `FileNotFoundError`.
 4. `Hub.control` exposes `surface_share`, `surface_publish`, `surface_join`, `surface_list`,
-   `surface_draw`, and `surface_stop` delegating 100% to canonical `tools/share-live-screens-and-surfaces/`.
+   `surface_draw`, and `surface_stop` delegating 100% to canonical `tools/share-anything/`.
 5. CLI `share-surface` subcommand parses WebRTC P2P & bridge options cleanly.
 """
 
@@ -45,25 +47,32 @@ async def _send_control(hub: Hub, req: dict) -> dict:
     return json.loads(bytes(chunks).decode("utf-8"))
 
 
-def test_brain_tools_and_provenance_declare_share_live_surfaces() -> None:
+def test_brain_tools_and_provenance_declare_canonical_share_anything() -> None:
     rows = json.loads(files("xdive").joinpath("brain_tools.json").read_text(encoding="utf-8"))["tools"]
-    entry = rows["share-live-screens-and-surfaces"]
-    assert entry["from"] == "registry"
+    assert "share-live-screens-and-surfaces" not in rows
+    entry = rows["share-anything"]
     for expected in (
+        "do-work/share-anything.mjs",
+        "do-work/share_runtime.py",
         "do-work/surface_coords.py",
         "do-work/surface_coords.mjs",
         "do-work/surface_room.mjs",
         "do-work/signal_server.mjs",
         "do-work/capture_bridge.py",
+        "read-data/share-anything.json",
+        "read-data/share-label.mjs",
         "read-data/surface-policies.json",
         "show/viewer.html",
     ):
         assert expected in entry["files"]
 
-    where_path = Path(__file__).resolve().parent.parent / "tools" / "where-each-tool-comes-from.json"
+    repo_root = Path(__file__).resolve().parent.parent
+    assert not (repo_root / "tools" / "share-live-screens-and-surfaces").exists()
+    where_path = repo_root / "tools" / "where-each-tool-comes-from.json"
     where = json.loads(where_path.read_text(encoding="utf-8"))
-    prov = where["tools"]["share-live-screens-and-surfaces"]
-    assert prov["at"] == "tools/share-live-screens-and-surfaces"
+    assert "share-live-screens-and-surfaces" not in where["tools"]
+    prov = where["tools"]["share-anything"]
+    assert prov["at"] == "tools/share-anything"
     assert prov["from"]["repo"] == "https://github.com/Trillion-X/tool-registry.git"
     assert len(prov["copied_at_commit"]) == 40
     assert len(prov["copied_at_files_blake3"]) == 64
@@ -77,8 +86,24 @@ def test_missing_canonical_surface_tool_fails_closed(tmp_path: Path, monkeypatch
     monkeypatch.setattr(tools_root, "root", lambda: empty_tools)
     monkeypatch.setenv("XDIVE_TOOL_REGISTRY", str(empty_reg))
 
-    with pytest.raises(FileNotFoundError, match="share-live-screens-and-surfaces"):
+    with pytest.raises(FileNotFoundError, match="share-anything"):
         shared_surfaces.surface_tool_root()
+
+
+def test_share_anything_preset_and_group_grants(tmp_path: Path) -> None:
+    store = shared_surfaces.ShareAnythingStore(tmp_path / "grants.json")
+    assert shared_surfaces.preset_capabilities("draw") == ["view", "draw", "cursor"]
+    res = store.grant(
+        target_type="display",
+        target_id="display-1",
+        actor_ids=["actor:maya"],
+        group_ids=["group:design"],
+        preset="draw",
+        actor_capabilities={"actor:maya": ["view", "draw", "control"]},
+        title="Main display",
+    )
+    assert res["actor_capabilities"]["actor:maya"] == ["view", "draw", "control"]
+    assert res["actor_capabilities"]["group:design"] == ["view", "draw", "cursor"]
 
 
 def test_canonical_coords_and_translator_work_in_xdive() -> None:

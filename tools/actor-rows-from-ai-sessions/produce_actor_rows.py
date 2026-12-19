@@ -14,7 +14,6 @@ import os
 import re
 import socket
 import subprocess
-import time
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
@@ -178,7 +177,7 @@ def main():
     args = parser.parse_args()
     cfg = json.loads(Path(args.sources).read_text(encoding="utf-8"))
     computer = computer_name()
-    cutoff = time.time() - cfg["active_days"] * 86400
+    cutoff = datetime.now(timezone.utc).timestamp() - cfg["active_days"] * 86400
 
     rows = []
     for kind in cfg["kinds"]:

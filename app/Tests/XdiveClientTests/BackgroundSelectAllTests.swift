@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 import Testing
@@ -122,5 +123,48 @@ import Testing
         #expect(!ex.selectAll(field: secure, pid: 42, planned: []) { _ in true }.ok)
         #expect(ex.axType("example", field: secure, planned: [])?.ok == true)
         #expect(input.reads == 0)
+    }
+
+    @Test func windowTargetedScrollEventPreservesWindowLocationAndScrollDeltas() throws {
+        let win = Executor.BackgroundWindow(
+            pid: 9999,
+            wid: 4242,
+            bounds: CGRect(x: 100, y: 80, width: 1200, height: 800)
+        )
+        let point = CGPoint(x: 860, y: 440)
+        let mainScreenH: CGFloat = 1117
+
+        let cg = try #require(
+            Executor.makeWindowTargetedScrollEvent(
+                dx: 2,
+                dy: -18,
+                flags: 0,
+                point: point,
+                window: win,
+                mainScreenHeight: mainScreenH,
+                eventNumber: 7
+            )
+        )
+
+        #expect(cg.type == .scrollWheel)
+        #expect(cg.getIntegerValueField(Executor.windowIDField) == 4242)
+        #expect(cg.getIntegerValueField(.eventSourceUserData) == Xdive.eventTag)
+        #expect(cg.getIntegerValueField(.scrollWheelEventIsContinuous) == 0)
+        #expect(cg.getIntegerValueField(.scrollWheelEventDeltaAxis1) == -18)
+        #expect(cg.getIntegerValueField(.scrollWheelEventDeltaAxis2) == 2)
+        #expect(cg.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == -180)
+        #expect(cg.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 20)
+        #expect(cg.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1) == -18.0)
+        #expect(cg.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2) == 2.0)
+
+        // Unpacking via NSEvent must preserve valid windowNumber and positive window-local coordinates
+        // (regression: raw CGEvent(scrollWheelEvent2Source:) or setting cg.location left locInWin at (-1, h+1)).
+        let ns = try #require(NSEvent(cgEvent: cg))
+        #expect(ns.type == .scrollWheel)
+        #expect(ns.windowNumber == 4242)
+        #expect(ns.locationInWindow.x == 760)
+        #expect(ns.locationInWindow.y == mainScreenH - 360)
+        #expect(ns.scrollingDeltaY == -18)
+        #expect(ns.scrollingDeltaX == 2)
     }
 }

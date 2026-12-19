@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 FILE_NAME = "events.jsonl"
@@ -22,6 +23,7 @@ class Store:
         self.path = folder / FILE_NAME
         self._lock = threading.Lock()
         self._events: list[dict] = []
+        self._mono_by_seq: dict[int, float] = {}
         self._seq = 0
         if self.path.exists():
             for line in self.path.read_text(encoding="utf-8").splitlines():
@@ -36,9 +38,11 @@ class Store:
         """Append one real event. `job` is the task id ("" for words heard on the line)."""
         with self._lock:
             self._seq += 1
+            mono_now = time.monotonic()
             event = {
                 "seq": self._seq,
-                "ts": time.time(),
+                "ts": mono_now,
+                "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "job": job,
                 "kind": kind,
                 "text": text[:400],
@@ -48,8 +52,14 @@ class Store:
             with self.path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(event, ensure_ascii=False) + "\n")
             self._events.append(event)
+            self._mono_by_seq[self._seq] = mono_now
             del self._events[:-KEEP_IN_MEMORY]
             return event
+
+    def mono_for(self, seq: int) -> float | None:
+        """Return monotonic timestamp for an in-session event sequence, or None if loaded from disk."""
+        with self._lock:
+            return self._mono_by_seq.get(seq)
 
     def read(self, job: str | None = None, after: int = 0) -> list[dict]:
         """Events after sequence `after`, for one job or all jobs when None."""

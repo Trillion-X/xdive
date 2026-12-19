@@ -54,7 +54,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        delegate?.handleScriptMessage(name: message.name, body: message.body)
+        delegate?.handleScriptMessage(name: message.name, body: message.body, from: message.webView)
     }
 }
 
@@ -267,6 +267,10 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     private func makeTransparentWebView(frame: CGRect) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(WeakScriptMessageHandler(delegate: self), name: Self.messageHandlerName)
+        let bootScriptSource = "window.__xdiveInitialInteractive = \(isInteractive ? "true" : "false");"
+        config.userContentController.addUserScript(
+            WKUserScript(source: bootScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
         let scriptSource = """
         (function() {
           try {
@@ -454,13 +458,16 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     // MARK: - JS Evaluation & Queueing
 
-    private func evaluateInAll(_ script: String) {
+    private func evaluateInAll(_ script: String, excluding excludedWebView: WKWebView? = nil) {
         guard !hosts.isEmpty else {
             queueScript(script)
             return
         }
         var anyPending = false
         for host in hosts {
+            if let excludedWebView, host.webView === excludedWebView {
+                continue
+            }
             if host.ready {
                 host.webView.evaluateJavaScript(script, completionHandler: nil)
             } else {
@@ -521,7 +528,11 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     // MARK: - Incoming JS → Swift Messages
 
-    public func handleScriptMessage(name: String = ScreenLayerHostController.messageHandlerName, body: Any) {
+    public func handleScriptMessage(
+        name: String = ScreenLayerHostController.messageHandlerName,
+        body: Any,
+        from webView: WKWebView? = nil
+    ) {
         guard name == Self.messageHandlerName,
               let dict = body as? [String: Any],
               let type = dict["type"] as? String else {
@@ -531,10 +542,18 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
         switch type {
         case "mode:interactive":
-            // Ignore the initial boot emission before didFinish has synced Swift's click-through resting state.
-            let anyReady = hosts.isEmpty || hosts.contains(where: \.ready)
-            if anyReady, let interactive = payload["interactive"] as? Bool, interactive != isInteractive {
+            // Ignore any pre-ready boot emission before didFinish has synced Swift's click-through resting state.
+            let senderReady: Bool
+            if let webView, let host = hosts.first(where: { $0.webView === webView }) {
+                senderReady = host.ready
+            } else {
+                senderReady = hosts.isEmpty || hosts.contains(where: \.ready)
+            }
+            if senderReady, let interactive = payload["interactive"] as? Bool, interactive != isInteractive {
                 setInteractive(interactive, notifyWebView: false)
+                if let webView {
+                    evaluateInAll(Self.scriptForSetInteractive(interactive), excluding: webView)
+                }
             }
         case "toolbar:done":
             if isInteractive {
@@ -569,7 +588,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         if interactive {
             return "window.xdiveLayerBridge?.setState({toolbarVisible:true});window.xdiveLayerBridge?.setInteractive(true);"
         }
-        return "window.xdiveLayerBridge?.setInteractive(false);"
+        return "window.xdiveLayerBridge?.setState({toolbarVisible:false,layersHudOpen:false});window.xdiveLayerBridge?.setInteractive(false);"
     }
 
     public static func scriptForPushOperation(_ operation: [String: Any]) -> String? {

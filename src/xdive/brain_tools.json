@@ -55,8 +55,16 @@
       "files": [
         "do-work/share-anything.mjs",
         "do-work/end-shares-whose-condition-failed.mjs",
+        "do-work/share_runtime.py",
+        "do-work/surface_coords.py",
+        "do-work/surface_coords.mjs",
+        "do-work/surface_room.mjs",
+        "do-work/signal_server.mjs",
+        "do-work/capture_bridge.py",
         "read-data/share-anything.json",
         "read-data/share-label.mjs",
+        "read-data/surface-policies.json",
+        "show/viewer.html",
         "kits/*.json",
         "what-this-tool-does-and-how-to-run-it.json"
       ]
@@ -116,6 +124,8 @@
         "do-work/python/voice_turn/*.py",
         "do-work/python/voice_turn/brain/*.py",
         "do-work/python/voice_turn/server/*.py",
+        "do-work/rust/target/release/turn-router",
+        "do-work/rust/target/release/libturn_router.dylib",
         "read-data/*.json",
         "what-this-tool-does-and-how-to-run-it.json"
       ]
@@ -169,6 +179,8 @@
     "know-who-is-in-this": {
       "files": [
         "do-work/measure.py",
+        "do-work/rust/target/release/speaker-attribution",
+        "do-work/rust/target/release/libspeaker_attribution.dylib",
         "read-data/*"
       ]
     },
@@ -221,6 +233,8 @@
     "capture-and-play-live-audio": {
       "files": [
         "do-work/capture_and_play_live_audio/*.py",
+        "do-work/rust/target/release/live-audio-dsp",
+        "do-work/rust/target/release/liblive_audio_dsp.dylib",
         "read-data/*.json",
         "tool.json"
       ]
@@ -321,18 +335,6 @@
         "do-work/point/*.py",
         "read-data/default-gestures.json",
         "read-data/*"
-      ]
-    },
-    "share-live-screens-and-surfaces": {
-      "from": "registry",
-      "files": [
-        "do-work/surface_coords.py",
-        "do-work/surface_coords.mjs",
-        "do-work/surface_room.mjs",
-        "do-work/signal_server.mjs",
-        "do-work/capture_bridge.py",
-        "read-data/surface-policies.json",
-        "show/viewer.html"
       ]
     },
     "decide-when-a-person-finished-talking": {

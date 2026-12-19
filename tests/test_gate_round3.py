@@ -60,6 +60,7 @@ async def replay(
     fail_after_refusal=False,
     until_ran=None,
     platform="macos",
+    require_known_focus=None,
 ):
     """Run a task; the fake planner writes `script` (a list: one entry per
     turn), risk scores 0.1, `focus` is the client's ax_focus before the
@@ -67,6 +68,8 @@ async def replay(
     Returns (lines run, confirmations); every confirmation is refused. With
     `until_ran`, returns as soon as that line ran."""
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": step_done}))
+    if require_known_focus is not None:
+        monkeypatch.setattr("xdive.safety.gate._load_require_known_focus", lambda: bool(require_known_focus))
     planner = FakeProvider(script=script, delay_s=delay_s)
     monkeypatch.setattr("xdive.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
@@ -153,7 +156,13 @@ def test_release_all_with_no_mouse_held_runs(monkeypatch):
 # ------------------------------------------------ F3: every key press may move focus
 @pytest.mark.parametrize("key", ["down", "escape", "cmd+n", "up", "pagedown"])
 def test_return_after_any_key_press_asks_with_an_old_report(monkeypatch, key):
-    ran, asked = run(monkeypatch, [SEARCH], [f'press {key}\npress return\ndone "x"\n'], focus=FIELD)
+    ran, asked = run(
+        monkeypatch, [SEARCH], [f'press {key}\npress return\ndone "x"\n'], focus=FIELD, require_known_focus=False
+    )
+    assert asked == [] and "press return" in ran
+    ran, asked = run(
+        monkeypatch, [SEARCH], [f'press {key}\npress return\ndone "x"\n'], focus=FIELD, require_known_focus=True
+    )
     assert asked == ["press return (the focused element is unknown)"] and "press return" not in ran
 
 
@@ -164,7 +173,13 @@ def test_a_lone_modifier_does_not_move_focus(monkeypatch):
 
 # ------------------------------------------------ F4: typed text with unknown focus
 def test_tab_then_typing_with_a_space_asks(monkeypatch):
-    ran, asked = run(monkeypatch, [SEARCH], ['press tab\ntype "Bob Smith"\ndone "x"\n'], focus=FIELD)
+    ran, asked = run(
+        monkeypatch, [SEARCH], ['press tab\ntype "Bob Smith"\ndone "x"\n'], focus=FIELD, require_known_focus=False
+    )
+    assert asked == [] and 'type "Bob Smith"' in ran
+    ran, asked = run(
+        monkeypatch, [SEARCH], ['press tab\ntype "Bob Smith"\ndone "x"\n'], focus=FIELD, require_known_focus=True
+    )
     assert asked == ['type "Bob Smith" (the focused element is unknown)'] and 'type "Bob Smith"' not in ran
 
 
@@ -232,6 +247,18 @@ def test_a_report_read_before_the_last_focus_move_does_not_count(monkeypatch):
         on_cmd=slow_read,
         step_done=0.0,
         delay_s=0.05,
+        require_known_focus=False,
+    )
+    assert asked == [] and "press return" in ran
+    first.clear()
+    ran, asked = run(
+        monkeypatch,
+        [SEARCH],
+        ['type #3 "x"\nclick 120 90\n', 'press return\ndone "x"\n'],
+        on_cmd=slow_read,
+        step_done=0.0,
+        delay_s=0.05,
+        require_known_focus=True,
     )
     assert asked == ["press return (the focused element is unknown)"]
 

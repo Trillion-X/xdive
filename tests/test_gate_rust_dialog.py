@@ -21,7 +21,7 @@ from xdive.tasks.routines import Step
 
 from test_gate_bypasses import run
 
-FIXTURE = Path(__file__).resolve().parents[1] / "clients/core/fixtures/dialog_elements.json"
+FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/dialog_elements.json"
 DIALOG = "Delete report? Report 12 will be deleted. This cannot be undone."
 
 

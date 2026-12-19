@@ -1,7 +1,6 @@
 import Foundation
 import XdiveClient
 import XdiveCore
-import SwiftUI
 
 /// A fresh install starts on the benchmark's best model for the first
 /// provider that works on this Mac (`ModelChoice.firstWorking`, picks from
@@ -84,31 +83,5 @@ extension AppState {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = obj["data"] as? [[String: Any]] else { return nil }
         return rows.compactMap { $0["id"] as? String }
-    }
-}
-
-/// The planner benchmark's picks for a provider, one line each: best
-/// overall, best value and best local, with the numbers and why; or "not
-/// measured yet". Settings > Models and onboarding's model page.
-struct ModelPicksNote: View {
-    let provider: String
-    /// The model in use; a provider with no picks shows its measured result.
-    var model: String?
-    var picks: ModelPicks = .shared
-
-    var lines: [String] {
-        let p = BrainLaunch.provider(named: provider)
-        guard !p.scripted, provider != "Local" || picks.providers["ollama"] != nil else { return [] }
-        return picks.lines(vendor: p.vendor, providerName: p.name, model: model ?? p.defaultModel)
-    }
-
-    var body: some View {
-        if !lines.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(lines, id: \.self) { Text($0) }
-            }
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            .accessibilityElement(children: .combine)
-        }
     }
 }

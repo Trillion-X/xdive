@@ -16,7 +16,11 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import TextIO
 
-from . import __version__, app_status
+from . import __version__, app_status, cli_platform
+
+
+def _os() -> cli_platform.CliPlatformAdapter:
+    return cli_platform.adapter_for(sys.platform)
 from .config import Config, ConfigError, load_config, split_spec
 from .vendors import app_name_table, cli_key_env_table, key_vendor_of, live_default, ping_table
 
@@ -233,9 +237,7 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
 
 
 def _perm_checks() -> list[tuple[str, str, str]]:
-    if sys.platform == "win32":
-        return _perm_checks_windows()
-    return _perm_checks_macos()
+    return _os().perm_checks(_perm_checks_macos, _perm_checks_windows)
 
 
 def _ping_specs(cfg: Config) -> list[str]:
@@ -516,20 +518,8 @@ def _model_fixes(
 ) -> None:
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
-        fixes.append(
-            "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
-            "For an offline demo run xdive run --provider fake:demo --text hi"
-        )
-    elif not usable:
-        fixes.append(
-            "No model is reachable: no API key in the environment and no local server running. Pick one: "
-            "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
-            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
-            "Using the app instead? Paste the key in xdive.app > Settings > Models; the app hands it "
-            "only to the brain it starts, not to this terminal. To try it with no model at all: "
-            "xdive run --provider fake:demo --text hi"
-        )
+    if not usable:
+        fixes.append(_os().no_model_fix())
     elif not _vendor_has_key(cfg, cfg.provider):
         # The key's vendor, not the spec's: claude:... and openai-responses:...
         # need the Anthropic and OpenAI keys the app's providers use.
@@ -714,7 +704,7 @@ def cmd_doctor(args) -> int:
     perms = _perm_checks()
     for name, status, why in perms:
         print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)
-    app_lines, app_fixes, has_app = ([], [], False) if sys.platform != "darwin" else app_status.check()
+    app_lines, app_fixes, has_app = _os().app_status_check(app_status.check)
     if app_lines:
         print()
         for line in app_lines:
@@ -724,7 +714,7 @@ def cmd_doctor(args) -> int:
         from .screen import displays
 
         print("\nDisplays:")
-        unit = "px" if sys.platform == "win32" else "pt"
+        unit = _os().display_unit
         for d in displays.list_displays():
             main = " main" if d.is_main else ""
             print(
@@ -766,14 +756,11 @@ def cmd_doctor(args) -> int:
             print_report(line.strip(), rest="  ")
     print()
     print_report(f"Configured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}", rest="  ")
-    selection = (None, None) if sys.platform == "win32" else app_selection()
+    selection = _os().app_selection(app_selection)
     for line in selected_key_report(cfg, *selection):
         print_report(line, rest="  ")
     brain_up = _port_open("127.0.0.1", 8765)
-    if sys.platform == "win32":
-        how = "start with xdive serve"
-    else:
-        how = "xdive.app starts one by itself; by hand: xdive serve"
+    how = _os().brain_start_hint
     print_report("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"), rest="  ")
     failed_pings = []
     if args.ping:
@@ -917,7 +904,7 @@ async def _run_async(args, cfg: Config) -> int:
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
         on_capture_lost=capture_lost,
     )
-    unit = "px" if sys.platform == "win32" else "pt"
+    unit = _os().display_unit
     out(
         f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated"
@@ -950,7 +937,7 @@ async def _run_async(args, cfg: Config) -> int:
         killswitch=killswitch,
         printer=out,
         cursor=displays.cursor_position,
-        ax_chain=None if sys.platform == "win32" else element_chain,
+        ax_chain=_os().ax_chain(element_chain),
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
@@ -1199,8 +1186,9 @@ def cmd_run(args) -> int:
                 "so it runs in dry-run only. Pick a real model for --live."
             )
             return 2
-        if sys.platform == "win32" and args.no_tap:
-            print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
+        tap_msg = _os().live_requires_tap_message
+        if tap_msg and args.no_tap:
+            print(tap_msg)
             return 2
     if getattr(args, "silent_model", None):
         if args.voice or args.voice_file or (args.text or "").strip():
@@ -1588,18 +1576,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _running_apps() -> list[tuple[str, str]]:
     """(bundle file name, name macOS shows) for each running app; empty off
     macOS or without AppKit."""
-    if sys.platform != "darwin":
-        return []
-    try:
-        from AppKit import NSWorkspace
-    except Exception:
-        return []
-    out = []
-    for running in NSWorkspace.sharedWorkspace().runningApplications():
-        shown, url = running.localizedName(), running.bundleURL()
-        if shown and url is not None:
-            out.append((str(url.lastPathComponent()), str(shown)))
-    return out
+    return _os().running_apps()
 
 
 def cmd_actors(args) -> int:
@@ -1737,20 +1714,8 @@ def serve_notes(cfg: Config) -> list[str]:
                 f"model {cfg.provider} needs {env}, which is not saved in xdive.app: tasks will fail "
                 "until you paste it in Settings > Models or pick another model"
             )
-        elif sys.platform == "win32":
-            notes.append(
-                f"model {cfg.provider} needs {env}, which is not set. Tasks will fail until you add "
-                f"{env} to your user environment variables and restart both the brain and xdive, "
-                "or pick another model."
-            )
         else:
-            note = (
-                f"model {cfg.provider} needs {env}, which is not set: tasks will fail until you export "
-                f"{env}=... before starting this brain, or pick another model."
-            )
-            if sys.platform == "darwin":
-                note += " Keys saved in xdive.app reach only the brain the app starts"
-            notes.append(note)
+            notes.append(_os().missing_key_note(cfg.provider, env))
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
@@ -1861,7 +1826,7 @@ def cmd_serve(args):
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
-            check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
+            check = _os().port_in_use_command(args.port)
             print(
                 f"error: port {args.port} is already in use. Another brain may be running "
                 f"(check with: {check}), or pass --port.",

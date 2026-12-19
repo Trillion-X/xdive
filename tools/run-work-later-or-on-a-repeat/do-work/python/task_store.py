@@ -61,7 +61,7 @@ class TaskStore:
         return Task(r[0], r[1], r[2])
 
     def add(self, title: str, activate: bool = False) -> Task:
-        now = time.time()
+        now = time.monotonic()
         new_id = self.next_id() if self.next_id else None
         status = "queued"
         with self.db:
@@ -76,13 +76,13 @@ class TaskStore:
         return Task(cur.lastrowid, title, status)
 
     def _deactivate(self) -> None:
-        self.db.execute("UPDATE tasks SET status='queued', updated=? WHERE status='active'", (time.time(),))
+        self.db.execute("UPDATE tasks SET status='queued', updated=? WHERE status='active'", (time.monotonic(),))
 
     def activate(self, task_id: int) -> Task | None:
         if self.get(task_id) is None:
             return None
         self._deactivate()
-        self.db.execute("UPDATE tasks SET status='active', updated=? WHERE id=?", (time.time(), task_id))
+        self.db.execute("UPDATE tasks SET status='active', updated=? WHERE id=?", (time.monotonic(), task_id))
         self.db.commit()
         self.log("task_activate", "", task_id)
         return self.get(task_id)
@@ -90,7 +90,7 @@ class TaskStore:
     def done(self, task_id: int) -> Task | None:
         if self.get(task_id) is None:
             return None
-        self.db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (time.time(), task_id))
+        self.db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (time.monotonic(), task_id))
         self.db.commit()
         self.log("task_done", "", task_id)
         return self.get(task_id)
@@ -126,7 +126,7 @@ class TaskStore:
         self.note_for(task_id, text)
 
     def note_for(self, task_id: int | None, text: str) -> None:
-        self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.time()))
+        self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.monotonic()))
         self.db.commit()
 
     def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
@@ -139,7 +139,7 @@ class TaskStore:
     def log(self, kind: str, text: str, task_id: int | None = None) -> None:
         self.db.execute(
             "INSERT INTO history (task_id, session, kind, text, created) VALUES (?,?,?,?,?)",
-            (task_id, self.session, kind, text, time.time()),
+            (task_id, self.session, kind, text, time.monotonic()),
         )
         self.db.commit()
 

@@ -21,9 +21,11 @@ import time
 import wave
 from pathlib import Path
 
-from .sources import resample
+from .sources import _load_rust_dsp, resample
 from . import voice_model
 from . import _runtime
+
+import ctypes
 
 RATE = 16000  # the voice model's sample rate
 BRAIN_RATE = 24000  # the rate of the line the brain holds (session.listen's pcm)
@@ -41,6 +43,7 @@ ADAPT_MIN_SECONDS = 1.2
 ADAPT_MIN_RMS = 0.012
 ADAPT_MIN_SNR_DB = 10.0
 ADAPT_MIN_SPECTRAL_SNR_DB = 6.0
+ADAPT_GUARD_FLOOR = 0.50
 ADAPT_OTHER_REJECT_SCORE = 0.72
 ADAPT_DUPLICATE_SCORE = 0.94
 ADAPT_MAX_ROLLING_VECTORS = 12
@@ -169,16 +172,28 @@ def precondition_audio(
     min_gain: float = PRECOND_MIN_GAIN,
     max_gain: float = PRECOND_MAX_GAIN,
 ):
-    """Mic-agnostic acoustic front-end before speaker embedding scoring:
-    1. DC offset removal
-    2. 1st-order ~80 Hz high-pass filter (removes mic proximity rumble / handling thumps)
-    3. RMS loudness normalization to target_dbfs (-20 dBFS), with clamped gain so silence is never amplified.
-    """
+    """Mic-agnostic acoustic front-end via native Rust `live-audio-dsp` (DC removal, 80 Hz RC HPF, clamped RMS norm)."""
     import numpy as np
 
-    y = _dc_remove_and_highpass(samples, sample_rate=sample_rate, highpass_hz=highpass_hz)
-    if y.size == 0:
-        return y
+    arr = np.ascontiguousarray(samples, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return arr
+    lib = _load_rust_dsp()
+    if lib is not None:
+        out = np.empty_like(arr, dtype=np.float32)
+        lib.live_audio_precondition_f32(
+            arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            arr.size,
+            int(sample_rate),
+            float(highpass_hz),
+            float(target_dbfs),
+            float(min_active_rms),
+            float(min_gain),
+            float(max_gain),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        return out
+    y = _dc_remove_and_highpass(arr, sample_rate=sample_rate, highpass_hz=highpass_hz)
     rms = float(np.sqrt(np.mean(y.astype(np.float64) ** 2)))
     if rms < min_active_rms:
         return y
@@ -352,22 +367,69 @@ def enroll_voice_sample(
     }
 
 
+def scrub_voice_prints(
+    prints_path: Path | None = None,
+    *,
+    adapt_guard_floor: float | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """Scrub poisoned rolling adapted vectors (< adapt_guard_floor vs consented enrolled centroid) via native Rust."""
+    who_is_in = _load(TOOL / "read-data" / "who_is_in.py", "live_audio_who_is_in")
+    target_path = _resolve_prints_path(prints_path)
+    existing_map = read_voice_prints(target_path)
+    if not existing_map:
+        return {"ok": True, "changed": False, "scrubbed": {}}
+    floor = float(
+        who_is_in.VOICE_RULES.get("adapt_guard_floor", ADAPT_GUARD_FLOOR)
+        if adapt_guard_floor is None
+        else adapt_guard_floor
+    )
+    scrubbed: dict[str, dict] = {}
+    any_changed = False
+    for person_id, rec in existing_map.items():
+        if "enrolled_samples_count" not in rec:
+            continue
+        samples = list(rec.get("samples") or [])
+        ec = int(rec["enrolled_samples_count"])
+        if len(samples) <= ec or ec <= 0:
+            continue
+        res = who_is_in.scrub_poisoned_adapted(samples, ec, adapt_guard_floor=floor)
+        if res.get("changed"):
+            any_changed = True
+            scrubbed[person_id] = {
+                "enrolled_samples_count": res["enrolled_samples_count"],
+                "kept_count": res["kept_count"],
+                "removed_indices": res["removed_indices"],
+                "removed_scores": res["removed_scores"],
+            }
+            if not dry_run:
+                updated = dict(rec)
+                updated["samples"] = res["kept_samples"]
+                updated["enrolled_samples_count"] = ec
+                _write_print_record(target_path, updated)
+    return {"ok": True, "changed": any_changed, "dry_run": dry_run, "floor": floor, "scrubbed": scrubbed}
+
+
 def adapt_owner_mic(
     audio_bytes: bytes,
     *,
     sample_rate: int = BRAIN_RATE,
     prints_path: Path | None = None,
     embed_fn=None,
+    provenance: str = "push_to_talk",
+    adapt_guard_floor: float | None = None,
     other_reject_threshold: float = ADAPT_OTHER_REJECT_SCORE,
     duplicate_threshold: float = ADAPT_DUPLICATE_SCORE,
     max_adapted_samples: int = ADAPT_MAX_ROLLING_VECTORS,
 ) -> dict:
-    """Silently adapt the owner's (`me: true`) voiceprint to a new microphone during explicit Push-to-Talk.
+    """Provenance-guarded silent adaptation of the owner's (`me: true`) voiceprint to a new microphone.
 
-    Guards:
+    Guards (enforced in native Rust `speaker-attribution`):
     - Owner voice print (`me: true`) must already exist (never auto-enrolls without prior consent).
+    - `provenance` must be an allowed live-mic capture source (`live_mic`, `push_to_talk`, `that_was_me`) — never synthetic/test WAVs.
     - Audio must be >= 1.2s with good RMS and SNR.
-    - Refuses adaptation if the embedding strongly matches another enrolled person (`other_score >= 0.72`).
+    - Candidate must meet `adapt_guard_floor` (`>= 0.50`) against consented enrolled samples/centroid.
+    - Refuses adaptation if matching another enrolled person (`other_score >= 0.72` or margin `< sure_by`).
     - Skips redundant disk writes when already closely covered (`owner_score >= 0.94`).
     - Caps rolling adapted vectors to `max_adapted_samples` (default 12) while keeping all manually enrolled samples.
     """
@@ -377,6 +439,13 @@ def adapt_owner_mic(
     owner_rec = next((rec for rec in existing_map.values() if rec.get("me") is True), None)
     if owner_rec is None:
         return {"adapted": False, "reason": "no_owner_print"}
+
+    allowed_provs = [
+        str(p).strip().lower()
+        for p in (who_is_in.VOICE_RULES.get("allowed_adapt_provenances") or ("live_mic", "push_to_talk", "that_was_me"))
+    ]
+    if str(provenance or "").strip().lower() not in allowed_provs:
+        return {"adapted": False, "reason": "invalid_provenance", "provenance": str(provenance or "")}
 
     try:
         samples = decode_audio_to_16k_float32(audio_bytes, sample_rate=sample_rate)
@@ -412,36 +481,45 @@ def adapt_owner_mic(
     vec_list = raw_vec.tolist() if hasattr(raw_vec, "tolist") else list(raw_vec)
     unit_vec = who_is_in.unit(vec_list, 256)
 
-    # Safety guard: refuse adaptation if this utterance strongly matches a DIFFERENT enrolled person.
-    max_other_score = -1.0
-    for rec in existing_map.values():
-        if rec.get("me") is True:
-            continue
-        for s in rec.get("samples") or []:
-            score = who_is_in.alike(unit_vec, s)
-            if score > max_other_score:
-                max_other_score = score
-    if max_other_score >= other_reject_threshold:
-        return {
-            "adapted": False,
-            "reason": "matches_other_person",
-            "other_score": round(max_other_score, 4),
-        }
-
     owner_samples = list(owner_rec.get("samples") or [])
-    best_owner_score = max((who_is_in.alike(unit_vec, s) for s in owner_samples), default=-1.0)
-    if best_owner_score >= duplicate_threshold:
-        return {
-            "adapted": False,
-            "reason": "already_covered",
-            "owner_score": round(best_owner_score, 4),
-            "other_score": round(max_other_score, 4),
-        }
-
     enrolled_count = int(owner_rec.get("enrolled_samples_count", len(owner_samples)))
     enrolled_count = max(0, min(len(owner_samples), enrolled_count))
     base_samples = owner_samples[:enrolled_count]
     adapted_samples = owner_samples[enrolled_count:]
+    other_samples = [
+        s
+        for rec in existing_map.values()
+        if rec.get("me") is not True
+        for s in (rec.get("samples") or [])
+    ]
+
+    guard_rules = {
+        **who_is_in.VOICE_RULES,
+        "adapt_guard_floor": float(
+            who_is_in.VOICE_RULES.get("adapt_guard_floor", ADAPT_GUARD_FLOOR)
+            if adapt_guard_floor is None
+            else adapt_guard_floor
+        ),
+        "adapt_other_reject": float(other_reject_threshold),
+        "adapt_duplicate_at_least": float(duplicate_threshold),
+    }
+    guard = who_is_in.check_adapt_guard(
+        unit_vec,
+        base_samples,
+        owner_samples,
+        other_samples,
+        provenance=provenance,
+        rules=guard_rules,
+    )
+    if not guard.get("allowed"):
+        return {
+            "adapted": False,
+            "reason": str(guard.get("reason") or "guard_refused"),
+            "owner_score": guard.get("owner_score"),
+            "enrolled_score": guard.get("enrolled_score"),
+            "other_score": guard.get("other_score"),
+        }
+
     adapted_samples.append([round(x, 7) for x in unit_vec])
     cap = max(1, int(max_adapted_samples))
     if len(adapted_samples) > cap:
@@ -457,20 +535,20 @@ def adapt_owner_mic(
         "samples_count": len(updated["samples"]),
         "enrolled_samples_count": enrolled_count,
         "adapted_count": len(adapted_samples),
-        "owner_score": round(best_owner_score, 4),
-        "other_score": round(max_other_score, 4),
+        "owner_score": guard.get("owner_score"),
+        "enrolled_score": guard.get("enrolled_score"),
+        "other_score": guard.get("other_score"),
     }
 
 
 def lets_through(kind: str, stop_or_pause: bool, source: str = "live") -> bool:
-    """Only the person's own voice goes on in ambient/always-on listening.
+    """Admitted speakers (`me`, `enrolled`, `open`) go on in ambient/always-on listening.
     Explicit push-to-talk (source == 'push_to_talk') bypasses speaker-rejection ('other'/'unsure')
     and short-duration ('short') drops because the user intentionally held the Talk key.
-    In ambient mode, a line too short to judge goes on only when it is a stop or pause phrase
-    (the hearing.json rows stop_phrases and mic.pause_phrases, read by the caller), so "stop" is never lost to length."""
+    In ambient mode, a line too short to judge goes on only when it is a stop or pause phrase."""
     if source == "push_to_talk":
         return True
-    return kind == "me" or (kind == "short" and stop_or_pause)
+    return kind in ("me", "enrolled", "open") or (kind == "short" and stop_or_pause)
 
 
 class VoiceGate:
@@ -482,6 +560,7 @@ class VoiceGate:
         self._reason_logged = False
         self.on_reject = on_reject
         self.last_rejection: dict | None = None
+        self.last_attribution: dict | None = None
 
     def set_enabled(self, enabled: bool) -> bool:
         """Toggle speaker-ID lock ('Only my voice') live without restarting the app."""
@@ -500,6 +579,9 @@ class VoiceGate:
         if isinstance(self._ready, tuple):
             who_is_in, measure, _old_prints = self._ready
             try:
+                scrub_res = scrub_voice_prints(target)
+                if scrub_res.get("changed"):
+                    self._log(f"voice gate: scrubbed poisoned adapted vectors ({scrub_res['scrubbed']})")
                 prints = list(json.loads(target.read_text(encoding="utf-8")).values())
                 if sum(1 for p in prints if p.get("me")) != 1:
                     raise ValueError("exactly one voice print must be marked me")
@@ -518,6 +600,9 @@ class VoiceGate:
                 who_is_in = _load(TOOL / "read-data" / "who_is_in.py", "live_audio_who_is_in")
                 measure = _load(TOOL / "do-work" / "measure.py", "live_audio_voice_measure")
                 target = _resolve_prints_path(self._prints_path)
+                scrub_res = scrub_voice_prints(target)
+                if scrub_res.get("changed"):
+                    self._log(f"voice gate: boot scrubbed poisoned adapted vectors ({scrub_res['scrubbed']})")
                 prints = list(json.loads(target.read_text(encoding="utf-8")).values())
                 if sum(1 for p in prints if p.get("me")) != 1:
                     raise ValueError("exactly one voice print must be marked me")
@@ -545,13 +630,15 @@ class VoiceGate:
         *,
         sample_rate: int = BRAIN_RATE,
         embed_fn=None,
+        provenance: str = "push_to_talk",
     ) -> dict:
-        """Silently adapt the owner's voiceprint from verified Push-to-Talk audio and hot-reload on change."""
+        """Silently adapt the owner's voiceprint from verified live Push-to-Talk audio and hot-reload on change."""
         res = adapt_owner_mic(
             pcm,
             sample_rate=sample_rate,
             prints_path=self._prints_path,
             embed_fn=embed_fn,
+            provenance=provenance,
         )
         if res.get("adapted") is True:
             self.reload(self._prints_path)
@@ -601,7 +688,7 @@ class VoiceGate:
         return None
 
     async def judge(self, task, *, stop_or_pause: bool = False, source: str = "live") -> str:
-        """Wait for a started measurement, judge the speaker, log timing, and record structured rejections."""
+        """Wait for a started measurement, attribute speaker via native Rust, log timing, and record structured rejections."""
         result = await task
         if isinstance(result, tuple) and len(result) >= 3:
             vector, ms, speech_ms = result[0], float(result[1]), float(result[2])
@@ -609,17 +696,31 @@ class VoiceGate:
             vector, ms = result[0], float(result[1])
             speech_ms = 0.0
         who_is_in, _measure, prints = self._ready
-        kind = who_is_in.judge_me(vector, prints)
-        rules = getattr(who_is_in, "VOICE_RULES", {}) or {}
-        threshold = float(rules.get("person_at_least", 0.62))
-        similarity = self._owner_similarity(who_is_in, vector, prints)
+        if hasattr(who_is_in, "attribute"):
+            receipt = who_is_in.attribute(vector, prints)
+            kind = str(receipt["decision"])
+            threshold = float(receipt.get("threshold", 0.54))
+            similarity = receipt.get("score")
+            self.last_attribution = receipt
+        else:
+            kind = who_is_in.judge_me(vector, prints)
+            rules = getattr(who_is_in, "VOICE_RULES", {}) or {}
+            threshold = float(rules.get("person_at_least", 0.54))
+            similarity = self._owner_similarity(who_is_in, vector, prints)
+            receipt = {"decision": kind, "score": similarity, "threshold": threshold, "recoverable": kind in ("unsure", "other"), "reason": kind}
+            self.last_attribution = receipt
 
         if not lets_through(kind, stop_or_pause, source=source):
             rejection = {
-                "timestamp": time.time(),
-                "similarity": None if similarity is None else round(similarity, 4),
+                "timestamp": round(time.monotonic(), 4),
+                "similarity": None if similarity is None else round(float(similarity), 4),
                 "threshold": round(threshold, 4),
                 "reason": kind,
+                "detail_reason": receipt.get("reason", kind),
+                "recoverable": bool(receipt.get("recoverable", True)),
+                "speaker_id": receipt.get("speaker_id"),
+                "speaker_name": receipt.get("speaker_name"),
+                "room_policy": receipt.get("room_policy", "owner_only"),
                 "speech_ms": round(speech_ms, 1),
             }
             self.last_rejection = rejection

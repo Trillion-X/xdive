@@ -155,7 +155,7 @@ class Speaker:
             return {"echo": None}
         if not self._lines and not effective_acoustic and echo_suppression_policy is None:
             return {"echo": None}
-        wall = time.time()
+        wall = datetime.now(timezone.utc).timestamp()
         notices = [
             {
                 "kind": "update",

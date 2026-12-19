@@ -1,107 +1,232 @@
 {
-  "_what": "DATA-driven catalog of local and protocol-based agent harnesses supported by Trillion and xdive. Zero hardcoded harness lists belong in application code.",
-  "schema_version": 1,
+  "_what": "Single canonical DATA catalog of local and protocol-based agent harnesses, MCP config paths/formats, and macOS terminal apps shared by Python (harness_attach.py), Swift (HarnessMCPInstaller.swift), and Node (harnesses-and-byo.mjs). Add a harness here once — zero hardcoded harness registries in code.",
+  "schema_version": 2,
   "categories": ["cli", "ide", "orchestrator", "protocol"],
   "protocols": ["mcp", "acp", "unix-socket", "openai-compat"],
+  "terminal_apps": [
+    { "id": "ghostty", "name": "Ghostty", "app_bundles": ["Ghostty.app"] },
+    { "id": "iterm", "name": "iTerm", "app_bundles": ["iTerm.app"] },
+    { "id": "warp", "name": "Warp", "app_bundles": ["Warp.app"] },
+    { "id": "wezterm", "name": "WezTerm", "app_bundles": ["WezTerm.app"] },
+    { "id": "kitty", "name": "Kitty", "app_bundles": ["kitty.app", "Kitty.app"] },
+    { "id": "terminal", "name": "Terminal", "app_bundles": ["Terminal.app"] }
+  ],
   "harnesses": [
     {
       "id": "claude-code",
+      "aliases": ["cli:claude"],
       "name": "Claude Code",
+      "provider": "claude",
       "category": "cli",
       "binaries": ["claude"],
       "app_bundles": [],
+      "companion_app_bundles": ["Claude.app"],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["auth", "status"],
+      "cli_resume_flag": ["--resume"],
       "connect_hint": "Connect via MCP server or local Unix socket.",
-      "default_socket_env": "CLAUDE_CODE_SOCKET"
+      "default_socket_env": "CLAUDE_CODE_SOCKET",
+      "mcp_config": {
+        "config_path": ".claude.json",
+        "detect_dirs": [".claude"],
+        "format": "json",
+        "servers_key": "mcpServers",
+        "entry_style": "stdio_type",
+        "auto_attach": true
+      }
     },
     {
       "id": "codex",
+      "aliases": ["cli:codex"],
       "name": "Codex",
+      "provider": "openai",
       "category": "cli",
       "binaries": ["codex"],
       "app_bundles": [],
+      "companion_app_bundles": ["Codex.app", "ChatGPT.app"],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["login", "status"],
+      "cli_resume_flag": ["resume"],
       "connect_hint": "Connect via MCP or Codex CLI session.",
-      "default_socket_env": "CODEX_SOCKET"
+      "default_socket_env": "CODEX_SOCKET",
+      "mcp_config": {
+        "config_path": ".codex/config.toml",
+        "detect_dirs": [".codex"],
+        "format": "toml",
+        "servers_key": "mcp_servers",
+        "entry_style": "toml_table",
+        "auto_attach": true
+      }
     },
     {
       "id": "antigravity",
+      "aliases": ["cli:antigravity"],
       "name": "Antigravity",
+      "provider": "antigravity",
       "category": "ide",
       "binaries": ["agy", "antigravity"],
       "app_bundles": ["Antigravity.app"],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["login", "--status"],
+      "cli_resume_flag": ["--conversation"],
       "connect_hint": "Connect via ACP or Antigravity MCP settings.",
-      "default_socket_env": "ANTIGRAVITY_SOCKET"
+      "default_socket_env": "ANTIGRAVITY_SOCKET",
+      "mcp_config": {
+        "config_path": ".gemini/config/mcp_config.json",
+        "detect_dirs": [".gemini"],
+        "format": "json",
+        "servers_key": "mcpServers",
+        "entry_style": "standard",
+        "auto_attach": true
+      }
     },
     {
       "id": "t3-code",
       "name": "T3 Code",
+      "provider": "t3-code",
       "category": "ide",
       "binaries": ["t3-code", "t3"],
       "app_bundles": ["T3 Code.app"],
       "protocols": ["mcp", "acp"],
       "status_args": ["--version"],
+      "cli_resume_flag": ["--thread"],
       "connect_hint": "Connect via ACP or MCP in T3 Code.",
-      "default_socket_env": "T3_CODE_SOCKET"
+      "default_socket_env": "T3_CODE_SOCKET",
+      "mcp_config": {
+        "config_path": ".t3/userdata/settings.json",
+        "detect_dirs": [".t3"],
+        "format": "json",
+        "servers_key": "mcpServers",
+        "entry_style": "t3_transport",
+        "auto_attach": false
+      }
     },
     {
       "id": "opencode",
       "name": "OpenCode",
+      "provider": "opencode",
       "category": "cli",
       "binaries": ["opencode"],
       "app_bundles": ["OpenCode.app"],
       "protocols": ["mcp", "acp", "openai-compat"],
       "status_args": ["--version"],
+      "cli_resume_flag": ["--session"],
       "connect_hint": "Add xdive in opencode.json MCP config or connect via ACP.",
-      "default_socket_env": "OPENCODE_SOCKET"
+      "default_socket_env": "OPENCODE_SOCKET",
+      "mcp_config": {
+        "config_path": ".config/opencode/opencode.json",
+        "detect_dirs": [],
+        "require_config_file": true,
+        "format": "json",
+        "servers_key": "mcp",
+        "entry_style": "opencode_local",
+        "auto_attach": true
+      }
     },
     {
       "id": "pi",
       "name": "Pi",
+      "provider": "pi",
       "category": "cli",
       "binaries": ["pi"],
       "app_bundles": [],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["--version"],
+      "cli_resume_flag": ["--session"],
       "connect_hint": "Connect Pi harness via MCP, ACP, or Unix socket.",
-      "default_socket_env": "PI_AGENT_SOCKET"
+      "default_socket_env": "PI_AGENT_SOCKET",
+      "mcp_config": {
+        "config_path": ".pi/agent/mcp.json",
+        "detect_dirs": [".pi"],
+        "format": "json",
+        "servers_key": "mcpServers",
+        "entry_style": "standard",
+        "auto_attach": true
+      }
     },
     {
       "id": "hermes",
       "name": "Hermes",
+      "provider": "hermes",
       "category": "orchestrator",
       "binaries": ["hermes"],
       "app_bundles": [],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["--version"],
+      "cli_resume_flag": ["--session"],
       "connect_hint": "Connect Hermes orchestrator via MCP or Unix socket.",
-      "default_socket_env": "HERMES_SOCKET"
+      "default_socket_env": "HERMES_SOCKET",
+      "mcp_config": {
+        "config_path": ".hermes/config.yaml",
+        "detect_dirs": [".hermes"],
+        "format": "yaml",
+        "servers_key": "mcp_servers",
+        "entry_style": "yaml_map",
+        "auto_attach": true
+      }
     },
     {
       "id": "cursor",
       "name": "Cursor",
+      "provider": "cursor",
       "category": "ide",
       "binaries": ["cursor", "cursor-agent"],
       "app_bundles": ["Cursor.app"],
       "protocols": ["mcp", "acp"],
       "status_args": ["--version"],
+      "cli_resume_flag": ["--resume"],
+      "accepts_workspace_arg": true,
       "connect_hint": "Register xdive in Cursor MCP settings.",
-      "default_socket_env": "CURSOR_SOCKET"
+      "default_socket_env": "CURSOR_SOCKET",
+      "mcp_config": {
+        "config_path": ".cursor/mcp.json",
+        "detect_dirs": [".cursor"],
+        "format": "json",
+        "servers_key": "mcpServers",
+        "entry_style": "standard",
+        "auto_attach": true
+      }
     },
     {
       "id": "windsurf",
       "name": "Windsurf",
+      "provider": "windsurf",
       "category": "ide",
       "binaries": ["windsurf"],
       "app_bundles": ["Windsurf.app"],
       "protocols": ["mcp"],
       "status_args": ["--version"],
+      "accepts_workspace_arg": true,
       "connect_hint": "Add xdive to Windsurf Cascade MCP config.",
-      "default_socket_env": "WINDSURF_SOCKET"
+      "default_socket_env": "WINDSURF_SOCKET",
+      "mcp_config": {
+        "config_path": ".codeium/windsurf/mcp_config.json",
+        "detect_dirs": [".codeium/windsurf"],
+        "format": "json",
+        "servers_key": "mcpServers",
+        "entry_style": "standard",
+        "auto_attach": false
+      }
+    },
+    {
+      "id": "claude-desktop",
+      "name": "Claude Desktop",
+      "provider": "claude",
+      "category": "ide",
+      "binaries": [],
+      "app_bundles": [],
+      "protocols": ["mcp"],
+      "status_args": [],
+      "connect_hint": "Register xdive in Claude Desktop MCP config.",
+      "default_socket_env": "CLAUDE_DESKTOP_SOCKET",
+      "mcp_config": {
+        "config_path": "Library/Application Support/Claude/claude_desktop_config.json",
+        "detect_dirs": ["Library/Application Support/Claude"],
+        "format": "json",
+        "servers_key": "mcpServers",
+        "entry_style": "standard",
+        "auto_attach": false
+      }
     },
     {
       "id": "cline",
@@ -128,6 +253,7 @@
     {
       "id": "aider",
       "name": "Aider",
+      "provider": "aider",
       "category": "cli",
       "binaries": ["aider"],
       "app_bundles": [],
@@ -139,22 +265,26 @@
     {
       "id": "goose",
       "name": "Goose",
+      "provider": "goose",
       "category": "cli",
       "binaries": ["goose"],
       "app_bundles": ["Goose.app"],
       "protocols": ["mcp", "acp"],
       "status_args": ["--version"],
+      "cli_resume_flag": ["session", "--name"],
       "connect_hint": "Enable xdive as a Goose MCP extension.",
       "default_socket_env": "GOOSE_SOCKET"
     },
     {
       "id": "zed-acp",
       "name": "Zed (ACP)",
+      "provider": "zed",
       "category": "ide",
       "binaries": ["zed"],
       "app_bundles": ["Zed.app"],
       "protocols": ["acp", "mcp"],
       "status_args": ["--version"],
+      "accepts_workspace_arg": true,
       "connect_hint": "Connect through Zed Agent Client Protocol (ACP).",
       "default_socket_env": "ZED_ACP_SOCKET"
     },

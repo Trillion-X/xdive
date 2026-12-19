@@ -51,7 +51,7 @@ VALID_MODALITIES = frozenset({"voice", "text", "gesture"})
 VALID_STATUSES = frozenset({"working", "idle", "dissolving"})
 
 DEFAULT_ACTIVE_WINDOW_S = 180.0
-DEFAULT_WORKING_WINDOW_S = 30.0
+DEFAULT_WORKING_WINDOW_S = 90.0
 DEFAULT_DISSOLVE_GRACE_S = 3.0
 DEFAULT_INBOX_DIR = Path(
     os.environ.get("ACTOR_INBOX_DIR") or (Path.home() / ".local" / "share" / "actor-sessions" / "actor-inbox")
@@ -184,12 +184,32 @@ _IGNORED_EXECUTABLES = frozenset(
     }
 )
 
+# Subcommands that launch long-lived transport/host daemons rather than an AI conversation.
+_DAEMON_SUBCOMMANDS = frozenset(
+    {
+        "acp",
+        "mcp",
+        "mcp-server",
+        "app-server",
+        "serve",
+        "server",
+        "daemon",
+        "lsp",
+        "language-server",
+        "proxy",
+        "relay",
+    }
+)
+
 _SUBAGENT_MARKERS = (
     "you are running as a subagent",
     "invoked by a caller agent",
     "sender=",
     "[message] timestamp=",
 )
+
+_SENDER_ID_RE = re.compile(r"\bsender=([0-9a-fA-F-]{8,64})\b")
+_CREATED_SUBAGENT_RE = re.compile(r"Created the following subagent:\s*(\{.*?\})", re.DOTALL)
 
 _PROVIDER_ALIASES: dict[str, str] = {
     "antigravity": "antigravity",
@@ -370,6 +390,9 @@ class LiveActor:
     seen_at: float = 0.0
     dissolving_since: float | None = None
     dissolve_after_s: float = DEFAULT_DISSOLVE_GRACE_S
+    explicit_name: bool = False
+    subagent_role: str | None = None
+    mtime: float = 0.0
 
     def dissolving_progress(self, now: float | None = None) -> float:
         """Return 0.0..1.0 dissolve progress for smooth UI Bézier fade."""
@@ -430,6 +453,59 @@ class LiveActor:
             "route": None,
             "route_where": dict(self.where) if self.where else None,
         }
+
+
+_SIBLING_SEATS_MODULE: Any = None
+_SIBLING_SEATS_LOADED = False
+
+
+def _load_sibling_seats_module() -> Any:
+    """Lazily load sibling `tools/give-each-ai-a-name-and-voice/do-work/seats.py` when present."""
+    global _SIBLING_SEATS_MODULE, _SIBLING_SEATS_LOADED
+    if _SIBLING_SEATS_LOADED:
+        return _SIBLING_SEATS_MODULE
+    _SIBLING_SEATS_LOADED = True
+    try:
+        import importlib.util
+
+        tools_dir = Path(__file__).resolve().parents[2]
+        candidate = tools_dir / "give-each-ai-a-name-and-voice" / "do-work" / "seats.py"
+        if not candidate.is_file():
+            return None
+        spec = importlib.util.spec_from_file_location("_local_actors_sibling_seats", candidate)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SIBLING_SEATS_MODULE = mod
+        return mod
+    except Exception:
+        return None
+
+
+def _unquote_arg(raw: Any) -> str:
+    """Unwrap plain or JSON-quoted string tool arguments (e.g. '\"Role\"' -> 'Role')."""
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        try:
+            decoded = json.loads(text)
+            if isinstance(decoded, str):
+                text = decoded.strip()
+        except ValueError:
+            text = text[1:-1].strip()
+    return " ".join(text.split())
+
+
+def _compact_role(role: str, max_len: int = 34) -> str:
+    clean = " ".join(str(role or "").split()).strip()
+    if not clean:
+        return ""
+    if len(clean) <= max_len:
+        return clean
+    cut = clean[:max_len].rsplit(" ", 1)[0].strip(" ,:-–—&")
+    return cut if len(cut) >= 6 else clean[:max_len].strip()
 
 
 def _read_sibling_harnesses() -> list[dict[str, Any]]:
@@ -660,12 +736,22 @@ def discover_process_actors(
     for proc in scanner():
         if proc.pid == my_pid or "Z" in (proc.stat or ""):
             continue
+        # Skip macOS `.app` GUI bundle helpers (Crashpad, Electron Renderer/GPU/Utility helpers)
+        # whose unquoted spaces in `ps` output can falsely match short binary names like `t3` or `codex`.
+        if ".app/Contents/" in proc.command:
+            continue
         tokens = _split_argv(proc.command)
         matched = _match_harness_binary(tokens, binary_map, ignored)
         if matched is None:
             continue
         spec, bin_idx = matched
         rest = tokens[bin_idx + 1 :]
+        # Skip transport/host server daemons (e.g. `agy acp --app-data-dir antigravity-acp`, `claude mcp`, `codex app-server`).
+        first_subcmd = next((tok.lower() for tok in rest if not tok.startswith("-")), None)
+        if first_subcmd in _DAEMON_SUBCOMMANDS:
+            continue
+        if any(tok == "antigravity-acp" or tok.endswith("/antigravity-acp") for tok in rest):
+            continue
         provider = normalize_provider(spec.get("provider") or spec.get("id"))
         harness_id = str(spec["id"])
         cwd = proc.cwd or _extract_flag_value(rest, list(spec.get("cwd_flags") or []))
@@ -782,22 +868,30 @@ def _infer_agy_identity(
     meta: dict[str, Any],
     head: list[dict[str, Any]],
     tail: list[dict[str, Any]],
-) -> tuple[str, bool, str | None]:
-    """Return `(name, ephemeral, working_on)` from Antigravity metadata + transcript head/tail."""
+    parent_info: dict[str, Any] | None = None,
+) -> tuple[str | None, bool, str | None, bool, str | None]:
+    """Return `(name, ephemeral, working_on, explicit_name, subagent_role)` from metadata + transcript."""
     # 1. Ephemeral subagent detection
     ephemeral: bool
     if isinstance(meta.get("ephemeral"), bool):
         ephemeral = meta["ephemeral"]
-    elif meta.get("subagent") is True or meta.get("parent_id") or str(meta.get("kind") or "").lower() == "subagent":
+    elif (
+        meta.get("subagent") is True
+        or meta.get("parent_id")
+        or str(meta.get("kind") or "").lower() == "subagent"
+        or (parent_info is not None and bool(parent_info.get("parent_id")))
+    ):
         ephemeral = True
     else:
         head_blob = " ".join(str(r.get("content") or "") for r in head[:3]).lower()
         ephemeral = any(marker in head_blob for marker in _SUBAGENT_MARKERS)
 
     # 2. Name / Role extraction
-    explicit_name = meta.get("role") or meta.get("name") or meta.get("title")
-    name: str | None = str(explicit_name).strip() if isinstance(explicit_name, str) and explicit_name.strip() else None
+    explicit_raw = meta.get("role") or meta.get("name") or meta.get("title")
+    name: str | None = str(explicit_raw).strip() if isinstance(explicit_raw, str) and explicit_raw.strip() else None
+    explicit_name = name is not None
     working_on: str | None = str(meta.get("working_on") or meta.get("task") or "").strip() or None
+    parent_role = str((parent_info or {}).get("role") or "").strip() or None
 
     first_content = ""
     for row in head[:3]:
@@ -811,13 +905,12 @@ def _infer_agy_identity(
             task_label = " ".join(m.group(1).split())
             short_title = task_label.split(":", 1)[0].strip() if ":" in task_label else task_label[:36]
             name = short_title or task_label[:36]
+            explicit_name = True
             if working_on is None:
                 working_on = task_label[:96]
         elif m := _ROLE_RE.search(first_content):
             name = " ".join(m.group(1).split())[:48]
-
-    if name is None:
-        name = f"Antigravity · {conv_id[:8]}"
+            explicit_name = True
 
     # 3. Working-on summary from tail
     if working_on is None:
@@ -829,7 +922,7 @@ def _infer_agy_identity(
                     args = last_tc.get("args") or {}
                     summary = args.get("toolSummary") if isinstance(args, dict) else None
                     if isinstance(summary, str) and summary.strip():
-                        working_on = summary.strip()[:96]
+                        working_on = _unquote_arg(summary)[:96]
                         break
                     tname = last_tc.get("name")
                     if isinstance(tname, str) and tname.strip():
@@ -839,7 +932,11 @@ def _infer_agy_identity(
             if isinstance(thinking, str) and thinking.strip():
                 working_on = " ".join(thinking.split())[:96]
                 break
-    return name, ephemeral, working_on
+
+    if working_on is None and parent_role:
+        working_on = parent_role[:96]
+
+    return name, ephemeral, working_on, explicit_name, parent_role
 
 
 def _infer_agy_status(
@@ -874,9 +971,72 @@ def _infer_agy_status(
             return "working" if age_s <= working_window_s else "idle"
         return "idle"
 
-    if last_type in ("SYSTEM_MESSAGE", "USER_MESSAGE", "TOOL_RESULT") and age_s <= working_window_s:
-        return "working"
+    # Real Antigravity tool results use type `GENERIC` (and user prompts use `USER_INPUT`).
+    # Keep running subagents `"working"` while they process tool outputs between planner turns,
+    # unless the immediately preceding planner turn already finished with `send_message`.
+    if last_type in ("SYSTEM_MESSAGE", "USER_MESSAGE", "USER_INPUT", "TOOL_RESULT", "GENERIC"):
+        if last_type in ("GENERIC", "TOOL_RESULT"):
+            for prev in reversed(tail[:-1]):
+                if str(prev.get("type") or "").upper() == "PLANNER_RESPONSE":
+                    prev_tcs = prev.get("tool_calls")
+                    if isinstance(prev_tcs, list) and prev_tcs:
+                        prev_names = {str(tc.get("name") or "") for tc in prev_tcs if isinstance(tc, dict)}
+                        if prev_names == {"send_message"}:
+                            return "idle"
+                    break
+        if age_s <= working_window_s:
+            return "working"
     return "idle"
+
+
+def _extract_parent_subagent_map(
+    parent_conv_id: str,
+    transcript: Path,
+    *,
+    max_bytes: int = 1_048_576,
+) -> dict[str, dict[str, Any]]:
+    """Pair parent `invoke_subagent` calls (Role) with subsequent `Created the following subagent` results."""
+    rows = _read_jsonl_tail(transcript, max_bytes=max_bytes)
+    pending_roles: list[str] = []
+    mapping: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        rtype = str(row.get("type") or "").upper()
+        tool_calls = row.get("tool_calls")
+        if rtype == "PLANNER_RESPONSE" and isinstance(tool_calls, list):
+            for tc in tool_calls:
+                if isinstance(tc, dict) and tc.get("name") == "invoke_subagent":
+                    args = tc.get("args") or {}
+                    role = _unquote_arg(args.get("Role")) if isinstance(args, dict) else ""
+                    pending_roles.append(role)
+        elif rtype in ("GENERIC", "TOOL_RESULT"):
+            content = row.get("content")
+            if not isinstance(content, str) or "Created the following subagent:" not in content:
+                continue
+            m = _CREATED_SUBAGENT_RE.search(content)
+            if not m:
+                continue
+            try:
+                payload = json.loads(m.group(1))
+            except ValueError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            child_id = str(payload.get("conversationId") or "").strip()
+            if not child_id:
+                continue
+            role = pending_roles.pop(0) if pending_roles else ""
+            cwd: str | None = None
+            uris = payload.get("workspaceUris")
+            if isinstance(uris, list) and uris and isinstance(uris[0], str):
+                first_uri = uris[0].strip()
+                if first_uri.startswith("file://"):
+                    cwd = first_uri[len("file://") :]
+            mapping[child_id] = {
+                "parent_id": parent_conv_id,
+                "role": role,
+                "cwd": cwd,
+            }
+    return mapping
 
 
 def _iter_antigravity_conversations(roots: list[Path]) -> list[tuple[str, Path, Path]]:
@@ -920,8 +1080,13 @@ def discover_antigravity_actors(
     """Read-only discovery of active Antigravity subagents & persistent sessions."""
     wall_now = wall_clock()
     mono_now = clock()
-    actors: list[LiveActor] = []
-    for conv_id, conv_dir, transcript in _iter_antigravity_conversations(roots):
+    all_convs = _iter_antigravity_conversations(roots)
+    by_conv_id: dict[str, tuple[Path, Path]] = {cid: (cdir, tr) for cid, cdir, tr in all_convs}
+
+    active_convs: list[tuple[float, str, Path, Path, float, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]] = []
+    parent_ids_to_scan: set[str] = set()
+
+    for conv_id, conv_dir, transcript in all_convs:
         try:
             mtime = transcript.stat().st_mtime
         except OSError:
@@ -933,13 +1098,45 @@ def discover_antigravity_actors(
             continue
         head = _read_jsonl_head(transcript)
         tail = _read_jsonl_tail(transcript)
-        name, ephemeral, working_on = _infer_agy_identity(conv_id, meta, head, tail)
+        active_convs.append((mtime, conv_id, conv_dir, transcript, age_s, meta, head, tail))
+
+        # Check if this conversation is a child referencing a parent via `sender=<parent_id>`
+        head_blob = " ".join(str(r.get("content") or "") for r in head[:2])
+        if m := _SENDER_ID_RE.search(head_blob):
+            parent_ids_to_scan.add(m.group(1))
+        if not any(marker in head_blob.lower() for marker in _SUBAGENT_MARKERS):
+            parent_ids_to_scan.add(conv_id)
+
+    # Extract parent `invoke_subagent` Role & workspace mappings for active subagents
+    subagent_roles: dict[str, dict[str, Any]] = {}
+    for parent_id in parent_ids_to_scan:
+        pair = by_conv_id.get(parent_id)
+        if pair is None:
+            continue
+        _, parent_transcript = pair
+        extracted = _extract_parent_subagent_map(parent_id, parent_transcript)
+        if extracted:
+            subagent_roles.update(extracted)
+
+    # Sort newest first so the most recently active persistent session deduplicates cleanly against socket parent
+    active_convs.sort(key=lambda item: item[0], reverse=True)
+
+    actors: list[LiveActor] = []
+    for mtime, conv_id, conv_dir, _transcript, age_s, meta, head, tail in active_convs:
+        parent_info = subagent_roles.get(conv_id)
+        name, ephemeral, working_on, explicit_name, subagent_role = _infer_agy_identity(
+            conv_id, meta, head, tail, parent_info=parent_info
+        )
         status = _infer_agy_status(meta, tail, age_s, working_window_s)
         provider = normalize_provider(meta.get("provider"), default="antigravity")
+        cwd = str(meta["cwd"]) if isinstance(meta.get("cwd"), str) else (parent_info or {}).get("cwd")
+        aliases = [conv_id[:8]]
+        if subagent_role and subagent_role not in aliases:
+            aliases.append(subagent_role)
         actors.append(
             LiveActor(
                 id=f"agy:{conv_id}",
-                name=name,
+                name=name or f"Antigravity · {conv_id[:8]}",
                 provider=provider,
                 ephemeral=ephemeral,
                 status=status,
@@ -947,11 +1144,14 @@ def discover_antigravity_actors(
                 working_on=working_on,
                 source="antigravity",
                 session_id=conv_id,
-                cwd=str(meta["cwd"]) if isinstance(meta.get("cwd"), str) else None,
+                cwd=cwd,
                 where={"AGY_CONVERSATION_ID": conv_id},
                 harness_id="antigravity",
-                aliases=[conv_id[:8]],
+                aliases=aliases,
                 seen_at=mono_now,
+                explicit_name=explicit_name,
+                subagent_role=subagent_role,
+                mtime=mtime,
             )
         )
     return actors
@@ -1205,6 +1405,7 @@ class LiveActorRegistry:
         self.dissolve_grace_s = dissolve_grace_s
         self._tracked: dict[str, LiveActor] = {}
         self._bridge_hooks: dict[str, HarnessBridgeHook] = {}
+        self.targeted_actor_ids: list[str] = []
 
     @property
     def harness_catalog(self) -> list[dict[str, Any]]:
@@ -1241,6 +1442,23 @@ class LiveActorRegistry:
             return True
         if existing.pid is not None and candidate.pid is not None and existing.pid == candidate.pid:
             return True
+        # Never collapse an ephemeral spawned subagent into a persistent parent session (or vice versa).
+        if existing.ephemeral != candidate.ephemeral:
+            return False
+        # Merge a persistent socket-connected Antigravity parent (e.g. `present:t3-neon-5bab9ceb#neon`
+        # whose `where` only carries `T3CODE_THREAD_ID`) with its live disk Antigravity parent conversation
+        # (`agy:<uuid>`), while leaving every distinct child subagent (`ephemeral=True`) separate.
+        if (
+            existing.source == "socket"
+            and candidate.source == "antigravity"
+            and not existing.ephemeral
+            and not candidate.ephemeral
+            and existing.provider == "antigravity"
+            and candidate.provider == "antigravity"
+            and not existing.where.get("AGY_CONVERSATION_ID")
+            and not candidate.explicit_name
+        ):
+            return True
         # Deduplicate same-name socket actor and discovered session/process of compatible provider.
         if existing.name.casefold() == candidate.name.casefold():
             if (
@@ -1276,6 +1494,80 @@ class LiveActorRegistry:
             if alias and alias != merged.name and alias not in merged.aliases:
                 merged.aliases.append(alias)
         return merged
+
+    def _assign_spoken_names(self, unified: list[LiveActor]) -> None:
+        """Assign real spoken call-names & voices from `give-each-ai-a-name-and-voice` to unnamed
+        Antigravity conversations and spawned subagents (never leaving raw `Antigravity · <8hex>`)."""
+        seats = getattr(self.hearing, "seats", None) if self.hearing is not None else None
+        seats_mod = _load_sibling_seats_module()
+        if seats is None and seats_mod is None:
+            return
+
+        taken_folded: set[str] = set()
+        live_seat_keys: list[str] = []
+        if seats is not None:
+            for row in seats.seats.values():
+                if isinstance(row, dict) and row.get("name"):
+                    taken_folded.add(str(row["name"]).casefold())
+        for actor in unified:
+            if actor.explicit_name or actor.source != "antigravity":
+                base_name = actor.name.split(" · ", 1)[0].strip()
+                if base_name:
+                    taken_folded.add(base_name.casefold())
+            if actor.session_id:
+                live_seat_keys.append(f"session:{actor.session_id}")
+
+        for actor in unified:
+            if actor.source != "antigravity" or not actor.session_id:
+                continue
+            seat_key = f"session:{actor.session_id}"
+            # Preserve explicit names (`meta.role`, `meta.name`, `Role:`), only enriching voice if a seat exists.
+            if actor.explicit_name:
+                if seats is not None and not actor.voice:
+                    saved = seats.resolve(seat_key)
+                    if saved and saved.get("voice"):
+                        actor.voice = str(saved["voice"])
+                continue
+
+            call_name: str | None = None
+            voice: str | None = actor.voice
+
+            if seats is not None:
+                saved = seats.resolve(seat_key)
+                if saved is not None:
+                    call_name = str(saved.get("name") or "").strip() or None
+                    voice = str(saved.get("voice") or "").strip() or voice
+                elif not actor.ephemeral:
+                    assigned = seats.assign(seat_key, live=live_seat_keys, provider=actor.provider)
+                    call_name = str(assigned.get("name") or "").strip() or None
+                    voice = str(assigned.get("voice") or "").strip() or voice
+                else:
+                    # Ephemeral subagent: synthesize a collision-free person-style spoken call-name
+                    # via canonical `give-each-ai-a-name-and-voice` without bloating persistent `seats.json`.
+                    if seats_mod is not None:
+                        call_name = seats_mod.generate_call_name(seat_key, taken_folded)
+                    if not voice and hasattr(seats, "_pick_voice"):
+                        picked = seats._pick_voice(live_seat_keys, key=seat_key)
+                        if picked:
+                            voice = picked
+            elif seats_mod is not None:
+                call_name = seats_mod.generate_call_name(seat_key, taken_folded)
+
+            if call_name:
+                taken_folded.add(call_name.casefold())
+                short_role = _compact_role(actor.subagent_role) if actor.subagent_role else ""
+                if short_role and short_role.casefold() != call_name.casefold():
+                    actor.name = f"{call_name} · {short_role}"
+                else:
+                    actor.name = call_name
+                for alias in (call_name, short_role, actor.subagent_role or ""):
+                    if alias and alias != actor.name and alias not in actor.aliases:
+                        actor.aliases.append(alias)
+            elif actor.subagent_role:
+                actor.name = _compact_role(actor.subagent_role) or actor.subagent_role[:36]
+
+            if voice:
+                actor.voice = voice
 
     def _collect_fresh(self) -> list[LiveActor]:
         """Collect actors from all real sources in priority order and deduplicate cleanly."""
@@ -1320,6 +1612,7 @@ class LiveActorRegistry:
                 unified[merged_idx] = self._merge_actor(unified[merged_idx], actor)
             else:
                 unified.append(actor)
+        self._assign_spoken_names(unified)
         return unified
 
     def refresh(self) -> list[LiveActor]:
@@ -1618,3 +1911,65 @@ class LiveActorRegistry:
             gesture=gesture,
             invoke_bridge=invoke_bridge,
         )
+
+    def set_targeted_actor_ids(self, actor_ids: Iterable[str] | None) -> list[str]:
+        """Set explicit multi-target subset (`[]` = ALL live actors)."""
+        if not actor_ids:
+            self.targeted_actor_ids = []
+            return []
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in actor_ids:
+            if not isinstance(raw, str):
+                continue
+            aid = raw.strip()
+            if aid and aid not in seen:
+                seen.add(aid)
+                cleaned.append(aid)
+        self.targeted_actor_ids = cleaned
+        return list(self.targeted_actor_ids)
+
+    def targeted_actors(self, actor_ids: Iterable[str] | None = None) -> list[LiveActor]:
+        """Return currently targeted live actors (empty selection -> ALL live non-dissolving actors)."""
+        ids = list(actor_ids) if actor_ids is not None else list(self.targeted_actor_ids)
+        if not ids:
+            return self.actors(include_dissolving=False)
+        out: list[LiveActor] = []
+        seen: set[str] = set()
+        for aid in ids:
+            actor = self.resolve_actor(aid)
+            if actor is not None and actor.status != "dissolving" and actor.id not in seen:
+                seen.add(actor.id)
+                out.append(actor)
+        return out
+
+    def steer_actors(
+        self,
+        actor_ids: Iterable[str],
+        text: str,
+        *,
+        modality: str = "text",
+        from_actor: str = "person",
+        gesture: dict[str, Any] | None = None,
+        invoke_bridge: bool = True,
+        refresh_if_missing: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Steer N live actors in one batch (empty `actor_ids` steers all currently targeted/live actors)."""
+        raw_ids = [str(x).strip() for x in actor_ids if isinstance(x, str) and str(x).strip()]
+        targets = self.targeted_actors(raw_ids if raw_ids else None)
+        if not targets and refresh_if_missing:
+            self.refresh()
+            targets = self.targeted_actors(raw_ids if raw_ids else None)
+        if not targets:
+            raise ValueError(f"no live actors matched targets: {raw_ids!r}")
+        return [
+            self.route_to_actor(
+                actor,
+                text,
+                modality=modality,
+                from_actor=from_actor,
+                gesture=gesture,
+                invoke_bridge=invoke_bridge,
+            )
+            for actor in targets
+        ]

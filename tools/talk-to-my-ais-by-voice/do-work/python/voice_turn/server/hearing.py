@@ -27,6 +27,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from .. import _runtime
+from . import turn_router
 from typing import Callable
 
 # How long a queued line stays new speech (hearing.json `fresh_s`, measured from real turn gaps). A line
@@ -71,13 +72,15 @@ class Listener:
         return self.given or self.chosen
 
 
-SESSION_IDS = ("CLAUDE_CODE_SESSION_ID", "T3CODE_THREAD_ID")  # wake.json routes: the session each AI runs in
+def session_id_keys() -> tuple[str, ...]:
+    """Open DATA list of session-id env keys from `turn-routing.json` + `wake.json` routes."""
+    return turn_router.session_id_keys()
 
 
 def seat_key(listener) -> str:
     """The seat a listener sits in: its session id (the actor row's `session`) when it has one, else its chat
     ids, else its client name."""
-    for name in SESSION_IDS:
+    for name in session_id_keys():
         if listener.where and listener.where.get(name):
             return "session:" + listener.where[name]
     if listener.where:

@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import array
 import asyncio
+import ctypes
 import os
+import subprocess
+import sys
 import wave
 from pathlib import Path
 
@@ -13,6 +16,51 @@ from . import _runtime
 from typing import AsyncIterator
 
 CHUNK_MS = 30
+
+_RUST_DIR = Path(__file__).resolve().parents[1] / "rust" / "target" / "release"
+_LIB_EXT = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
+_LIB_PREFIX = "" if sys.platform == "win32" else "lib"
+_RUST_DSP_LIB = None
+_RUST_DSP_BIN = _RUST_DIR / ("live-audio-dsp.exe" if sys.platform == "win32" else "live-audio-dsp")
+
+
+def _load_rust_dsp():
+    """Load the native Rust `live_audio_dsp` cdylib once (zero-fork ctypes FFI)."""
+    global _RUST_DSP_LIB
+    if _RUST_DSP_LIB is not None:
+        return _RUST_DSP_LIB if _RUST_DSP_LIB is not False else None
+    lib_path = _RUST_DIR / f"{_LIB_PREFIX}live_audio_dsp.{_LIB_EXT}"
+    if not lib_path.is_file():
+        _RUST_DSP_LIB = False
+        return None
+    try:
+        lib = ctypes.CDLL(str(lib_path))
+        lib.live_audio_resample_pcm16.argtypes = [
+            ctypes.POINTER(ctypes.c_int16),
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_int16),
+            ctypes.c_size_t,
+        ]
+        lib.live_audio_resample_pcm16.restype = ctypes.c_size_t
+        lib.live_audio_precondition_f32.argtypes = [
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_float,
+            ctypes.c_float,
+            ctypes.c_float,
+            ctypes.c_float,
+            ctypes.c_float,
+            ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.live_audio_precondition_f32.restype = ctypes.c_size_t
+        _RUST_DSP_LIB = lib
+        return lib
+    except OSError:
+        _RUST_DSP_LIB = False
+        return None
 
 
 def read_wav(path: str | Path) -> tuple[bytes, int]:
@@ -50,32 +98,32 @@ def write_wav(path: str | Path, pcm: bytes, rate: int) -> None:
 
 
 def resample(pcm: bytes, src: int, dst: int) -> bytes:
-    """Linear resampling of mono PCM16, good enough for speech."""
-    if src == dst:
+    """Anti-aliased polyphase windowed-sinc resampling of mono PCM16 via native Rust `live-audio-dsp`."""
+    if len(pcm) % 2:
+        raise ValueError("PCM16 audio must contain whole samples")
+    if src <= 0 or dst <= 0:
+        raise ValueError("sample rates must be positive")
+    if src == dst or not pcm:
         return pcm
-    s = array.array("h")
-    s.frombytes(pcm)
-    n = int(len(s) * dst / src)
-    if src > dst > 0 and src % dst == 0:
-        # Every output lands on an input sample. Keep the same floor length.
-        step = src // dst
-        return s[: n * step : step].tobytes()
-    out = array.array("h", [0]) * n
-    if 2 * src == 3 * dst:
-        # 24 kHz to 16 kHz: each triple yields its first sample and the midpoint
-        # of the other two. A trailing pair contributes only its first sample.
-        out[::2] = s[:-1:3]
-        for i, a, b in zip(range(1, n, 2), s[1::3], s[2::3]):
-            out[i] = int((a + b) / 2)  # truncate toward zero, including negative halves
-        return out.tobytes()
-    for i in range(n):
-        pos = i * src / dst
-        j = int(pos)
-        frac = pos - j
-        a = s[j] if j < len(s) else 0
-        b = s[j + 1] if j + 1 < len(s) else a
-        out[i] = int(a + (b - a) * frac)
-    return out.tobytes()
+    in_len = len(pcm) // 2
+    out_len = (in_len * dst) // src
+    if out_len == 0:
+        return b""
+    lib = _load_rust_dsp()
+    if lib is not None:
+        in_buf = (ctypes.c_int16 * in_len).from_buffer_copy(pcm)
+        out_buf = (ctypes.c_int16 * out_len)()
+        written = lib.live_audio_resample_pcm16(in_buf, in_len, int(src), int(dst), out_buf, out_len)
+        return bytes(memoryview(out_buf)[:written])
+    if _RUST_DSP_BIN.is_file():
+        ran = subprocess.run(
+            [str(_RUST_DSP_BIN), "resample", "--src", str(int(src)), "--dst", str(int(dst))],
+            input=pcm,
+            capture_output=True,
+            check=True,
+        )
+        return ran.stdout
+    raise RuntimeError(f"native Rust live-audio-dsp not built at {_RUST_DIR}; run cargo build --release")
 
 
 async def wav_chunks(

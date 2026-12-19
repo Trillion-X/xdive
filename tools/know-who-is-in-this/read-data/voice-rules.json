@@ -1,0 +1,21 @@
+{
+  "about": "Calibrated DATA rules for speaker attribution, multi-speaker room policy, and provenance-guarded mic adaptation (256-dim WeSpeaker ResNet34). Measured Dec 19 2026 on real consented owner prints: enrolled self-max 0.725-0.875, studio vs enrolled 0.6094, AirPods HFP narrowband ~0.55-0.66 after anti-aliased resampling, unrelated speakers <= 0.352.",
+  "room_policy": "owner_only",
+  "open_when_empty": true,
+  "shortest_seconds": 1.0,
+  "person_at_least": 0.54,
+  "sure_by": 0.05,
+  "maybe_at_least": 0.45,
+  "same_unknown_at_least": 0.58,
+  "same_in_piece_at_least": 0.58,
+  "new_voice_shortest_seconds": 2.5,
+  "adapt_guard_floor": 0.50,
+  "adapt_other_reject": 0.72,
+  "adapt_duplicate_at_least": 0.94,
+  "adapt_max_rolling": 12,
+  "allowed_adapt_provenances": [
+    "live_mic",
+    "push_to_talk",
+    "that_was_me"
+  ]
+}

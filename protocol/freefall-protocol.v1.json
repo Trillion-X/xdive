@@ -77,7 +77,7 @@
           "session.created", "computer.label.updated", "input.audio.ended", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "ax.query", "agents.updated", "actors.updated", "placed.updated",
-          "watch.link", "screen_layer.ready", "voice_gate_rejected", "mic.state", "pointer.taken",
+          "watch.link", "screen_layer.ready", "voice_gate_rejected", "voice.routing.receipt", "mic.state", "pointer.taken",
           "clock.sync", "clock.sync.reply"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -130,6 +130,7 @@
         {"if": {"properties": {"type": {"const": "watch.link"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WatchLink"}}}},
         {"if": {"properties": {"type": {"const": "screen_layer.ready"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ScreenLayerReady"}}}},
         {"if": {"properties": {"type": {"const": "voice_gate_rejected"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VoiceGateRejected"}}}},
+        {"if": {"properties": {"type": {"const": "voice.routing.receipt"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VoiceRoutingReceipt"}}}},
         {"if": {"properties": {"type": {"const": "agents.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AgentsUpdated"}}}},
         {"if": {"properties": {"type": {"const": "actors.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ActorsUpdated"}}}}
       ]
@@ -689,6 +690,20 @@
         "speech_ms": {"type": "number"}
       },
       "examples": [{"timestamp": 1.0, "similarity": 0.31, "threshold": 0.62, "reason": "other", "speech_ms": 840.0}]
+    },
+    "VoiceRoutingReceipt": {
+      "x-events": ["voice.routing.receipt"], "x-direction": "brain-to-client",
+      "type": "object", "required": ["route_kind", "ack_mode", "fast_spoke", "targets", "delivered"], "additionalProperties": true,
+      "properties": {
+        "route_kind": {"type": "string"},
+        "ack_mode": {"type": "string"},
+        "fast_spoke": {"type": "boolean"},
+        "targets": {"type": "array", "items": {"type": "string"}},
+        "delivered": {"type": "array", "items": {"type": "object"}},
+        "reason": {"type": ["string", "null"]},
+        "elapsed_us": {"type": "number"}
+      },
+      "examples": [{"route_kind": "local_only", "ack_mode": "local_only", "fast_spoke": true, "targets": [], "delivered": [], "reason": "local_intent", "elapsed_us": 120}]
     }
   }
 }

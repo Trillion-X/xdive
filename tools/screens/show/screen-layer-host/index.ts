@@ -106,9 +106,25 @@ export class ScreenLayerHostApp {
     const starterStyles = [...readMarkStyles(startingMarks.styles)];
     const starterTools = [...readMarkTools(startingMarks.tools)];
 
+    const bootWin = typeof window !== 'undefined'
+      ? (window as unknown as {
+          __xdiveInitialInteractive?: boolean;
+          webkit?: { messageHandlers?: { xdiveLayer?: unknown } };
+        })
+      : undefined;
+    const bootParams = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+    const initialInteractive =
+      typeof bootWin?.__xdiveInitialInteractive === 'boolean'
+        ? bootWin.__xdiveInitialInteractive
+        : bootParams.get('interactive') === '1'
+          ? true
+          : bootParams.get('interactive') === '0'
+            ? false
+            : !Boolean(bootWin?.webkit?.messageHandlers?.xdiveLayer);
+
     this.state = {
       target: { address: 'screen:primary' },
-      interactive: true,
+      interactive: initialInteractive,
       camera: { ...DEFAULT_CAMERA },
       layers: [
         { path: '/workspace/default', name: 'Default', made_by: 'actor:human', visible: true, opacity: 1 },
@@ -127,7 +143,7 @@ export class ScreenLayerHostApp {
       textFontSize: 28,
       selectedItemId: null,
       selectedMarkRef: null,
-      toolbarVisible: true,
+      toolbarVisible: initialInteractive,
       layersHudOpen: false,
     };
 
@@ -182,7 +198,8 @@ export class ScreenLayerHostApp {
       onClearAll: () => this.clearVisibleMarks(),
       onDone: () => {
         this.state.toolbarVisible = false;
-        this.renderChrome();
+        this.state.layersHudOpen = false;
+        this.setInteractive(false);
         this.emit('toolbar:done', {});
       },
     });
@@ -228,12 +245,12 @@ export class ScreenLayerHostApp {
     mount.appendChild(this.rootEl);
 
     this.transport = new LiveBridgeTransport({
-      onServerSnapshot: (snap) => this.applyStatePatch(snap),
+      onServerSnapshot: (snap) => this.applyStatePatch(snap, true),
       onServerMessage: (msg) => this.handleServerMessage(msg),
     });
 
     this.wireViewportInput();
-    this.setInteractive(true);
+    this.updatePointerMode();
     this.renderAll();
     this.transport.start();
   }
@@ -629,11 +646,205 @@ export class ScreenLayerHostApp {
     });
   }
 
+  private normalizeIncomingOperation(rawOp: Record<string, unknown>): Record<string, unknown> {
+    const rawLayer = typeof rawOp.layer_path === 'string'
+      ? rawOp.layer_path
+      : typeof rawOp.layer === 'string'
+        ? rawOp.layer
+        : undefined;
+    const layerPath = !rawLayer || rawLayer === 'layer:default' ? this.state.activeLayerPath : rawLayer;
+    const target = rawOp.target && typeof rawOp.target === 'object' ? rawOp.target : this.state.target;
+    const id = typeof rawOp.id === 'string' && rawOp.id.trim()
+      ? rawOp.id
+      : typeof rawOp.ref === 'string' && rawOp.ref.trim()
+        ? rawOp.ref
+        : uid('mark');
+
+    // Already a canonical addressed-marks operation with a body object.
+    if (rawOp.body && typeof rawOp.body === 'object' && !Array.isArray(rawOp.body)) {
+      return {
+        ...rawOp,
+        id,
+        target,
+        layer_path: layerPath,
+      };
+    }
+
+    // Normalize shorthand bridge payloads (e.g. Swift ScreenLayerOp.bridgeOperationPayload:
+    // circle, arrow, box, line, highlight, text, label, polygon, erase).
+    const opKind = String(rawOp.kind ?? rawOp.tool ?? 'draw').toLowerCase();
+    const action = String(rawOp.op ?? 'add').toLowerCase();
+    const madeBy = typeof rawOp.made_by === 'string' ? rawOp.made_by : this.state.actor;
+    const ref = typeof rawOp.ref === 'string' && rawOp.ref.trim() ? rawOp.ref : undefined;
+
+    if (action === 'remove' || action === 'clear' || opKind === 'erase' || opKind === 'clear') {
+      const explicitRef = ref
+        ?? (opKind !== 'clear' && action !== 'clear' && typeof rawOp.id === 'string' && rawOp.id.trim()
+          ? rawOp.id
+          : undefined);
+      const hideRefs = explicitRef
+        ? [explicitRef]
+        : this.visibleMaterial().paths.map((p) => p.ref);
+      return {
+        id: uid('mark:erase'),
+        target,
+        tool_ref: 'tool:erase',
+        made_by: madeBy,
+        layer_path: layerPath,
+        created_at: new Date().toISOString(),
+        body: {
+          coordinate_sets: [],
+          effects: { hide_refs: hideRefs },
+        },
+      };
+    }
+
+    const extractPoints = (): MarkCoordinatePoint[] => {
+      const rawPts = Array.isArray(rawOp.points)
+        ? rawOp.points
+        : Array.isArray(rawOp.coordinates)
+          ? rawOp.coordinates
+          : [];
+      const parsed: MarkCoordinatePoint[] = [];
+      for (const entry of rawPts) {
+        if (Array.isArray(entry) && entry.length >= 2) {
+          const x = Number(entry[0]);
+          const y = Number(entry[1]);
+          if (Number.isFinite(x) && Number.isFinite(y)) parsed.push({ values: [x, y] });
+        } else if (entry && typeof entry === 'object' && Array.isArray((entry as { values?: unknown }).values)) {
+          const vals = ((entry as { values: unknown[] }).values).map(Number).filter(Number.isFinite);
+          if (vals.length >= 2) parsed.push({ values: [vals[0]!, vals[1]!] });
+        }
+      }
+      if (parsed.length > 0) return parsed;
+      if (Array.isArray(rawOp.center) && rawOp.center.length >= 2) {
+        const cx = Number(rawOp.center[0]);
+        const cy = Number(rawOp.center[1]);
+        const r = Number(rawOp.radius ?? 24);
+        if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(r)) {
+          return [{ values: [cx - r, cy - r] }, { values: [cx + r, cy + r] }];
+        }
+      }
+      if (Array.isArray(rawOp.rect) && rawOp.rect.length >= 4) {
+        const [x, y, w, h] = rawOp.rect.map(Number);
+        if ([x, y, w, h].every(Number.isFinite)) {
+          return [{ values: [x!, y!] }, { values: [x! + w!, y! + h!] }];
+        }
+      }
+      return [];
+    };
+
+    const pts = extractPoints();
+    const color = typeof rawOp.color === 'string' && rawOp.color.trim() ? rawOp.color.trim() : undefined;
+    const textStr = typeof rawOp.text === 'string' && rawOp.text.trim() ? rawOp.text.trim() : undefined;
+    const styleObj: Record<string, unknown> = { glow: false };
+    if (color) styleObj.stroke = color;
+    if (typeof rawOp.stroke_width === 'number' && Number.isFinite(rawOp.stroke_width)) {
+      styleObj.stroke_width = rawOp.stroke_width;
+    }
+
+    if ((opKind === 'text' || opKind === 'label') && textStr) {
+      const anchor = pts[0] ?? { values: [120, 120] };
+      return {
+        id,
+        target,
+        tool_ref: 'tool:text',
+        style_ref: typeof rawOp.style_ref === 'string' ? rawOp.style_ref : 'style:primary-line',
+        made_by: madeBy,
+        layer_path: layerPath,
+        created_at: new Date().toISOString(),
+        body: {
+          text: {
+            content: textStr,
+            font_family: typeof rawOp.font_family === 'string' ? rawOp.font_family : this.state.textFontFamily,
+            font_size: typeof rawOp.font_size === 'number' ? rawOp.font_size : this.state.textFontSize,
+            box: false,
+            anchor: { values: [...anchor.values] },
+          },
+          style: styleObj,
+          effects: {},
+        },
+      };
+    }
+
+    const aliasMap: Record<string, string> = {
+      circle: 'tool:ellipse',
+      dot: 'tool:ellipse',
+      ellipse: 'tool:ellipse',
+      oval: 'tool:ellipse',
+      box: 'tool:rectangle',
+      rect: 'tool:rectangle',
+      rectangle: 'tool:rectangle',
+      square: 'tool:rectangle',
+      arrow: 'tool:arrow',
+      line: 'tool:line',
+      highlight: 'tool:highlight',
+      highlighter: 'tool:highlight',
+      pen: 'tool:draw',
+      stroke: 'tool:draw',
+      marker: 'tool:draw',
+    };
+    const toolId = aliasMap[opKind] ?? (opKind.startsWith('tool:') ? opKind : `tool:${opKind}`);
+    let tool = this.state.tools.find((t) => t.id === toolId);
+    if (!tool && opKind === 'polygon' && typeof rawOp.sides === 'number' && rawOp.sides >= 3) {
+      tool = {
+        id: `tool:polygon:${rawOp.sides}`,
+        mapper: { kind: 'polygon', sides: rawOp.sides, closed: true, inscribed: true },
+        raw: { body: { coordinate_set: { closed: true } } },
+      };
+    }
+
+    const mapped = pts.length >= 2 ? mapPointsForTool(tool, pts) : pts;
+    const head = toolHeadSpec(tool);
+    const closed = toolEmitsClosedSet(tool);
+    const defaultStyleRef = tool?.defaultStyleRef ?? 'style:primary-line';
+    const coordinateSets: Record<string, unknown>[] = [];
+    if (mapped.length > 0) {
+      coordinateSets.push({
+        id: 'path:0',
+        ...(ref ? { refs: [ref] } : {}),
+        closed,
+        points: mapped.map((p) => ({ values: [...p.values] })),
+        ...(head ? { head: { kind: head.kind, length: head.length, angle_deg: head.angleDeg } } : {}),
+      });
+    }
+    if (textStr && pts.length > 0) {
+      const anchor = pts[0]!;
+      coordinateSets.push({
+        id: 'label:0',
+        closed: false,
+        points: [{ values: [anchor.values[0] ?? 0, Math.max(0, (anchor.values[1] ?? 0) - 24)] }],
+        text: {
+          content: textStr,
+          font_family: this.state.textFontFamily,
+          font_size: 16,
+          box: false,
+        },
+      });
+    }
+
+    return {
+      id,
+      target,
+      tool_ref: tool?.id ?? toolId,
+      style_ref: typeof rawOp.style_ref === 'string' ? rawOp.style_ref : defaultStyleRef,
+      made_by: madeBy,
+      layer_path: layerPath,
+      created_at: new Date().toISOString(),
+      body: {
+        coordinate_sets: coordinateSets,
+        style: styleObj,
+        effects: {},
+      },
+    };
+  }
+
   private appendOperation(rawOp: Record<string, unknown>, fromServer = false): void {
     this.seq += 1;
+    const normalized = this.normalizeIncomingOperation(rawOp);
     const enriched = {
       sequence: this.seq,
-      ...rawOp,
+      ...normalized,
     };
     const [parsed] = readMarkOperationRecords([enriched]);
     if (!parsed) return;
@@ -850,7 +1061,20 @@ export class ScreenLayerHostApp {
   }
 
   private setInteractive(interactive: boolean): void {
-    this.state.interactive = Boolean(interactive);
+    const next = Boolean(interactive);
+    this.state.interactive = next;
+    if (next) {
+      this.state.toolbarVisible = true;
+    } else {
+      this.state.toolbarVisible = false;
+      this.state.layersHudOpen = false;
+      this.draftPoints = [];
+      this.activePointerId = null;
+      this.panDrag = null;
+      this.moveMarkDrag = null;
+      this.worldEl.querySelector('.sl-inline-text-editor')?.remove();
+      this.renderDraft();
+    }
     this.updatePointerMode();
     this.renderChrome();
     this.emit('mode:interactive', { interactive: this.state.interactive });
@@ -1104,9 +1328,10 @@ export class ScreenLayerHostApp {
       textFontSize: this.state.textFontSize,
     });
     this.layersHud.render({
+      visible: this.state.interactive,
       camera: this.state.camera,
       interactive: this.state.interactive,
-      open: this.state.layersHudOpen,
+      open: this.state.interactive && this.state.layersHudOpen,
       layers: this.state.layers,
       activeLayerPath: this.state.activeLayerPath,
       soloLayerPath: this.state.soloLayerPath,
@@ -1121,7 +1346,7 @@ export class ScreenLayerHostApp {
     this.renderChrome();
   }
 
-  private applyStatePatch(snap: Record<string, unknown>): void {
+  private applyStatePatch(snap: Record<string, unknown>, fromServer = false): void {
     if (Array.isArray(snap.styles)) {
       const merged = new Map<string, MarkStyleRecord>();
       for (const s of readMarkStyles(startingMarks.styles)) merged.set(s.id, s);
@@ -1150,8 +1375,22 @@ export class ScreenLayerHostApp {
         this.putItem(raw, true);
       }
     }
-    if (typeof snap.interactive === 'boolean') {
-      this.state.interactive = snap.interactive;
+    if (!fromServer) {
+      if (typeof snap.toolbarVisible === 'boolean') {
+        this.state.toolbarVisible = snap.toolbarVisible;
+      }
+      if (typeof snap.layersHudOpen === 'boolean') {
+        this.state.layersHudOpen = snap.layersHudOpen;
+      }
+      if (typeof snap.interactive === 'boolean') {
+        this.state.interactive = snap.interactive;
+        if (!snap.interactive) {
+          this.state.toolbarVisible = false;
+          this.state.layersHudOpen = false;
+        } else if (typeof snap.toolbarVisible !== 'boolean') {
+          this.state.toolbarVisible = true;
+        }
+      }
     }
     if (snap.camera && typeof snap.camera === 'object') {
       const cam = snap.camera as Partial<{ pan_x: number; pan_y: number; zoom: number }>;
@@ -1167,7 +1406,7 @@ export class ScreenLayerHostApp {
   private handleServerMessage(msg: Record<string, unknown>): void {
     const type = String(msg.type ?? '');
     if (type === 'state' && msg.state && typeof msg.state === 'object') {
-      this.applyStatePatch(msg.state as Record<string, unknown>);
+      this.applyStatePatch(msg.state as Record<string, unknown>, true);
     } else if (type === 'mark:operation' && msg.operation && typeof msg.operation === 'object') {
       this.appendOperation(msg.operation as Record<string, unknown>, true);
     } else if (type === 'mark:style' && msg.style && typeof msg.style === 'object') {

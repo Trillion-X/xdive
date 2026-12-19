@@ -13,6 +13,8 @@
     "do-work/operate_a_computer_screen/mapping.py",
     "do-work/operate_a_computer_screen/quartz.py",
     "do-work/operate_a_computer_screen/windows.py",
-    "tool.json"
+    "tool.json",
+    "do-work/native/PROVENANCE.json",
+    "do-work/native/README.md"
   ]
 }

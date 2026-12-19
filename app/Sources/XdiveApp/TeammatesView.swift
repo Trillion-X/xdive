@@ -1,17 +1,46 @@
+import AppKit
 import XdiveClient
 import XdiveCore
 import SwiftUI
 
-/// Compact single-line horizontal strip of LIVE active agents (up to 6 compact chips).
-/// Click any chip to focus/inspect that agent without clutter; right-click for Open in / Message / Invite / Leave / Rename.
-/// Shares `ActiveActors`, `AgentOpenInPopover`, and `FocusedActorDetailStrip` directly from `XdiveClient`
-/// so Menu Bar and floating on-screen actor cursors/avatars stay 100% unified.
+/// Pure N×N actor targeting selection transitions (`[]` = ALL live agents).
+enum TeammatesSelection {
+    /// Applies a chip tap to `currentTargets`:
+    /// - `additive == true` (Shift/Cmd-click or context-menu toggle): toggles `tappedID` in or out of the subset.
+    /// - `additive == false` (plain click): selects only `[tappedID]`, or clears back to `[]` (ALL) if `[tappedID]` was already the sole target.
+    static func apply(tappedID: String, currentTargets: [String], additive: Bool) -> [String] {
+        if additive {
+            var next = currentTargets
+            if let idx = next.firstIndex(of: tappedID) {
+                next.remove(at: idx)
+            } else {
+                next.append(tappedID)
+            }
+            return next
+        }
+        if currentTargets == [tappedID] {
+            return []
+        }
+        return [tappedID]
+    }
+
+    /// Prunes targeted IDs that are no longer in the live visible strip, preserving order.
+    static func prune(_ currentTargets: [String], keeping visibleIDs: Set<String>) -> [String] {
+        currentTargets.filter { visibleIDs.contains($0) }
+    }
+}
+
+/// Compact single-line horizontal strip of ALL live active agents (horizontally scrollable).
+/// Click any chip to focus/target that agent (click again to return to ALL); Shift/⌘-click or right-click
+/// to toggle multi-target subsets (N×N). Shares `ActiveActors`, `AgentOpenInPopover`, and `FocusedActorDetailStrip`
+/// directly from `XdiveClient` so Menu Bar and floating on-screen actor cursors/avatars stay 100% unified.
 struct TeammatesView: View {
     let actors: [ActorSeen]
     var connectedNames: Set<String> = []
     var speechLevel: Double = 0
     var attentionActorID: String? = nil
     @Binding var focusedActorID: String?
+    @Binding var targetedActorIDs: [String]
     var showFocusedDetail: Bool = true
     var installedHarnesses: [InstalledHarnessItem] = []
     var loadingHarnesses: Bool = false
@@ -24,6 +53,7 @@ struct TeammatesView: View {
     var onRename: ((ActorSeen) -> Void)? = nil
     var onRequestOpenIn: ((ActorSeen) -> Void)? = nil
     var onRequestMessage: ((ActorSeen) -> Void)? = nil
+    var onSelectTargets: (([String]) -> Void)? = nil
     @ViewState private var localOpenInPresented = false
     @ViewState private var localMessageExpanded = false
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -34,6 +64,7 @@ struct TeammatesView: View {
         speechLevel: Double = 0,
         attentionActorID: String? = nil,
         focusedActorID: Binding<String?> = .constant(nil),
+        targetedActorIDs: Binding<[String]> = .constant([]),
         showFocusedDetail: Bool = true,
         installedHarnesses: [InstalledHarnessItem] = [],
         loadingHarnesses: Bool = false,
@@ -45,13 +76,15 @@ struct TeammatesView: View {
         onLeave: ((ActorSeen) -> Void)? = nil,
         onRename: ((ActorSeen) -> Void)? = nil,
         onRequestOpenIn: ((ActorSeen) -> Void)? = nil,
-        onRequestMessage: ((ActorSeen) -> Void)? = nil
+        onRequestMessage: ((ActorSeen) -> Void)? = nil,
+        onSelectTargets: (([String]) -> Void)? = nil
     ) {
         self.actors = actors
         self.connectedNames = connectedNames
         self.speechLevel = speechLevel
         self.attentionActorID = attentionActorID
         self._focusedActorID = focusedActorID
+        self._targetedActorIDs = targetedActorIDs
         self.showFocusedDetail = showFocusedDetail
         self.installedHarnesses = installedHarnesses
         self.loadingHarnesses = loadingHarnesses
@@ -64,6 +97,7 @@ struct TeammatesView: View {
         self.onRename = onRename
         self.onRequestOpenIn = onRequestOpenIn
         self.onRequestMessage = onRequestMessage
+        self.onSelectTargets = onSelectTargets
     }
 
     private var strip: ActiveActors.Strip {
@@ -73,6 +107,32 @@ struct TeammatesView: View {
     private var focusedActor: ActorSeen? {
         guard let id = focusedActorID else { return nil }
         return strip.visible.first { $0.id == id }
+    }
+
+    private func updateSelection(tapped actor: ActorSeen, additive: Bool) {
+        let baseTargets: [String] = {
+            if !targetedActorIDs.isEmpty { return targetedActorIDs }
+            if let focused = focusedActorID { return [focused] }
+            return []
+        }()
+        let nextTargets = TeammatesSelection.apply(
+            tappedID: actor.id,
+            currentTargets: baseTargets,
+            additive: additive
+        )
+        withAnimation(Theme.Motion.snappy) {
+            targetedActorIDs = nextTargets
+            focusedActorID = (nextTargets.count == 1) ? nextTargets.first : nil
+        }
+        onSelectTargets?(nextTargets)
+    }
+
+    private func clearSelection() {
+        withAnimation(Theme.Motion.snappy) {
+            targetedActorIDs = []
+            focusedActorID = nil
+        }
+        onSelectTargets?([])
     }
 
     var body: some View {
@@ -85,6 +145,7 @@ struct TeammatesView: View {
                     connectedNames: connectedNames,
                     attentionActorID: attentionActorID,
                     focusedActorID: focusedActorID,
+                    targetedActorIDs: Set(targetedActorIDs),
                     shotStatic: shotStatic,
                     hasOpenIn: onRequestOpenIn != nil || onOpenIn != nil,
                     hasMessage: onRequestMessage != nil || onSendMessage != nil,
@@ -92,14 +153,19 @@ struct TeammatesView: View {
                     hasLeave: onLeave != nil,
                     hasRename: onRename != nil,
                     onTap: { actor in
-                        withAnimation(Theme.Motion.snappy) {
-                            focusedActorID = (focusedActorID == actor.id) ? nil : actor.id
-                        }
+                        let additive = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
+                        updateSelection(tapped: actor, additive: additive)
                     },
+                    onToggleTarget: { actor in
+                        updateSelection(tapped: actor, additive: true)
+                    },
+                    onClearTargets: clearSelection,
                     onOpenIn: { actor in
                         withAnimation(Theme.Motion.snappy) {
+                            targetedActorIDs = [actor.id]
                             focusedActorID = actor.id
                         }
+                        onSelectTargets?([actor.id])
                         if let onRequestOpenIn {
                             onRequestOpenIn(actor)
                         } else {
@@ -109,8 +175,10 @@ struct TeammatesView: View {
                     },
                     onMessage: { actor in
                         withAnimation(Theme.Motion.snappy) {
+                            targetedActorIDs = [actor.id]
                             focusedActorID = actor.id
                         }
+                        onSelectTargets?([actor.id])
                         if let onRequestMessage {
                             onRequestMessage(actor)
                         } else {
@@ -157,6 +225,7 @@ struct TeammatesScrollStripView: View, Equatable {
     let connectedNames: Set<String>
     let attentionActorID: String?
     let focusedActorID: String?
+    var targetedActorIDs: Set<String> = []
     let shotStatic: Bool
     let hasOpenIn: Bool
     let hasMessage: Bool
@@ -164,6 +233,8 @@ struct TeammatesScrollStripView: View, Equatable {
     let hasLeave: Bool
     let hasRename: Bool
     let onTap: (ActorSeen) -> Void
+    var onToggleTarget: ((ActorSeen) -> Void)? = nil
+    var onClearTargets: (() -> Void)? = nil
     let onOpenIn: (ActorSeen) -> Void
     let onMessage: (ActorSeen) -> Void
     let onInvite: (ActorSeen) -> Void
@@ -176,6 +247,7 @@ struct TeammatesScrollStripView: View, Equatable {
             && lhs.connectedNames == rhs.connectedNames
             && lhs.attentionActorID == rhs.attentionActorID
             && lhs.focusedActorID == rhs.focusedActorID
+            && lhs.targetedActorIDs == rhs.targetedActorIDs
             && lhs.shotStatic == rhs.shotStatic
             && lhs.hasOpenIn == rhs.hasOpenIn
             && lhs.hasMessage == rhs.hasMessage
@@ -197,16 +269,24 @@ struct TeammatesScrollStripView: View, Equatable {
     }
 
     private var chipRow: some View {
-        HStack(spacing: 5) {
+        let avatarKeys = PopoverView.distinctAvatarKeys(for: visible)
+        return HStack(spacing: 5) {
             ForEach(visible, id: \.id) { actor in
                 let isOnCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
+                let avatarKey = avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor)
+                let isTargeted = targetedActorIDs.contains(actor.id)
                 ActorChip(
                     actor: actor,
+                    avatarKey: avatarKey,
                     isOnCall: isOnCall,
                     speechLevel: 0,
                     needsAttention: attentionActorID == actor.id,
-                    selected: focusedActorID == actor.id,
+                    selected: isTargeted || focusedActorID == actor.id,
+                    targeted: isTargeted,
+                    hasAnyTargets: !targetedActorIDs.isEmpty,
                     onTap: { onTap(actor) },
+                    onToggleTarget: onToggleTarget.map { cb in { cb(actor) } },
+                    onClearTargets: onClearTargets,
                     onOpenIn: hasOpenIn ? { onOpenIn(actor) } : nil,
                     onMessage: hasMessage ? { onMessage(actor) } : nil,
                     onInvite: (!isOnCall && hasInvite) ? { onInvite(actor) } : nil,
@@ -258,11 +338,16 @@ struct TeammatesScrollStripView: View, Equatable {
 /// and zero redundant provider text on unnamed harness chips).
 private struct ActorChip: View {
     let actor: ActorSeen
+    var avatarKey: String? = nil
     var isOnCall: Bool = false
     var speechLevel: Double = 0
     var needsAttention = false
     var selected = false
+    var targeted = false
+    var hasAnyTargets = false
     var onTap: () -> Void = {}
+    var onToggleTarget: (() -> Void)? = nil
+    var onClearTargets: (() -> Void)? = nil
     var onOpenIn: (() -> Void)? = nil
     var onMessage: (() -> Void)? = nil
     var onInvite: (() -> Void)? = nil
@@ -276,6 +361,7 @@ private struct ActorChip: View {
     }
 
     private var displayName: String { ActiveActors.shortName(for: actor.name) }
+    private var resolvedAvatarKey: String { avatarKey ?? PopoverView.avatarIdentityKey(for: actor) }
     private var chipLabel: String? { ActiveActors.chipLabel(for: actor) }
     private var resolvedProvider: String? { ActiveActors.provider(for: actor) }
     private var actorStatus: ActorAvatarStatus {
@@ -298,7 +384,7 @@ private struct ActorChip: View {
                 if let label = chipLabel {
                     HStack(spacing: 6) {
                         ActorIdentityStack(
-                            actorId: displayName,
+                            actorId: resolvedAvatarKey,
                             size: 22,
                             status: actorStatus,
                             speechLevel: actor.speaking ? speechLevel : 0,
@@ -316,7 +402,7 @@ private struct ActorChip: View {
                     .padding(.trailing, 9)
                 } else {
                     ActorIdentityStack(
-                        actorId: displayName,
+                        actorId: resolvedAvatarKey,
                         size: 22,
                         status: actorStatus,
                         speechLevel: actor.speaking ? speechLevel : 0,
@@ -327,10 +413,36 @@ private struct ActorChip: View {
             }
             .frame(height: 28)
             .glassControlFace(elevated: isRaised, hovered: hovered, cornerRadius: Theme.Radius.button)
+            .overlay {
+                if targeted {
+                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                        .strokeBorder(Theme.Palette.canopy.opacity(0.65), lineWidth: 1)
+                }
+            }
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
         .contextMenu {
+            if let onToggleTarget {
+                Button {
+                    onToggleTarget()
+                } label: {
+                    Label(
+                        targeted ? "Remove from targets" : "Add to targets",
+                        systemImage: targeted ? "minus.circle" : "plus.circle"
+                    )
+                }
+            }
+            if hasAnyTargets, let onClearTargets {
+                Button {
+                    onClearTargets()
+                } label: {
+                    Label("Target all agents", systemImage: "person.3")
+                }
+            }
+            if onToggleTarget != nil || (hasAnyTargets && onClearTargets != nil) {
+                Divider()
+            }
             if let onOpenIn {
                 Button {
                     onOpenIn()

@@ -79,6 +79,8 @@ export class ScreenLayerToolbar {
     this.root.className = 'sl-toolbar-shell';
     this.root.dataset.testid = 'mark-toolbar';
     this.root.dataset.noDrag = 'true';
+    this.root.hidden = true;
+    this.root.setAttribute('aria-hidden', 'true');
   }
 
   private styleSwatchColor(style: MarkStyleRecord): string {
@@ -107,8 +109,14 @@ export class ScreenLayerToolbar {
   render(state: ToolbarRenderState): void {
     this.lastState = state;
     this.root.hidden = !state.visible;
-    this.applyPlacement();
+    this.root.setAttribute('aria-hidden', state.visible ? 'false' : 'true');
     this.root.innerHTML = '';
+    if (!state.visible) {
+      this.colorPopoverOpen = false;
+      this.shapePopoverOpen = false;
+      return;
+    }
+    this.applyPlacement();
 
     const activeTool = state.tools.find((t) => t.id === state.selectedToolId) ?? state.tools[0];
 

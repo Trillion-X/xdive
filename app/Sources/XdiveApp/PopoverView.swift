@@ -42,6 +42,7 @@ struct PopoverView: View {
     @ViewState private var activityHeight: CGFloat = 0
     @ViewState private var stepsExpanded: Bool
     @ViewState private var focusedActorID: String?
+    @ViewState private var targetedActorIDs: [String] = []
     @ViewState private var stepsHovered = false
     @ViewState private var inviteCopied = false
     @ViewState private var inviteHovered = false
@@ -49,6 +50,7 @@ struct PopoverView: View {
     @ViewState private var loadingHarnesses = false
     @ViewState private var openInPresented = false
     @ViewState private var messageExpanded = false
+    @ViewState private var multiMessageExpanded = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -100,8 +102,55 @@ struct PopoverView: View {
     }
 
     private var focusedActor: ActorSeen? {
-        guard let id = focusedActorID else { return nil }
+        guard targetedActorIDs.count <= 1, let id = focusedActorID else { return nil }
         return liveAgents.visible.first(where: { $0.id == id })
+    }
+
+    private var targetedActors: [ActorSeen] {
+        guard !targetedActorIDs.isEmpty else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: liveAgents.visible.map { ($0.id, $0) })
+        return targetedActorIDs.compactMap { byID[$0] }
+    }
+
+    static func syncTargetedActorsPayload(_ ids: [String]) -> [String: Any] {
+        [
+            "op": "set_targeted_actors",
+            "targeted_actor_ids": ids,
+        ]
+    }
+
+    private func syncTargetedActorsToBrain(_ ids: [String]) {
+        let socketPath = state.controlSocketPath
+        let send = state.controlSocketSend
+        let payload = Self.syncTargetedActorsPayload(ids)
+        Task {
+            _ = try? await send(socketPath, payload, 4.0)
+        }
+    }
+
+    private func clearTargets() {
+        withAnimation(Theme.Motion.snappy) {
+            targetedActorIDs = []
+            focusedActorID = nil
+            openInPresented = false
+            messageExpanded = false
+            multiMessageExpanded = false
+        }
+        syncTargetedActorsToBrain([])
+    }
+
+    private func sendMessage(to actors: [ActorSeen], text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !actors.isEmpty else { return false }
+        let socketPath = state.controlSocketPath
+        let payload: [String: Any] = [
+            "op": "actor_steer",
+            "targeted_actor_ids": actors.map(\.id),
+            "text": trimmed,
+            "modality": "text",
+        ]
+        let reply = try? await state.controlSocketSend(socketPath, payload, 5.0)
+        return (reply?["ok"] as? Bool) ?? false
     }
 
     private func copyInviteAndAttach() {
@@ -134,11 +183,15 @@ struct PopoverView: View {
     }
 
     private func leaveCall(for actor: ActorSeen) {
+        let nextTargets = targetedActorIDs.filter { $0 != actor.id }
         withAnimation(Theme.Motion.snappy) {
-            focusedActorID = nil
+            targetedActorIDs = nextTargets
+            focusedActorID = (nextTargets.count == 1) ? nextTargets.first : nil
             openInPresented = false
             messageExpanded = false
+            multiMessageExpanded = false
         }
+        syncTargetedActorsToBrain(nextTargets)
         state.leaveCall(for: actor)
     }
 
@@ -586,6 +639,76 @@ struct PopoverView: View {
         )
     }
 
+    /// Deterministic per-seat avatar seed: prefers the actor's unique seat/client `id`
+    /// so two seats with similar or bare provider names never collapse onto the same face.
+    static func avatarIdentityKey(for actor: ActorSeen) -> String {
+        let trimmedID = actor.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedID.isEmpty { return trimmedID }
+        let short = ActiveActors.shortName(for: actor.name).trimmingCharacters(in: .whitespacesAndNewlines)
+        return short.isEmpty ? "xdive" : short
+    }
+
+    /// Deterministically maps each visible actor in the popover to a visually distinct avatar key
+    /// across VRM (palette), Characters (backdrop + topper), and Globs (silhouette) so no two
+    /// visible seats in the popover ever collapse onto the same face.
+    static func distinctAvatarKeys(for actors: [ActorSeen]) -> [String: String] {
+        var result: [String: String] = [:]
+        var usedVrmPalettes = Set<Int>()
+        var usedCharacterSignatures = Set<String>()
+        var usedGlobKinds = Set<GlobCharacterKind>()
+        var lastVrmPalette: Int?
+        var lastCharacterBackdrop: LivingCharacterTraits.Backdrop?
+
+        for actor in actors {
+            let base = avatarIdentityKey(for: actor)
+            var chosen = base
+            var chosenVrm = VrmActorTraits.forActor(base)
+            var chosenChar = LivingCharacterTraits.forActor(base)
+            var chosenGlob = GlobCharacterTraits.forActor(base)
+
+            func collides(vrm: VrmActorTraits, char: LivingCharacterTraits, glob: GlobCharacterTraits) -> Bool {
+                if usedVrmPalettes.count < VrmActorTraits.studioPalettes.count, usedVrmPalettes.contains(vrm.paletteIndex) {
+                    return true
+                }
+                if lastVrmPalette == vrm.paletteIndex {
+                    return true
+                }
+                let charSig = "\(char.backdrop.rawValue):\(char.topper.rawValue)"
+                if usedCharacterSignatures.contains(charSig) || lastCharacterBackdrop == char.backdrop {
+                    return true
+                }
+                if usedGlobKinds.count < GlobCharacterKind.allCases.count, usedGlobKinds.contains(glob.kind) {
+                    return true
+                }
+                return false
+            }
+
+            if collides(vrm: chosenVrm, char: chosenChar, glob: chosenGlob) {
+                for salt in 1...48 {
+                    let candidate = "\(base)#v\(salt)"
+                    let candVrm = VrmActorTraits.forActor(candidate)
+                    let candChar = LivingCharacterTraits.forActor(candidate)
+                    let candGlob = GlobCharacterTraits.forActor(candidate)
+                    if !collides(vrm: candVrm, char: candChar, glob: candGlob) {
+                        chosen = candidate
+                        chosenVrm = candVrm
+                        chosenChar = candChar
+                        chosenGlob = candGlob
+                        break
+                    }
+                }
+            }
+
+            result[actor.id] = chosen
+            usedVrmPalettes.insert(chosenVrm.paletteIndex)
+            usedCharacterSignatures.insert("\(chosenChar.backdrop.rawValue):\(chosenChar.topper.rawValue)")
+            usedGlobKinds.insert(chosenGlob.kind)
+            lastVrmPalette = chosenVrm.paletteIndex
+            lastCharacterBackdrop = chosenChar.backdrop
+        }
+        return result
+    }
+
     private var activeTaskActor: ActorSeen? {
         liveAgents.visible.first(where: { $0.speaking || !($0.working_on?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) })
     }
@@ -596,6 +719,14 @@ struct PopoverView: View {
         }
         if let seat = state.agentNames.first, !seat.isEmpty { return ActiveActors.shortName(for: seat) }
         return "xdive"
+    }
+
+    private var activeTaskAvatarKey: String {
+        if let actor = activeTaskActor {
+            let map = Self.distinctAvatarKeys(for: liveAgents.visible)
+            return map[actor.id] ?? Self.avatarIdentityKey(for: actor)
+        }
+        return activeTaskActorName
     }
 
     func now(_ t: TaskRecord) -> some View {
@@ -634,7 +765,7 @@ struct PopoverView: View {
                 // Top line: overlapping actor avatar + model logo stack + name on left, calm single timing signal on right.
                 HStack(spacing: 8) {
                     ActorIdentityStack(
-                        actorId: activeTaskActorName,
+                        actorId: activeTaskAvatarKey,
                         size: 26,
                         status: needsApproval ? .needsYou : ((activeTaskActor?.speaking ?? false) ? .speaking : .working),
                         speechLevel: 0,
@@ -845,6 +976,7 @@ struct PopoverView: View {
                         connectedNames: connectedActorNames,
                         attentionActorID: state.hasPendingApproval ? activeTaskActor?.id : nil,
                         focusedActorID: $focusedActorID,
+                        targetedActorIDs: $targetedActorIDs,
                         showFocusedDetail: false,
                         inviteCopied: inviteCopied,
                         onInvite: { _ in copyInviteAndAttach() },
@@ -858,6 +990,9 @@ struct PopoverView: View {
                             withAnimation(Theme.Motion.snappy) {
                                 messageExpanded = true
                             }
+                        },
+                        onSelectTargets: { nextTargets in
+                            syncTargetedActorsToBrain(nextTargets)
                         }
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -885,7 +1020,14 @@ struct PopoverView: View {
             }
             .frame(maxWidth: .infinity)
 
-            if let selected = focusedActor {
+            if targetedActors.count >= 2 {
+                MultiTargetActorDetailStrip(
+                    actors: targetedActors,
+                    messageExpanded: $multiMessageExpanded,
+                    onSendMessage: { targets, text in await sendMessage(to: targets, text: text) },
+                    onTargetAll: clearTargets
+                )
+            } else if let selected = focusedActor {
                 FocusedActorDetailStrip(
                     actor: selected,
                     connectedNames: connectedActorNames,
@@ -908,6 +1050,16 @@ struct PopoverView: View {
             messageExpanded = false
             if let id = newValue, let actor = liveAgents.visible.first(where: { $0.id == id }) {
                 loadInstalledHarnesses(for: actor)
+            }
+        }
+        .onChange(of: state.actors) { _, _ in
+            guard !targetedActorIDs.isEmpty else { return }
+            let visibleIDs = Set(liveAgents.visible.map(\.id))
+            let pruned = TeammatesSelection.prune(targetedActorIDs, keeping: visibleIDs)
+            if pruned != targetedActorIDs {
+                targetedActorIDs = pruned
+                focusedActorID = (pruned.count == 1) ? pruned.first : nil
+                syncTargetedActorsToBrain(pruned)
             }
         }
     }

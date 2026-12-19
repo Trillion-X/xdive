@@ -161,11 +161,19 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
         self.assertLess(float(np.sqrt(np.mean(c_silence ** 2))), 1e-3)
 
     def test_adapt_owner_mic_learns_new_mic_reloads_gate_and_caps_rolling_vectors(self):
+        import math
         import numpy as np
 
         def axis_vec(axis: int) -> list[float]:
             v = [0.0] * 256
             v[axis] = 1.0
+            return v
+
+        def shifted_owner_vec(axis: int, owner_sim: float = 0.52) -> list[float]:
+            # Realistic shifted mic (e.g. AirPods HFP): cosine 0.52 with owner (< 0.54 gate, >= 0.50 adapt guard).
+            v = [0.0] * 256
+            v[0] = owner_sim
+            v[axis] = math.sqrt(max(0.0, 1.0 - owner_sim * owner_sim))
             return v
 
         with tempfile.TemporaryDirectory() as folder:
@@ -196,9 +204,9 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
             gate = voice_gate.VoiceGate(logs.append, enabled=True, prints_path=path)
             gate._ready = (who_is_in, None, list(voice_gate.read_voice_prints(path).values()))
 
-            # New AirPods mic produces embedding along axis 2 (initially rejected as "other")
-            new_mic_vec = axis_vec(2)
-            self.assertEqual(who_is_in.judge_me(new_mic_vec, gate._ready[2]), "other")
+            # New AirPods mic produces shifted embedding (0.52 cosine: initially "unsure", above 0.50 adapt floor)
+            new_mic_vec = shifted_owner_vec(2, owner_sim=0.52)
+            self.assertEqual(who_is_in.judge_me(new_mic_vec, gate._ready[2]), "unsure")
 
             pcm = _pcm_tone(1.4, amp=0.22)
             res = gate.adapt_owner_mic(pcm, embed_fn=lambda _samples: np.asarray(new_mic_vec, dtype=np.float32))
@@ -217,12 +225,27 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
             self.assertFalse(dup["adapted"])
             self.assertEqual(dup["reason"], "already_covered")
 
+            # Unrelated / synthetic voice-bench vector (0.19 cosine) is REFUSED by provenance guard!
+            poison_vec = shifted_owner_vec(3, owner_sim=0.19)
+            refused_poison = gate.adapt_owner_mic(pcm, embed_fn=lambda _s: np.asarray(poison_vec, dtype=np.float32))
+            self.assertFalse(refused_poison["adapted"])
+            self.assertEqual(refused_poison["reason"], "below_owner_floor")
+
+            # Non-live-mic provenance (e.g. synthetic test audio) is REFUSED even when similar!
+            refused_prov = gate.adapt_owner_mic(
+                pcm,
+                provenance="synthetic",
+                embed_fn=lambda _s: np.asarray(shifted_owner_vec(4, owner_sim=0.70), dtype=np.float32),
+            )
+            self.assertFalse(refused_prov["adapted"])
+            self.assertEqual(refused_prov["reason"], "invalid_provenance")
+
             # Rolling cap keeps manually enrolled sample (axis 0) intact and bounds adapted vectors
-            for axis in range(3, 25):
+            for axis in range(5, 18):
                 r = voice_gate.adapt_owner_mic(
                     pcm,
                     prints_path=path,
-                    embed_fn=lambda _s, ax=axis: np.asarray(axis_vec(ax), dtype=np.float32),
+                    embed_fn=lambda _s, ax=axis: np.asarray(shifted_owner_vec(ax, owner_sim=0.55), dtype=np.float32),
                     max_adapted_samples=4,
                 )
                 self.assertTrue(r["adapted"], r)
@@ -230,6 +253,13 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
             self.assertEqual(saved["enrolled_samples_count"], 1)
             self.assertEqual(len(saved["samples"]), 5)  # 1 manual + 4 rolling adapted
             self.assertEqual(saved["samples"][0][0], 1.0)  # original enrolled vector preserved!
+
+            # Boot-time scrub purges any pre-existing poisoned vectors (< 0.50) while preserving enrolled + valid adapted
+            saved["samples"].append(poison_vec)
+            path.write_text(json.dumps({"owner": saved, "guest": voice_gate.read_voice_prints(path)["guest"]}), encoding="utf-8")
+            scrub = voice_gate.scrub_voice_prints(path)
+            self.assertTrue(scrub["changed"])
+            self.assertEqual(len(voice_gate.read_voice_prints(path)["owner"]["samples"]), 5)
 
     def test_adapt_owner_mic_refuses_other_enrolled_person_short_audio_and_noise(self):
         import numpy as np

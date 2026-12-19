@@ -10,7 +10,7 @@ before the tests that import the module fail with less to go on.
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DIRS = ("src", "scripts", "clients/scripts")
+DIRS = ("src", "scripts")
 
 
 def sources():

@@ -166,9 +166,13 @@ import XdiveCore
         ActorSeen(id: "actor:claude:live-1", name: "Claude Code in xdive", voice: nil, working_on: "Fixing popover", speaking: false),
     ]
     let strip = ActiveActors.strip(from: historical + live, connectedNames: ["Claude Code in xdive"])
-    #expect(strip.visible.count == 6)
-    #expect(strip.overflowCount == 2)
+    #expect(strip.visible.count == 8, "default strip shows ALL live actors without artificial 6-item cap")
+    #expect(strip.overflowCount == 0)
     #expect(strip.visible.first?.name == "Ada", "speaking agent always comes first")
+
+    let cappedStrip = ActiveActors.strip(from: historical + live, connectedNames: ["Claude Code in xdive"], limit: 6)
+    #expect(cappedStrip.visible.count == 6)
+    #expect(cappedStrip.overflowCount == 2)
     #expect(ActiveActors.shortName(for: "Claude Code in xdive") == "xdive")
     #expect(ActiveActors.shortName(for: "Claude Code · ai-command-center") == "Claude Code")
     #expect(ActiveActors.shortName(for: "Antigravity · 7540c7ed") == "Antigravity")
@@ -783,4 +787,119 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
         onRename: { _ in }
     )
     #expect(before != focused)
+}
+
+@MainActor
+@Test func popoverAvatarsGiveDistinctFacesAndPalettesToEverySeatIncludingT3ClaudeChatGPT() throws {
+    // Reproduces the exact 2026-12-19 7:12 AM popover strip where T3 (Jennifer), Claude, and ChatGPT
+    // previously collapsed onto the exact same teal-haired Seed-san VRM avatar.
+    let screenshotActors: [ActorSeen] = [
+        ActorSeen(id: "present:t3-neon-5bab9ceb", name: "Jennifer", voice: "record:voice:kokoro-af_bella", working_on: "Working", speaking: false, provider: "t3-code", on_call: true),
+        ActorSeen(id: "proc:claude:session-1", name: "Claude Code", voice: nil, working_on: "Editing", speaking: false, provider: "anthropic", on_call: false),
+        ActorSeen(id: "proc:openai:session-2", name: "ChatGPT", voice: nil, working_on: "Reviewing", speaking: false, provider: "openai", on_call: false),
+        ActorSeen(id: "proc:claude:session-3", name: "Claude Code", voice: nil, working_on: "Testing", speaking: false, provider: "anthropic", on_call: false),
+        ActorSeen(id: "present:agy-work-9988aabb", name: "Neon", voice: "record:voice:am_adam", working_on: "Running", speaking: true, provider: "antigravity", on_call: true),
+        ActorSeen(id: "proc:gemini:session-4", name: "Gemini", voice: nil, working_on: "Planning", speaking: false, provider: "gemini", on_call: false),
+    ]
+
+    let keysA = PopoverView.distinctAvatarKeys(for: screenshotActors)
+    let keysB = PopoverView.distinctAvatarKeys(for: screenshotActors)
+    #expect(keysA == keysB, "distinct avatar assignment must be 100% deterministic")
+
+    // Every seat in the 6-seat popover gets a unique VRM palette, unique Character signature, and unique Glob silhouette.
+    let vrmTraits = screenshotActors.map { VrmActorTraits.forActor(keysA[$0.id]!) }
+    let charTraits = screenshotActors.map { LivingCharacterTraits.forActor(keysA[$0.id]!) }
+    let globTraits = screenshotActors.map { GlobCharacterTraits.forActor(keysA[$0.id]!) }
+
+    #expect(Set(vrmTraits.map(\.paletteIndex)).count == screenshotActors.count, "no two popover seats may share the same VRM palette")
+    #expect(Set(charTraits.map { "\($0.backdrop.rawValue):\($0.topper.rawValue)" }).count == screenshotActors.count, "no two popover seats may share the same Character face")
+    #expect(Set(globTraits.map(\.kind)).count == screenshotActors.count, "no two popover seats may share the same Glob silhouette")
+
+    // Even direct VrmActorTraits.forActor on the raw names from the screenshot never collapses all 3 to teal Seed-san.
+    let rawPalettes = Set(["Jennifer", "Claude", "ChatGPT"].map { VrmActorTraits.forActor($0).paletteIndex })
+    #expect(rawPalettes.count == 3, "Jennifer, Claude, and ChatGPT must hash to 3 distinct VRM palettes")
+
+    // Pixel-level proof: rendered 44x44 VRM portraits for T3 (Jennifer), Claude, and ChatGPT have distinct bitmaps.
+    func renderedRGBASignature(for actor: ActorSeen) throws -> Data {
+        let key = try #require(keysA[actor.id])
+        let view = VrmAvatarView(actorId: key, size: 22)
+            .environment(\.colorScheme, .dark)
+            .environment(\.livingAvatarStatic, true)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        let cg = try #require(renderer.cgImage)
+        let rep = NSBitmapImageRep(cgImage: cg)
+        return try #require(rep.representation(using: .png, properties: [:]))
+    }
+    let pngs = try screenshotActors.prefix(3).map(renderedRGBASignature)
+    #expect(Set(pngs).count == 3, "T3 (Jennifer), Claude, and ChatGPT must render 3 visually distinct VRM portraits")
+}
+
+@Test func activeActorsStripDeduplicatesOnlyByIDAndPreservesAllSpawnedSubagents() {
+    let actors: [ActorSeen] = [
+        ActorSeen(id: "present:t3-neon-5bab9ceb#neon", name: "Neon", voice: "af_bella", working_on: "Coordinating", speaking: false, provider: "antigravity", on_call: true),
+        ActorSeen(id: "agy:80d8a5db", name: "Antigravity · 80d8a5db", voice: nil, working_on: "Auditing", speaking: false, provider: "antigravity", on_call: false),
+        ActorSeen(id: "agy:3339be72", name: "Antigravity · 3339be72", voice: nil, working_on: "Deploying", speaking: false, provider: "antigravity", on_call: false),
+        ActorSeen(id: "agy:252a0324", name: "Flefil · Subagent Auto-Discovery", voice: "af_nova", working_on: "Fixing popover", speaking: false, provider: "antigravity", on_call: false),
+        ActorSeen(id: "agy:e71957b6", name: "Audit · 80d8a5db", voice: "am_adam", working_on: "Reviewing", speaking: false, provider: "antigravity", on_call: false),
+        ActorSeen(id: "proc:claude:1", name: "Claude Code · xdive", voice: nil, working_on: "Testing", speaking: false, provider: "claude", on_call: false),
+        ActorSeen(id: "proc:claude:2", name: "Claude Code · ai-command-center", voice: nil, working_on: "Editing", speaking: false, provider: "claude", on_call: false),
+        // Exact duplicate id must still be collapsed once
+        ActorSeen(id: "agy:80d8a5db", name: "Antigravity · 80d8a5db", voice: nil, working_on: "Auditing", speaking: false, provider: "antigravity", on_call: false),
+    ]
+
+    let strip = ActiveActors.strip(from: actors)
+    #expect(strip.visible.count == 7, "all 7 distinct live actors must stay visible without bare-provider collapse or 6-item cap")
+    #expect(strip.overflowCount == 0)
+    #expect(Set(strip.visible.map(\.id)).count == 7)
+    #expect(ActiveActors.chipLabel(for: actors[3]) == "Flefil")
+    #expect(ActiveActors.chipLabel(for: actors[4]) == "Audit")
+}
+
+@MainActor
+@Test func multiTargetActorSelectionSupportsSingleSubsetAndAllModes() throws {
+    // 1. Plain click targets 1 actor; clicking same sole target clears back to ALL (`[]`)
+    let s1 = TeammatesSelection.apply(tappedID: "a", currentTargets: [], additive: false)
+    #expect(s1 == ["a"])
+    let s2 = TeammatesSelection.apply(tappedID: "a", currentTargets: s1, additive: false)
+    #expect(s2.isEmpty)
+
+    // 2. Shift/Cmd additive click toggles N×N subsets cleanly
+    let m1 = TeammatesSelection.apply(tappedID: "b", currentTargets: ["a"], additive: true)
+    #expect(m1 == ["a", "b"])
+    let m2 = TeammatesSelection.apply(tappedID: "c", currentTargets: m1, additive: true)
+    #expect(m2 == ["a", "b", "c"])
+    let m3 = TeammatesSelection.apply(tappedID: "b", currentTargets: m2, additive: true)
+    #expect(m3 == ["a", "c"])
+
+    // 3. Pruning removes dissolved actors while preserving order
+    #expect(TeammatesSelection.prune(["a", "b", "c"], keeping: ["c", "a"]) == ["a", "c"])
+
+    // 4. Control payload uses `set_targeted_actors` with `targeted_actor_ids` (`[]` = ALL)
+    let allPayload = PopoverView.syncTargetedActorsPayload([])
+    #expect(allPayload["op"] as? String == "set_targeted_actors")
+    #expect((allPayload["targeted_actor_ids"] as? [String]) == [])
+
+    let subsetPayload = PopoverView.syncTargetedActorsPayload(["a", "c"])
+    #expect((subsetPayload["targeted_actor_ids"] as? [String]) == ["a", "c"])
+
+    // 5. MultiTargetActorDetailStrip renders cleanly within the 328pt popover interior
+    let targets = [
+        ActorSeen(id: "a", name: "Neon", voice: "af_bella", working_on: "Coordinating", speaking: false, provider: "antigravity", on_call: true),
+        ActorSeen(id: "b", name: "Flefil · Popover", voice: "af_nova", working_on: "Testing", speaking: false, provider: "antigravity", on_call: false),
+    ]
+    let stripView = MultiTargetActorDetailStrip(
+        actors: targets,
+        messageExpanded: .constant(true),
+        onSendMessage: { _, _ in true },
+        onTargetAll: {}
+    )
+    .frame(width: 328)
+    .environment(\.colorScheme, .dark)
+    .environment(\.livingAvatarStatic, true)
+    let renderer = ImageRenderer(content: stripView)
+    renderer.scale = 2
+    let cg = try #require(renderer.cgImage)
+    #expect(cg.width == 656)
+    #expect(cg.height > 60)
 }

@@ -910,3 +910,300 @@ def test_real_local_discovery_smoke_never_crashes_and_never_injects_fake_actors(
         assert d["status"] in ("working", "idle", "dissolving")
         assert d["transport"] in ("socket", "inbox", "harness", "wake")
 
+
+def test_antigravity_parent_merges_with_socket_neon_while_all_subagents_get_roles_and_spoken_names(tmp_path: Path):
+    """Bug 1 regression:
+    - `agy acp --app-data-dir antigravity-acp` & macOS `.app/Contents/` helpers never emit noise rows.
+    - `present:t3-neon-5bab9ceb#neon` merges with persistent parent `agy:7540c7ed-...` (zero duplicate parent).
+    - ALL spawned subagents (`3339be72`, `80d8a5db`, `252a0324`) stay separate, stay `"working"` across
+      Antigravity `GENERIC` tool-result rows, extract their real parent `invoke_subagent` Role, and get
+      unique pronounceable call-names from `give-each-ai-a-name-and-voice` (never `"Antigravity · <8hex>"`).
+    """
+
+    async def run():
+        clock = FakeClock()
+        agy_root = tmp_path / "agy"
+        inbox_dir = tmp_path / "inbox"
+
+        parent_id = "7540c7ed-33d6-49d5-afe5-806169cb5839"
+        child_a = "3339be72-e42d-44ad-ab7b-1c2d61513075"
+        child_b = "80d8a5db-1111-4444-8888-aaaaaaaaaaaa"
+
+        # Parent transcript spawning two subagents via invoke_subagent + GENERIC Created results
+        _write_agy_conversation(
+            agy_root,
+            parent_id,
+            [
+                {
+                    "step_index": 0,
+                    "source": "USER",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "content": "<USER_REQUEST>Ship the fixes</USER_REQUEST>",
+                },
+                {
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [
+                        {
+                            "name": "invoke_subagent",
+                            "args": {"Role": '"Voice Gate & Multi-Target Fixer"', "TypeName": '"self"'},
+                        },
+                        {
+                            "name": "invoke_subagent",
+                            "args": {"Role": '"Subagent Auto-Discovery Fixer"', "TypeName": '"self"'},
+                        },
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "source": "SYSTEM",
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": (
+                        "Created the following subagent:\n"
+                        + json.dumps(
+                            {
+                                "conversationId": child_a,
+                                "workspaceUris": ["file:///Users/test/dev/xdive"],
+                            }
+                        )
+                    ),
+                },
+                {
+                    "step_index": 3,
+                    "source": "SYSTEM",
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": (
+                        "Created the following subagent:\n"
+                        + json.dumps(
+                            {
+                                "conversationId": child_b,
+                                "workspaceUris": ["file:///Users/test/dev/xdive"],
+                            }
+                        )
+                    ),
+                },
+            ],
+            mtime=clock.wall - 1.0,
+        )
+
+        # Child A currently mid-turn on a GENERIC tool result (must stay "working", NOT "idle"!)
+        _write_agy_conversation(
+            agy_root,
+            child_a,
+            [
+                {
+                    "step_index": 0,
+                    "source": "SYSTEM",
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": f"[Message] timestamp=2026-12-19T14:13:19Z sender={parent_id} content=Fix voice gate",
+                },
+                {
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": "/tmp/a.py"}}],
+                },
+                {
+                    "step_index": 2,
+                    "source": "SYSTEM",
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Showing lines 1-50",
+                },
+            ],
+            mtime=clock.wall - 12.0,
+        )
+
+        # Child B currently running a tool command
+        _write_agy_conversation(
+            agy_root,
+            child_b,
+            [
+                {
+                    "step_index": 0,
+                    "source": "SYSTEM",
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "content": f"[Message] timestamp=2026-12-19T14:13:19Z sender={parent_id} content=Fix popover",
+                },
+                {
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "RUNNING",
+                    "tool_calls": [{"name": "run_command", "args": {"toolSummary": "Run unit tests"}}],
+                },
+            ],
+            mtime=clock.wall - 2.0,
+        )
+
+        # Noise processes that MUST be filtered out (`agy acp ...`, Electron/Crashpad `.app/Contents/`)
+        noise_procs = [
+            ProcessInfo(
+                pid=87115,
+                ppid=49959,
+                stat="Ss",
+                command="/Users/test/.local/bin/agy acp --gemini-dir /tmp/g --app-data-dir antigravity-acp",
+            ),
+            ProcessInfo(
+                pid=41227,
+                ppid=49936,
+                stat="S",
+                command="/Applications/T3 Code (Nightly).app/Contents/Frameworks/T3 Code (Nightly) Helper (Renderer).app/Contents/MacOS/T3 Code",
+            ),
+            ProcessInfo(
+                pid=81307,
+                ppid=1,
+                stat="S",
+                command="/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex",
+            ),
+        ]
+
+        registry = LiveActorRegistry(
+            antigravity_roots=[agy_root],
+            t3_roots=[],
+            process_scanner=lambda: list(noise_procs),
+            inbox_dir=inbox_dir,
+            signing_key=b"test-signing-key-bug1-subagents!",
+            clock=clock.mono,
+            wall_clock=clock.wall_time,
+            probe_v80_7=False,
+        )
+        hub = Hub(cfg=None, live_actor_registry=registry)
+        hub.hearing.clock = clock.mono
+
+        reader, task, _ = await _start_present(
+            hub,
+            {
+                "op": "present",
+                "client": "t3-neon-5bab9ceb",
+                "kind": "antigravity",
+                "name": "Neon",
+                "provider": "antigravity",
+                "ephemeral": False,
+                "where": {"T3CODE_THREAD_ID": "5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d"},
+            },
+        )
+        try:
+            res = await _send_control(hub, {"op": "actors_live"})
+            actors = res["value"]["actors"]
+            ids = {a["id"] for a in actors}
+
+            # Zero daemon/helper noise and zero duplicate parent `agy:7540c7ed-...`
+            assert not any(aid.startswith("proc:") for aid in ids), f"Daemon/helper noise leaked: {actors}"
+            assert f"agy:{parent_id}" not in ids, f"Parent session was not merged into socket Neon: {actors}"
+            assert "present:t3-neon-5bab9ceb#neon" in ids
+
+            # Both distinct child subagents MUST be present and working!
+            assert f"agy:{child_a}" in ids
+            assert f"agy:{child_b}" in ids
+            assert len(actors) == 3
+
+            sub_a = next(a for a in actors if a["id"] == f"agy:{child_a}")
+            sub_b = next(a for a in actors if a["id"] == f"agy:{child_b}")
+            assert sub_a["status"] == "working"
+            assert sub_b["status"] == "working"
+            assert sub_a["ephemeral"] is True
+            assert sub_b["ephemeral"] is True
+            assert not sub_a["name"].startswith("Antigravity · ")
+            assert not sub_b["name"].startswith("Antigravity · ")
+            assert "Voice Gate" in sub_a["name"]
+            assert "Subagent Auto-Discovery" in sub_b["name"]
+            assert sub_a["name"].split(" · ")[0] != sub_b["name"].split(" · ")[0]
+            assert sub_a["cwd"] == "/Users/test/dev/xdive"
+            assert sub_b["working_on"] == "Run unit tests"
+        finally:
+            reader.feed_eof()
+            await task
+
+    asyncio.run(run())
+
+
+def test_hub_multi_target_selection_and_batch_actor_steer(tmp_path: Path):
+    """Bug 2 regression: `set_targeted_actors` / `get_targeted_actors` (`[]` = ALL) + N×N `actor_steer`."""
+
+    async def run():
+        clock = FakeClock()
+        agy_root = tmp_path / "agy"
+        inbox_dir = tmp_path / "inbox"
+
+        for cid, role in (("sub-one", "Alpha Worker"), ("sub-two", "Beta Worker"), ("sub-three", "Gamma Worker")):
+            _write_agy_conversation(
+                agy_root,
+                cid,
+                [
+                    {
+                        "step_index": 0,
+                        "source": "SYSTEM",
+                        "type": "SYSTEM_MESSAGE",
+                        "status": "DONE",
+                        "content": f"You are running as a subagent. Role: {role}",
+                    },
+                    {
+                        "step_index": 1,
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "status": "RUNNING",
+                    },
+                ],
+                mtime=clock.wall - 1.0,
+            )
+
+        registry = LiveActorRegistry(
+            antigravity_roots=[agy_root],
+            t3_roots=[],
+            process_scanner=lambda: [],
+            inbox_dir=inbox_dir,
+            signing_key=b"test-signing-key-bug2-multitarget",
+            clock=clock.mono,
+            wall_clock=clock.wall_time,
+            probe_v80_7=False,
+        )
+        hub = Hub(cfg=None, live_actor_registry=registry)
+        await _send_control(hub, {"op": "actors_live"})
+
+        # Default is ALL (`[]`)
+        got0 = await _send_control(hub, {"op": "get_targeted_actors"})
+        assert got0["value"]["targeted_actor_ids"] == []
+        assert got0["value"]["mode"] == "all"
+
+        # Select 2 of 3 agents
+        set2 = await _send_control(
+            hub,
+            {"op": "set_targeted_actors", "targeted_actor_ids": ["agy:sub-one", "agy:sub-three", "agy:sub-one"]},
+        )
+        assert set2["value"]["targeted_actor_ids"] == ["agy:sub-one", "agy:sub-three"]
+        assert set2["value"]["mode"] == "subset"
+        assert hub.targeted_actor_ids == ["agy:sub-one", "agy:sub-three"]
+        assert hub.live_actors.targeted_actor_ids == ["agy:sub-one", "agy:sub-three"]
+        assert getattr(hub.hearing, "targeted_actor_ids", None) == ["agy:sub-one", "agy:sub-three"]
+
+        # Multi-target steer reaches BOTH selected agents in one call
+        steered = await _send_control(
+            hub,
+            {
+                "op": "actor_steer",
+                "targeted_actor_ids": ["agy:sub-one", "agy:sub-three"],
+                "text": "Pause and report progress",
+                "modality": "text",
+            },
+        )
+        assert steered["value"]["ok"] is True
+        assert steered["value"]["count"] == 2
+        assert steered["value"]["actor_ids"] == ["agy:sub-one", "agy:sub-three"]
+
+        # Clear back to ALL (`[]`)
+        cleared = await _send_control(hub, {"op": "set_targeted_actors", "targeted_actor_ids": []})
+        assert cleared["value"]["targeted_actor_ids"] == []
+        assert cleared["value"]["mode"] == "all"
+
+    asyncio.run(run())
+
+

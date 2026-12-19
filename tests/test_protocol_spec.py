@@ -328,7 +328,7 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
 
 # ------------------------------------------------------------------ Swift client (static)
 def swift_source() -> str:
-    for rel in ("app/Sources/XdiveCore/Protocol.swift", "clients/macos/Sources/FreefallCore/Protocol.swift"):
+    for rel in ("app/Sources/XdiveCore/Protocol.swift",):
         if (ROOT / rel).is_file():
             return (ROOT / rel).read_text(encoding="utf-8")
     pytest.skip("Swift client not in this checkout")
@@ -422,8 +422,8 @@ def compatible(swift: str, types: set[str] | None) -> bool:
 def test_swift_declares_the_same_events():
     names = swift_event_names(swift_source())
     assert names[C2B] == set(events(C2B))
-    # Wave 2 Lane D adds these brain-to-client events; Wave 2 Lane E owns Swift declarations in app/Sources/**.
-    swift_pending = {"screen_layer.ready", "voice_gate_rejected"}
+    # Brain-to-client events pending Swift EventType declarations in app/Sources/XdiveCore/Protocol.swift.
+    swift_pending = {"screen_layer.ready", "voice.routing.receipt"}
     assert names[B2C] == set(events(B2C)) - swift_pending
 
 

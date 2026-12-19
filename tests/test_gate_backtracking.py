@@ -19,7 +19,7 @@ from pathlib import Path
 from xdive.safety import gate as g
 
 DATA = json.loads(
-    (Path(__file__).resolve().parents[1] / "clients/brain/gate/tests/fixtures/backtracking.json").read_text(
+    (Path(__file__).resolve().parents[1] / "tests/fixtures/backtracking.json").read_text(
         encoding="utf-8"
     )
 )

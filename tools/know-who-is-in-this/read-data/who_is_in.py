@@ -15,20 +15,108 @@ measuring and `new_voice_shortest_seconds` how long an unknown voice must speak 
 
 from __future__ import annotations
 
+import ctypes
+import json
 import math
 import re
+import subprocess
+import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 KINDS = {"voice": {"record": "voice-print", "size": 256}, "face": {"record": "face-print", "size": 512}}
 
-# Values for the 256-number wespeaker voice print and the 512-number ArcFace face print (the two models chosen by
-# measurement, Dec 3 2026: see the README). Voice: one person's clips scored 0.70 to 1.0 against each other and other
-# people 0.50 or less. Face: faces narrower than 28 px (in a 1920 px picture) are not named.
-VOICE_RULES = {"shortest_seconds": 1.0, "person_at_least": 0.62, "sure_by": 0.05, "maybe_at_least": 0.52,
-               "same_unknown_at_least": 0.62, "same_in_piece_at_least": 0.62, "new_voice_shortest_seconds": 2.5}
+_HERE = Path(__file__).resolve().parent
+_VOICE_RULES_FILE = _HERE / "voice-rules.json"
+_DEFAULT_VOICE_RULES = {
+    "room_policy": "owner_only",
+    "open_when_empty": True,
+    "shortest_seconds": 1.0,
+    "person_at_least": 0.54,
+    "sure_by": 0.05,
+    "maybe_at_least": 0.45,
+    "same_unknown_at_least": 0.58,
+    "same_in_piece_at_least": 0.58,
+    "new_voice_shortest_seconds": 2.5,
+    "adapt_guard_floor": 0.50,
+    "adapt_other_reject": 0.72,
+    "adapt_duplicate_at_least": 0.94,
+    "adapt_max_rolling": 12,
+    "allowed_adapt_provenances": ["live_mic", "push_to_talk", "that_was_me"],
+}
+
+
+def load_voice_rules(path: Path | None = None) -> dict:
+    """Load calibrated speaker-attribution rules from DATA (`read-data/voice-rules.json`)."""
+    target = Path(path) if path is not None else _VOICE_RULES_FILE
+    rules = dict(_DEFAULT_VOICE_RULES)
+    if target.is_file():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                rules.update({k: v for k, v in loaded.items() if k != "about"})
+        except (OSError, ValueError):
+            pass
+    return rules
+
+
+VOICE_RULES = load_voice_rules()
 FACE_RULES = {"person_at_least": 0.45, "sure_by": 0.05, "maybe_at_least": 0.30, "same_unknown_at_least": 0.45, "smallest_face_px": 28,
               "face_height_between": [0.85, 1.6], "nose_between": [0.40, 0.60], "turned_at_most": 0.5}
 WORDS = {"unknown": "Someone ({voice})", "unsure": "Unsure ({names}?)", "or": "or"}
+
+_RUST_DIR = _HERE.parent / "do-work" / "rust" / "target" / "release"
+_LIB_EXT = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
+_LIB_PREFIX = "" if sys.platform == "win32" else "lib"
+_RUST_BIN = _RUST_DIR / ("speaker-attribution.exe" if sys.platform == "win32" else "speaker-attribution")
+_RUST_LIB = None
+
+
+def _load_rust_attr():
+    """Load native Rust `speaker_attribution` cdylib once for sub-millisecond JSON FFI."""
+    global _RUST_LIB
+    if _RUST_LIB is not None:
+        return _RUST_LIB if _RUST_LIB is not False else None
+    lib_path = _RUST_DIR / f"{_LIB_PREFIX}speaker_attribution.{_LIB_EXT}"
+    if not lib_path.is_file():
+        _RUST_LIB = False
+        return None
+    try:
+        lib = ctypes.CDLL(str(lib_path))
+        for fn_name in (
+            "speaker_attribution_attribute_json",
+            "speaker_attribution_scrub_json",
+            "speaker_attribution_adapt_guard_json",
+        ):
+            fn = getattr(lib, fn_name)
+            fn.argtypes = [ctypes.c_char_p]
+            fn.restype = ctypes.c_void_p
+        lib.speaker_attribution_free_string.argtypes = [ctypes.c_void_p]
+        lib.speaker_attribution_free_string.restype = None
+        _RUST_LIB = lib
+        return lib
+    except (OSError, AttributeError):
+        _RUST_LIB = False
+        return None
+
+
+def _rust_json_call(ffi_name: str, cli_cmd: str, payload: dict) -> dict | None:
+    encoded = json.dumps(payload).encode("utf-8")
+    lib = _load_rust_attr()
+    if lib is not None:
+        ptr = getattr(lib, ffi_name)(encoded)
+        if not ptr:
+            return None
+        try:
+            raw = ctypes.string_at(ptr).decode("utf-8")
+        finally:
+            lib.speaker_attribution_free_string(ptr)
+        data = json.loads(raw)
+        return None if isinstance(data, dict) and "error" in data else data
+    if _RUST_BIN.is_file():
+        ran = subprocess.run([str(_RUST_BIN), cli_cmd], input=encoded, capture_output=True, check=True)
+        return json.loads(ran.stdout.decode("utf-8"))
+    return None
 
 
 class Refused(ValueError):
@@ -104,16 +192,130 @@ def best_of(vector, prints, rules):
     return None, score, [{"id": p["person"], "name": p["name"]} for p in maybe]
 
 
-def judge_me(vector, prints, rules=None):
-    """Whether one line's voice is the person marked `me` in the prints: "me", "other" (a named person who is not them, or
-    no one), "unsure" (it could be more than one person, so it is named nobody), or "short" (no vector: the stretch was too
-    short to measure). Found by the `me` flag, never by a name; the thresholds are VOICE_RULES unless `rules` gives them."""
+def attribute(vector, prints, rules=None) -> dict:
+    """Native Rust speaker attribution returning structured receipt:
+    `{decision, admitted, speaker_id, speaker_name, is_me, score, threshold, margin, recoverable, reason, room_policy, candidates}`."""
+    merged = {**VOICE_RULES, **(rules or {})}
+    clean_prints = [
+        {
+            "person": str(p.get("person") or slug(p.get("name") or "person")),
+            "name": str(p.get("name") or p.get("person") or "Person"),
+            "me": bool(p.get("me")),
+            "samples": [list(s) for s in (p.get("samples") or [])],
+            **({"enrolled_samples_count": int(p["enrolled_samples_count"])} if "enrolled_samples_count" in p else {}),
+        }
+        for p in (prints or [])
+        if isinstance(p, dict)
+    ]
+    res = _rust_json_call(
+        "speaker_attribution_attribute_json",
+        "attribute",
+        {
+            "vector": None if vector is None else [float(x) for x in vector],
+            "prints": clean_prints,
+            "rules": merged,
+        },
+    )
+    if res is not None:
+        return res
+    # Pure fallback only if native Rust binary/cdylib is not yet compiled on this host.
     if vector is None:
-        return "short"
-    who, _score, unsure = best_of(vector, prints, {**VOICE_RULES, **(rules or {})})
+        return {
+            "decision": "short",
+            "admitted": False,
+            "speaker_id": None,
+            "speaker_name": None,
+            "is_me": False,
+            "score": None,
+            "threshold": round(float(merged["person_at_least"]), 4),
+            "margin": None,
+            "recoverable": False,
+            "reason": "too_short",
+            "room_policy": str(merged.get("room_policy") or "owner_only"),
+            "candidates": [],
+        }
+    who, score, unsure = best_of(vector, prints, merged)
     if who is not None:
-        return "me" if who["me"] else "other"
-    return "unsure" if unsure else "other"
+        decision = "me" if who["me"] else ("enrolled" if merged.get("room_policy") in ("enrolled_people", "anyone") else "other")
+        return {
+            "decision": decision,
+            "admitted": decision in ("me", "enrolled"),
+            "speaker_id": who["id"],
+            "speaker_name": who["name"],
+            "is_me": bool(who["me"]),
+            "score": round(float(score), 4),
+            "threshold": round(float(merged["person_at_least"]), 4),
+            "margin": None,
+            "recoverable": False,
+            "reason": "matched_owner" if who["me"] else "other_enrolled_person",
+            "room_policy": str(merged.get("room_policy") or "owner_only"),
+            "candidates": [{"id": who["id"], "name": who["name"], "score": round(float(score), 4)}],
+        }
+    decision = "unsure" if unsure else "other"
+    return {
+        "decision": decision,
+        "admitted": False,
+        "speaker_id": None,
+        "speaker_name": None,
+        "is_me": False,
+        "score": round(float(score), 4),
+        "threshold": round(float(merged["person_at_least"]), 4),
+        "margin": None,
+        "recoverable": True,
+        "reason": "below_threshold_maybe" if unsure else "below_threshold",
+        "room_policy": str(merged.get("room_policy") or "owner_only"),
+        "candidates": [{"id": c["id"], "name": c["name"], "score": round(float(score), 4)} for c in unsure],
+    }
+
+
+def scrub_poisoned_adapted(samples, enrolled_samples_count: int, adapt_guard_floor: float | None = None) -> dict:
+    """Scrub rolling adapted vectors below `adapt_guard_floor` via native Rust `speaker-attribution`."""
+    floor = float(VOICE_RULES.get("adapt_guard_floor", 0.50) if adapt_guard_floor is None else adapt_guard_floor)
+    res = _rust_json_call(
+        "speaker_attribution_scrub_json",
+        "scrub",
+        {
+            "samples": [list(s) for s in (samples or [])],
+            "enrolled_samples_count": int(enrolled_samples_count),
+            "adapt_guard_floor": floor,
+        },
+    )
+    if res is not None:
+        return res
+    raise RuntimeError(f"native Rust speaker-attribution not built at {_RUST_DIR}")
+
+
+def check_adapt_guard(
+    candidate,
+    enrolled_samples,
+    all_owner_samples,
+    other_samples,
+    *,
+    provenance: str = "push_to_talk",
+    rules=None,
+) -> dict:
+    """Provenance-guarded adaptation gate via native Rust `speaker-attribution`."""
+    merged = {**VOICE_RULES, **(rules or {})}
+    res = _rust_json_call(
+        "speaker_attribution_adapt_guard_json",
+        "adapt-guard",
+        {
+            "candidate": [float(x) for x in candidate],
+            "enrolled_samples": [list(s) for s in (enrolled_samples or [])],
+            "all_owner_samples": [list(s) for s in (all_owner_samples or [])],
+            "other_samples": [list(s) for s in (other_samples or [])],
+            "provenance": str(provenance or ""),
+            "rules": merged,
+        },
+    )
+    if res is not None:
+        return res
+    raise RuntimeError(f"native Rust speaker-attribution not built at {_RUST_DIR}")
+
+
+def judge_me(vector, prints, rules=None):
+    """Whether one line's voice is admitted under the active room policy ("me", "enrolled", "open", "other", "unsure", "short")."""
+    return attribute(vector, prints, rules=rules)["decision"]
 
 
 def pooled(vectors, weights):

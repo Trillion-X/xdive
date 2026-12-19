@@ -16,6 +16,10 @@ Cross-platform OS screen input, coordinate mapping, window focus, accessibility 
 - `ax.py`: macOS Accessibility element inspection and `AXPress` (`AXElement`, `element_chain`, `press`, `is_trusted`).
 - `interrupt.py` / `interrupt_win.py`: Listen-only user input monitor (`UserInputMonitor`) that ignores tagged synthetic events and invokes callbacks on real user input or double-Escape stop.
 
+## Native Windows & Linux Bindings (`do-work/native/`)
+
+Preserved cross-platform Rust OS bindings (Windows UI Automation COM, background Win32 window messages, HKL keys, `SetWindowsHookExW`, DWM window enumeration; Linux AT-SPI D-Bus, X11 XTest/XInput2, Wayland RemoteDesktop portal, `/proc` identity) live in `do-work/native/windows/` and `do-work/native/linux/` with full provenance in `do-work/native/PROVENANCE.json`.
+
 ## Running tests
 
 ```bash

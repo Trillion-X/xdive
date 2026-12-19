@@ -1,0 +1,67 @@
+{
+  "kind": "native-os-bindings-provenance",
+  "canonical_tool": "tool:capture-the-screen",
+  "preserved_on": "2026-12-19",
+  "origin": {
+    "repository": "xdive",
+    "removed_crates": [
+      "clients/windows (freefall-windows)",
+      "clients/linux (freefall-linux)"
+    ],
+    "reason": "L101 preservation of real non-stub Windows (WGC/D3D11/DXGI/WIC) and Linux (X11 Composite/Damage/RandR + Wayland ScreenCast Portal + PipeWire SHM/DMA-BUF) screen-capture bindings before deleting unlinked clients/freefall-* Rust crates."
+  },
+  "pinned_rust_dependencies": {
+    "windows": "=0.62.2",
+    "x11rb": "=0.13.2",
+    "zbus": "=5.13.2",
+    "pipewire": "=0.9.2",
+    "jpeg-encoder": "=0.6.1"
+  },
+  "files": [
+    {
+      "path": "windows/capture.rs",
+      "moved_from": "clients/windows/src/win/capture.rs",
+      "os_apis": ["Windows.Graphics.Capture", "Direct3D11", "DXGI", "EnumDisplayMonitors"]
+    },
+    {
+      "path": "windows/jpeg.rs",
+      "moved_from": "clients/windows/src/win/jpeg.rs",
+      "os_apis": ["WIC IWICImagingFactory", "COM IStream"]
+    },
+    {
+      "path": "windows/frame.rs",
+      "moved_from": "clients/windows/src/frame.rs",
+      "os_apis": ["BGRA packing", "Private-mode window compositing", "downscaling", "BGR24"]
+    },
+    {
+      "path": "linux/x11_capture.rs",
+      "moved_from": "clients/linux/src/x11.rs",
+      "os_apis": ["X11 root capture", "XComposite per-window pixmaps", "XDamage", "XRandR"]
+    },
+    {
+      "path": "linux/portal.rs",
+      "moved_from": "clients/linux/src/portal.rs",
+      "os_apis": ["xdg-desktop-portal ScreenCast session & stream state"]
+    },
+    {
+      "path": "linux/portal_dbus.rs",
+      "moved_from": "clients/linux/src/portal_dbus.rs",
+      "os_apis": ["zbus D-Bus ScreenCast portal calls"]
+    },
+    {
+      "path": "linux/pw.rs",
+      "moved_from": "clients/linux/src/pw.rs",
+      "os_apis": ["PipeWire video stream", "SHM buffers", "linear DMA-BUF modifier negotiation"]
+    },
+    {
+      "path": "linux/pixels.rs",
+      "moved_from": "clients/linux/src/pixels.rs",
+      "os_apis": ["BGRA/BGRX/RGBX conversion", "compositing", "pure-Rust JPEG encoding"]
+    },
+    {
+      "path": "linux/display.rs",
+      "moved_from": "clients/linux/src/display.rs",
+      "os_apis": ["XDG_SESSION_TYPE / WAYLAND_DISPLAY / DISPLAY detection"]
+    }
+  ]
+}

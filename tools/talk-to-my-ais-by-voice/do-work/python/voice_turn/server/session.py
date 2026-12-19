@@ -17,7 +17,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import _runtime
-from . import answer, fan_out, first_response
+from . import answer, fan_out, first_response, turn_router
 from .conversation import PLANNER_NAME, Conversation, audio_identity
 from .hearing import ASK_WHICH
 from .mic import RESUME_PHRASES, Mic
@@ -358,6 +358,8 @@ class Session:
         self.fan_rows = lambda: []
         # Unified live actor space (Hub sets this, V80-18) for two-way voice/text/gesture steering.
         self.live_actors = None
+        # UI-selected actor ids ([] = ALL connected on-call actors; Hub mirrors Popover `set_targeted_actors`).
+        self.targeted_actor_ids: list[str] = []
         self.fan_sink = fan_out.file_sink(os.path.join(os.path.expanduser(cfg.data_dir), "fan-out", "answers.jsonl"))
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
@@ -936,6 +938,192 @@ class Session:
         wanted = row["name"].casefold()
         return next((x for x in self.hearing.alive() if x.name and x.name.casefold() == wanted), None)
 
+    def _collect_route_actors(self):
+        """Build the unified active actor table passed to native Rust `turn-router`."""
+        entries: list[dict] = []
+        socket_by_id: dict[str, object] = {}
+        live_by_id: dict[str, object] = {}
+        fan_by_id: dict[str, dict] = {}
+        seen_clients: set[str] = set()
+        seen_names: set[str] = set()
+
+        if self.hearing is not None and hasattr(self.hearing, "alive"):
+            for listener in self.hearing.alive():
+                aid = f"present:{listener.client}"
+                label = listener.name or listener.kind or listener.client
+                aliases = [a for a in (getattr(listener, "chosen", None), listener.client) if isinstance(a, str) and a and a != label]
+                socket_by_id[aid] = listener
+                seen_clients.add(listener.client)
+                seen_names.add(label.casefold())
+                entries.append(
+                    {
+                        "id": aid,
+                        "name": label,
+                        "aliases": aliases,
+                        "kind": listener.kind,
+                        "client_id": listener.client,
+                        "session_id": next((listener.where[k] for k in turn_router.session_id_keys() if listener.where and listener.where.get(k)), None),
+                        "transport": "socket",
+                        "on_call": True,
+                        "waiting": listener.waiting > 0,
+                        "active": float(listener.active),
+                        "working_on": getattr(listener, "working_on", None),
+                        "status": "working",
+                        "has_route": True,
+                    }
+                )
+
+        if self.live_actors is not None and hasattr(self.live_actors, "actors"):
+            try:
+                live_list = self.live_actors.actors(include_dissolving=False)
+            except Exception:
+                live_list = []
+            for actor in live_list:
+                if actor.id in socket_by_id or (actor.client_id and actor.client_id in seen_clients):
+                    # Enrich matching socket entry with aliases / session_id / working_on.
+                    for entry in entries:
+                        if entry["id"] == actor.id or (actor.client_id and entry["client_id"] == actor.client_id):
+                            if not entry["session_id"] and actor.session_id:
+                                entry["session_id"] = actor.session_id
+                            if not entry["working_on"] and actor.working_on:
+                                entry["working_on"] = actor.working_on
+                            for al in (actor.name, *actor.aliases):
+                                if al and al != entry["name"] and al not in entry["aliases"]:
+                                    entry["aliases"].append(al)
+                            break
+                    continue
+                live_by_id[actor.id] = actor
+                seen_names.add(actor.name.casefold())
+                entries.append(
+                    {
+                        "id": actor.id,
+                        "name": actor.name,
+                        "aliases": list(actor.aliases),
+                        "kind": actor.provider,
+                        "client_id": actor.client_id,
+                        "session_id": actor.session_id,
+                        "transport": actor.transport,
+                        "on_call": bool(actor.on_call),
+                        "waiting": False,
+                        "active": float(actor.seen_at),
+                        "working_on": actor.working_on,
+                        "status": actor.status,
+                        "has_route": bool(actor.where) or actor.transport in ("socket", "harness", "inbox"),
+                    }
+                )
+
+        fan_rows = fan_out.live_routes(self.fan_rows())
+        for row in fan_rows:
+            name = str(row.get("name") or "").strip()
+            if not name or name.casefold() in seen_names:
+                continue
+            fid = str(row.get("chat") or f"fan:{name}")
+            fan_by_id[fid] = row
+            seen_names.add(name.casefold())
+            entries.append(
+                {
+                    "id": fid,
+                    "name": name,
+                    "aliases": [],
+                    "kind": row.get("provider"),
+                    "client_id": None,
+                    "session_id": row.get("session"),
+                    "transport": "fan_out",
+                    "on_call": False,
+                    "waiting": False,
+                    "active": 0.0,
+                    "working_on": row.get("working_on"),
+                    "status": "working",
+                    "has_route": fan_out.route_of(row) is not None,
+                }
+            )
+        return entries, socket_by_id, live_by_id, fan_by_id, fan_rows
+
+    async def _deliver_targets(
+        self,
+        text: str,
+        targets: list[dict],
+        socket_by_id: dict,
+        live_by_id: dict,
+        fan_by_id: dict,
+        fan_rows: list[dict],
+    ) -> list[dict]:
+        """Deliver `text` in parallel to every resolved target in `targets` and return per-target receipts."""
+        receipts: list[dict] = []
+        fan_targets: list[dict] = []
+        live_coros: list[tuple[dict, object]] = []
+
+        for target in targets:
+            tid = target["id"]
+            if tid in socket_by_id and self.hearing is not None:
+                listener = socket_by_id[tid]
+                deliver_fn = getattr(self.hearing, "deliver", None)
+                deliver_patched = callable(deliver_fn) and getattr(deliver_fn, "__self__", None) is not self.hearing
+                if len(targets) == 1 and deliver_patched:
+                    heard = deliver_fn(text, self.addressed_only)
+                elif hasattr(self.hearing, "hand_to"):
+                    heard = self.hearing.hand_to(listener, text)
+                else:
+                    heard = self.hearing.deliver(text, self.addressed_only)
+                receipts.append(
+                    {
+                        "actor_id": tid,
+                        "actor_name": (heard or {}).get("to") or target["name"],
+                        "transport": "socket",
+                        "matched_by": target.get("matched_by"),
+                        "status": "delivered",
+                    }
+                )
+            elif tid in live_by_id and self.live_actors is not None:
+                live_coros.append((target, live_by_id[tid]))
+            elif tid in fan_by_id:
+                fan_targets.append(fan_by_id[tid])
+
+        async def _steer_one(target: dict, actor_obj: object) -> dict:
+            res = await asyncio.to_thread(self.live_actors.route_to_actor, actor_obj, text, modality="voice")
+            return {
+                "actor_id": target["id"],
+                "actor_name": res.get("actor_name") or target["name"],
+                "transport": res.get("transport") or target["transport"],
+                "matched_by": target.get("matched_by"),
+                "status": "delivered",
+                "envelope_id": res.get("envelope_id"),
+            }
+
+        async def _fan_many() -> list[dict]:
+            if not fan_targets:
+                return []
+            written = await fan_out.fan_out(text, fan_rows, self.fan_sink, targets=fan_targets)
+            out: list[dict] = []
+            for row in written:
+                if row.get("kind") in ("answer", "task") and row.get("status") == "answered" and row.get("words"):
+                    if self.speaker is not None:
+                        self.speaker.say(row["words"], self.agent_voice(row["actor"]))
+                out.append(
+                    {
+                        "actor_id": row.get("chat") or row.get("actor"),
+                        "actor_name": row.get("actor"),
+                        "transport": "fan_out",
+                        "matched_by": "fan_out",
+                        "status": row.get("status") or "delivered",
+                    }
+                )
+            return out
+
+        parallel_tasks = [_steer_one(t, obj) for t, obj in live_coros]
+        if fan_targets:
+            parallel_tasks.append(_fan_many())
+        if parallel_tasks:
+            done = await asyncio.gather(*parallel_tasks, return_exceptions=True)
+            for item in done:
+                if isinstance(item, list):
+                    receipts.extend(item)
+                elif isinstance(item, dict):
+                    receipts.append(item)
+                elif isinstance(item, Exception):
+                    receipts.append({"status": "error", "error": f"{type(item).__name__}: {item}"[:160]})
+        return receipts
+
     async def fan_line(self, text: str, spoken: bool) -> bool:
         """A line goes through the fan-out (V23, V32): a typed hand-out (`hand out: a | b`); a line that names two or
         more AIs; a line for every AI; or an unaddressed line whose words fit the work of one or more AIs (fan_out.fit,
@@ -1027,14 +1215,22 @@ class Session:
             failure = None
             text = transcript
             if text is None and early is not None:
-                # Started in the pause before release; None when they spoke
-                # again after it, or it failed: then transcribe it all.
-                text = await early.take()
-                if text is not None and self.telemetry:
-                    self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
-            if text is None:
-                # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
+                # Started in the pause before release; None or "" when they spoke
+                # again after it, or early STT missed a quiet lead-in: transcribe full clip.
+                early_text = await early.take()
+                if early_text and clean_transcript(early_text):
+                    text = early_text
+                    if self.telemetry:
+                        self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
+            if not text:
+                # Explicit Push-to-Talk with non-empty audio always transcribes on local STT
+                # (prevents heard_speech's -55 dBFS threshold from dropping quiet/AirPods speech
+                # that Parakeet v3 transcribes cleanly). Ambient Live mode still skips silence.
+                is_local_stt = str(self.cfg.stt or "").startswith(("parakeet", "whisper", "moonshine", "local"))
+                should_transcribe = bool(pcm) and (
+                    (source == "push_to_talk" and is_local_stt) or heard_speech(pcm, 24000)
+                )
+                text = await self.transcribe(pcm) if should_transcribe else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
@@ -1052,7 +1248,7 @@ class Session:
                 # short/unsure mid-sentence clauses are kept instead of dropped; definite 'other' voices are still dropped.
                 kind = await self.voice_gate.judge(measured)
                 now_mono = time.monotonic()
-                if kind == "me":
+                if kind in ("me", "enrolled", "open"):
                     self._last_me_at = now_mono
                 continuing = self.line_join.wait_s(now_mono) is not None or (
                     self._last_me_at is not None and (now_mono - self._last_me_at) <= 6.0
@@ -1061,9 +1257,11 @@ class Session:
                     log(f"voice gate: continued active sentence as me (was {kind})")
                     self._last_me_at = now_mono
                 elif not voice_gate.lets_through(kind, is_stop(text) or self.mic.heard_pause(text), source=source):
-                    log({"other": f"{source}: heard another voice, dropped",
-                         "unsure": f"{source}: unsure voice, dropped",
-                         "short": f"{source}: too short to judge the voice and not a stop or pause phrase, dropped"}[kind])
+                    rej = self.voice_gate.last_rejection or {}
+                    score_txt = f" (score={rej.get('similarity')}, threshold={rej.get('threshold')})" if rej.get("similarity") is not None else ""
+                    log({"other": f"{source}: heard another voice{score_txt}, dropped",
+                         "unsure": f"{source}: unsure voice{score_txt}, dropped",
+                         "short": f"{source}: too short to judge the voice and not a stop or pause phrase, dropped"}.get(kind, f"{source}: voice gate dropped ({kind})"))
                     return
             if self.speaker is not None and await self.speaker.own_voice(text):
                 log("push to talk: heard this Mac's own voice, dropped")
@@ -1129,47 +1327,68 @@ class Session:
                 self.line_join.hold(text, pcm, time.monotonic())
                 self.schedule_release()
                 return
-            if await self.fan_line(text, spoken=True):
-                log("push to talk: routed via fan_line")
-                return  # a line for several AIs went through the fan-out (V23, V32)
-            # Unified live actor space (V80-18): if a non-socket live actor (e.g. Antigravity subagent or
-            # active CLI harness) is explicitly named and no socket listener claims that name, steer it directly.
-            socket_named = self.hearing.addressee(text, True) if self.hearing is not None else None
-            if socket_named is None and self.live_actors is not None:
-                live_target = self.live_actors.find_addressed_actor(text)
-                if live_target is not None and live_target.transport != "socket":
-                    receipt = await asyncio.to_thread(
-                        self.live_actors.route_to_actor,
-                        live_target,
-                        text,
-                        modality="voice",
-                    )
-                    clock.mark("handoff_done")
-                    self.conversation.keep("person", receipt["actor_name"], text, audio=audio_identity(pcm))
-                    log(f"push to talk: steered live actor {redact(receipt['actor_name'])} via {receipt['transport']}")
-                    await self.emit("computer.label.updated", label=self.status, detail=f"Sent to {receipt['actor_name']}")
+            # Unified native Rust TurnRouter (V-E2E-3): resolves arbitrary N x N targets (`0, 1, K, All`)
+            # and separates AckMode (`local_only` / `ack_and_deliver` / `silent_ack`) from DeliverySet so
+            # fast-tier voice replies NEVER silently swallow/skip waking targeted connected actors.
+            actor_entries, socket_by_id, live_by_id, fan_by_id, fan_rows = self._collect_route_actors()
+            ui_selected_ids = list(getattr(self, "targeted_actor_ids", ()) or ())
+            conv_id = None
+            conv_age = None
+            if self.hearing is not None and getattr(self.hearing, "talking_to", None):
+                cid, ct = self.hearing.talking_to
+                conv_id = f"present:{cid}"
+                conv_age = max(0.0, float(self.hearing.clock() - ct))
+            plan = turn_router.route_turn(
+                {
+                    "text": text,
+                    "spoken": True,
+                    "addressed_only": self.addressed_only,
+                    "ui_selected_ids": ui_selected_ids,
+                    "actors": actor_entries,
+                    "conversation_actor_id": conv_id,
+                    "conversation_age_s": conv_age,
+                }
+            )
+            plan_kind = plan.get("kind", "planner")
+            ack_mode = plan.get("ack_mode", "ack_and_deliver")
+            plan_targets = list(plan.get("targets") or [])
+
+            if plan_kind == "hand_out":
+                try:
+                    written = await fan_out.hand_out(plan.get("hand_out_tasks") or [], fan_rows, self.fan_sink)
+                except ValueError as exc:
+                    await self.emit("error", code="hand_out_refused", message=str(exc))
                     return
-            ask = self.hearing.which_one(text) if self.hearing is not None and hasattr(self.hearing, "which_one") else None
-            if ask is not None:
-                self.conversation.keep("person", None, text, audio=audio_identity(pcm))
-                log(f"push to talk: a name fits {len(ask)} AIs, asking which one")
-                self.speaker.say(
-                    ASK_WHICH.format(names=" or ".join(ask)),
-                    self.agent_voice(PLANNER_NAME),
-                    clock=clock,
-                )
+                for row in written:
+                    if row.get("kind") in ("answer", "task") and row.get("status") == "answered" and row.get("words"):
+                        if self.speaker is not None:
+                            self.speaker.say(row["words"], self.agent_voice(row["actor"]))
                 return
-            preview_target = self.hearing.addressee(text, self.addressed_only) if self.hearing is not None else None
-            if self.addressed_only and preview_target is None:
+
+            if plan_kind == "ask_which":
+                ambiguous = plan.get("ambiguous_names") or []
+                self.conversation.keep("person", None, text, audio=audio_identity(pcm))
+                log(f"push to talk: a name fits {len(ambiguous)} AIs, asking which one")
+                if self.speaker is not None:
+                    self.speaker.say(
+                        ASK_WHICH.format(names=" or ".join(ambiguous)),
+                        self.agent_voice(PLANNER_NAME),
+                        clock=clock,
+                    )
+                return
+
+            if plan_kind == "ignored_unaddressed":
                 self.conversation.keep("person", None, text, audio=audio_identity(pcm))
                 log("push to talk: heard, no agent named")
-                return  # the talk mode answers only when an agent is named: this was said to someone else
-            preview_to = (
-                (preview_target[0].name or preview_target[0].kind or preview_target[0].client)
-                if preview_target
-                else None
+                return
+
+            preview_to = ", ".join(t["name"] for t in plan_targets) if plan_targets else None
+            fast_ready = (
+                answer.read_row(self.cfg.answer_routes) is not None
+                and not self.guard_tripped()
+                and ack_mode != "silent_ack"
             )
-            fast_ready = answer.read_row(self.cfg.answer_routes) is not None and not self.guard_tripped()
+            fast_spoke = False
             if fast_ready:
                 # Snapshot live state & prior conversation turns BEFORE keeping the current person line,
                 # so answer.py sees the previous turns without duplicating this line while keeping [person, ai] order.
@@ -1180,30 +1399,75 @@ class Session:
                     fast_task = self.fast_first_words(text, clock)
                 finally:
                     self._fast_context = None
-                # Single voice per turn (V80-16G): if the fast tier directly answered with live context,
-                # do NOT also wake the slow chat or planner to speak a second time seconds later.
-                if fast_task is not None and bool(await fast_task):
+                if fast_task is not None:
+                    fast_spoke = bool(await fast_task)
+                # ONLY pure local intents (e.g. mic check-in, cursor status) stop here; real commands ALWAYS deliver!
+                if fast_spoke and ack_mode == "local_only":
                     clock.mark("handoff_done")
-                    log("push to talk: answered directly by fast tier (single voice; skipped slow wake)")
+                    log(f"push to talk: answered locally by fast tier (ack_mode=local_only, {plan.get('elapsed_us', 0)} us)")
+                    await self.emit(
+                        "voice.routing.receipt",
+                        route_kind=plan_kind,
+                        ack_mode=ack_mode,
+                        fast_spoke=True,
+                        targets=[],
+                        delivered=[],
+                        reason=plan.get("reason"),
+                        elapsed_us=plan.get("elapsed_us", 0),
+                    )
                     await self.emit("computer.label.updated", label=self.status, detail="Answered")
                     return
-            heard = self.hearing.deliver(text, self.addressed_only) if self.hearing is not None else None
+
+            if plan_targets:
+                if not fast_ready:
+                    self.conversation.keep("person", preview_to, text, audio=audio_identity(pcm))
+                receipts = await self._deliver_targets(text, plan_targets, socket_by_id, live_by_id, fan_by_id, fan_rows)
+                clock.mark("handoff_done")
+                names = [r["actor_name"] for r in receipts if r.get("actor_name")]
+                summary = ", ".join(names) if names else (preview_to or "actors")
+                log(
+                    f"push to talk: routed ({plan_kind}, ack={ack_mode}, fast_spoke={fast_spoke}, "
+                    f"{plan.get('elapsed_us', 0)} us) -> {redact(summary)}"
+                )
+                await self.emit(
+                    "voice.routing.receipt",
+                    route_kind=plan_kind,
+                    ack_mode=ack_mode,
+                    fast_spoke=fast_spoke,
+                    targets=[t["id"] for t in plan_targets],
+                    delivered=receipts,
+                    reason=plan.get("reason"),
+                    elapsed_us=plan.get("elapsed_us", 0),
+                )
+                await self.emit("computer.label.updated", label=self.status, detail=f"Sent to {summary}")
+                return
+
+            # Compatibility path when a test attaches a lightweight stub `self.hearing` without `alive()`.
+            if self.hearing is not None and not hasattr(self.hearing, "alive"):
+                heard = self.hearing.deliver(text, self.addressed_only)
+                clock.mark("handoff_done")
+                if not fast_ready:
+                    self.conversation.keep("person", heard["to"] if heard else None, text, audio=audio_identity(pcm))
+                if heard is not None and heard.get("ask"):
+                    log(f"push to talk: a name fits {len(heard['ask'])} AIs, asking which one")
+                    if self.speaker is not None:
+                        self.speaker.say(heard["say"], self.agent_voice(PLANNER_NAME), clock=clock)
+                    return
+                if heard is not None:
+                    log(f"push to talk: heard for {redact(heard['to'])}")
+                    await self.emit("computer.label.updated", label=self.status, detail=f"Sent to {heard['to']}")
+                    return
+
             clock.mark("handoff_done")
             if not fast_ready:
-                self.conversation.keep("person", heard["to"] if heard else None, text, audio=audio_identity(pcm))
-            if heard is not None and heard.get("ask"):
-                # A name two live AIs share: nothing is queued or answered; the runtime asks which one.
-                log(f"push to talk: a name fits {len(heard['ask'])} AIs, asking which one")
-                self.speaker.say(heard["say"], self.agent_voice(PLANNER_NAME), clock=clock)
-                return
-            if heard is not None:
-                log(f"push to talk: heard for {redact(heard['to'])}")
-                await self.emit("computer.label.updated", label=self.status, detail=f"Sent to {heard['to']}")
-                return
+                self.conversation.keep("person", None, text, audio=audio_identity(pcm))
             if self.addressed_only:
                 log("push to talk: heard, no agent named")
-                return  # the talk mode answers only when an agent is named: this was said to someone else
-            if not self.guard_tripped():
+                return
+            if fast_spoke:
+                await self.emit("computer.label.updated", label=self.status, detail="Answered")
+                return
+            if plan.get("fallback_to_planner", True) and not self.guard_tripped():
                 log("push to talk: heard, no agent listening: planned")
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:

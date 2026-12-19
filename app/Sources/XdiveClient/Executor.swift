@@ -69,6 +69,16 @@ public final class Executor {
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
+    /// Last resolved target window for per-PID background delivery (mouse + keyboard).
+    private var lastWindow: (pid: pid_t, wid: CGWindowID)?
+    private var bgEventNumber: Int = 1
+    private var bgDownStrokes: [String: KeyStroke] = [:]
+    private lazy var bgEventSource: CGEventSource? = {
+        let s = CGEventSource(stateID: .privateState)
+        s?.userData = Xdive.eventTag
+        s?.localEventsSuppressionInterval = 0
+        return s
+    }()
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
@@ -228,11 +238,153 @@ public final class Executor {
 
     // MARK: - Target resolution
 
+    /// Visible app window metadata used for per-PID background event routing.
+    struct BackgroundWindow: Equatable, Sendable {
+        let pid: pid_t
+        let wid: CGWindowID
+        let bounds: CGRect
+    }
+
+    /// Private CoreGraphics window-number field read by AppKit when unpacking a
+    /// `CGEvent` posted via `postToPid`. Fields 91/92 alone leave `NSEvent.windowNumber == 0`,
+    /// causing unfocused AppKit/Chromium windows to drop clicks silently.
+    static let windowIDField = CGEventField(rawValue: 51)!
+    static let windowUnderPointerField = CGEventField(rawValue: 91)!
+    static let windowThatCanHandleField = CGEventField(rawValue: 92)!
+
+    /// Frontmost visible app window (normal layer 0 or app floating/sheet layer < 20)
+    /// containing global Quartz `point`, skipping invisible (alpha <= 0) windows and excluded PIDs.
+    static func backgroundWindow(
+        at point: CGPoint,
+        in info: [[String: Any]],
+        excluding: Set<pid_t>,
+        ownPID: pid_t,
+        ownClickThrough: Set<Int>
+    ) -> BackgroundWindow? {
+        for w in info {
+            guard let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  layer >= 0, layer < 20,
+                  let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  !excluding.contains(pid),
+                  let wid = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat]
+            else { continue }
+            if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
+            if pid == ownPID, ownClickThrough.contains(Int(wid)) { continue }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            guard r.width > 0, r.height > 0, r.contains(point) else { continue }
+            return BackgroundWindow(pid: pid, wid: wid, bounds: r)
+        }
+        return nil
+    }
+
+    /// Target app's visible window containing `point` (if given), else its frontmost visible window.
+    static func backgroundWindow(
+        for pid: pid_t,
+        at point: CGPoint?,
+        in info: [[String: Any]]
+    ) -> BackgroundWindow? {
+        var fallback: BackgroundWindow?
+        for w in info {
+            guard let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  owner == pid,
+                  let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  layer >= 0, layer < 20,
+                  let wid = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat]
+            else { continue }
+            if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
+            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            guard r.width > 0, r.height > 0 else { continue }
+            let cand = BackgroundWindow(pid: pid, wid: wid, bounds: r)
+            if let point, r.contains(point) { return cand }
+            if fallback == nil { fallback = cand }
+        }
+        return fallback
+    }
+
+    static func liveBackgroundWindow(for pid: pid_t, at point: CGPoint?) -> BackgroundWindow? {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        return backgroundWindow(for: pid, at: point, in: info)
+    }
+
+    /// Converts a global Quartz point into the `location` expected by
+    /// `NSEvent.mouseEvent(..., windowNumber: otherProcessWid)` so that when
+    /// the receiving process unpacks the resulting `CGEvent` via `postToPid`,
+    /// `NSEvent.locationInWindow` lands at the exact window-local coordinate.
+    static func nsEventLocation(globalQuartz point: CGPoint, windowBounds: CGRect, mainScreenHeight: CGFloat) -> NSPoint {
+        NSPoint(x: point.x - windowBounds.minX, y: mainScreenHeight - (point.y - windowBounds.minY))
+    }
+
+    /// Builds a window-targeted `CGEvent` scroll wheel event whose internal window-local
+    /// coordinates stay valid when delivered to an unfocused AppKit/Chromium window via `postToPid`.
+    /// Raw `CGEvent(scrollWheelEvent2Source:)` and setting `cgEv.location` both reset the
+    /// internal windowLocation to `(-1, -1)`, causing `NSWindow.sendEvent` hit-testing to miss
+    /// and silently drop background scrolls on unfocused Dia/Chromium windows.
+    static func makeWindowTargetedScrollEvent(
+        dx: Int,
+        dy: Int,
+        flags: UInt64,
+        point: CGPoint,
+        window: BackgroundWindow,
+        mainScreenHeight: CGFloat,
+        eventNumber: Int
+    ) -> CGEvent? {
+        let loc = nsEventLocation(globalQuartz: point, windowBounds: window.bounds, mainScreenHeight: mainScreenHeight)
+        guard let nsEv = NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: loc,
+            modifierFlags: nsModifiers(from: flags),
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: Int(window.wid),
+            context: nil,
+            eventNumber: eventNumber,
+            clickCount: 0,
+            pressure: 0.0
+        ), let cgEv = nsEv.cgEvent else {
+            return nil
+        }
+        cgEv.type = .scrollWheel
+        cgEv.setIntegerValueField(.scrollWheelEventIsContinuous, value: 0)
+        cgEv.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: Int64(dy))
+        cgEv.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: Int64(dx))
+        cgEv.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(dy) * 10)
+        cgEv.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(dx) * 10)
+        cgEv.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(dy))
+        cgEv.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(dx))
+        cgEv.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
+        cgEv.setIntegerValueField(Self.windowIDField, value: Int64(window.wid))
+        cgEv.setIntegerValueField(Self.windowUnderPointerField, value: Int64(window.wid))
+        cgEv.setIntegerValueField(Self.windowThatCanHandleField, value: Int64(window.wid))
+        cgEv.flags = CGEventFlags(rawValue: flags)
+        return cgEv
+    }
+
+    static func nsModifiers(from flags: UInt64) -> NSEvent.ModifierFlags {
+        let cg = CGEventFlags(rawValue: flags)
+        var out: NSEvent.ModifierFlags = []
+        if cg.contains(.maskShift) { out.insert(.shift) }
+        if cg.contains(.maskControl) { out.insert(.control) }
+        if cg.contains(.maskAlternate) { out.insert(.option) }
+        if cg.contains(.maskCommand) { out.insert(.command) }
+        if cg.contains(.maskAlphaShift) { out.insert(.capsLock) }
+        if cg.contains(.maskSecondaryFn) { out.insert(.function) }
+        return out
+    }
+
     public func targetPID(at point: CGPoint?) -> pid_t? {
         if let name = targetApp {
             return Apps.find(name)?.processIdentifier
         }
-        if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
+        if let p = point {
+            if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+               let win = Self.backgroundWindow(at: p, in: info, excluding: [ownPID], ownPID: ownPID, ownClickThrough: OwnWindows.snapshot().clickThrough) {
+                return win.pid
+            }
+            if let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
+        }
         if let last = lastPID { return last }
         if let f = Apps.frontmost?.processIdentifier, f != ownPID { return f }
         return nil
@@ -359,13 +511,142 @@ public final class Executor {
         }
     }
 
+    func postEvent(_ e: OSEvent, to target: PostTarget, nextKind: OSEvent.Kind? = nil) throws {
+        if case .process(let pid) = target, poster is CGEventPoster {
+            try postWindowTargeted(e, pid: pid, nextKind: nextKind)
+            return
+        }
+        try poster.post(e, to: target)
+    }
+
+    /// Delivers a background `OSEvent` directly to `pid` with window number (`field 51`)
+    /// and window-local coordinates (for mouse events via `NSEvent.mouseEvent -> cgEvent`)
+    /// so unfocused AppKit / SwiftUI / Chromium windows (including Dia) receive clicks,
+    /// typing, scrolling and Return reliably without stealing focus or moving the pointer.
+    private func postWindowTargeted(_ e: OSEvent, pid: pid_t, nextKind: OSEvent.Kind?) throws {
+        let point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : (lastPoint ?? CGEvent(source: nil)?.location ?? .zero)
+        switch e.kind {
+        case .sleep:
+            if e.ms > 0 { usleep(useconds_t(e.ms) * 1000) }
+        case .mouseMove, .mouseDown, .mouseUp, .mouseDrag:
+            guard let win = Self.liveBackgroundWindow(for: pid, at: point) else {
+                try poster.post(e, to: .process(pid))
+                return
+            }
+            lastWindow = (pid: pid, wid: win.wid)
+            let nsType: NSEvent.EventType
+            switch (e.kind, e.button) {
+            case (.mouseMove, _): nsType = .mouseMoved
+            case (.mouseDown, .left): nsType = .leftMouseDown
+            case (.mouseDown, .right): nsType = .rightMouseDown
+            case (.mouseDown, .middle): nsType = .otherMouseDown
+            case (.mouseUp, .left): nsType = .leftMouseUp
+            case (.mouseUp, .right): nsType = .rightMouseUp
+            case (.mouseUp, .middle): nsType = .otherMouseUp
+            case (_, .left): nsType = .leftMouseDragged
+            case (_, .right): nsType = .rightMouseDragged
+            case (_, .middle): nsType = .otherMouseDragged
+            }
+            let mainScreenH = CGDisplayBounds(CGMainDisplayID()).height
+            let loc = Self.nsEventLocation(globalQuartz: point, windowBounds: win.bounds, mainScreenHeight: mainScreenH)
+            let evNum = bgEventNumber
+            bgEventNumber += 1
+            let clickCount = (e.kind == .mouseDown || e.kind == .mouseUp) ? e.clickState : 0
+            let pressure: Float = (e.kind == .mouseDown || e.kind == .mouseDrag) ? 1.0 : 0.0
+            guard let nsEv = NSEvent.mouseEvent(
+                with: nsType,
+                location: loc,
+                modifierFlags: Self.nsModifiers(from: e.flags),
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: Int(win.wid),
+                context: nil,
+                eventNumber: evNum,
+                clickCount: clickCount,
+                pressure: pressure
+            ), let cgEv = nsEv.cgEvent else {
+                try poster.post(e, to: .process(pid))
+                return
+            }
+            if e.button == .middle && e.kind != .mouseMove {
+                cgEv.setIntegerValueField(.mouseEventButtonNumber, value: 2)
+            }
+            cgEv.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
+            cgEv.setIntegerValueField(Self.windowIDField, value: Int64(win.wid))
+            cgEv.setIntegerValueField(Self.windowUnderPointerField, value: Int64(win.wid))
+            cgEv.setIntegerValueField(Self.windowThatCanHandleField, value: Int64(win.wid))
+            cgEv.flags = CGEventFlags(rawValue: e.flags)
+            cgEv.postToPid(pid)
+            if e.kind == .mouseDown && nextKind == .mouseUp {
+                usleep(15_000)
+            }
+        case .keyDown, .keyUp:
+            guard let key = e.key, let stroke = bgDownStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),
+                  let ev = CGEvent(keyboardEventSource: bgEventSource, virtualKey: CGKeyCode(stroke.code), keyDown: e.kind == .keyDown)
+            else { throw PostError.createFailed(e.kind.rawValue) }
+            let wid = (lastWindow?.pid == pid ? lastWindow?.wid : nil) ?? Self.liveBackgroundWindow(for: pid, at: nil)?.wid
+            if let wid {
+                lastWindow = (pid: pid, wid: wid)
+                ev.setIntegerValueField(Self.windowIDField, value: Int64(wid))
+            }
+            ev.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
+            ev.flags = CGEventFlags(rawValue: e.flags | stroke.flags)
+            ev.postToPid(pid)
+            bgDownStrokes[key] = e.kind == .keyDown ? stroke : nil
+        case .unicode:
+            let wid = (lastWindow?.pid == pid ? lastWindow?.wid : nil) ?? Self.liveBackgroundWindow(for: pid, at: nil)?.wid
+            if let wid { lastWindow = (pid: pid, wid: wid) }
+            let units = Array((e.text ?? "").utf16)
+            for down in [true, false] {
+                guard let ev = CGEvent(keyboardEventSource: bgEventSource, virtualKey: 0, keyDown: down) else {
+                    throw PostError.createFailed("unicode")
+                }
+                units.withUnsafeBufferPointer { ev.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
+                if let wid { ev.setIntegerValueField(Self.windowIDField, value: Int64(wid)) }
+                ev.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
+                ev.flags = CGEventFlags(rawValue: e.flags)
+                ev.postToPid(pid)
+            }
+        case .scroll:
+            let evNum = bgEventNumber
+            bgEventNumber += 1
+            if let win = Self.liveBackgroundWindow(for: pid, at: point) {
+                lastWindow = (pid: pid, wid: win.wid)
+                let mainScreenH = CGDisplayBounds(CGMainDisplayID()).height
+                if let ev = Self.makeWindowTargetedScrollEvent(
+                    dx: e.dx,
+                    dy: e.dy,
+                    flags: e.flags,
+                    point: point,
+                    window: win,
+                    mainScreenHeight: mainScreenH,
+                    eventNumber: evNum
+                ) {
+                    ev.postToPid(pid)
+                    return
+                }
+            }
+            guard let ev = CGEvent(scrollWheelEvent2Source: bgEventSource, units: .line, wheelCount: 2, wheel1: Int32(e.dy), wheel2: Int32(e.dx), wheel3: 0) else {
+                throw PostError.createFailed("scroll")
+            }
+            ev.location = point
+            if let wid = (lastWindow?.pid == pid ? lastWindow?.wid : nil) {
+                ev.setIntegerValueField(Self.windowIDField, value: Int64(wid))
+                ev.setIntegerValueField(Self.windowUnderPointerField, value: Int64(wid))
+                ev.setIntegerValueField(Self.windowThatCanHandleField, value: Int64(wid))
+            }
+            ev.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
+            ev.flags = CGEventFlags(rawValue: e.flags)
+            ev.postToPid(pid)
+        }
+    }
+
     /// `beforeKey`: checked before each key down and unicode chunk; false
     /// stops the batch (held keys are released) with `TargetLeftFront`.
     /// `keysTo`: where key and unicode events go instead of `target`
     /// (Private Drive: the shared app's pid).
     func postAll(_ evs: [OSEvent], to target: PostTarget, keysTo: PostTarget? = nil, beforeKey: (() -> Bool)? = nil) throws {
         do {
-            for e in evs {
+            for (idx, e) in evs.enumerated() {
                 if let beforeKey, e.kind == .keyDown || e.kind == .unicode, !beforeKey() { throw TargetLeftFront() }
                 // Lock, log out and Force Quit chords reach loginwindow even when
                 // posted to one process: never, in any acting mode, however the
@@ -377,7 +658,8 @@ public final class Executor {
                 if e.kind == .unicode, shortcutModifierHeld || e.flags & Self.shortcutFlags != 0 {
                     throw RefusedKeys(message: Self.modifiedTypeRefused)
                 }
-                try poster.post(e, to: Self.isKey(e) ? keysTo ?? target : target)
+                let nextKind = idx + 1 < evs.count ? evs[idx + 1].kind : nil
+                try postEvent(e, to: Self.isKey(e) ? keysTo ?? target : target, nextKind: nextKind)
                 if e.kind != .sleep { postedCount += 1 }
                 let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
                 // Track only events actually posted, including partial chords and drags.
@@ -424,6 +706,11 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
+        if let p = cursor, let win = Self.liveBackgroundWindow(for: pid, at: p) {
+            lastWindow = (pid: pid, wid: win.wid)
+        } else if lastWindow?.pid != pid {
+            lastWindow = nil
+        }
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
@@ -470,14 +757,19 @@ public final class Executor {
     /// Press a button-like element, or focus a text element.
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
         var node: AXNode? = hit
-        for _ in 0..<4 {
+        for _ in 0..<6 {
             guard let n = node else { break }
             if n.isText {
                 let t = clock.now()
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
+                // Unfocused Chromium/Electron/Dia windows can return success on AXFocused
+                // without actually moving keyboard focus; fall back to a window-targeted
+                // background click when focus did not stick.
+                let focused = AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false
+                guard focused else { return nil }
                 lastFocused = n
                 var obs = n.summary
-                obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
+                obs["focused"] = "true"
                 return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
             }
             if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
@@ -1008,7 +1300,7 @@ public final class Executor {
             let keys: PostTarget = keyPID.map { .process($0) } ?? .system
             for e in evs { try? poster.post(e, to: Self.isKey(e) ? keys : .system) }
         case .background:
-            if let pid = lastPID { for e in evs { try? poster.post(e, to: .process(pid)) } }
+            if let pid = lastPID { for e in evs { try? postEvent(e, to: .process(pid)) } }
         }
         return names
     }

@@ -79,4 +79,40 @@ import Testing
             }
         }
     }
+
+    @MainActor
+    @Test func openDataDrivenProviderBrandHandlesUnseenProvidersWithoutClosedEnum() throws {
+        // Any provider added to byo-providers.json (or future provider) resolves cleanly to an open ID,
+        // never collapsed to .custom, with deterministic display name, monogram, and rendered badge pixels.
+        let unseen: [(raw: String, expectedId: String, expectedMonogram: String)] = [
+            ("mistral", "mistral", "MI"),
+            ("together", "together", "TA"),
+            ("fireworks", "fireworks", "FA"),
+            ("xai", "xai", "XA"),
+            ("holo4-local", "holo4-local", "HL"),
+            ("hcompany-api", "hcompany-api", "HA"),
+            ("Perplexity Labs", "perplexity-labs", "PL"),
+        ]
+        for item in unseen {
+            let brand = try #require(ProviderBrand.resolve(item.raw))
+            #expect(brand.rawValue == item.expectedId)
+            #expect(brand != .custom)
+            #expect(brand.monogram == item.expectedMonogram)
+            #expect(brand.assetName(isDark: true) == nil)
+            #expect(ProviderBrand.infer(actorId: "actor:any:1", explicitProvider: item.raw) == brand)
+
+            for scheme in [ColorScheme.dark, ColorScheme.light] {
+                let view = ProviderLogoView(provider: item.raw, size: 22)
+                    .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                let cg = try #require(renderer.cgImage, "failed rendering monogram badge for \(item.raw) in \(scheme)")
+                #expect(cg.width >= 44 && cg.height >= 44)
+            }
+        }
+
+        // Passive inference never fabricates a provider from an unrelated actor name.
+        #expect(ProviderBrand.infer(actorId: "MysteryBot", actorName: "HelperBot", explicitProvider: nil) == nil)
+        #expect(ProviderBrand.resolve("   ") == nil)
+    }
 }

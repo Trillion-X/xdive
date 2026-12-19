@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROW_NAME = "progress.json"
@@ -31,7 +31,10 @@ def set_on(data_dir: str | Path, on: bool, words: str) -> None:
     row = _row(data_dir)
     row.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     row.write_text(
-        json.dumps({"progress": on, "set_at": time.time(), "by": words[:200]}, ensure_ascii=False),
+        json.dumps(
+            {"progress": on, "set_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "by": words[:200]},
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
 

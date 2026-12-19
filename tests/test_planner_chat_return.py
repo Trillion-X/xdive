@@ -41,7 +41,19 @@ SEARCH = el(5, "AXSearchField", "Search", 4, 40)
 ADDRESS = el(6, "AXTextField", "Address and search bar", 4, 10)
 
 
-async def replay(monkeypatch, elements, script, *, task, decider, risk=None, states=(), after=None, step_done=1.0):
+async def replay(
+    monkeypatch,
+    elements,
+    script,
+    *,
+    task,
+    decider,
+    risk=None,
+    states=(),
+    after=None,
+    step_done=1.0,
+    require_known_focus=None,
+):
     """`states`: client.state reports sent before the task, in order.
     `after`: {line: report or None}, sent once that line's result is in,
     with its focus read after it (`after_cmd`), then a new frame for the next
@@ -52,6 +64,8 @@ async def replay(monkeypatch, elements, script, *, task, decider, risk=None, sta
         monkeypatch.delenv(key, raising=False)
     if risk is not None:
         monkeypatch.setenv("XDIVE_FAKE_ANSWERS", json.dumps({"risk": risk, "step_done": step_done}))
+    if require_known_focus is not None:
+        monkeypatch.setattr("xdive.safety.gate._load_require_known_focus", lambda: bool(require_known_focus))
     planner = FakeProvider(script=script)
     monkeypatch.setattr("xdive.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
@@ -114,6 +128,7 @@ def test_return_in_a_chat_box_asks_with_no_model_decider_and_no_send_word(monkey
 
 
 def test_return_with_unknown_focus_still_asks(monkeypatch):
+    # Default (require_known_focus=False): low-risk Return with unknown focus runs.
     ran, asked = run(
         monkeypatch,
         [MESSAGE, SEND],
@@ -121,6 +136,19 @@ def test_return_with_unknown_focus_still_asks(monkeypatch):
         task="Reply to Bob: omw",
         decider="fake",
         risk=0.1,
+        require_known_focus=False,
+    )
+    assert asked == []
+    assert "press return" in ran
+    # Strict mode (require_known_focus=True): asks before pressing Return.
+    ran, asked = run(
+        monkeypatch,
+        [MESSAGE, SEND],
+        ['type "omw"\npress return\ndone "sent"\n'],
+        task="Reply to Bob: omw",
+        decider="fake",
+        risk=0.1,
+        require_known_focus=True,
     )
     assert asked == [(1, "press return (the focused element is unknown)")]
     assert "press return" not in ran
@@ -150,9 +178,14 @@ def test_return_in_a_search_or_address_field_runs_without_asking(monkeypatch, fi
 # ----------------------------------------------------------- the gate alone
 
 
-def verdict(monkeypatch, line, focus, platform="macos", app=None):
+def verdict(monkeypatch, line, focus, platform="macos", app=None, require_known_focus=None):
     as_brain_host(monkeypatch, platform)
-    g = SafetyGate(decider=FakeDecider({"risk": 0.0}), threshold=0.6, platform=platform)
+    g = SafetyGate(
+        decider=FakeDecider({"risk": 0.0}),
+        threshold=0.6,
+        platform=platform,
+        require_known_focus=require_known_focus,
+    )
     targets = focus if isinstance(focus, list) else [focus] if focus else []
     return asyncio.run(g.assess(parse_line(line), targets=targets, app=app))
 
@@ -213,9 +246,11 @@ def test_a_field_merely_named_like_search_or_an_address_asks(monkeypatch, field)
 
 
 def test_the_new_floor_never_loosens_anything(monkeypatch):
-    # A button with focus keeps its name floor; unknown focus keeps its floor.
+    # A button with focus keeps its name floor; unknown focus runs by default
+    # (require_known_focus=False) and asks in strict mode (require_known_focus=True).
     assert "Send" in verdict(monkeypatch, "press return", el(1, "AXButton", "Send", 0, 0)).reason
-    assert verdict(monkeypatch, "press return", None).reason == "the focused element is unknown"
+    assert verdict(monkeypatch, "press return", None).action == "allow"
+    assert verdict(monkeypatch, "press return", None, require_known_focus=True).reason == "the focused element is unknown"
     # Space in a text field types a space, it does not send.
     assert verdict(monkeypatch, "press space", el(1, "AXTextArea", "Message", 0, 0)).action == "allow"
     # Not text inputs, and not dicts at all.
@@ -396,7 +431,11 @@ def test_every_focus_the_brain_names_must_be_an_editor_area(monkeypatch):
 def test_the_editor_exemption_never_clears_another_floor(monkeypatch):
     send_button = el(1, "AXButton", "Send", 0, 0)
     assert verdict(monkeypatch, "press return", send_button, app="com.apple.Notes").action == "confirm"
-    assert verdict(monkeypatch, "press return", None, app="com.apple.Notes").reason == "the focused element is unknown"
+    assert verdict(monkeypatch, "press return", None, app="com.apple.Notes").action == "allow"
+    assert (
+        verdict(monkeypatch, "press return", None, app="com.apple.Notes", require_known_focus=True).reason
+        == "the focused element is unknown"
+    )
     # A typed line break still asks through the text rules.
     assert verdict(monkeypatch, 'type "milk\\neggs"', BODY, app="com.apple.Notes").action == "confirm"
 

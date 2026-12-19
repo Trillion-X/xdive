@@ -39,6 +39,16 @@ SAFE_ID = re.compile(r"^[A-Za-z0-9:._@/-]{1,200}$")
 RUN_LIMIT_S = float(RULES.get("run_limit_s", 600))
 
 
+def needs_keys() -> tuple[str, ...]:
+    """Every environment/session key declared by `wake.json` routes (open DATA list, zero hardcoded harnesses)."""
+    seen: list[str] = []
+    for row in RULES.get("routes", ()):
+        for name in row.get("needs", ()):
+            if isinstance(name, str) and name and name not in seen:
+                seen.append(name)
+    return tuple(seen)
+
+
 def where_of(env=os.environ) -> dict[str, str]:
     """The chat ids this process inherited that some route needs."""
     names = {n for row in RULES["routes"] for n in row["needs"]}

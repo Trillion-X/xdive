@@ -63,17 +63,20 @@ class Watch:
                 "started": any(e["kind"] == "started" for e in past),
                 "finished": any(e["kind"] == "finished" for e in past),
                 "said_for": None,
+                "last_mono": time.monotonic(),
             }
             await emit("watch.link", task_id=data["task_id"], url=self.link(job))
         if state == "active" and not st["started"]:
             st["started"] = True
             self.store.add(job, "started", title)
+            st["last_mono"] = time.monotonic()
             self._speak(f"Started: {title}.")
         prev = st["notes"]
         new = notes[len(prev) :] if notes[: len(prev)] == prev else [n for n in notes if n not in prev]
         for note in new:
             failed = any(w in note.lower() for w in FAILED_WORDS)
             self.store.add(job, "failed" if failed else "check", note, ok=not failed)
+            st["last_mono"] = time.monotonic()
             if failed:
                 self._speak(note)
         st["notes"] = prev + new
@@ -81,6 +84,7 @@ class Watch:
             st["finished"] = True
             outcome = "stopped" if state == "stopped" else "finished"
             self.store.add(job, "finished", f"{outcome}: {title}")
+            st["last_mono"] = time.monotonic()
             self._speak(f"{outcome.capitalize()}: {title}.")
         if self._ticker is None:
             self._ticker = asyncio.get_running_loop().create_task(self._sweep())
@@ -102,9 +106,10 @@ class Watch:
     async def _sweep(self) -> None:
         while True:
             await asyncio.sleep(TICK_S)
-            self.silent_check(time.time())
+            self.silent_check(time.monotonic())
 
-    def silent_check(self, now: float) -> None:
+    def silent_check(self, now: float | None = None) -> None:
+        clock = time.monotonic() if now is None else now
         for job, st in self._jobs.items():
             if not st["started"] or st["finished"]:
                 continue
@@ -112,7 +117,10 @@ class Watch:
             if not real:
                 continue
             last = real[-1]
-            if now - last["ts"] < SILENT_AFTER_S or st["said_for"] == last["seq"]:
+            last_mono = self.store.mono_for(last["seq"])
+            if last_mono is None:
+                last_mono = st.get("last_mono")
+            if last_mono is None or clock - last_mono < SILENT_AFTER_S or st["said_for"] == last["seq"]:
                 continue
             st["said_for"] = last["seq"]
             self.store.add(job, "silence", f"No new event for {int(SILENT_AFTER_S)} s. Last real event: {last['text']}")

@@ -36,11 +36,28 @@ public struct VrmActorTraits: Sendable, Equatable {
         public let rimHex: UInt32
     }
 
+    public enum HairStyle: String, CaseIterable, Sendable, Equatable {
+        case bob
+        case short
+        case longWave
+        case twinPuff
+    }
+
+    public enum Accessory: String, CaseIterable, Sendable, Equatable {
+        case none
+        case glasses
+        case hairpin
+        case headphones
+    }
+
     public let actorId: String
     public let hash: UInt32
     public let modelId: String
     public let modelName: String
     public let palette: Palette
+    public let paletteIndex: Int
+    public let hairStyle: HairStyle
+    public let accessory: Accessory
     public let hasBobHair: Bool
     public let blink: LivingCharacterTraits.BlinkSchedule
 
@@ -80,6 +97,88 @@ public struct VrmActorTraits: Sendable, Equatable {
         rimHex: 0xFFB8CE
     )
 
+    public static let amberGoldPalette = Palette(
+        backdropLight: 0xFBF0D9,
+        backdropDark: 0x332716,
+        hairPrimary: 0xC9882C,
+        hairHighlight: 0xF7CF79,
+        hairShadow: 0x784B12,
+        outfitPrimary: 0x2F2924,
+        outfitAccent: 0xF4B942,
+        irisHex: 0xB56E18,
+        rimHex: 0xFFE29E
+    )
+
+    public static let violetPlumPalette = Palette(
+        backdropLight: 0xEFE7FB,
+        backdropDark: 0x261B3B,
+        hairPrimary: 0x7B56B8,
+        hairHighlight: 0xC4A2FF,
+        hairShadow: 0x452B75,
+        outfitPrimary: 0x29243B,
+        outfitAccent: 0xB58CFF,
+        irisHex: 0x6D45B5,
+        rimHex: 0xD8C2FF
+    )
+
+    public static let emeraldSagePalette = Palette(
+        backdropLight: 0xE2F4E8,
+        backdropDark: 0x172D21,
+        hairPrimary: 0x3A8E5B,
+        hairHighlight: 0x82DFA6,
+        hairShadow: 0x1E5634,
+        outfitPrimary: 0x23332C,
+        outfitAccent: 0x5AD48A,
+        irisHex: 0x2D7E4C,
+        rimHex: 0x9FF2BF
+    )
+
+    public static let crimsonRubyPalette = Palette(
+        backdropLight: 0xFBE6E4,
+        backdropDark: 0x341B1E,
+        hairPrimary: 0xB64642,
+        hairHighlight: 0xF5958E,
+        hairShadow: 0x6B2220,
+        outfitPrimary: 0x332328,
+        outfitAccent: 0xF06A65,
+        irisHex: 0xA43734,
+        rimHex: 0xFFB3AE
+    )
+
+    public static let silverSkyPalette = Palette(
+        backdropLight: 0xE7F0FA,
+        backdropDark: 0x1B2636,
+        hairPrimary: 0x6C82A3,
+        hairHighlight: 0xBED4F2,
+        hairShadow: 0x3C4D69,
+        outfitPrimary: 0x252D3D,
+        outfitAccent: 0x7CC5F5,
+        irisHex: 0x4D80B8,
+        rimHex: 0xB5E2FF
+    )
+
+    public static let studioPalettes: [Palette] = [
+        seedSanPalette,
+        vrm1Palette,
+        coralStagePalette,
+        amberGoldPalette,
+        violetPlumPalette,
+        emeraldSagePalette,
+        crimsonRubyPalette,
+        silverSkyPalette,
+    ]
+
+    /// Finalizer avalanche mix over FNV-1a so short/similar actor IDs spread evenly across all trait slots.
+    private static func mix32(_ value: UInt32) -> UInt32 {
+        var x = value
+        x ^= x >> 16
+        x = x &* 0x7FEB_352D
+        x ^= x >> 15
+        x = x &* 0x846C_A68B
+        x ^= x >> 16
+        return x
+    }
+
     public static func forActor(
         _ id: String,
         registry: AvatarStyleRegistry = .shared,
@@ -88,6 +187,7 @@ public struct VrmActorTraits: Sendable, Equatable {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = trimmed.isEmpty ? "xdive" : trimmed
         let h = LivingCharacterTraits.fnv1a32(key)
+        let mixed = mix32(h)
 
         let vrmRows = registry.vrmEntries
         let selectedRow: AvatarStyleEntry? = {
@@ -99,27 +199,41 @@ public struct VrmActorTraits: Sendable, Equatable {
                 return nil
             }
             guard !vrmRows.isEmpty else { return nil }
-            return vrmRows[Int((h >> 3) % UInt32(vrmRows.count))]
+            return vrmRows[Int((mixed >> 24) % UInt32(vrmRows.count))]
         }()
 
         let modelId = selectedRow?.id ?? (modelIdOverride ?? "seed-san")
         let modelName = selectedRow?.name ?? (modelId == "vrm1-constraint-twist" ? "VRM1" : "Seed-san")
 
         let palette: Palette
-        let hasBobHair: Bool
-        if modelId.lowercased().contains("coral") {
-            palette = coralStagePalette
-            hasBobHair = true
-        } else if modelId.lowercased().contains("seed") {
-            palette = seedSanPalette
-            hasBobHair = true
-        } else if modelId.lowercased().contains("vrm1") {
-            palette = vrm1Palette
-            hasBobHair = false
+        let paletteIndex: Int
+        let hairStyle: HairStyle
+        let accessory: Accessory
+        if let explicit = modelIdOverride?.lowercased() {
+            // Explicit model showcase (e.g. Settings preview tiles) preserves that model's signature palette.
+            if explicit.contains("coral") {
+                palette = coralStagePalette
+                paletteIndex = 2
+                hairStyle = .bob
+            } else if explicit.contains("vrm1") {
+                palette = vrm1Palette
+                paletteIndex = 1
+                hairStyle = .short
+            } else {
+                palette = seedSanPalette
+                paletteIndex = 0
+                hairStyle = .bob
+            }
+            accessory = .none
         } else {
-            let pool = [seedSanPalette, vrm1Palette, coralStagePalette]
-            palette = pool[Int((h >> 9) % UInt32(pool.count))]
-            hasBobHair = (h & 1) == 0
+            // Live actor avatars spread across all 8 studio colorways × 4 hairstyles × 4 accessories
+            // so distinct seats never collapse onto the same teal-haired Seed-san face.
+            paletteIndex = Int(mixed % UInt32(studioPalettes.count))
+            palette = studioPalettes[paletteIndex]
+            let styles = HairStyle.allCases
+            hairStyle = styles[Int((mixed >> 8) % UInt32(styles.count))]
+            let accessories = Accessory.allCases
+            accessory = accessories[Int((mixed >> 16) % UInt32(accessories.count))]
         }
 
         let phaseFrac = Double((h >> 11) & 0xFF) / 255.0
@@ -134,7 +248,10 @@ public struct VrmActorTraits: Sendable, Equatable {
             modelId: modelId,
             modelName: modelName,
             palette: palette,
-            hasBobHair: hasBobHair,
+            paletteIndex: paletteIndex,
+            hairStyle: hairStyle,
+            accessory: accessory,
+            hasBobHair: hairStyle == .bob,
             blink: schedule
         )
     }
@@ -280,30 +397,42 @@ public struct VrmAvatarView: View {
         context.drawLayer { layer in
             layer.clip(to: circlePath)
 
-            // Back hair volume with 3D specular gradient
+            // Back hair volume with 3D specular gradient (4 distinct silhouettes)
+            let hairGradient = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [srgb(p.hairHighlight), srgb(p.hairPrimary), srgb(p.hairShadow)]),
+                startPoint: pt(34, 14),
+                endPoint: pt(66, 86)
+            )
             var backHair = Path()
-            if traits.hasBobHair {
+            switch traits.hairStyle {
+            case .bob:
                 backHair.move(to: pt(20, 74))
                 backHair.addCurve(to: pt(50, 14), control1: pt(16, 34), control2: pt(28, 14))
                 backHair.addCurve(to: pt(80, 74), control1: pt(72, 14), control2: pt(84, 34))
                 backHair.addQuadCurve(to: pt(50, 82), control: pt(68, 84))
                 backHair.addQuadCurve(to: pt(20, 74), control: pt(32, 84))
-            } else {
-                backHair.move(to: pt(24, 62))
+            case .short:
+                backHair.move(to: pt(24, 60))
+                backHair.addCurve(to: pt(50, 14), control1: pt(20, 30), control2: pt(30, 14))
+                backHair.addCurve(to: pt(76, 60), control1: pt(70, 14), control2: pt(80, 30))
+                backHair.addLine(to: pt(71, 66))
+                backHair.addLine(to: pt(29, 66))
+            case .longWave:
+                backHair.move(to: pt(16, 96))
+                backHair.addCurve(to: pt(50, 13), control1: pt(14, 42), control2: pt(26, 13))
+                backHair.addCurve(to: pt(84, 96), control1: pt(74, 13), control2: pt(86, 42))
+                backHair.addLine(to: pt(16, 96))
+            case .twinPuff:
+                // Twin side buns / puffs plus rounded crown
+                layer.fill(Path(ellipseIn: rect(12, 20, 22, 22)), with: hairGradient)
+                layer.fill(Path(ellipseIn: rect(66, 20, 22, 22)), with: hairGradient)
+                backHair.move(to: pt(23, 66))
                 backHair.addCurve(to: pt(50, 15), control1: pt(20, 32), control2: pt(30, 15))
-                backHair.addCurve(to: pt(76, 62), control1: pt(70, 15), control2: pt(80, 32))
-                backHair.addLine(to: pt(72, 68))
-                backHair.addLine(to: pt(28, 68))
+                backHair.addCurve(to: pt(77, 66), control1: pt(70, 15), control2: pt(80, 32))
+                backHair.addQuadCurve(to: pt(23, 66), control: pt(50, 76))
             }
             backHair.closeSubpath()
-            layer.fill(
-                backHair,
-                with: .linearGradient(
-                    Gradient(colors: [srgb(p.hairHighlight), srgb(p.hairPrimary), srgb(p.hairShadow)]),
-                    startPoint: pt(34, 14),
-                    endPoint: pt(66, 82)
-                )
-            )
+            layer.fill(backHair, with: hairGradient)
 
             // Sculpted shoulders & VRM jacket collar
             var torso = Path()
@@ -448,6 +577,34 @@ public struct VrmAvatarView: View {
             sheen.move(to: pt(34, 28))
             sheen.addQuadCurve(to: pt(63, 27), control: pt(48, 22))
             layer.stroke(sheen, with: .color(Color.white.opacity(0.45)), style: StrokeStyle(lineWidth: max(0.9, 2.2 * s), lineCap: .round))
+
+            // Distinct optional accessory (glasses, hairpin, or studio headphones)
+            switch traits.accessory {
+            case .none:
+                break
+            case .glasses:
+                let frameW = max(0.85, 2.0 * s)
+                let frameColor = srgb(0x232432, opacity: 0.85)
+                layer.stroke(Path(ellipseIn: rect(33.5, 42.5, 14.0, 12.6)), with: .color(frameColor), lineWidth: frameW)
+                layer.stroke(Path(ellipseIn: rect(52.5, 42.5, 14.0, 12.6)), with: .color(frameColor), lineWidth: frameW)
+                var bridge = Path()
+                bridge.move(to: pt(47.5, 48.5))
+                bridge.addLine(to: pt(52.5, 48.5))
+                layer.stroke(bridge, with: .color(frameColor), lineWidth: frameW)
+            case .hairpin:
+                let clip = Path(roundedRect: rect(58, 30, 11.5, 4.2), cornerRadius: 2.0 * s)
+                layer.fill(clip, with: .color(srgb(p.outfitAccent)))
+                layer.stroke(clip, with: .color(Color.white.opacity(0.65)), lineWidth: max(0.6, 1.0 * s))
+            case .headphones:
+                let bandColor = srgb(p.outfitPrimary)
+                let padColor = srgb(p.outfitAccent)
+                var arc = Path()
+                arc.move(to: pt(24, 46))
+                arc.addCurve(to: pt(76, 46), control1: pt(22, 12), control2: pt(78, 12))
+                layer.stroke(arc, with: .color(bandColor), style: StrokeStyle(lineWidth: max(1.4, 3.6 * s), lineCap: .round))
+                layer.fill(Path(roundedRect: rect(19.5, 43, 7.5, 15), cornerRadius: 3.5 * s), with: .color(padColor))
+                layer.fill(Path(roundedRect: rect(73.0, 43, 7.5, 15), cornerRadius: 3.5 * s), with: .color(padColor))
+            }
         }
 
         // 3. Crisp studio sphere rim border

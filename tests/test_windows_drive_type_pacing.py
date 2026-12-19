@@ -19,7 +19,7 @@ from xdive.types import Frame
 from brain_host import as_brain_host
 
 ROOT = Path(__file__).resolve().parents[1]
-KEYS_RS = ROOT / "clients/windows/src/keys.rs"
+KEYS_RS = ROOT / "tools/operate-a-computer-screen/do-work/native/windows/keys.rs"
 
 
 def _type(n: int) -> Command:

@@ -25,7 +25,7 @@ import os
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 # Open phonetic syllable grammar (pure phonetic building blocks, zero hardcoded name list).
 _ONSETS: tuple[str, ...] = (
@@ -56,7 +56,7 @@ _AWKWARD_SUBSTRINGS: tuple[str, ...] = (
 _HINT_STOPWORDS: frozenset[str] = frozenset({
     "agent", "session", "chat", "thread", "task", "worker", "default", "untitled",
     "new", "main", "tmp", "temp", "test", "bit", "hex", "id", "uuid", "seat",
-    "claude", "codex", "neon", "gemini", "openai", "anthropic", "unknown", "none",
+    "claude", "codex", "gemini", "openai", "anthropic", "unknown", "none",
     "null", "bot", "assistant", "ai", "llm", "model", "run", "job", "proc", "pid",
     "client", "server", "user", "local", "workspace", "project", "window", "tab",
     "pane", "terminal", "shell", "cli", "app", "tool", "code", "dev", "src", "repo",
@@ -76,6 +76,109 @@ _TRIPLE_CHAR_RE = re.compile(r"(.)\1\1", re.IGNORECASE)
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
+_SESSION_UUID_PREFIX_RE = re.compile(
+    r"^session:([0-9a-fA-F]{8})-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_CLIENT_SUFFIX_HEX8_RE = re.compile(r"^(?:client:)?[A-Za-z][A-Za-z0-9._-]*-([0-9a-fA-F]{8})$")
+
+
+def avatar_seed_for(key: str) -> str:
+    """Deterministic 16-hex avatar seed derived from a seat's canonical key."""
+    clean = str(key or "").strip() or "xdive"
+    return hashlib.blake2b(f"seat-avatar:{clean}".encode("utf-8"), digest_size=8).hexdigest()
+
+
+def _extract_session_tag(key: str) -> str | None:
+    """Extract the 8-hex session tag shared by `session:<uuid>` and `client:<name>-<uuid8>` keys.
+
+    Only matches full RFC-4122 UUIDs under `session:` (never synthetic non-hyphenated keys like
+    `session:deadbeef0000`) and hyphen-delimited 8-hex client suffixes like `client:t3-neon-5bab9ceb`.
+    """
+    base = str(key or "").strip().split("#", 1)[0]
+    if not base:
+        return None
+    m = _SESSION_UUID_PREFIX_RE.match(base)
+    if m:
+        return m.group(1).lower()
+    m = _CLIENT_SUFFIX_HEX8_RE.match(base)
+    if m:
+        return m.group(1).lower()
+    if base.startswith("chat:"):
+        try:
+            payload = json.loads(base[5:])
+        except Exception:
+            return None
+        if isinstance(payload, dict):
+            for val in payload.values():
+                if isinstance(val, str) and _UUID_RE.match(val.strip()):
+                    return val.strip()[:8].lower()
+    return None
+
+
+def _extract_fragment_name(key: str) -> str:
+    """Extract an explicit spoken name from a `client#name` listener key, or empty string."""
+    raw = str(key or "").strip()
+    if "#" not in raw:
+        return ""
+    frag = raw.split("#", 1)[1].strip()
+    if not frag or frag.isdigit() or _PURE_HEX_ALPHA_RE.match(frag) or _UUID_RE.match(frag):
+        return ""
+    return frag.capitalize() if frag.islower() else frag
+
+
+class _SeatMap(dict):
+    """Dict subclass storing canonical seats while resolving `#fragment`, bare client IDs,
+    and 8-hex session-tag aliases (`client:t3-neon-5bab9ceb` <-> `session:5bab9ceb-...`)
+    transparently so every caller (including Hearing.voice_for and seats.set) hits ONE seat.
+    """
+
+    def resolve_key(self, key: object) -> str | None:
+        if not isinstance(key, str):
+            return None
+        if super().__contains__(key):
+            return key
+        base = key.split("#", 1)[0]
+        if base != key and super().__contains__(base):
+            return base
+        if base.startswith("client:"):
+            bare = base[7:]
+            if super().__contains__(bare):
+                return bare
+        elif base and not base.startswith(("session:", "chat:")):
+            prefixed = "client:" + base
+            if super().__contains__(prefixed):
+                return prefixed
+        tag = _extract_session_tag(base)
+        if tag is not None:
+            session_match: str | None = None
+            first_match: str | None = None
+            for existing_key in self.keys():
+                if _extract_session_tag(existing_key) == tag:
+                    if first_match is None:
+                        first_match = existing_key
+                    if existing_key.startswith("session:"):
+                        session_match = existing_key
+                        break
+            if session_match is not None:
+                return session_match
+            if first_match is not None:
+                return first_match
+        return None
+
+    def __contains__(self, key: object) -> bool:
+        return self.resolve_key(key) is not None
+
+    def __getitem__(self, key: str):
+        resolved = self.resolve_key(key)
+        if resolved is None:
+            raise KeyError(key)
+        return super().__getitem__(resolved)
+
+    def get(self, key: str, default=None):
+        resolved = self.resolve_key(key)
+        if resolved is None:
+            return default
+        return super().__getitem__(resolved)
 
 
 def _is_clean_spoken_name(word: str) -> bool:
@@ -183,42 +286,149 @@ class Seats:
         store: Path,
         names: list[dict] | None = None,
         voices: list[dict] | None = None,
+        *,
+        voice_loader: Callable[[], list[dict]] | None = None,
     ):
         self.store = Path(store)
         self.names: list[dict] = list(names or [])
-        self.voices: list[dict] = list(voices or [])
-        self.seats: dict[str, dict] = json.loads(self.store.read_text(encoding="utf-8")) if self.store.exists() else {}
+        self._voices: list[dict] = list(voices or [])
+        self._voice_loader: Callable[[], list[dict]] | None = voice_loader
+        raw_loaded: dict[str, dict] = {}
+        if self.store.exists():
+            try:
+                parsed = json.loads(self.store.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    raw_loaded = {
+                        str(k): dict(v)
+                        for k, v in parsed.items()
+                        if isinstance(k, str) and isinstance(v, dict)
+                    }
+            except Exception:
+                raw_loaded = {}
+        self.seats: _SeatMap = _SeatMap()
+        reconciled = self._load_and_reconcile(raw_loaded)
+        if reconciled and self.store.exists():
+            try:
+                self.save()
+            except OSError:
+                pass
+
+    def _load_and_reconcile(self, raw: dict[str, dict]) -> bool:
+        """Populate `self.seats`, backfilling deterministic `avatar_seed` and unifying any legacy
+        split entries (e.g. `session:5bab9ceb-...` + `client:t3-neon-5bab9ceb`) onto ONE seat."""
+        changed = False
+        by_tag: dict[str, list[str]] = {}
+        for k in raw:
+            tag = _extract_session_tag(k)
+            if tag is not None:
+                by_tag.setdefault(tag, []).append(k)
+
+        skip_keys: set[str] = set()
+        for tag, keys in by_tag.items():
+            if len(keys) <= 1:
+                continue
+            # Prefer canonical `session:<uuid>` entry; preserve any explicit/custom name or voice.
+            canonical = next((k for k in keys if k.startswith("session:")), keys[0])
+            merged = dict(raw[canonical])
+            for other in keys:
+                if other == canonical:
+                    continue
+                other_row = raw[other]
+                if other_row.get("name_source") in ("explicit", "renamed") and merged.get("name_source") not in (
+                    "explicit",
+                    "renamed",
+                ):
+                    merged["name"] = other_row.get("name", merged.get("name", ""))
+                    merged["name_source"] = other_row["name_source"]
+                if not merged.get("voice") and other_row.get("voice"):
+                    merged["voice"] = other_row["voice"]
+                if not merged.get("provider") and other_row.get("provider"):
+                    merged["provider"] = other_row["provider"]
+                if not merged.get("avatar_seed") and other_row.get("avatar_seed"):
+                    merged["avatar_seed"] = other_row["avatar_seed"]
+                skip_keys.add(other)
+            raw[canonical] = merged
+            changed = True
+
+        for k, row in raw.items():
+            if k in skip_keys:
+                continue
+            entry = dict(row)
+            if not str(entry.get("avatar_seed") or "").strip():
+                entry["avatar_seed"] = avatar_seed_for(k)
+                changed = True
+            dict.__setitem__(self.seats, k, entry)
+        return changed
+
+    @property
+    def voices(self) -> list[dict]:
+        if not self._voices and self._voice_loader is not None:
+            try:
+                loaded = list(self._voice_loader() or [])
+            except Exception:
+                loaded = []
+            if loaded:
+                self._voices = loaded
+        return self._voices
+
+    @voices.setter
+    def voices(self, value: list[dict] | None) -> None:
+        self._voices = list(value or [])
+
+    def canonical_key(self, key: str) -> str:
+        """Return the canonical storage key for `key` (existing alias if present, else normalized base)."""
+        resolved = self.seats.resolve_key(key)
+        if resolved is not None:
+            return resolved
+        return str(key or "").strip().split("#", 1)[0]
+
+    def resolve(self, key: str) -> dict | None:
+        """Read-only seat lookup resolving aliases without creating a new seat."""
+        return self.seats.get(key)
 
     def save(self) -> None:
         self.store.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.store.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.seats, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.write_text(json.dumps(dict(self.seats), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(tmp, self.store)
 
-    def _pick_voice(self, live: Iterable[str], preferred_sex: str | None = None) -> str:
-        """Pick a voice balanced by least-used count across live seats (preferring matching sex).
+    def _pick_voice(self, live: Iterable[str], preferred_sex: str | None = None, *, key: str = "") -> str:
+        """Pick a voice balanced by least-used count across live seats (preferring matching sex),
+        with a deterministic per-key tie-breaker so the same client never drifts across restarts.
 
         Never raises even when live seats vastly outnumber available voices.
         """
-        if not self.voices:
+        voices = self.voices
+        if not voices:
             return ""
-        live_keys = {k for k in live if k in self.seats}
+        live_keys = {
+            resolved
+            for k in live
+            if (resolved := self.seats.resolve_key(k)) is not None
+        }
         live_counts = Counter(
-            self.seats[k]["voice"] for k in live_keys if self.seats[k].get("voice")
+            dict.__getitem__(self.seats, k)["voice"]
+            for k in live_keys
+            if dict.__getitem__(self.seats, k).get("voice")
         )
         total_counts = Counter(
             seat["voice"] for seat in self.seats.values() if seat.get("voice")
         )
+        start_offset = (
+            int.from_bytes(hashlib.blake2b(key.encode("utf-8"), digest_size=4).digest(), "big") % len(voices)
+            if key
+            else 0
+        )
         best_idx = 0
         best_rank: tuple[int, int, int, int] | None = None
-        for idx, voice in enumerate(self.voices):
+        for idx, voice in enumerate(voices):
             vid = str(voice["id"])
             sex_mismatch = 0 if (preferred_sex and voice.get("sex") == preferred_sex) else 1
-            rank = (live_counts[vid], sex_mismatch, total_counts[vid], idx)
+            rank = (live_counts[vid], sex_mismatch, total_counts[vid], (idx - start_offset) % len(voices))
             if best_rank is None or rank < best_rank:
                 best_rank = rank
                 best_idx = idx
-        return str(self.voices[best_idx]["id"])
+        return str(voices[best_idx]["id"])
 
     def assign(
         self,
@@ -227,15 +437,45 @@ class Seats:
         *,
         provider: str = "",
         hint: str = "",
+        name: str = "",
+        explicit_name: str = "",
+        avatar_seed: str = "",
     ) -> dict:
         clean_provider = str(provider or "").strip()
-        if key in self.seats:
-            existing = self.seats[key]
+        clean_explicit = str(explicit_name or name or "").strip()
+        if not clean_explicit:
+            clean_explicit = _extract_fragment_name(key)
+
+        resolved_key = self.seats.resolve_key(key)
+        if resolved_key is not None:
+            existing = dict.__getitem__(self.seats, resolved_key)
+            dirty = False
             if clean_provider and not existing.get("provider"):
                 existing["provider"] = clean_provider
+                dirty = True
+            if not str(existing.get("avatar_seed") or "").strip():
+                existing["avatar_seed"] = str(avatar_seed or "").strip() or avatar_seed_for(resolved_key)
+                dirty = True
+            if not str(existing.get("voice") or "").strip():
+                picked = self._pick_voice(live, key=resolved_key)
+                if picked:
+                    existing["voice"] = picked
+                    dirty = True
+            # Never overwrite an explicit or user-renamed name; if an auto-assigned seat receives an
+            # explicit name (e.g. "Neon"), honor that explicit name without changing voice/avatar_seed.
+            if (
+                clean_explicit
+                and existing.get("name_source") not in ("explicit", "renamed")
+                and str(existing.get("name") or "").strip() != clean_explicit
+            ):
+                existing["name"] = clean_explicit
+                existing["name_source"] = "explicit"
+                dirty = True
+            if dirty:
                 self.save()
             return existing
 
+        store_key = str(key or "").strip().split("#", 1)[0]
         taken_folded = {
             str(seat["name"]).casefold()
             for seat in self.seats.values()
@@ -244,41 +484,59 @@ class Seats:
 
         chosen_name: str | None = None
         preferred_sex: str | None = None
+        name_source: str | None = None
 
-        # 1. Optional user-owned DATA favorites first (may be empty []).
-        for entry in self.names:
-            raw_name = str(entry.get("name", "")).strip()
-            if raw_name and raw_name.casefold() not in taken_folded:
-                chosen_name = raw_name
-                preferred_sex = entry.get("sex")
-                break
+        # 0. Explicit caller-supplied name (e.g. "Neon") ALWAYS wins over favorites/generated names.
+        if clean_explicit:
+            chosen_name = clean_explicit
+            name_source = "explicit"
+
+        # 1. Optional user-owned DATA favorites next (may be empty []).
+        if chosen_name is None:
+            for entry in self.names:
+                raw_name = str(entry.get("name", "")).strip()
+                if raw_name and raw_name.casefold() not in taken_folded:
+                    chosen_name = raw_name
+                    preferred_sex = entry.get("sex")
+                    name_source = "favorite"
+                    break
 
         # 2. Unlimited dynamic call-name (clean hint or open phonetic syllable grammar).
         if chosen_name is None:
-            chosen_name = generate_call_name(key, taken_folded, hint=hint)
+            chosen_name = generate_call_name(store_key, taken_folded, hint=hint)
+            name_source = "generated"
 
-        voice = self._pick_voice(live, preferred_sex=preferred_sex)
-        seat: dict = {"name": chosen_name, "voice": voice}
+        voice = self._pick_voice(live, preferred_sex=preferred_sex, key=store_key)
+        seed = str(avatar_seed or "").strip() or avatar_seed_for(store_key)
+        seat: dict = {"name": chosen_name, "voice": voice, "avatar_seed": seed}
+        if name_source == "explicit":
+            seat["name_source"] = "explicit"
         if clean_provider:
             seat["provider"] = clean_provider
-        self.seats[key] = seat
+        dict.__setitem__(self.seats, store_key, seat)
         self.save()
-        return self.seats[key]
+        return dict.__getitem__(self.seats, store_key)
 
     def rename(self, key: str, new_name: str) -> dict:
         """Persist a user custom rename for an existing seat."""
-        if key not in self.seats:
+        resolved = self.seats.resolve_key(key)
+        if resolved is None:
             raise KeyError(f"unknown seat key: {key!r}")
         clean = str(new_name or "").strip()
         if not clean:
             raise ValueError("seat name must not be empty")
-        self.seats[key]["name"] = clean
+        entry = dict.__getitem__(self.seats, resolved)
+        entry["name"] = clean
+        entry["name_source"] = "renamed"
         self.save()
-        return self.seats[key]
+        return entry
 
     def remove(self, key: str) -> dict | None:
         """Remove a seat by key and save atomically, returning the removed seat or None."""
-        removed = self.seats.pop(key, None)
+        resolved = self.seats.resolve_key(key)
+        if resolved is None:
+            return None
+        removed = dict.pop(self.seats, resolved, None)
         if removed is not None:
             self.save()
         return removed

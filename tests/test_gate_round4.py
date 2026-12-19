@@ -30,7 +30,9 @@ UNKNOWN = "(the focused element is unknown)"
     ],
 )
 def test_a_typed_tab_then_a_press_asks(monkeypatch, script, asked_line):
-    ran, asked = run(monkeypatch, [SEARCH, DELETE], [script])
+    ran, asked = run(monkeypatch, [SEARCH, DELETE], [script], require_known_focus=False)
+    assert asked == [] and asked_line in ran
+    ran, asked = run(monkeypatch, [SEARCH, DELETE], [script], require_known_focus=True)
     assert asked == [f"{asked_line} {UNKNOWN}"], asked
     assert asked_line not in ran
 
@@ -38,7 +40,21 @@ def test_a_typed_tab_then_a_press_asks(monkeypatch, script, asked_line):
 def test_a_typed_tab_then_return_in_the_next_turn_asks_with_no_focus_report(monkeypatch):
     # The Rust clients never send a focus report.
     ran, asked = run(
-        monkeypatch, [SEARCH, DELETE], ['type #3 "Jev\\t"\n', 'press return\ndone "x"\n'], step_done=0.0, delay_s=0.05
+        monkeypatch,
+        [SEARCH, DELETE],
+        ['type #3 "Jev\\t"\n', 'press return\ndone "x"\n'],
+        step_done=0.0,
+        delay_s=0.05,
+        require_known_focus=False,
+    )
+    assert asked == [] and "press return" in ran
+    ran, asked = run(
+        monkeypatch,
+        [SEARCH, DELETE],
+        ['type #3 "Jev\\t"\n', 'press return\ndone "x"\n'],
+        step_done=0.0,
+        delay_s=0.05,
+        require_known_focus=True,
     )
     assert asked == [f"press return {UNKNOWN}"] and "press return" not in ran
 
@@ -88,7 +104,9 @@ def test_a_run_that_released_the_mouse_itself_sends_nothing_more(monkeypatch):
 def test_a_report_naming_a_command_never_sent_is_ignored(monkeypatch):
     lag(monkeypatch)
     forged = dict(FIELD, after_cmd="c_999999999999")
-    ran, asked = run(monkeypatch, [SEARCH], ['press return\ndone "x"\n'], focus=forged)
+    ran, asked = run(monkeypatch, [SEARCH], ['press return\ndone "x"\n'], focus=forged, require_known_focus=False)
+    assert asked == [] and "press return" in ran
+    ran, asked = run(monkeypatch, [SEARCH], ['press return\ndone "x"\n'], focus=forged, require_known_focus=True)
     assert asked == [f"press return {UNKNOWN}"] and "press return" not in ran
 
 

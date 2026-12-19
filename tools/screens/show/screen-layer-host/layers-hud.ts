@@ -20,6 +20,7 @@ export interface LayersHudCallbacks {
 }
 
 export interface LayersHudState {
+  visible?: boolean;
   camera: CanvasCamera;
   interactive: boolean;
   open: boolean;
@@ -38,10 +39,16 @@ export class StackedLayersHud {
     this.root.className = 'sl-layers-hud';
     this.root.dataset.testid = 'stacked-layers-hud';
     this.root.dataset.noDrag = 'true';
+    this.root.hidden = true;
+    this.root.setAttribute('aria-hidden', 'true');
   }
 
   render(state: LayersHudState): void {
+    const visible = state.visible ?? state.interactive;
+    this.root.hidden = !visible;
+    this.root.setAttribute('aria-hidden', visible ? 'false' : 'true');
     this.root.innerHTML = '';
+    if (!visible) return;
 
     // Top compact bar: zoom % pill + 1:1 reset + interactive badge + layers toggle
     const bar = document.createElement('div');
@@ -73,6 +80,7 @@ export class StackedLayersHud {
     modeBtn.type = 'button';
     modeBtn.className = `sl-mode-pill${state.interactive ? ' is-interactive' : ''}`;
     modeBtn.dataset.testid = 'interactive-toggle';
+    modeBtn.title = state.interactive ? 'Switch to click-through (Esc)' : 'Enable interactive drawing';
     modeBtn.textContent = state.interactive ? 'Interactive' : 'Click-through';
     modeBtn.addEventListener('click', () => this.callbacks.onToggleInteractive());
 

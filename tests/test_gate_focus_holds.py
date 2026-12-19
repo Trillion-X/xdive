@@ -57,6 +57,7 @@ async def replay(
     decider_fails=False,
     fail_after_refusal=False,
     platform="macos",
+    require_known_focus=None,
 ):
     """Run `task` with the fake planner writing `script`. Risk questions score
     0.1, or the decider raises (`decider_fails`) so the offline check
@@ -66,6 +67,8 @@ async def replay(
     ok=false. Returns (lines run, confirmations,
     planner); every confirmation is refused."""
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+    if require_known_focus is not None:
+        monkeypatch.setattr("xdive.safety.gate._load_require_known_focus", lambda: bool(require_known_focus))
     if decider_fails:
 
         async def broken(self, questions, **kw):
@@ -174,10 +177,12 @@ def test_holding_a_modifier_alone_runs():
     assert asyncio.run(gate.check(parse_line("hold cmd"))).action == "allow"
 
 
-# ----------------------------------------------- N3: unknown focus asks
+# ----------------------------------------------- N3: unknown focus policy (default False vs strict True)
 def test_return_with_no_focus_report_and_no_table_asks(monkeypatch):
-    # Clients that send no ax_focus (the Rust ones) fail closed.
-    ran, asked, _ = run(monkeypatch, [], 'press return\ndone "ok"\n')
+    # Default (require_known_focus=False) allows low-risk Return; strict mode fails closed.
+    ran, asked, _ = run(monkeypatch, [], 'press return\ndone "ok"\n', require_known_focus=False)
+    assert asked == [] and "press return" in ran
+    ran, asked, _ = run(monkeypatch, [], 'press return\ndone "ok"\n', require_known_focus=True)
     assert asked == ["press return (the focused element is unknown)"] and "press return" not in ran
 
 
@@ -187,6 +192,15 @@ def test_space_after_tab_ignores_the_older_report(monkeypatch):
         [SEARCH, DELETE],
         'press tab\npress space\ndone "ok"\n',
         focus=dict(role="AXSearchField", title="Search"),
+        require_known_focus=False,
+    )
+    assert asked == [] and "press space" in ran
+    ran, asked, _ = run(
+        monkeypatch,
+        [SEARCH, DELETE],
+        'press tab\npress space\ndone "ok"\n',
+        focus=dict(role="AXSearchField", title="Search"),
+        require_known_focus=True,
     )
     assert asked == ["press space (the focused element is unknown)"] and "press space" not in ran
 
@@ -197,6 +211,15 @@ def test_return_after_a_click_off_the_table_asks(monkeypatch):
         [SEARCH],
         'click 120 90\npress return\ndone "ok"\n',
         focus=dict(role="AXSearchField", title="Search"),
+        require_known_focus=False,
+    )
+    assert asked == [] and "press return" in ran
+    ran, asked, _ = run(
+        monkeypatch,
+        [SEARCH],
+        'click 120 90\npress return\ndone "ok"\n',
+        focus=dict(role="AXSearchField", title="Search"),
+        require_known_focus=True,
     )
     assert asked == ["press return (the focused element is unknown)"]
 
@@ -210,6 +233,16 @@ def test_a_report_from_before_the_focus_moved_does_not_count(monkeypatch):
         'click 120 90\nwait 10\npress return\ndone "ok"\n',
         focus=dict(role="AXSearchField", title="Search"),
         focus_late=True,
+        require_known_focus=False,
+    )
+    assert asked == [] and "press return" in ran
+    ran, asked, _ = run(
+        monkeypatch,
+        [SEARCH],
+        'click 120 90\nwait 10\npress return\ndone "ok"\n',
+        focus=dict(role="AXSearchField", title="Search"),
+        focus_late=True,
+        require_known_focus=True,
     )
     assert asked == ["press return (the focused element is unknown)"]
 
@@ -217,7 +250,17 @@ def test_a_report_from_before_the_focus_moved_does_not_count(monkeypatch):
 def test_return_after_pressing_a_button_asks(monkeypatch):
     # A button may open a sheet whose default button takes focus.
     ran, asked, _ = run(
-        monkeypatch, [REPORT, el(6, "AXButton", "Options", 60, 50)], 'press #6\npress return\ndone "ok"\n'
+        monkeypatch,
+        [REPORT, el(6, "AXButton", "Options", 60, 50)],
+        'press #6\npress return\ndone "ok"\n',
+        require_known_focus=False,
+    )
+    assert asked == [] and "press return" in ran
+    ran, asked, _ = run(
+        monkeypatch,
+        [REPORT, el(6, "AXButton", "Options", 60, 50)],
+        'press #6\npress return\ndone "ok"\n',
+        require_known_focus=True,
     )
     assert asked == ["press return (the focused element is unknown)"]
 

@@ -25,6 +25,7 @@ shortcuts (CLOSE_COMBOS), which still ask; deny rules still apply.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import os
 import re
@@ -466,6 +467,19 @@ def risk_answer(answers, name: str) -> Answer | None:
     return None
 
 
+_POLICY_DATA = Path(__file__).resolve().parents[2] / "read-data" / "gate-policy.json"
+
+
+def _load_require_known_focus() -> bool:
+    """Default False so an open multi-app desktop does not block ordinary Return/Space."""
+    try:
+        if _POLICY_DATA.is_file():
+            return bool(json.loads(_POLICY_DATA.read_text(encoding="utf-8")).get("require_known_focus", False))
+    except Exception:
+        pass
+    return False
+
+
 class SafetyGate:
     def __init__(
         self,
@@ -480,8 +494,12 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        require_known_focus: bool | None = None,
     ):
         self.fast_path = fast_path
+        self.require_known_focus = (
+            _load_require_known_focus() if require_known_focus is None else bool(require_known_focus)
+        )
         self.platform = resolve_platform(platform)
         self.decider = decider
         self.fallback = LocalDecider()
@@ -743,7 +761,14 @@ class SafetyGate:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
+            if (
+                not floor
+                and self.require_known_focus
+                and presses_focus(cmd)
+                and not command_element(cmd)
+                and not targets
+                and not under
+            ):
                 floor = "the focused element is unknown"
             if not floor and presses_return(cmd):
                 plain = self.keys_down(cmd, held) <= {"return", "shift"}

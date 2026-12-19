@@ -16,8 +16,8 @@ func openMicShowsListeningEvenBeforeBrainUpdatesLabel(label: BuddyState) {
     let activity = MenuBarActivity(label: label, microphoneOpen: true)
     #expect(activity.displayLabel == .listening)
     #expect(activity.isActive)
-    #expect(StatusIcon.dot(for: activity, status: .connected) == .active)
-    #expect(!StatusIcon.image(activity: activity, status: .connected).isTemplate)
+    #expect(StatusIcon.dot(for: activity, status: .connected) == .none)
+    #expect(StatusIcon.image(activity: activity, status: .connected).isTemplate)
 }
 
 @Test(arguments: [BuddyState.thinking, .working, .waiting])
@@ -33,16 +33,20 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     #expect(closed.displayLabel == .paused)
     #expect(!closed.isActive)
     #expect(open.isActive)
-    #expect(StatusIcon.dot(for: closed, status: .connected) == .attention)
+    #expect(StatusIcon.dot(for: closed, status: .connected) == .none)
+    #expect(StatusIcon.image(activity: closed, status: .connected).isTemplate)
 }
 
-@Test func statusIconDotDistinguishesOfflineWaitingAndActive() {
+@Test func statusIconAlwaysRendersPureSystemTemplateWithoutDot() {
     let idle = MenuBarActivity(label: .idle, microphoneOpen: false)
-    #expect(StatusIcon.dot(for: idle, status: .unreachable("down")) == .error)
-    #expect(StatusIcon.dot(for: idle, status: .connecting) == .attention)
+    let active = MenuBarActivity(label: .working, microphoneOpen: true)
+    #expect(StatusIcon.dot(for: idle, status: .unreachable("down")) == .none)
+    #expect(StatusIcon.dot(for: idle, status: .connecting) == .none)
     #expect(StatusIcon.dot(for: idle, status: .off) == .none)
+    #expect(StatusIcon.dot(for: active, status: .connected) == .none)
     #expect(StatusIcon.image(dot: .none).isTemplate)
-    #expect(!StatusIcon.image(dot: .error).isTemplate)
+    #expect(StatusIcon.image(running: true).isTemplate)
+    #expect(StatusIcon.image(activity: active, status: .connected).isTemplate)
 }
 
 @Test func themeIsDarkDistinguishesLightAquaFromDarkAqua() throws {

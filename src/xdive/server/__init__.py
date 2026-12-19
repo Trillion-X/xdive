@@ -266,6 +266,7 @@ class Hub:
         )
         if self.live_actors.hearing is None:
             self.live_actors.hearing = self.hearing
+        self.targeted_actor_ids: list[str] = []  # empty = ALL live/connected agents (N×N targeting)
         self._live_actors_published = False
         self.hearing.on_change = self.agents_changed
         self.hearing.on_unanswered = self.wake_chat
@@ -477,16 +478,82 @@ class Hub:
             dry_run=dry_run,
         )
 
+    def set_targeted_actor_ids(self, actor_ids: list[str] | None) -> list[str]:
+        """Set explicit N×N actor target subset (`[]` = ALL connected/live agents)."""
+        cleaned = self.live_actors.set_targeted_actor_ids(actor_ids)
+        self.targeted_actor_ids = list(cleaned)
+        if self.hearing is not None:
+            self.hearing.targeted_actor_ids = list(cleaned)
+        for s in list(self.sessions):
+            s.targeted_actor_ids = list(cleaned)
+        return list(cleaned)
+
+    def _schedule_live_actors_sync(self) -> None:
+        """Schedule an immediate non-blocking `sync_live_actors(publish=True)` on the running loop."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self.sync_live_actors(publish=True))
+        self._telling.add(task)
+        task.add_done_callback(self._telling.discard)
+
+    async def handle_set_targeted_actors(self, req: dict) -> dict:
+        """Control socket op `set_targeted_actors`: select 1, N, or ALL (`[]`) live agents."""
+        raw_ids = req.get("targeted_actor_ids")
+        if raw_ids is None and "actor_ids" in req:
+            raw_ids = req.get("actor_ids")
+        if raw_ids is not None and not isinstance(raw_ids, list):
+            raise ValueError("targeted_actor_ids must be a list of actor ids")
+        targeted = self.set_targeted_actor_ids(raw_ids)
+        return {
+            "ok": True,
+            "targeted_actor_ids": targeted,
+            "mode": "subset" if targeted else "all",
+            "count": len(targeted),
+        }
+
+    async def handle_get_targeted_actors(self, _req: dict) -> dict:
+        """Control socket op `get_targeted_actors`: read current multi-target selection (`[]` = ALL)."""
+        targeted = list(self.targeted_actor_ids)
+        return {
+            "ok": True,
+            "targeted_actor_ids": targeted,
+            "mode": "subset" if targeted else "all",
+            "count": len(targeted),
+        }
+
     async def handle_actor_steer(self, req: dict, *, default_from: str = "person") -> dict:
-        """Control socket op `actor_steer`: steer any unified live actor via voice, text, or gesture."""
-        actor_id = req.get("actor_id") or req.get("actor_name") or req.get("target")
-        if not isinstance(actor_id, str) or not actor_id.strip():
-            raise ValueError("actor_steer requires actor_id")
+        """Control socket op `actor_steer`: steer 1 or N unified live actors via voice, text, or gesture."""
         text = req.get("text", "")
         modality = str(req.get("modality") or "text").strip().lower()
         from_actor = str(req.get("from_actor") or default_from).strip() or "person"
         gesture = req.get("gesture") if isinstance(req.get("gesture"), dict) else None
         invoke_bridge = req.get("invoke_bridge", True) is not False
+
+        raw_multi = req.get("targeted_actor_ids")
+        if raw_multi is None:
+            raw_multi = req.get("actor_ids")
+        if isinstance(raw_multi, list):
+            receipts = await asyncio.to_thread(
+                self.live_actors.steer_actors,
+                raw_multi,
+                "" if text is None else str(text),
+                modality=modality,
+                from_actor=from_actor,
+                gesture=gesture,
+                invoke_bridge=invoke_bridge,
+            )
+            return {
+                "ok": True,
+                "receipts": receipts,
+                "count": len(receipts),
+                "actor_ids": [r["actor_id"] for r in receipts],
+            }
+
+        actor_id = req.get("actor_id") or req.get("actor_name") or req.get("target")
+        if not isinstance(actor_id, str) or not actor_id.strip():
+            raise ValueError("actor_steer requires actor_id")
         return await asyncio.to_thread(
             self.live_actors.steer_actor,
             actor_id.strip(),
@@ -504,7 +571,7 @@ class Hub:
         from ..actors import load_settings, read_brain_rows, shape_rows
 
         settings = load_settings()
-        live_interval_s = float(settings.get("live_refresh_seconds", 2.0))
+        live_interval_s = max(0.5, float(settings.get("live_refresh_seconds", 2.0)))
         while True:
             try:
                 if os.environ.get("XDIVE_ACTORS_FILE"):
@@ -514,7 +581,9 @@ class Hub:
                     await asyncio.sleep(settings["refresh_seconds"])
                     continue
                 await self.sync_live_actors(publish=True)
-            except (RuntimeError, OSError, ValueError) as exc:
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
                 print(f"actors: the live actor space could not be refreshed: {exc}", file=sys.stderr, flush=True)
             await asyncio.sleep(live_interval_s)
 
@@ -1645,6 +1714,7 @@ class Hub:
             s.voice_gate._prints_path = self.voice_prints_path
         s.fan_rows = lambda: self.fan_rows  # the actor rows the fan-out reaches (V23, V32)
         s.live_actors = self.live_actors  # unified live actor space (V80-18)
+        s.targeted_actor_ids = list(self.targeted_actor_ids)  # N×N multi-target selection ([] = ALL)
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()
@@ -1665,6 +1735,9 @@ class Hub:
             s.owner_proof = proof
             await s.create(first["data"])
             self.sessions.add(s)
+            if not self._live_actors_published and not os.environ.get("XDIVE_ACTORS_FILE"):
+                with suppress(Exception):
+                    await self.sync_live_actors(publish=True)
             await s.emit("agents.updated", agents=self.hearing.agents())
             await s.emit("actors.updated", actors=self.actors)
             await s.emit("placed.updated", items=self.visible_placed_items())
@@ -1732,6 +1805,7 @@ class Hub:
             connection.present += 1
             self._present_writers.setdefault(client, set()).add(writer)
             self.hearing.changed()
+            self._schedule_live_actors_sync()
             try:
                 writer.write(json.dumps({"value": "present"}).encode() + b"\n")
                 await writer.drain()
@@ -1745,6 +1819,7 @@ class Hub:
                         self._present_writers.pop(client, None)
                 connection.present = max(0, connection.present - 1)
                 self.hearing.changed()
+                self._schedule_live_actors_sync()
         except (ValueError, ConnectionError, OSError):
             pass
         finally:
@@ -1896,6 +1971,10 @@ class Hub:
                     result = {"value": await self.handle_actors_live(req)}
                 elif req.get("op") == "actor_steer":
                     result = {"value": await self.handle_actor_steer(req, default_from=client or "person")}
+                elif req.get("op") == "set_targeted_actors":
+                    result = {"value": await self.handle_set_targeted_actors(req)}
+                elif req.get("op") == "get_targeted_actors":
+                    result = {"value": await self.handle_get_targeted_actors(req)}
                 elif req.get("op") == "byo_models_list":
                     result = {"value": await self.handle_byo_models_list(req)}
                 elif req.get("op") == "byo_models_save":

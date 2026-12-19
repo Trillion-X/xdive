@@ -1,0 +1,100 @@
+{
+  "about": "DATA-driven rules for unified voice turn routing, intent classification, addressing, and AckMode x DeliverySet policy. Consumed by native Rust turn-router and thin Python/Swift adapters (zero hardcoded regexes or closed session-id lists in code).",
+  "default_scope": "all_on_call",
+  "conversation_s": 180.0,
+  "fast_tier_policy": "ack_and_deliver",
+  "session_id_keys": [
+    "CLAUDE_CODE_SESSION_ID",
+    "T3CODE_THREAD_ID",
+    "CODEX_SESSION_ID",
+    "AGY_CONVERSATION_ID"
+  ],
+  "hand_out": {
+    "prefix_pattern": "^\\s*hand\\s+out\\s*:\\s*(.*)$",
+    "delimiter": "|"
+  },
+  "all_actor_patterns": [
+    "\\b(?:every|all)\\b(?:\\s+of)?(?:\\s+the)?\\s+(?:ai|ais|agent|agents|assistant|assistants|you|team)\\b",
+    "\\b(?:everyone|everybody|tout\\s+le\\s+monde|todos|الجميع)\\b",
+    "^\\s*(?:hey\\s+|hi\\s+|ok(?:ay)?\\s+|to\\s+)?all\\s*[,:!]"
+  ],
+  "fit": {
+    "min_chars": 4,
+    "stop_words": [
+      "this",
+      "that",
+      "with",
+      "from",
+      "have",
+      "what",
+      "when",
+      "where",
+      "which",
+      "about",
+      "there",
+      "their",
+      "would",
+      "could",
+      "should",
+      "please",
+      "just",
+      "then",
+      "them",
+      "they",
+      "your",
+      "into",
+      "some",
+      "more",
+      "make",
+      "take",
+      "look",
+      "check",
+      "here"
+    ]
+  },
+  "intent_patterns": {
+    "pixel_vision": [
+      "\\b(?:look\\s+at|read\\s+(?:this|that|the|my)\\s+(?:screen|page|window|tab|error|message|text|code)|screenshot|circled|highlighted|draw|sketch|circle\\s+(?:this|that|the|it)|click|double[- ]click|right[- ]click|scroll|drag|press|tap\\s+on|point\\s+to|show\\s+me)\\b",
+      "\\bwhat(?:'s| is)\\s+(?:on\\s+(?:my|the)\\s+screen|circled|highlighted|under\\s+(?:my|the)\\s+(?:cursor|mouse|pointer)|shown|displayed|written|this\\b|here\\b)",
+      "\\b(?:can|do)\\s+you\\s+(?:see|read)\\s+(?:what(?:'s| is)|this\\b|that\\b|the\\s+(?:text|error|button|page|window|screen|image|code)|my\\s+(?:window|browser|code|terminal|desktop|error))\\b",
+      "\\b(?:open|close|minimize|maximize|resize|switch\\s+to)\\s+(?:the\\s+|this\\s+|that\\s+)?\\w+"
+    ],
+    "cursor_query": [
+      "\\b(?:cursor|pointer|mouse)\\b"
+    ],
+    "cursor_pixel_action": [
+      "\\b(?:under\\s+(?:my|the)\\s+(?:cursor|pointer|mouse)|click|drag|draw|hover|move\\s+(?:my|the)\\s+(?:cursor|pointer|mouse))\\b"
+    ],
+    "voice_checkin_max_words": 10,
+    "voice_checkin": [
+      "\\b(?:can|do)\\s+you\\s+hear\\s+me\\b",
+      "\\byou\\s+hear\\s+me\\b",
+      "\\bhearing\\s+me\\b",
+      "\\bare\\s+you\\s+there\\b",
+      "\\byou\\s+there\\b",
+      "\\b(?:mic|sound|voice)\\s+check\\b",
+      "\\btesting(?:\\s+one\\s+two)?\\b",
+      "^(?:ok(?:ay)?|hey|hi|hello|yo)(?:[,!\\s]+(?:there|buddy|man))?[.!?]*$"
+    ],
+    "explicit_coords_query": [
+      "\\b(?:coord|coords|coordinates|pixel|pixels|x\\s*y|position)\\b"
+    ],
+    "cursor_coords_reply": [
+      "\\b(?:cursor|pointer|mouse)\\s+is\\s+(?:now\\s+|still\\s+|currently\\s+)?at\\b",
+      "\\b(?:cursor|pointer|mouse)\\b.{0,40}\\(\\s*\\d{1,5}\\s*,\\s*\\d{1,5}\\s*\\)",
+      "\\(\\s*\\d{1,5}\\s*,\\s*\\d{1,5}\\s*\\).{0,40}\\b(?:cursor|pointer|mouse)\\b",
+      "\\b(?:cursor|pointer|mouse)\\b.{0,30}\\b\\d{2,4}\\s*,\\s*\\d{2,4}\\b"
+    ],
+    "blind_or_slop": [
+      "\\bi\\s+(?:can(?:'t|not)|am\\s+unable\\s+to|don(?:'t| not)\\s+have\\s+(?:access\\s+to|the\\s+ability\\s+to))\\s+(?:see|view|read|watch|track|access)\\s+(?:your\\s+)?(?:screen|cursor|mouse|pointer|display|window|monitor)",
+      "\\bi\\s+only\\s+(?:hear|receive|get|have)\\s+(?:what\\s+you\\s+say|audio|text|voice)",
+      "\\bi\\s+(?:can(?:'t|not)|do\\s+not|don't)\\s+have\\s+(?:eyes|vision|visual\\s+access|screen\\s+access)",
+      "\\bas\\s+an?\\s+(?:ai|text[- ]only|voice[- ]only)\\s+(?:assistant|model)",
+      "\\bit\\s+sounds\\s+like\\s+things\\s+are\\s+(?:really\\s+)?(?:tough|hard|difficult|overwhelming)",
+      "\\bi\\s+(?:am|'m)\\s+here\\s+to\\s+help\\s+(?:you\\s+)?with\\s+(?:your\\s+)?questions",
+      "\\bwhat\\s+would\\s+you\\s+like\\s+to\\s+know\\??",
+      "\\bi\\s+hear\\s+you,\\s*(?:man|friend|buddy)\\b",
+      "\\bhow\\s+can\\s+i\\s+assist\\s+you\\s+today\\b"
+    ]
+  }
+}

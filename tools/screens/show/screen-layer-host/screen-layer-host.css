@@ -30,7 +30,19 @@ body {
 
 .sl-root[data-interactive="false"] .sl-viewport,
 .sl-root[data-interactive="false"] .sl-items-layer,
+.sl-root[data-interactive="false"] .sl-item-card,
 .sl-root[data-interactive="false"] .sl-marks-svg {
+  pointer-events: none !important;
+}
+
+/* At rest (click-through), ALL overlay chrome (bottom drawing toolbar + top-right HUD)
+ * must be 100% hidden while addressed-marks drawings and placed items stay cleanly rendered. */
+.sl-root[data-interactive="false"] .sl-toolbar-shell,
+.sl-root[data-interactive="false"] .sl-layers-hud,
+.sl-toolbar-shell[hidden],
+.sl-layers-hud[hidden] {
+  display: none !important;
+  opacity: 0 !important;
   pointer-events: none !important;
 }
 

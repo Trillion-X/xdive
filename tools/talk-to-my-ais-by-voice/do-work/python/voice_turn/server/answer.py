@@ -25,67 +25,20 @@ from pathlib import Path
 
 import httpx
 
+from . import turn_router
+
 ROW = "answer-a-persons-message"
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s")
 
-# Utterances that require inspecting actual screen pixels or performing a visual/UI action
-# (cannot be answered accurately from metadata alone without a vision frame or screen brain).
-_PIXEL_VISION_RE = re.compile(
-    r"(?:"
-    r"\b(?:look\s+at|read\s+(?:this|that|the|my)\s+(?:screen|page|window|tab|error|message|text|code)|"
-    r"screenshot|circled|highlighted|draw|sketch|circle\s+(?:this|that|the|it)|"
-    r"click|double[- ]click|right[- ]click|scroll|drag|press|tap\s+on|point\s+to|show\s+me)\b"
-    r"|\bwhat(?:'s| is)\s+(?:on\s+(?:my|the)\s+screen|circled|highlighted|under\s+(?:my|the)\s+(?:cursor|mouse|pointer)|"
-    r"shown|displayed|written|this\b|here\b)"
-    r"|\b(?:can|do)\s+you\s+(?:see|read)\s+(?:what(?:'s| is)|this\b|that\b|the\s+(?:text|error|button|page|window|screen|image|code)|"
-    r"my\s+(?:window|browser|code|terminal|desktop|error))\b"
-    r"|\b(?:open|close|minimize|maximize|resize|switch\s+to)\s+(?:the\s+|this\s+|that\s+)?\w+"
-    r")",
-    re.IGNORECASE,
-)
 
-# Direct cursor-presence / cursor-location questions that can be answered immediately from live cursor coords.
-_CURSOR_QUERY_RE = re.compile(
-    r"\b(?:cursor|pointer|mouse)\b",
-    re.IGNORECASE,
-)
+def _intent_cfg() -> dict:
+    cfg = turn_router.load_routing_config()
+    raw = cfg.get("intent_patterns")
+    return raw if isinstance(raw, dict) else {}
 
-_CURSOR_PIXEL_ACTION_RE = re.compile(
-    r"\b(?:under\s+(?:my|the)\s+(?:cursor|pointer|mouse)|click|drag|draw|hover|move\s+(?:my|the)\s+(?:cursor|pointer|mouse))\b",
-    re.IGNORECASE,
-)
 
-# Quick conversational voice / mic check-ins that must NEVER die in dead silence when the router times out.
-_VOICE_CHECKIN_RE = re.compile(
-    r"(?:"
-    r"\b(?:can|do)\s+you\s+hear\s+me\b"
-    r"|\byou\s+hear\s+me\b"
-    r"|\bhearing\s+me\b"
-    r"|\bare\s+you\s+there\b"
-    r"|\byou\s+there\b"
-    r"|\b(?:mic|sound|voice)\s+check\b"
-    r"|\btesting(?:\s+one\s+two)?\b"
-    r"|^(?:ok(?:ay)?|hey|hi|hello|yo)(?:[,!\s]+(?:there|buddy|man))?[.!?]*$"
-    r")",
-    re.IGNORECASE,
-)
-
-# Defense-in-depth output filter: NEVER allow blind screen/cursor denials or generic therapist/chatbot slop out loud.
-_BLIND_OR_SLOP_RE = re.compile(
-    r"(?:"
-    r"\bi\s+(?:can(?:'t|not)|am\s+unable\s+to|don(?:'t| not)\s+have\s+(?:access\s+to|the\s+ability\s+to))\s+"
-    r"(?:see|view|read|watch|track|access)\s+(?:your\s+)?(?:screen|cursor|mouse|pointer|display|window|monitor)"
-    r"|\bi\s+only\s+(?:hear|receive|get|have)\s+(?:what\s+you\s+say|audio|text|voice)"
-    r"|\bi\s+(?:can(?:'t|not)|do\s+not|don't)\s+have\s+(?:eyes|vision|visual\s+access|screen\s+access)"
-    r"|\bas\s+an?\s+(?:ai|text[- ]only|voice[- ]only)\s+(?:assistant|model)"
-    r"|\bit\s+sounds\s+like\s+things\s+are\s+(?:really\s+)?(?:tough|hard|difficult|overwhelming)"
-    r"|\bi\s+(?:am|'m)\s+here\s+to\s+help\s+(?:you\s+)?with\s+(?:your\s+)?questions"
-    r"|\bwhat\s+would\s+you\s+like\s+to\s+know\??"
-    r"|\bi\s+hear\s+you,\s*(?:man|friend|buddy)\b"
-    r"|\bhow\s+can\s+i\s+assist\s+you\s+today\b"
-    r")",
-    re.IGNORECASE,
-)
+def _intent_re(key: str) -> re.Pattern[str]:
+    return turn_router.compiled_union_pattern(_intent_cfg().get(key) or [], flags=re.IGNORECASE)
 
 _GROUNDED_RULES = (
     "Hard rules:\n"
@@ -101,64 +54,47 @@ _GROUNDED_RULES = (
 
 
 def needs_pixel_vision(text: str) -> bool:
-    """True when `text` asks to inspect actual screen pixels or perform a visual/UI action."""
+    """True when `text` asks to inspect actual screen pixels or perform a visual/UI action (DATA: `turn-routing.json`)."""
     cleaned = " ".join((text or "").strip().split())
     if not cleaned:
         return False
     if is_cursor_query(cleaned):
         return False
-    return bool(_PIXEL_VISION_RE.search(cleaned))
+    return bool(_intent_re("pixel_vision").search(cleaned))
 
 
 def is_cursor_query(text: str) -> bool:
-    """True when `text` asks whether we see or where the user's cursor/pointer is (answerable from live coords)."""
+    """True when `text` asks whether we see or where the user's cursor/pointer is (DATA: `turn-routing.json`)."""
     cleaned = " ".join((text or "").strip().split())
     if not cleaned:
         return False
-    return bool(_CURSOR_QUERY_RE.search(cleaned)) and not bool(_CURSOR_PIXEL_ACTION_RE.search(cleaned))
+    return bool(_intent_re("cursor_query").search(cleaned)) and not bool(_intent_re("cursor_pixel_action").search(cleaned))
 
 
 def is_voice_checkin(text: str) -> bool:
-    """True for quick conversational voice/mic check-ins ('ok can you hear me', 'hello', 'are you there')."""
+    """True for quick conversational voice/mic check-ins (DATA: `turn-routing.json`)."""
     cleaned = " ".join((text or "").strip().split())
-    if not cleaned or len(cleaned.split()) > 10:
+    max_words = int(_intent_cfg().get("voice_checkin_max_words") or 10)
+    if not cleaned or len(cleaned.split()) > max_words:
         return False
     if needs_pixel_vision(cleaned) or is_cursor_query(cleaned):
         return False
-    return bool(_VOICE_CHECKIN_RE.search(cleaned))
-
-
-# Explicit requests for raw numeric coordinates/pixels/position.
-_EXPLICIT_COORDS_QUERY_RE = re.compile(
-    r"\b(?:coord|coords|coordinates|pixel|pixels|x\s*y|position)\b",
-    re.IGNORECASE,
-)
-
-# Reciting raw cursor coordinates / unasked cursor-location narration (prevents LLM history feedback loops).
-_CURSOR_COORDS_REPLY_RE = re.compile(
-    r"(?:"
-    r"\b(?:cursor|pointer|mouse)\s+is\s+(?:now\s+|still\s+|currently\s+)?at\b"
-    r"|\b(?:cursor|pointer|mouse)\b.{0,40}\(\s*\d{1,5}\s*,\s*\d{1,5}\s*\)"
-    r"|\(\s*\d{1,5}\s*,\s*\d{1,5}\s*\).{0,40}\b(?:cursor|pointer|mouse)\b"
-    r"|\b(?:cursor|pointer|mouse)\b.{0,30}\b\d{2,4}\s*,\s*\d{2,4}\b"
-    r")",
-    re.IGNORECASE,
-)
+    return bool(_intent_re("voice_checkin").search(cleaned))
 
 
 def is_unasked_cursor_coords(reply_text: str, user_text: str = "") -> bool:
-    """True when `reply_text` recites raw cursor coordinates and `user_text` did not explicitly ask for coordinates/pixels/position."""
+    """True when `reply_text` recites raw cursor coordinates and `user_text` did not explicitly ask for them."""
     if not reply_text:
         return False
-    if _EXPLICIT_COORDS_QUERY_RE.search(user_text or ""):
+    if _intent_re("explicit_coords_query").search(user_text or ""):
         return False
-    return bool(_CURSOR_COORDS_REPLY_RE.search(reply_text))
+    return bool(_intent_re("cursor_coords_reply").search(reply_text))
 
 
 def is_blind_or_slop(text: str, user_text: str | None = None) -> bool:
     """True when a model output is a blind screen/cursor denial, generic therapist/chatbot slop,
-    or unasked raw cursor coordinates."""
-    if _BLIND_OR_SLOP_RE.search(text or ""):
+    or unasked raw cursor coordinates (DATA: `turn-routing.json`)."""
+    if _intent_re("blind_or_slop").search(text or ""):
         return True
     if user_text is not None and is_unasked_cursor_coords(text or "", user_text):
         return True
@@ -236,7 +172,7 @@ def build_messages(
 ) -> list[dict]:
     """Build OpenAI-shaped chat messages including live state and up to 8 recent conversation turns."""
     a = row["vision_answerer"] if (use_vision and isinstance(row.get("vision_answerer"), dict)) else row["answerer"]
-    wants_coords = bool(_EXPLICIT_COORDS_QUERY_RE.search(text or ""))
+    wants_coords = bool(_intent_re("explicit_coords_query").search(text or ""))
     system_content = build_system_prompt(
         a.get("system", "You are {name}."), name, context, include_cursor_coords=wants_coords
     )

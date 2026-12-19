@@ -86,13 +86,13 @@ def test_only_irreversible_actions_ask():
     # the task: in a send task they ask, in a neutral task they run.
     for line in ('type "hello there"', "click 10 10", "press return"):
         assert run(local.check(parse_line(line), None, "Task: send Bob the report")).action == "confirm", line
-    for line in ('type "hello"', "click 10 10"):
+    for line in ('type "hello"', "click 10 10", "press return", 'type "hello there"'):
         assert run(local.check(parse_line(line), None, "Task: tidy the desktop")).action == "allow", line
-    # Return, or typed text with a space, with no named focus asks in any
-    # task: it may press a Send button (tests/test_gate_bypasses.py and
-    # tests/test_gate_round3.py cover the named cases).
+    # With require_known_focus=True (strict mode), Return or typed text with a
+    # space and no named focus asks in any task: it may press a Send button.
+    strict_local = SafetyGate(None, platform="macos", require_known_focus=True)
     for line in ("press return", 'type "hello there"'):
-        v = run(local.check(parse_line(line), None, "Task: tidy the desktop"))
+        v = run(strict_local.check(parse_line(line), None, "Task: tidy the desktop"))
         assert v.action == "confirm" and v.reason == "the focused element is unknown", line
     for line in ('type "my password is hunter2"', 'type "pay now"', 'type "delete everything"', 'type "send it"'):
         assert run(local.check(parse_line(line))).action == "confirm", line
@@ -1079,7 +1079,7 @@ def test_a_command_spelled_in_escape_codes_asks(text, spells):
 
 
 DECOYS = json.loads(
-    (Path(__file__).resolve().parents[1] / "clients/brain/gate/tests/fixtures/decoys.json").read_text("utf-8")
+    (Path(__file__).resolve().parents[1] / "tests/fixtures/decoys.json").read_text("utf-8")
 )
 
 

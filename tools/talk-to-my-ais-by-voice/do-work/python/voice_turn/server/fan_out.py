@@ -25,14 +25,27 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import _runtime
+from . import turn_router
 from .hearing import name_pattern
 
 WAIT_S = 30.0
-# A line that asks for every AI, in any of the words the person uses for them (data: none; the words are the person's).
-EVERY = re.compile(r"\b(every|all)\b(\s+of)?(\s+the)?\s+(ai|ais|agent|agents|assistant|assistants)\b|\beveryone\b", re.I)
-# A typed hand-out: `hand out: one task | another task | a third`, one task for each live actor, in order.
-HAND_OUT = re.compile(r"^\s*hand\s+out\s*:\s*(.*)$", re.I | re.S)
 WORD = re.compile(r"[^\W_]+")
+
+
+def _every_pattern() -> re.Pattern[str]:
+    cfg = turn_router.load_routing_config()
+    patterns = cfg.get("all_actor_patterns") or [
+        r"\b(every|all)\b(\s+of)?(\s+the)?\s+(ai|ais|agent|agents|assistant|assistants)\b|\beveryone\b"
+    ]
+    return turn_router.compiled_union_pattern(patterns, flags=re.IGNORECASE)
+
+
+def _hand_out_spec() -> tuple[re.Pattern[str], str]:
+    cfg = turn_router.load_routing_config()
+    spec = cfg.get("hand_out") if isinstance(cfg.get("hand_out"), dict) else {}
+    pat = str(spec.get("prefix_pattern") or r"^\s*hand\s+out\s*:\s*(.*)$")
+    delim = str(spec.get("delimiter") or "|")
+    return turn_router.compiled_union_pattern([pat], flags=re.IGNORECASE | re.DOTALL), delim
 
 Sink = Callable[[dict], dict]
 
@@ -56,16 +69,18 @@ def matched(line: str, rows: list[dict]) -> list[dict]:
 
 
 def every(text: str) -> bool:
-    """True when the line asks for every AI."""
-    return EVERY.search(text) is not None
+    """True when the line asks for every AI (DATA: `read-data/turn-routing.json` `all_actor_patterns`)."""
+    return _every_pattern().search(text) is not None
 
 
 def hand_out_tasks(text: str) -> list[str] | None:
-    """The tasks of a typed hand-out line, or None when the line is not a hand-out."""
-    hit = HAND_OUT.match(text)
+    """The tasks of a typed hand-out line, or None when the line is not a hand-out (DATA: `hand_out`)."""
+    pat, delim = _hand_out_spec()
+    hit = pat.match(text)
     if hit is None:
         return None
-    return [task.strip() for task in hit.group(1).split("|") if task.strip()]
+    body = hit.group(hit.lastindex) if hit.lastindex else ""
+    return [task.strip() for task in body.split(delim) if task.strip()]
 
 
 def live_routes(rows: list[dict]) -> list[dict]:

@@ -13,8 +13,7 @@ not for the terminal.
 from __future__ import annotations
 
 import json
-import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 STATUS_FILE = Path("Library/Application Support/xdive/readiness.json")
@@ -75,7 +74,7 @@ MIC_WORDS = {
 
 def report(status: dict | None, app: Path | None, now: float | None = None) -> tuple[list[str], list[str]]:
     """(lines to print, fixes) for xdive.app's own permissions."""
-    now = time.time() if now is None else now
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
     if status is None:
         if app is None:
             return ["xdive.app: not found in /Applications or ~/Applications (CLI only)."], []

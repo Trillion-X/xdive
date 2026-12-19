@@ -18,3 +18,8 @@ dist/
 
 # Packages a copied tool installs for itself (npm ci --prefix tools/<tool>)
 tools/*/node_modules/
+
+# Rust compiled build artifacts (keep Cargo.toml / Cargo.lock / src clean)
+**/rust/target/
+rust/target/
+tools/**/target/

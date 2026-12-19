@@ -56,19 +56,40 @@ def _seats_program():
     )
 
 
-def Seats(store: Path, names: list[dict] | None = None, voices: list[dict] | None = None):
+def Seats(
+    store: Path,
+    names: list[dict] | None = None,
+    voices: list[dict] | None = None,
+    *,
+    voice_loader=None,
+):
     """Unlimited dynamic seat assigner from `tools/give-each-ai-a-name-and-voice`."""
-    return _seats_program().Seats(store, names or [], voices or [])
+    return _seats_program().Seats(store, names or [], voices or [], voice_loader=voice_loader)
 
 
 def from_config(base_url: str, names_path: Path = NAMES_PATH, store: Path = SEATS_PATH):
-    """Seats for xdive (works even with empty favorite names via dynamic phonetic grammar)."""
-    try:
-        voices = load_voices(base_url)
-    except Exception as exc:
-        print(f"[xdive] seats off: the voice list at {base_url} did not load ({exc})", file=sys.stderr, flush=True)
+    """Seats for xdive (works even with empty favorite names via dynamic phonetic grammar).
+
+    Never drops persisted seats from `~/.xdive/seats.json` if `voice-local` is still warming up
+    on restart: returns a live `Seats` backed by disk plus a lazy `voice_loader` that populates
+    available voices as soon as `voice-local` responds.
+    """
+    clean_base = str(base_url or "").strip()
+    voices: list[dict] = []
+    if clean_base:
+        try:
+            voices = load_voices(clean_base)
+        except Exception as exc:
+            print(
+                f"[xdive] seats: voice list at {clean_base} not ready yet ({exc}); keeping saved seats and retrying lazily",
+                file=sys.stderr,
+                flush=True,
+            )
+    elif not Path(store).is_file():
         return None
-    return Seats(store, load_names(names_path), voices) if voices else None
+
+    loader = (lambda: load_voices(clean_base)) if clean_base else None
+    return Seats(store, load_names(names_path), voices, voice_loader=loader)
 
 
 def greet(base_url: str, name: str, voice: str) -> None:

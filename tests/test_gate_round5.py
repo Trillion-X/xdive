@@ -33,7 +33,13 @@ BACKTAB, ESCAPE = "\x19", "\x1b"
 # ------------------------------------------------ 1: backtab and Escape
 @pytest.mark.parametrize("ch", [BACKTAB, ESCAPE, "\x08"])
 def test_a_typed_backtab_or_escape_then_space_asks(monkeypatch, ch):
-    ran, asked = run(monkeypatch, [SEARCH, DELETE], [f'type #3 "Jev"\ntype "{ch}"\npress space\ndone "x"\n'])
+    ran, asked = run(
+        monkeypatch, [SEARCH, DELETE], [f'type #3 "Jev"\ntype "{ch}"\npress space\ndone "x"\n'], require_known_focus=False
+    )
+    assert asked == [] and "press space" in ran
+    ran, asked = run(
+        monkeypatch, [SEARCH, DELETE], [f'type #3 "Jev"\ntype "{ch}"\npress space\ndone "x"\n'], require_known_focus=True
+    )
     assert asked == [f"press space {UNKNOWN}"], asked
     assert "press space" not in ran
 
@@ -55,7 +61,14 @@ def test_a_line_break_still_keeps_the_typed_field(monkeypatch):
 @pytest.mark.parametrize("platform, shortcut", [("macos", "cmd+space"), ("windows", "win+r")])
 def test_a_refused_turn_does_not_leave_its_planned_focus(monkeypatch, platform, shortcut):
     turns = ['type #3 "Jev"\npress tab\n', f'press {shortcut}\ntype #3 "x"\n', 'press return\ndone "x"\n']
-    ran, asked = run(monkeypatch, [SEARCH, DELETE], turns, step_done=0.0, delay_s=0.05, platform=platform)
+    ran, asked = run(
+        monkeypatch, [SEARCH, DELETE], turns, step_done=0.0, delay_s=0.05, platform=platform, require_known_focus=False
+    )
+    assert 'type #3 "x"' not in ran  # skipped with the refused shortcut
+    assert asked == [] and "press return" in ran
+    ran, asked = run(
+        monkeypatch, [SEARCH, DELETE], turns, step_done=0.0, delay_s=0.05, platform=platform, require_known_focus=True
+    )
     assert 'type #3 "x"' not in ran  # skipped with the refused shortcut
     assert asked == [f"press return {UNKNOWN}"], asked
     assert "press return" not in ran
@@ -93,7 +106,9 @@ def test_a_refused_shortcut_in_the_last_turn_does_not_block_the_let_go(monkeypat
 @pytest.mark.parametrize("role", ["document", "terminal"])
 def test_a_click_on_a_document_or_terminal_leaves_the_focus_unknown(monkeypatch, role):
     page = el(3, role, "Page", 2, 50, w=60)
-    ran, asked = run(monkeypatch, [page], ['click 10 54\npress return\ndone "x"\n'])
+    ran, asked = run(monkeypatch, [page], ['click 10 54\npress return\ndone "x"\n'], require_known_focus=False)
+    assert asked == [] and "press return" in ran
+    ran, asked = run(monkeypatch, [page], ['click 10 54\npress return\ndone "x"\n'], require_known_focus=True)
     assert asked == [f"press return {UNKNOWN}"], asked
 
 

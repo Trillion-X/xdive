@@ -1873,39 +1873,6 @@
       "module_requests": "relative",
       "tree_blake3": "c3df10961dec6910418f45fad0cdba916eae6136f2d81a093183e8d74605dced"
     },
-    "share-live-screens-and-surfaces": {
-      "at": "tools/share-live-screens-and-surfaces",
-      "from": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/share-live-screens-and-surfaces",
-        "commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5"
-      },
-      "synced": true,
-      "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "copied_at_files_blake3": "e93820ff4511738f6c9ba0b4e145bf09d9b038200686e6296de589b30fe7bfd3",
-      "source_files_blake3": "e93820ff4511738f6c9ba0b4e145bf09d9b038200686e6296de589b30fe7bfd3",
-      "closure_blake3": "e93820ff4511738f6c9ba0b4e145bf09d9b038200686e6296de589b30fe7bfd3",
-      "needs_tools": [],
-      "files": {
-        "README.md": "3c7ee154b84113dd6810c7131d5cad43fe6174ae93046563ba1e1e40d443cb3a",
-        "do-work/capture_bridge.py": "1e0166a8549ac3a3dc10e23ef3b26ad1680867678ea319e565deeccaef21aa13",
-        "do-work/signal_server.mjs": "92f3c0a4bc71aea3f783e1ed5358332bc118bc33ced5ce3b8674f4790db8cfb2",
-        "do-work/surface_coords.mjs": "9bb7cc7d3b63aaf922c8171185ebc3fb1150f169e45192781a7eded6439ea8dd",
-        "do-work/surface_coords.py": "c6786b76a98d03068e5e5bfff2137683652024fdfa02ed7eba3032fa99902a7f",
-        "do-work/surface_room.mjs": "0fe0c1fd5b2e53a745ba6f1d91e517182f3f608d253b45a0138ad3787fa34ff0",
-        "part.json": "d64abd5b82648fdcafae79bbaf96d688e135f5aa2af76cf2cfc4cac8658a7264",
-        "read-data/surface-policies.json": "4712bfa56fb96b54de3a3117cdf22158cbbc6a7e315a09c0bbba42a28613f478",
-        "show/viewer.html": "adff2cd08ab1319f1a4397577aa053abffe534272199d99dbfddb877dfeed3bf",
-        "what-this-tool-does-and-how-to-run-it.json": "a7df2f5a7fb9fde984a87098c23a826121de82f5a9073d3942966e5d8356c13c"
-      },
-      "source": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/share-live-screens-and-surfaces"
-      },
-      "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "12d9fb9cc874258261fb24023a6c2b6503754b828ff130236cdacba9c312b738"
-    },
     "show-an-ai-as-a-living-face": {
       "at": "tools/show-an-ai-as-a-living-face",
       "from": {
@@ -2220,33 +2187,6 @@
       "executable_files": [],
       "module_requests": "relative",
       "tree_blake3": "3c5bf1a46bfc7836ad0eb1444347be69e020c434f662c616fdf11b95d9b153e8"
-    },
-    "whisper-local-server": {
-      "at": "tools/whisper-local-server",
-      "from": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/whisper-local-server",
-        "commit": "1f9f46c74230a5844b7876fc50a22a85cfa253ba"
-      },
-      "synced": true,
-      "copied_at_commit": "1f9f46c74230a5844b7876fc50a22a85cfa253ba",
-      "copied_at_files_blake3": "2c3d8a74337c5bd0c0662927e6b9edd71611edd0407aaea3fa7ebace837d3f9e",
-      "closure_blake3": "1f37ce4b2ff19280304297e664c6268adb95960785f758801b97647895180e9f",
-      "needs_tools": [],
-      "files": {
-        "README.md": "0343804a639a275490e506bc46d356eedee67b1d1e75522de57b21bc82101a75",
-        "part.json": "401124084ccf6e8cc1e2e42fb3b9ce808d08fc8a8c9f99ed911fc9f556f87f62",
-        "serve.py": "2aae2dc94b1fbcc7411405693141b840310616f3d992c290630db4104e0dcbf6",
-        "test_serve.py": "53a4d58f29e5f1c8eb21e197eedfe496c9d2fd319d5049b8e40c3164dadf178d",
-        "what-this-tool-does-and-how-to-run-it.json": "991e5c0bd106e7227e2740a91fc000d9518debf7f5eda628429d59de938152a7"
-      },
-      "source": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/whisper-local-server"
-      },
-      "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "5b82bab7dd1be673818d1b8c049c5083aa896a56786732eb691797b2015c9fe1"
     },
     "quote-untrusted-words": {
       "source_repo": "Trillion-X/tool-registry",

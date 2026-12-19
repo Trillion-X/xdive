@@ -1,0 +1,132 @@
+"""Thin Python boundary for the native Rust `turn-router` (`do-work/rust/target/release`).
+
+Loads DATA rules from `read-data/turn-routing.json` (single source of truth for addressing,
+all-actor broadcast phrases, hand-out syntax, session-id keys, and fast-tier intent patterns)
+and executes `<0.5 ms` N x N target resolution in compiled Rust via zero-fork ctypes FFI
+(with CLI binary fallback).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from .. import _runtime
+
+_TOOL_ROOT = Path(__file__).resolve().parents[4]
+_ROUTING_DATA_PATH = _TOOL_ROOT / "read-data" / "turn-routing.json"
+_RUST_DIR = _TOOL_ROOT / "do-work" / "rust" / "target" / "release"
+_LIB_EXT = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
+_LIB_PREFIX = "" if sys.platform == "win32" else "lib"
+_RUST_BIN = _RUST_DIR / ("turn-router.exe" if sys.platform == "win32" else "turn-router")
+
+_RUST_LIB: Any = None
+_CFG_CACHE: tuple[float, dict[str, Any]] | None = None
+_RE_CACHE: dict[tuple[str, ...], re.Pattern[str]] = {}
+
+
+def load_routing_config(path: Path | None = None) -> dict[str, Any]:
+    """Read `read-data/turn-routing.json` (cached by mtime so DATA edits apply live)."""
+    global _CFG_CACHE
+    target = Path(path) if path is not None else _ROUTING_DATA_PATH
+    try:
+        mtime = target.stat().st_mtime
+    except OSError:
+        return {}
+    if path is None and _CFG_CACHE is not None and _CFG_CACHE[0] == mtime:
+        return _CFG_CACHE[1]
+    try:
+        parsed = json.loads(target.read_text(encoding="utf-8"))
+        data = parsed if isinstance(parsed, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    if path is None:
+        _CFG_CACHE = (mtime, data)
+    return data
+
+
+def session_id_keys() -> tuple[str, ...]:
+    """Open DATA list of session-id env keys (merged from `turn-routing.json` + `wake.json` routes)."""
+    seen: list[str] = []
+    cfg = load_routing_config()
+    for key in cfg.get("session_id_keys") or ():
+        if isinstance(key, str) and key and key not in seen:
+            seen.append(key)
+    wake_mod = _runtime.get("wake_module")
+    if wake_mod is not None and hasattr(wake_mod, "needs_keys"):
+        try:
+            for key in wake_mod.needs_keys():
+                if isinstance(key, str) and key and key not in seen:
+                    seen.append(key)
+        except Exception:
+            pass
+    return tuple(seen) or ("CLAUDE_CODE_SESSION_ID", "T3CODE_THREAD_ID", "CODEX_SESSION_ID", "AGY_CONVERSATION_ID")
+
+
+def compiled_union_pattern(patterns: list[str] | tuple[str, ...], *, flags: int = re.IGNORECASE) -> re.Pattern[str]:
+    """Compile a DATA list of regex strings into one cached alternation pattern."""
+    clean = tuple(str(p) for p in (patterns or ()) if isinstance(p, str) and p.strip())
+    if not clean:
+        return re.compile(r"(?!x)x")  # never matches
+    key = (*clean, str(flags))
+    cached = _RE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    joined = "(?:" + "|".join(f"(?:{p})" for p in clean) + ")"
+    compiled = re.compile(joined, flags)
+    _RE_CACHE[key] = compiled
+    return compiled
+
+
+def _load_rust_router():
+    global _RUST_LIB
+    if _RUST_LIB is not None:
+        return _RUST_LIB if _RUST_LIB is not False else None
+    lib_path = _RUST_DIR / f"{_LIB_PREFIX}turn_router.{_LIB_EXT}"
+    if not lib_path.is_file():
+        _RUST_LIB = False
+        return None
+    try:
+        lib = ctypes.CDLL(str(lib_path))
+        lib.turn_router_route_json.argtypes = [ctypes.c_char_p]
+        lib.turn_router_route_json.restype = ctypes.c_void_p
+        lib.turn_router_free_string.argtypes = [ctypes.c_void_p]
+        lib.turn_router_free_string.restype = None
+        _RUST_LIB = lib
+        return lib
+    except (OSError, AttributeError):
+        _RUST_LIB = False
+        return None
+
+
+def route_turn(request: dict[str, Any], *, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Resolve N x N targets and AckMode via native Rust `turn-router`."""
+    payload = dict(request)
+    if "config" not in payload or not payload["config"]:
+        payload["config"] = config if config is not None else load_routing_config()
+    encoded = json.dumps(payload).encode("utf-8")
+
+    lib = _load_rust_router()
+    if lib is not None:
+        ptr = lib.turn_router_route_json(encoded)
+        if not ptr:
+            raise RuntimeError("turn_router_route_json returned null")
+        try:
+            raw = ctypes.string_at(ptr).decode("utf-8")
+        finally:
+            lib.turn_router_free_string(ptr)
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and "error" in parsed:
+            raise ValueError(f"turn-router error: {parsed['error']}")
+        return parsed
+
+    if _RUST_BIN.is_file():
+        ran = subprocess.run([str(_RUST_BIN), "route"], input=encoded, capture_output=True, check=True)
+        return json.loads(ran.stdout.decode("utf-8"))
+
+    raise RuntimeError(f"native Rust turn-router not built at {_RUST_DIR}; run cargo build --release")

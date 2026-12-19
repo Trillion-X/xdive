@@ -149,11 +149,11 @@ public extension View {
 
 // MARK: - Active Actors Filtering & Ranking (Single Source of Truth)
 
-/// Filters and caps the actor list so both the menu-bar popover and floating on-screen
-/// actor cursors only show live active agents (never dead historical session transcripts).
+/// Filters and ranks the actor list so both the menu-bar popover and floating on-screen
+/// actor cursors show ALL live active agents (never dead historical session transcripts).
 public enum ActiveActors {
-    /// Maximum visual chips shown in a single horizontal strip.
-    public static let maxVisible = 6
+    /// Default strip limit (unlimited — `TeammatesScrollStripView` is horizontally scrollable).
+    public static let maxVisible = Int.max
 
     public struct Strip: Equatable {
         public let visible: [ActorSeen]
@@ -300,15 +300,19 @@ public enum ActiveActors {
         return nil
     }
 
-    /// Returns at most `limit` live active actors: speaking first, then agents ON the call,
-    /// then active disk work, deduplicated by id and display name so the strip stays calm and single-line.
+    /// Returns live active actors: speaking first, then agents ON the call,
+    /// then active disk work, deduplicated ONLY by `actor.id` (never by bare provider name)
+    /// so every spawned subagent and distinct live session stays visible in the horizontal scroll strip.
     public static func strip(
         from actors: [ActorSeen],
         connectedNames: Set<String> = [],
-        limit: Int = maxVisible
+        limit: Int? = nil
     ) -> Strip {
         let live = actors.filter { !isHistoricalTranscript($0, connectedNames: connectedNames) }
-        guard !live.isEmpty, limit > 0 else { return Strip(visible: [], overflowCount: 0) }
+        guard !live.isEmpty else { return Strip(visible: [], overflowCount: 0) }
+        if let limit, limit <= 0 {
+            return Strip(visible: [], overflowCount: 0)
+        }
 
         let ranked = live.enumerated().sorted { lhs, rhs in
             let lp = priority(lhs.element, connectedNames: connectedNames)
@@ -317,18 +321,17 @@ public enum ActiveActors {
         }.map(\.element)
 
         var seenIDs = Set<String>()
-        var seenNames = Set<String>()
         var unique: [ActorSeen] = []
         for actor in ranked {
             guard seenIDs.insert(actor.id).inserted else { continue }
-            let key = shortName(for: actor.name).lowercased()
-            if !actor.speaking && !seenNames.insert(key).inserted { continue }
-            seenNames.insert(key)
             unique.append(actor)
         }
 
-        let capped = Array(unique.prefix(limit))
-        return Strip(visible: capped, overflowCount: max(0, unique.count - capped.count))
+        if let limit {
+            let capped = Array(unique.prefix(limit))
+            return Strip(visible: capped, overflowCount: max(0, unique.count - capped.count))
+        }
+        return Strip(visible: unique, overflowCount: 0)
     }
 
     private static func priority(_ actor: ActorSeen, connectedNames: Set<String>) -> Int {
@@ -794,6 +797,206 @@ public struct FocusedActorDetailStrip: View {
                     )
             }
         }
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+}
+
+/// Compact multi-target detail strip shown when 2+ live agents are selected in the popover.
+/// Keeps the popover calm and uncluttered: summarizes targeted agents, offers 1-click inline
+/// broadcast messaging, and lets the user return to ALL live agents in 1 click.
+public struct MultiTargetActorDetailStrip: View {
+    public let actors: [ActorSeen]
+    @Binding public var messageExpanded: Bool
+    public var onSendMessage: (([ActorSeen], String) async -> Bool)?
+    public var onTargetAll: () -> Void
+
+    @ViewState private var messageDraft: String = ""
+    @ViewState private var sending: Bool = false
+    @ViewState private var sentNotice: Bool = false
+    @ViewState private var msgHovered: Bool = false
+    @ViewState private var allHovered: Bool = false
+    @FocusState private var composerFocused: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.livingAvatarStatic) private var avatarStatic
+
+    public init(
+        actors: [ActorSeen],
+        messageExpanded: Binding<Bool>,
+        onSendMessage: (([ActorSeen], String) async -> Bool)? = nil,
+        onTargetAll: @escaping () -> Void
+    ) {
+        self.actors = actors
+        self._messageExpanded = messageExpanded
+        self.onSendMessage = onSendMessage
+        self.onTargetAll = onTargetAll
+    }
+
+    private var summaryTitle: String {
+        let names = actors.map { ActiveActors.shortName(for: $0.name) }
+        if names.count <= 2 {
+            return names.joined(separator: ", ")
+        }
+        return "Targeting \(actors.count) agents"
+    }
+
+    private var inputFieldFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.04)
+    }
+
+    private var stripWellFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.032)
+    }
+
+    private func submitMessage() {
+        let trimmed = messageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !sending, let onSendMessage else { return }
+        sending = true
+        let targets = actors
+        Task { @MainActor in
+            let ok = await onSendMessage(targets, trimmed)
+            sending = false
+            if ok {
+                messageDraft = ""
+                sentNotice = true
+                try? await Task.sleep(for: .milliseconds(900))
+                sentNotice = false
+                withAnimation(Theme.Motion.snappy) {
+                    messageExpanded = false
+                }
+            }
+        }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Theme.Palette.canopy)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 5) {
+                        Text(summaryTitle)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.Palette.ink)
+                            .lineLimit(1)
+                        Text("·")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.Palette.ink3)
+                        Text("\(actors.count) targeted")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Theme.Palette.canopy)
+                            .lineLimit(1)
+                    }
+                    Text("Shift/⌘-click chips to adjust · voice & text go here")
+                        .font(.system(size: 10, weight: .regular))
+                        .foregroundStyle(Theme.Palette.ink3)
+                        .lineLimit(1)
+                }
+                .layoutPriority(0)
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 4) {
+                    if onSendMessage != nil {
+                        Button {
+                            withAnimation(Theme.Motion.snappy) {
+                                messageExpanded.toggle()
+                            }
+                        } label: {
+                            Image(systemName: "bubble.left")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(messageExpanded || msgHovered ? Theme.Palette.ink : Theme.Palette.ink2)
+                                .frame(minWidth: 26, minHeight: 24)
+                                .frame(height: 24)
+                                .buttonFace(primary: false, pressed: messageExpanded, cornerRadius: Theme.Radius.chip)
+                        }
+                        .buttonStyle(TactilePressStyle())
+                        .onHover { msgHovered = $0 }
+                        .help("Message \(actors.count) targeted agents")
+                        .accessibilityLabel("Message \(actors.count) targeted agents")
+                    }
+
+                    Button(action: onTargetAll) {
+                        Text("All")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(allHovered ? Theme.Palette.ink : Theme.Palette.ink2)
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .onHover { allHovered = $0 }
+                    .help("Return to talking to all live agents")
+                    .accessibilityLabel("Target all agents")
+                }
+                .fixedSize()
+                .layoutPriority(1)
+            }
+
+            if messageExpanded, onSendMessage != nil {
+                HStack(spacing: 6) {
+                    Group {
+                        if avatarStatic {
+                            let display = messageDraft.isEmpty ? "Message \(actors.count) agents…" : messageDraft
+                            Text(display)
+                                .font(.system(size: 12))
+                                .foregroundStyle(messageDraft.isEmpty ? Theme.Palette.ink3 : Theme.Palette.ink)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            TextField("Message \(actors.count) agents…", text: $messageDraft)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.Palette.ink)
+                                .focused($composerFocused)
+                                .onSubmit(submitMessage)
+                                .disabled(sending)
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                            .fill(inputFieldFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                            .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
+                    )
+
+                    Button(action: submitMessage) {
+                        Text(sending ? "…" : (sentNotice ? "Sent" : "Send"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Theme.Palette.ink)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .disabled(sending || messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Send message to \(actors.count) agents")
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .onAppear {
+                    DispatchQueue.main.async {
+                        composerFocused = true
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                .fill(stripWellFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
+        )
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 }

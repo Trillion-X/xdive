@@ -1,0 +1,25 @@
+[package]
+name = "turn-router"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Unified sub-millisecond DATA-driven N x N voice turn router separating AckMode from DeliverySet"
+
+[lib]
+name = "turn_router"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "turn-router"
+path = "src/main.rs"
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

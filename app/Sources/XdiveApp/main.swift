@@ -892,47 +892,33 @@ enum AppWindows {
     }
 }
 
-/// Menu-bar icon: crisp geometric `xdive` twin-chevron dive-X vector mark
-/// (template when idle), with a Trillion `screen-look` semantic status dot
-/// while listening, working, waiting, or offline.
+/// Menu-bar icon: crisp geometric `xdive` twin-chevron dive-X vector mark.
+/// Always rendered as a pure macOS template image (`isTemplate = true`) with zero dot
+/// so macOS automatically matches light and dark menu bars on every Space/display.
 enum StatusIcon {
     enum Dot: Equatable {
-        case none, active, attention, error
+        case none
 
-        var color: NSColor? {
-            switch self {
-            case .none: return nil
-            case .active: return NSColor(srgbRed: 1.0, green: 0.1137, blue: 0.1137, alpha: 1)    // `--accent-primary` #FF1D1D
-            case .attention: return NSColor(srgbRed: 0.9608, green: 0.6196, blue: 0.0431, alpha: 1) // `--color-warning` #F59E0B
-            case .error: return NSColor(srgbRed: 0.7059, green: 0.1373, blue: 0.0941, alpha: 1)   // `--color-error` #B42318
-            }
-        }
+        var color: NSColor? { nil }
     }
 
     static func dot(for activity: MenuBarActivity, status: ConnectionStatus) -> Dot {
-        switch status {
-        case .unreachable: return .error
-        case .connecting: return .attention
-        case .off: return activity.isActive ? .active : .none
-        case .connected:
-            switch activity.displayLabel {
-            case .listening, .thinking, .working: return .active
-            case .waiting, .paused: return .attention
-            case .error: return .error
-            case .idle, .done: return activity.isActive ? .active : .none
-            }
-        }
+        _ = (activity, status)
+        return .none
     }
 
     static func image(activity: MenuBarActivity, status: ConnectionStatus) -> NSImage {
-        image(dot: dot(for: activity, status: status))
+        _ = (activity, status)
+        return image(dot: .none)
     }
 
     static func image(running: Bool) -> NSImage {
-        image(dot: running ? .active : .none)
+        _ = running
+        return image(dot: .none)
     }
 
-    static func image(dot: Dot) -> NSImage {
+    static func image(dot: Dot = .none) -> NSImage {
+        _ = dot
         let size = NSSize(width: 18, height: 18)
         let img = NSImage(size: size, flipped: true) { _ in
             let inset: CGFloat = 2.0
@@ -949,17 +935,11 @@ enum StatusIcon {
                 }
                 glyph.close()
             }
-            // Template uses black; colored-dot states use dynamic labelColor so the xdive mark
-            // stays razor-sharp on both light and dark macOS menu bars.
-            (dot == .none ? NSColor.black : NSColor.labelColor).setFill()
+            NSColor.black.setFill()
             glyph.fill()
-            if let dotColor = dot.color {
-                dotColor.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 13.0, y: 12.8, width: 4.5, height: 4.5)).fill()
-            }
             return true
         }
-        img.isTemplate = (dot == .none)
+        img.isTemplate = true
         return img
     }
 }

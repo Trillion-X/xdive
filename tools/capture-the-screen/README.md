@@ -20,6 +20,12 @@ Python package: `do-work/capture_the_screen/` (import it with `do-work` on `sys.
 - `displays.py` / `displays_win.py` `list_displays`, `cursor_position`, `display_at`, `pick_display`
 - `types.py` `DisplayGeometry`, `Frame`, `Clock` (the tool's own small types)
 
+Native platform backends:
+
+- `do-work/swift/`: macOS Swift `FrameGate` change detector.
+- `do-work/native/windows/`: Windows.Graphics.Capture (WGC) + Direct3D11 + DXGI + WIC JPEG (`capture.rs`, `jpeg.rs`, `frame.rs`).
+- `do-work/native/linux/`: X11 Root/Composite/Damage/RandR + Wayland ScreenCast Portal + PipeWire SHM/DMA-BUF (`x11_capture.rs`, `portal.rs`, `portal_dbus.rs`, `pw.rs`, `pixels.rs`, `display.rs`). See `do-work/native/PROVENANCE.json`.
+
 Run unit tests:
 
     pytest test/

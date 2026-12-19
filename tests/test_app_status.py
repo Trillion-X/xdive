@@ -185,3 +185,70 @@ def test_all_good_line():
     assert cli.all_good_line(False, True).startswith("All good. Try a safe dry run: xdive run")
     assert "freefall run" not in cli.all_good_line(True, False)
     assert cli.all_good_line(True, True).endswith(cli.CLI_TRY)
+
+
+def test_cli_platform_adapter_replaces_win32_branches():
+    from xdive import cli_platform
+
+    win = cli_platform.adapter_for("win32")
+    mac = cli_platform.adapter_for("darwin")
+    lin = cli_platform.adapter_for("linux")
+
+    assert win.display_unit == "px"
+    assert mac.display_unit == "pt"
+    assert lin.display_unit == "pt"
+    assert win.port_in_use_command(8765) == "netstat -ano | findstr :8765"
+    assert mac.port_in_use_command(8765) == "lsof -i :8765"
+    assert win.live_requires_tap_message and "Windows" in win.live_requires_tap_message
+    assert mac.live_requires_tap_message is None
+    assert win.ax_chain(object()) is None
+    assert mac.ax_chain("chain") == "chain"
+
+
+def test_watch_store_and_progress_use_monotonic_and_iso_timestamps(tmp_path):
+    import asyncio
+    import importlib.util
+    import time
+
+    do_work = Path(__file__).resolve().parent.parent / "tools" / "keep-a-step-log" / "do-work"
+
+    def _load(name: str):
+        spec = importlib.util.spec_from_file_location(name, do_work / f"{name}.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    wc = _load("watch_controller")
+    progress = _load("progress_switch")
+
+    spoken: list[str] = []
+    w = wc.Watch(tmp_path, say=spoken.append)
+
+    async def emit(*_args, **_kwargs):
+        pass
+
+    async def run():
+        await w.task({"task_id": "job-1", "title": "Build", "state": "active", "notes": []}, emit)
+        events = w.store.read(job="job-1")
+        assert len(events) == 1
+        assert "at" in events[0] and "T" in events[0]["at"]
+        mono = w.store.mono_for(events[0]["seq"])
+        assert mono is not None
+
+        # Under threshold: no silence event
+        w.silent_check(mono + 10.0)
+        assert len([e for e in w.store.read(job="job-1") if e["kind"] == "silence"]) == 0
+
+        # Past threshold using monotonic clock: records silence once
+        w.silent_check(mono + 65.0)
+        assert len([e for e in w.store.read(job="job-1") if e["kind"] == "silence"]) == 1
+
+        # Progress switch writes persisted ISO timestamp
+        progress.set_on(tmp_path, False, "stop progress")
+        row = json.loads((tmp_path / "watch" / "progress.json").read_text(encoding="utf-8"))
+        assert row["progress"] is False
+        assert isinstance(row["set_at"], str) and "T" in row["set_at"]
+        assert time.monotonic() >= mono
+
+    asyncio.run(run())
