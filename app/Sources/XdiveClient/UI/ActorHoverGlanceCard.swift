@@ -365,14 +365,24 @@ public final class ActorSurfaceProviderRegistry: @unchecked Sendable {
         self.sourceURL = nil
     }
 
-    public static func discoverToolDataURL(startingFrom filePath: String = #filePath) -> URL? {
+    public static func discoverToolDataURL(startingFrom filePath: String? = nil) -> URL? {
         let relPath = "tools/capture-the-screen/read-data/surface-providers.json"
         let fm = FileManager.default
-        let roots: [URL] = [
-            URL(fileURLWithPath: filePath).deletingLastPathComponent(),
+        var roots: [URL] = []
+        if let resURL = Bundle.main.resourceURL {
+            roots.append(resURL.appendingPathComponent("brain"))
+            roots.append(resURL)
+        }
+        if let filePath {
+            roots.append(URL(fileURLWithPath: filePath).deletingLastPathComponent())
+        }
+        #if DEBUG
+        roots.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+        #endif
+        roots.append(contentsOf: [
             URL(fileURLWithPath: fm.currentDirectoryPath),
             Bundle.main.bundleURL,
-        ]
+        ])
         for start in roots {
             var dir = start
             for _ in 0..<10 {
@@ -538,54 +548,67 @@ public enum ActorSurfaceWindowMatcher {
         return hints
     }
 
+    /// Filters out tiny chrome windows, xdive's own windows, and system UI windows.
+    public static func eligibleCandidates(
+        from candidates: [ActorSurfaceWindowCandidate]
+    ) -> [ActorSurfaceWindowCandidate] {
+        candidates.filter { candidate in
+            guard candidate.bounds.width >= minimumWidth,
+                  candidate.bounds.height >= minimumHeight else {
+                return false
+            }
+            let appLower = candidate.appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !appLower.isEmpty, !excludedAppNames.contains(appLower) else { return false }
+            if let bid = candidate.bundleIdentifier?.lowercased(),
+               excludedBundlePrefixes.contains(where: { bid.hasPrefix($0) }) {
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Computes a deterministic match score between `actor` and an already-eligible `candidate` (`>= 30` qualifies).
+    public static func matchScore(for actor: ActorSeen, candidate: ActorSurfaceWindowCandidate) -> Int {
+        let context = contextLabel(for: actor).lowercased()
+        let hints = appHints(for: actor)
+        let short = ActiveActors.shortName(for: actor.name).lowercased()
+        let appLower = candidate.appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let titleLower = candidate.title.lowercased()
+        var score = 0
+
+        if context != "workspace", context.count >= 3 {
+            if titleLower.contains(context) { score += 60 }
+            if appLower.contains(context) { score += 50 }
+        }
+        if short.count >= 3, !ActiveActors.isBareProviderName(short) {
+            if titleLower.contains(short) { score += 45 }
+            if appLower.contains(short) { score += 40 }
+        }
+        for (idx, hint) in hints.enumerated() where !hint.isEmpty {
+            if appLower.contains(hint) {
+                score += max(20, 42 - idx * 4)
+                break
+            }
+            if titleLower.contains(hint) {
+                score += max(12, 24 - idx * 3)
+                break
+            }
+        }
+        if score > 0 && candidate.isOnScreen {
+            score += 6
+        }
+        return score
+    }
+
     /// Selects the strongest matching window candidate for `actor`, or `nil` when none matches cleanly
     /// (e.g., pure CLI subagent with no GUI window — triggers the native Live Activity Projection).
     public static func bestMatch(
         for actor: ActorSeen,
         in candidates: [ActorSurfaceWindowCandidate]
     ) -> ActorSurfaceWindowCandidate? {
-        let context = contextLabel(for: actor).lowercased()
-        let hints = appHints(for: actor)
-        let short = ActiveActors.shortName(for: actor.name).lowercased()
-
         var best: (candidate: ActorSurfaceWindowCandidate, score: Int)?
-        for candidate in candidates {
-            guard candidate.bounds.width >= minimumWidth,
-                  candidate.bounds.height >= minimumHeight else {
-                continue
-            }
-            let appLower = candidate.appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !appLower.isEmpty, !excludedAppNames.contains(appLower) else { continue }
-            if let bid = candidate.bundleIdentifier?.lowercased(),
-               excludedBundlePrefixes.contains(where: { bid.hasPrefix($0) }) {
-                continue
-            }
-
-            let titleLower = candidate.title.lowercased()
-            var score = 0
-
-            if context != "workspace", context.count >= 3 {
-                if titleLower.contains(context) { score += 60 }
-                if appLower.contains(context) { score += 50 }
-            }
-            if short.count >= 3, !ActiveActors.isBareProviderName(short) {
-                if titleLower.contains(short) { score += 45 }
-                if appLower.contains(short) { score += 40 }
-            }
-            for (idx, hint) in hints.enumerated() where !hint.isEmpty {
-                if appLower.contains(hint) {
-                    score += max(20, 42 - idx * 4)
-                    break
-                }
-                if titleLower.contains(hint) {
-                    score += max(12, 24 - idx * 3)
-                    break
-                }
-            }
-            if score > 0 && candidate.isOnScreen {
-                score += 6
-            }
-
+        for candidate in eligibleCandidates(from: candidates) {
+            let score = matchScore(for: actor, candidate: candidate)
             guard score >= 30 else { continue }
             if let current = best {
                 if score > current.score {
@@ -597,35 +620,149 @@ public enum ActorSurfaceWindowMatcher {
         }
         return best?.candidate
     }
+
+    /// Assigns distinct eligible windows across a batch of actors (`1 / K / All` viewer),
+    /// honoring explicit pinned window IDs first and greedily pairing remaining actors by strongest score
+    /// so unrelated or headless actors never steal another actor's window.
+    public static func matchBatch(
+        for actors: [ActorSeen],
+        in candidates: [ActorSurfaceWindowCandidate],
+        pinnedWindowIDs: [String: CGWindowID] = [:]
+    ) -> [String: ActorSurfaceWindowCandidate] {
+        let eligible = eligibleCandidates(from: candidates)
+        let byWindowID = Dictionary(uniqueKeysWithValues: eligible.map { ($0.windowID, $0) })
+
+        var assigned: [String: ActorSurfaceWindowCandidate] = [:]
+        var claimedWindows: Set<CGWindowID> = []
+
+        // 1. Explicit per-actor window pins always take precedence.
+        for actor in actors {
+            if let wid = pinnedWindowIDs[actor.id], let cand = byWindowID[wid] {
+                assigned[actor.id] = cand
+                claimedWindows.insert(wid)
+            }
+        }
+
+        // 2. Score all remaining (actor, window) pairs and greedily assign highest unique matches.
+        struct ScoredPair {
+            let actorIndex: Int
+            let actorID: String
+            let candidate: ActorSurfaceWindowCandidate
+            let score: Int
+        }
+
+        var pairs: [ScoredPair] = []
+        for (idx, actor) in actors.enumerated() where assigned[actor.id] == nil {
+            // If an actor had a pinned window that no longer exists, don't silently hijack a random window.
+            if pinnedWindowIDs[actor.id] != nil { continue }
+            for cand in eligible where !claimedWindows.contains(cand.windowID) {
+                let score = matchScore(for: actor, candidate: cand)
+                if score >= 30 {
+                    pairs.append(ScoredPair(actorIndex: idx, actorID: actor.id, candidate: cand, score: score))
+                }
+            }
+        }
+
+        pairs.sort { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            if lhs.actorIndex != rhs.actorIndex { return lhs.actorIndex < rhs.actorIndex }
+            return lhs.candidate.windowID < rhs.candidate.windowID
+        }
+
+        for pair in pairs {
+            guard assigned[pair.actorID] == nil, !claimedWindows.contains(pair.candidate.windowID) else {
+                continue
+            }
+            assigned[pair.actorID] = pair.candidate
+            claimedWindows.insert(pair.candidate.windowID)
+        }
+
+        return assigned
+    }
 }
 
-/// Captured hover-glance window thumbnail payload.
+/// Captured hover-glance window or virtual-display thumbnail payload.
 public struct ActorGlanceSnapshot: @unchecked Sendable {
     public let image: CGImage
     public let appName: String
     public let windowTitle: String?
     public let windowID: CGWindowID
+    public let providerID: String
+    public let displayID: CGDirectDisplayID?
 
-    public init(image: CGImage, appName: String, windowTitle: String?, windowID: CGWindowID) {
+    public init(
+        image: CGImage,
+        appName: String,
+        windowTitle: String?,
+        windowID: CGWindowID,
+        providerID: String = "desktop_independent_window",
+        displayID: CGDirectDisplayID? = nil
+    ) {
         self.image = image
         self.appName = appName
         self.windowTitle = windowTitle
         self.windowID = windowID
+        self.providerID = providerID
+        self.displayID = displayID
     }
 }
 
-/// Demand-tiered off-main-thread desktop-independent window thumbnail capturer.
+/// Demand-tiered off-main-thread isolated surface thumbnail capturer.
 /// Runs ONLY on hover dwell (`glance` tier, `<= 320px` max edge), never triggers a permission dialog,
-/// and degrades cleanly to `nil` (Live Activity Projection) when no window matches or access is absent.
+/// never steals focus, reuses active live stream frames or attached virtual displays when present,
+/// and degrades cleanly to `nil` (Live Activity Projection) when no surface is attached or access is absent.
 public enum ActorSurfaceGlanceCapturer {
     public static func captureThumbnail(
         for actor: ActorSeen,
         maxEdgePx: Int = ActorSurfaceProviderRegistry.shared.glanceMaxEdgePx
     ) async -> ActorGlanceSnapshot? {
+        // 1. Reuse fresh frame from an already-running Phase S2 stream (0 extra GPU/CPU work).
+        let cachedAndAttachment: (ActorGlanceSnapshot?, ActorSurfaceAttachment?) = await MainActor.run {
+            let hub = ActorSurfaceStreamHub.shared
+            return (hub.latestSnapshot(for: actor.id), hub.attachments[actor.id])
+        }
+        if let fresh = cachedAndAttachment.0 {
+            return fresh
+        }
+
         guard CGPreflightScreenCaptureAccess() else { return nil }
         guard !Task.isCancelled else { return nil }
 
         do {
+            // 2. If the actor owns an attached off-screen Virtual Display, capture that isolated display directly.
+            if let attachment = cachedAndAttachment.1,
+               attachment.providerID == "virtual_display",
+               let displayID = attachment.displayID {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard !Task.isCancelled,
+                      let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
+                    return nil
+                }
+                let me = ProcessInfo.processInfo.processIdentifier
+                let ownWindows = content.windows.filter { $0.owningApplication?.processID == me }
+                let filter = SCContentFilter(display: scDisplay, excludingWindows: ownWindows)
+                let config = SCStreamConfiguration()
+                let srcW = max(1.0, CGFloat(scDisplay.width))
+                let srcH = max(1.0, CGFloat(scDisplay.height))
+                let capEdge = CGFloat(max(120, maxEdgePx))
+                let scale = min(1.0, capEdge / max(srcW, srcH))
+                config.width = max(1, Int((srcW * scale).rounded()))
+                config.height = max(1, Int((srcH * scale).rounded()))
+                config.showsCursor = true
+                config.scalesToFit = true
+
+                let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                guard !Task.isCancelled else { return nil }
+                return ActorGlanceSnapshot(
+                    image: cgImage,
+                    appName: "Virtual Display",
+                    windowTitle: attachment.label,
+                    windowID: 0,
+                    providerID: "virtual_display",
+                    displayID: displayID
+                )
+            }
+
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             guard !Task.isCancelled else { return nil }
 
@@ -641,7 +778,16 @@ public enum ActorSurfaceGlanceCapturer {
                 )
             }
 
-            guard let matched = ActorSurfaceWindowMatcher.bestMatch(for: actor, in: candidates),
+            let matched: ActorSurfaceWindowCandidate?
+            if let attachment = cachedAndAttachment.1,
+               attachment.providerID == "desktop_independent_window",
+               let pinnedID = attachment.windowID {
+                matched = candidates.first(where: { $0.windowID == pinnedID })
+            } else {
+                matched = ActorSurfaceWindowMatcher.bestMatch(for: actor, in: candidates)
+            }
+
+            guard let matched,
                   let scWindow = content.windows.first(where: { $0.windowID == matched.windowID }) else {
                 return nil
             }
@@ -666,7 +812,9 @@ public enum ActorSurfaceGlanceCapturer {
                 image: cgImage,
                 appName: matched.appName,
                 windowTitle: trimmedTitle.isEmpty ? nil : trimmedTitle,
-                windowID: matched.windowID
+                windowID: matched.windowID,
+                providerID: "desktop_independent_window",
+                displayID: nil
             )
         } catch {
             return nil
@@ -703,6 +851,7 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
         windowAppName: String? = nil,
         windowTitle: String? = nil,
         hasLiveThumbnail: Bool = false,
+        hasVirtualDisplay: Bool = false,
         registry: ActorSurfaceProviderRegistry = .shared
     ) -> ActorHoverGlanceProjection {
         let spoken = ActiveActors.shortName(for: actor.name)
@@ -729,10 +878,10 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
         }()
 
         let selectedProvider = registry.selectProvider(
-            hasVirtualDisplay: false,
-            hasWindow: hasLiveThumbnail,
+            hasVirtualDisplay: hasVirtualDisplay,
+            hasWindow: hasLiveThumbnail && !hasVirtualDisplay,
             isRemotePeer: false,
-            screenRecordingGranted: hasLiveThumbnail
+            screenRecordingGranted: hasLiveThumbnail || hasVirtualDisplay
         )
 
         let context = ActorSurfaceWindowMatcher.contextLabel(
@@ -741,6 +890,7 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
         )
 
         let contextIcon: String = {
+            if hasVirtualDisplay { return "display" }
             if hasLiveThumbnail { return "macwindow" }
             if status == .speaking { return "waveform" }
             let combined = "\(context) \(trimmedWork)".lowercased()
@@ -813,6 +963,7 @@ public struct ActorHoverGlanceCard: View {
     public var thumbnail: CGImage?
     public var windowAppName: String?
     public var windowTitle: String?
+    public var hasVirtualDisplay: Bool
     public var registry: ActorSurfaceProviderRegistry
 
     @Environment(\.colorScheme) private var colorScheme
@@ -826,6 +977,7 @@ public struct ActorHoverGlanceCard: View {
         thumbnail: CGImage? = nil,
         windowAppName: String? = nil,
         windowTitle: String? = nil,
+        hasVirtualDisplay: Bool = false,
         registry: ActorSurfaceProviderRegistry = .shared
     ) {
         self.actor = actor
@@ -836,6 +988,7 @@ public struct ActorHoverGlanceCard: View {
         self.thumbnail = thumbnail
         self.windowAppName = windowAppName
         self.windowTitle = windowTitle
+        self.hasVirtualDisplay = hasVirtualDisplay
         self.registry = registry
     }
 
@@ -847,6 +1000,7 @@ public struct ActorHoverGlanceCard: View {
             windowAppName: windowAppName,
             windowTitle: windowTitle,
             hasLiveThumbnail: thumbnail != nil,
+            hasVirtualDisplay: hasVirtualDisplay,
             registry: registry
         )
     }
@@ -1103,6 +1257,7 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var thumbnail: CGImage?
     @Published public var windowAppName: String?
     @Published public var windowTitle: String?
+    @Published public var hasVirtualDisplay: Bool = false
     @Published public var isPresented: Bool = false
 
     public init() {}
@@ -1114,6 +1269,7 @@ public final class ActorHoverGlanceState: ObservableObject {
         thumbnail = nil
         windowAppName = nil
         windowTitle = nil
+        hasVirtualDisplay = false
         needsAttention = false
         speechLevel = 0
     }
@@ -1159,6 +1315,7 @@ private struct ActorHoverGlanceHostView: View {
                     thumbnail: state.thumbnail,
                     windowAppName: state.windowAppName,
                     windowTitle: state.windowTitle,
+                    hasVirtualDisplay: state.hasVirtualDisplay,
                     registry: registry
                 )
                 .background(GeometryReader { g in
@@ -1332,6 +1489,7 @@ public final class ActorHoverGlanceController: ObservableObject {
             state.thumbnail = nil
             state.windowAppName = nil
             state.windowTitle = nil
+            state.hasVirtualDisplay = false
         }
         state.isPresented = true
 
@@ -1360,6 +1518,7 @@ public final class ActorHoverGlanceController: ObservableObject {
                 self.state.thumbnail = snapshot.image
                 self.state.windowAppName = snapshot.appName
                 self.state.windowTitle = snapshot.windowTitle
+                self.state.hasVirtualDisplay = snapshot.providerID == "virtual_display"
             }
         }
     }

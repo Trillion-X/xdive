@@ -13,10 +13,12 @@ import Foundation
 
 struct Message: Decodable {
     let op: String
+    let id: String?
     let agent: String?
     let x: Double?
     let y: Double?
     let text: String?
+    let colour: String?
     let preset: String?
     let skin: CursorSkinSpec?
     let groups: [String]?
@@ -26,19 +28,25 @@ struct Message: Decodable {
     let persist: Bool?
     let idleTimeout: Double?
     let duration: Double?
+    let rows: [Message]?
 
     private enum CodingKeys: String, CodingKey {
-        case op, agent, x, y, text, preset, skin, groups, actors, mode, until, persist
-        case idleTimeout, idle_timeout, duration
+        case op, id, cursorId, cursor_id, agent, x, y, text, colour, color, preset, skin, groups, actors, mode, until, persist
+        case idleTimeout, idle_timeout, duration, rows
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.op = try c.decode(String.self, forKey: .op)
+        self.op = try c.decodeIfPresent(String.self, forKey: .op) ?? "point"
+        self.id = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? c.decodeIfPresent(String.self, forKey: .cursorId)
+            ?? c.decodeIfPresent(String.self, forKey: .cursor_id)
         self.agent = try c.decodeIfPresent(String.self, forKey: .agent)
         self.x = try c.decodeIfPresent(Double.self, forKey: .x)
         self.y = try c.decodeIfPresent(Double.self, forKey: .y)
         self.text = try c.decodeIfPresent(String.self, forKey: .text)
+        self.colour = try c.decodeIfPresent(String.self, forKey: .colour)
+            ?? c.decodeIfPresent(String.self, forKey: .color)
         self.preset = try c.decodeIfPresent(String.self, forKey: .preset)
         self.skin = try c.decodeIfPresent(CursorSkinSpec.self, forKey: .skin)
         self.groups = try c.decodeIfPresent([String].self, forKey: .groups)
@@ -49,6 +57,7 @@ struct Message: Decodable {
         self.idleTimeout = try c.decodeIfPresent(Double.self, forKey: .idleTimeout)
             ?? c.decodeIfPresent(Double.self, forKey: .idle_timeout)
         self.duration = try c.decodeIfPresent(Double.self, forKey: .duration)
+        self.rows = try c.decodeIfPresent([Message].self, forKey: .rows)
     }
 }
 
@@ -60,19 +69,25 @@ app.setActivationPolicy(.accessory)
 
 @MainActor func handle(_ message: Message) {
     let actor = message.agent ?? defaultActorName
+    let cursorId = message.id ?? actor
     switch message.op {
+    case "batch":
+        for row in message.rows ?? [] {
+            handle(row)
+        }
     case "point":
         let point: CGPoint? = {
             guard let x = message.x, let y = message.y else { return nil }
             return CGPoint(x: x, y: y)
         }()
         companion.follow(
-            id: actor,
+            id: cursorId,
             agent: actor,
             point: point,
             text: message.text ?? "",
             preset: message.preset,
             skin: message.skin,
+            colourHex: message.colour,
             groups: message.groups,
             persist: message.persist,
             idleTimeout: message.idleTimeout,
@@ -80,19 +95,20 @@ app.setActivationPolicy(.accessory)
         )
     case "text":
         companion.follow(
-            id: actor,
+            id: cursorId,
             agent: actor,
             point: nil,
             text: message.text ?? "",
             preset: message.preset,
             skin: message.skin,
+            colourHex: message.colour,
             groups: message.groups,
             persist: message.persist,
             idleTimeout: message.idleTimeout
         )
     case "style":
         companion.style(
-            id: actor,
+            id: cursorId,
             agent: actor,
             preset: message.preset,
             skin: message.skin,
@@ -101,7 +117,7 @@ app.setActivationPolicy(.accessory)
             idleTimeout: message.idleTimeout
         )
     case "group":
-        companion.setGroups(id: actor, groups: message.groups ?? [])
+        companion.setGroups(id: cursorId, groups: message.groups ?? [])
     case "visibility":
         guard let mode = message.mode else {
             FileHandle.standardError.write("agent-cursor: visibility op missing valid mode\n".data(using: .utf8)!)
@@ -114,7 +130,7 @@ app.setActivationPolicy(.accessory)
             until: message.until
         )
     case "hide":
-        companion.dismiss(id: actor, after: 0.05)
+        companion.dismiss(id: cursorId, after: 0.05)
     default:
         FileHandle.standardError.write("agent-cursor: unknown op \(message.op)\n".data(using: .utf8)!)
     }

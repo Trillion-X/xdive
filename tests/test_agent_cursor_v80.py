@@ -60,7 +60,7 @@ def test_brand_defaults_are_xdive_not_freefall():
     # Ensure zero "Freefall" leaks anywhere in tools/agent-cursor (LICENSE-OpenSkydive preserved).
     assert (TOOL_DIR / "LICENSE-OpenSkydive").exists()
     for p in TOOL_DIR.rglob("*"):
-        if p.is_file() and "build" not in p.parts:
+        if p.is_file() and "build" not in p.parts and "__pycache__" not in p.parts:
             text = p.read_text(encoding="utf-8")
             assert "freefall" not in text.lower(), f"Brand leak 'Freefall' found in {p}"
 

@@ -1,0 +1,190 @@
+{
+  "schema_version": "1.0.0",
+  "what_this_is": "Open DATA catalog for real-sound recordings, local neural sound-design engines (Diffusers.js, ACE-Step 1.5), procedural micro-chimes, and reusable action sound-design recipes. Zero hardcoded models in code; every model, license, checkpoint, endpoint, and policy rule lives here as DATA.",
+  "real_sound_policy": {
+    "rule_id": "real-sound:code-never-generates-a-sound",
+    "rule_source": "build-a-soundtrack-from-real-recordings (real-sound skill)",
+    "rule_summary": "Source only real, professionally recorded or produced audio; code never generates a sound unless the caller explicitly opts in or a founder ruling approves neural audio generation.",
+    "conflict_decision_status": "pending_founder_ruling",
+    "modes": {
+      "real_sound_only": {
+        "disallow_procedural": true,
+        "allow_neural_generation": false,
+        "allow_recorded_files": true
+      },
+      "real_sound_and_neural": {
+        "disallow_procedural": true,
+        "allow_neural_generation": true,
+        "allow_recorded_files": true
+      },
+      "permissive_micro_chimes": {
+        "disallow_procedural": false,
+        "allow_neural_generation": true,
+        "allow_recorded_files": true
+      }
+    },
+    "default_mode": "permissive_micro_chimes"
+  },
+  "engines": {
+    "recorded-real-sound:local-file": {
+      "label": "Recorded Real Sound (Local File URI)",
+      "kind": "file",
+      "runtime": "local-file",
+      "transport": "file_uri",
+      "library": null,
+      "library_license": "user-owned",
+      "model_license": "user-owned",
+      "checkpoint": null,
+      "estimated_download_gb": 0.0,
+      "requires_download": false,
+      "default_sample_rate_hz": 48000,
+      "capabilities": [
+        "real_sound",
+        "foley",
+        "interface_sound",
+        "ambience",
+        "music"
+      ],
+      "real_sound_rule_status": "compliant"
+    },
+    "diffusers-js:ace-step-1.5-xl-turbo": {
+      "label": "Diffusers.js WebGPU — ACE-Step 1.5 XL Turbo",
+      "kind": "generate",
+      "protocol": "diffusers-audio",
+      "runtime": "browser-webgpu",
+      "transport": "registered_hook",
+      "library": "@huggingface/diffusers",
+      "source_repo": "https://github.com/huggingface/diffusers.js",
+      "library_license": "Apache-2.0",
+      "checkpoint": "ACE-Music/acestep-v15-xl-turbo-diffusers",
+      "pipeline": "AceStepPipeline",
+      "model_license": "MIT",
+      "estimated_download_gb": 19.95,
+      "requires_download": true,
+      "default_sample_rate_hz": 48000,
+      "default_duration_s": 15.0,
+      "required_fields": [
+        "prompt"
+      ],
+      "fallback_sound": "chime:soft-marimba",
+      "capabilities": [
+        "music",
+        "sound_design",
+        "stinger",
+        "ambient"
+      ],
+      "real_sound_rule_status": "conflict_pending_founder_ruling"
+    },
+    "ace-step-1.5:turbo-local": {
+      "label": "ACE-Step 1.5 Local API Server (MLX / PyTorch)",
+      "kind": "generate",
+      "protocol": "ace-step",
+      "runtime": "local-http-api",
+      "transport": "loopback_http_json",
+      "library": "ace-step",
+      "source_repo": "https://github.com/ACE-Step/ACE-Step-1.5",
+      "library_license": "MIT",
+      "checkpoint": "acestep-v15-turbo",
+      "lm_checkpoint": "acestep-5Hz-lm-0.6B",
+      "model_license": "MIT",
+      "estimated_download_gb": 19.95,
+      "requires_download": true,
+      "endpoint": "http://127.0.0.1:8001/release_task",
+      "poll_endpoint": "http://127.0.0.1:8001/query_result",
+      "method": "POST",
+      "timeout_s": 60.0,
+      "default_sample_rate_hz": 48000,
+      "default_duration_s": 8.0,
+      "payload_map": {
+        "prompt": "prompt",
+        "duration_s": "audio_duration",
+        "steps": "inference_steps",
+        "seed": "seed"
+      },
+      "default_payload": {
+        "inference_steps": 8,
+        "audio_format": "wav"
+      },
+      "required_fields": [
+        "prompt"
+      ],
+      "fallback_sound": "chime:gentle-bell",
+      "capabilities": [
+        "music",
+        "sound_design",
+        "stinger",
+        "foley"
+      ],
+      "real_sound_rule_status": "conflict_pending_founder_ruling"
+    },
+    "procedural-micro-chime:numpy-pcm16": {
+      "label": "Procedural Micro-Chime (NumPy PCM16)",
+      "kind": "procedural",
+      "runtime": "in-process-numpy",
+      "transport": "procedural_spec",
+      "library": "numpy",
+      "library_license": "BSD-3-Clause",
+      "model_license": null,
+      "checkpoint": null,
+      "estimated_download_gb": 0.0,
+      "requires_download": false,
+      "default_sample_rate_hz": 24000,
+      "capabilities": [
+        "micro_chime",
+        "tactile_tick",
+        "spatial_pan"
+      ],
+      "real_sound_rule_status": "blocked_under_real_sound_only_mode"
+    }
+  },
+  "sound_design_recipes": {
+    "sfx:agent-done": {
+      "label": "Agent Completed Task",
+      "real_sound_uri": null,
+      "engine": "ace-step-1.5:turbo-local",
+      "prompt": "single warm acoustic marimba completion tap, clean studio foley, short tail",
+      "duration_s": 0.6,
+      "fallback_sound": "chime:soft-marimba"
+    },
+    "sfx:agent-confirm": {
+      "label": "Agent Requests Confirmation",
+      "real_sound_uri": null,
+      "engine": "ace-step-1.5:turbo-local",
+      "prompt": "single crystalline brass singing bowl ping, soft room ambience, short decay",
+      "duration_s": 0.7,
+      "fallback_sound": "chime:gentle-bell"
+    },
+    "sfx:agent-blocked": {
+      "label": "Agent Blocked or Error",
+      "real_sound_uri": null,
+      "engine": "ace-step-1.5:turbo-local",
+      "prompt": "muted low wooden muted thud, subtle tactile error cue, dry studio recording",
+      "duration_s": 0.5,
+      "fallback_sound": "chime:low-pulse"
+    },
+    "sfx:party-knock": {
+      "label": "Incoming Party Knock",
+      "real_sound_uri": null,
+      "engine": "diffusers-js:ace-step-1.5-xl-turbo",
+      "prompt": "two soft realistic wooden door knocks, close mic foley, warm dry room",
+      "duration_s": 0.6,
+      "fallback_sound": "chime:wood-knock"
+    },
+    "sfx:locket-drop": {
+      "label": "Incoming Locket Drop",
+      "real_sound_uri": null,
+      "engine": "diffusers-js:ace-step-1.5-xl-turbo",
+      "prompt": "single gentle water droplet falling into still water, crisp foley",
+      "duration_s": 0.5,
+      "fallback_sound": "chime:water-drop"
+    },
+    "sfx:focus-ambient": {
+      "label": "Focus Session Ambient Bed",
+      "real_sound_uri": null,
+      "engine": "diffusers-js:ace-step-1.5-xl-turbo",
+      "prompt": "minimal warm acoustic piano and soft rain ambience, calm background focus loop",
+      "duration_s": 15.0,
+      "fallback_sound": "silent"
+    }
+  }
+}

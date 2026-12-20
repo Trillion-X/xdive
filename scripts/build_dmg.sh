@@ -57,7 +57,7 @@ HELPER="$ROOT/scripts/dmg_brain.py"
 # FREEFALL_LOCAL_SIGN=1 without FREEFALL_SIGN_ID: sign with this Mac's own identity (app/scripts/local-identity.sh,
 # as `make app-stable` does), so an install from this DMG keeps its macOS permissions across rebuilds. Its keychain
 # is on the search list only while this script runs.
-if [ -z "${FREEFALL_SIGN_ID:-}" ] && [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ]; then
+if [ -z "${FREEFALL_SIGN_ID:-}${XDIVE_SIGN_ID:-}" ] && { [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ] || [ "${XDIVE_LOCAL_SIGN:-0}" = 1 ]; }; then
   keychains() { security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//'; }
   set_keychains() {
     set --
@@ -67,7 +67,8 @@ if [ -z "${FREEFALL_SIGN_ID:-}" ] && [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ]; then
   OLD_KCS="$(keychains)"
   trap 'printf "%s\n" "$OLD_KCS" | set_keychains' EXIT
   FREEFALL_LOCAL_IDENTITY="$(cd "$ROOT/app" && scripts/local-identity.sh)"
-  export FREEFALL_LOCAL_IDENTITY
+  XDIVE_LOCAL_IDENTITY="$FREEFALL_LOCAL_IDENTITY"
+  export FREEFALL_LOCAL_IDENTITY XDIVE_LOCAL_IDENTITY
   LOCAL_KC="$HOME/Library/Keychains/xdive-signing.keychain-db"
   [ -f "$LOCAL_KC" ] || [ ! -f "$HOME/Library/Keychains/freefall-signing.keychain-db" ] || LOCAL_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
   printf '%s\n%s\n' "$OLD_KCS" "$LOCAL_KC" | set_keychains

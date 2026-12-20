@@ -41,10 +41,10 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS cursor_rows (
   id TEXT PRIMARY KEY,
   actor TEXT NOT NULL,
-  actor_kind TEXT NOT NULL CHECK (actor_kind IN ('person', 'ai')),
+  actor_kind TEXT NOT NULL CHECK (length(trim(actor_kind)) > 0),
   source TEXT NOT NULL,
   computer TEXT NOT NULL,
-  mode TEXT NOT NULL CHECK (mode IN ('virtual', 'system')),
+  mode TEXT NOT NULL CHECK (length(trim(mode)) > 0),
   x REAL,
   y REAL,
   colour TEXT NOT NULL,
@@ -65,8 +65,24 @@ UPSERT = (
     + ", updated_at=excluded.updated_at"
 )
 
-# One colour per pointer, the same on every computer: the key (actor and finger) picks it by a fixed hash.
+# Default palette; infinite_palette in space-layer-policy.json extends beyond these deterministically.
 PALETTE = ["#E8590C", "#1971C2", "#2F9E44", "#9C36B5", "#C2255C", "#0B7285", "#F08C00", "#5F3DC4"]
+
+
+def _migrate_open_actor_kinds_if_needed(conn: sqlite3.Connection) -> None:
+    """Upgrade legacy SQLite files that had a closed CHECK(actor_kind IN ('person', 'ai')) constraint."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='cursor_rows'").fetchone()
+    if row is None or not row[0]:
+        return
+    ddl = str(row[0])
+    if "IN ('person', 'ai')" not in ddl and "IN ('virtual', 'system')" not in ddl:
+        return
+    with conn:
+        conn.execute("ALTER TABLE cursor_rows RENAME TO cursor_rows_legacy_v50")
+        conn.execute(SCHEMA)
+        cols = ", ".join(COLUMNS) + ", updated_at"
+        conn.execute(f"INSERT INTO cursor_rows ({cols}) SELECT {cols} FROM cursor_rows_legacy_v50")
+        conn.execute("DROP TABLE cursor_rows_legacy_v50")
 
 
 def default_path() -> Path:
@@ -94,13 +110,44 @@ def colour_for(key: str) -> str:
     return PALETTE[zlib.crc32(key.encode("utf-8")) % len(PALETTE)]
 
 
+def actor_row(
+    actor: str,
+    actor_kind: str,
+    x: float,
+    y: float,
+    *,
+    cursor_id: str | None = None,
+    source: str | None = None,
+    computer: str | None = None,
+    mode: str = "virtual",
+    label: str | None = None,
+    colour: str | None = None,
+    pinched: bool = False,
+    clicks: int = 0,
+    held_by: str | None = None,
+) -> dict:
+    """Generic cursor row for any actor (person, ai, script, raccoon, finger, device)."""
+    cid = cursor_id or f"{actor_kind}:{actor}"
+    return {
+        "id": cid,
+        "actor": actor,
+        "actor_kind": actor_kind,
+        "source": source or actor_kind,
+        "computer": computer or this_computer(),
+        "mode": mode,
+        "x": float(x),
+        "y": float(y),
+        "colour": colour or colour_for(cid),
+        "label": label if label is not None else actor,
+        "pinched": bool(pinched),
+        "clicks": int(clicks),
+        "held_by": held_by,
+    }
+
+
 def ai_row(agent: str, x: float, y: float) -> dict:
     """The row of an AI's pointer at (x, y): one per AI, id `ai:<agent>`."""
-    return {
-        "id": f"ai:{agent}", "actor": agent, "actor_kind": "ai", "source": "ai",
-        "computer": this_computer(), "mode": "virtual", "x": float(x), "y": float(y),
-        "colour": colour_for(agent), "label": agent, "pinched": False, "clicks": 0, "held_by": None,
-    }
+    return actor_row(agent, "ai", x, y, cursor_id=f"ai:{agent}", source="ai", colour=colour_for(agent), label=agent)
 
 
 def open_store(path: str | os.PathLike | None = None) -> sqlite3.Connection:
@@ -109,6 +156,7 @@ def open_store(path: str | os.PathLike | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=5)
     conn.row_factory = sqlite3.Row
     conn.execute(SCHEMA)
+    _migrate_open_actor_kinds_if_needed(conn)
     return conn
 
 
@@ -198,3 +246,112 @@ def person_holds_ai_at(path: str | os.PathLike | None = None) -> bool:
         return person_holds_ai(conn)
     finally:
         conn.close()
+
+
+def evaluate_algebra(
+    conn: sqlite3.Connection,
+    *,
+    now: float | None = None,
+    local_computer: str | None = None,
+    policy: dict | None = None,
+) -> dict:
+    """Evaluate infinite-cursor algebra over every row in `conn` via native Rust `space_layer_cursor_algebra_json`
+    (with pure-Python parity fallback)."""
+    now_ts = float(now if now is not None else time.time())
+    local_comp = local_computer if local_computer is not None else this_computer()
+    raw_rows = [dict(r) for r in conn.execute("SELECT * FROM cursor_rows ORDER BY actor, id")]
+    algebra_rows = [
+        {
+            "id": str(r["id"]),
+            "actor": str(r["actor"]),
+            "actor_kind": str(r["actor_kind"]),
+            "computer": str(r["computer"]),
+            "x": r["x"],
+            "y": r["y"],
+            "held_by": r["held_by"],
+            "updated_at": float(r["updated_at"]),
+        }
+        for r in raw_rows
+    ]
+    if _RUST_BRIDGE is not None and _RUST_BRIDGE.is_loaded():
+        pol = policy if policy is not None else _RUST_BRIDGE.load_policy()
+        res = _RUST_BRIDGE.call_json(
+            "space_layer_cursor_algebra_json",
+            {
+                "policy": pol,
+                "now": now_ts,
+                "local_computer": local_comp,
+                "rows": algebra_rows,
+            },
+        )
+        if res is not None and res.get("ok"):
+            return res
+
+    # Pure-Python parity fallback
+    live_ids: list[str] = []
+    stale_ids: list[str] = []
+    actor_counts: dict[str, int] = {}
+    computer_counts: dict[str, int] = {}
+    held_by_map: dict[str, str] = {}
+    newest_local_by_kind: dict[str, tuple[float, str]] = {}
+    resolved_colours: dict[str, str] = {}
+    person_holds = False
+    for r in algebra_rows:
+        age_s = round(now_ts - r["updated_at"], 3)
+        if age_s <= LIVE_S:
+            live_ids.append(r["id"])
+            actor_counts[r["actor"]] = actor_counts.get(r["actor"], 0) + 1
+            computer_counts[r["computer"]] = computer_counts.get(r["computer"], 0) + 1
+            resolved_colours[r["id"]] = colour_for(r["id"])
+            if r["held_by"]:
+                held_by_map[r["id"]] = str(r["held_by"])
+                if r["actor_kind"] == "ai":
+                    person_holds = True
+            if r["x"] is not None and r["computer"] == local_comp:
+                prev = newest_local_by_kind.get(r["actor_kind"])
+                if prev is None or r["updated_at"] > prev[0]:
+                    newest_local_by_kind[r["actor_kind"]] = (r["updated_at"], r["id"])
+        else:
+            stale_ids.append(r["id"])
+    by_kind = {k: v[1] for k, v in newest_local_by_kind.items()}
+    return {
+        "ok": True,
+        "live_ids": live_ids,
+        "stale_ids": stale_ids,
+        "live_count": len(live_ids),
+        "stale_count": len(stale_ids),
+        "person_holds_ai": person_holds,
+        "newest_local_person_id": by_kind.get("person"),
+        "actor_counts": actor_counts,
+        "computer_counts": computer_counts,
+        "held_by_map": held_by_map,
+        "newest_local_by_kind": by_kind,
+        "resolved_colours": resolved_colours,
+    }
+
+
+def to_overlay_ops(conn: sqlite3.Connection, *, live_only: bool = True, as_batch: bool = False) -> list[dict]:
+    """Convert shared cursor rows into `agent-cursor` JSONL ops (carrying unique `id`, `agent`, `x`, `y`, `colour`)."""
+    alg = evaluate_algebra(conn)
+    resolved = alg.get("resolved_colours") or {}
+    current = read(conn, live_only=live_only)
+    items: list[dict] = []
+    for r in current:
+        if r.get("x") is None or r.get("y") is None:
+            continue
+        text = "pinch" if r.get("pinched") else (f"held by {r['held_by']}" if r.get("held_by") else "")
+        items.append(
+            {
+                "op": "point",
+                "id": r["id"],
+                "agent": r["label"] or r["actor"],
+                "x": float(r["x"]),
+                "y": float(r["y"]),
+                "colour": resolved.get(r["id"]) or r["colour"],
+                "text": text,
+                "groups": [r["actor"], r["actor_kind"], r["computer"]],
+            }
+        )
+    if as_batch:
+        return [{"op": "batch", "rows": items}]
+    return items

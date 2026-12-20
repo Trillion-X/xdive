@@ -10,6 +10,9 @@
   "valid_states": ["member", "lapsed", "left", "removed", "revoked", "none"],
   "known_join_keys": ["free", "invited", "access"],
   "cursor_live_s": 1.5,
+  "infinite_palette": true,
+  "priority_actor_kinds": ["person"],
+  "yield_actor_kinds": ["ai"],
   "cursor_palette": [
     "#E8590C",
     "#1971C2",

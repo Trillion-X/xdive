@@ -160,6 +160,15 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(viewer.displayedActors().count == 2)
         viewer.stop()
 
+        // Render SurfaceViewerView with isolated Phase S2 hub (mixed streaming + honest fallback)
+        #expect(SurfaceViewerLayout.spec(forCount: 1).targetFPS == 30)
+        #expect(SurfaceViewerLayout.spec(forCount: 4).targetFPS == 8)
+
+        let viewerPanel = SurfaceViewerPanel(contentViewController: NSViewController())
+        #expect(viewerPanel.styleMask.contains(.nonactivatingPanel), "Surface viewer must never steal focus from active Dia or T3 Code windows")
+        #expect(viewerPanel.becomesKeyOnlyIfNeeded == true)
+        #expect(viewerPanel.sharingType == .readOnly)
+
         for scheme in [ColorScheme.dark, ColorScheme.light] {
             let view = SurfaceViewerView(state: state, controller: viewer)
                 .frame(width: 820, height: 460)

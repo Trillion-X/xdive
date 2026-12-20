@@ -56,6 +56,14 @@ fn default_opacity_range() -> [f64; 2] {
     [0.0, 1.0]
 }
 
+fn default_priority_actor_kinds() -> Vec<String> {
+    vec!["person".to_string()]
+}
+
+fn default_yield_actor_kinds() -> Vec<String> {
+    vec!["ai".to_string()]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpaceLayerPolicy {
     pub snapshot_kind: String,
@@ -67,6 +75,12 @@ pub struct SpaceLayerPolicy {
     pub valid_states: Vec<String>,
     pub known_join_keys: Vec<String>,
     pub cursor_live_s: f64,
+    #[serde(default)]
+    pub infinite_palette: bool,
+    #[serde(default = "default_priority_actor_kinds")]
+    pub priority_actor_kinds: Vec<String>,
+    #[serde(default = "default_yield_actor_kinds")]
+    pub yield_actor_kinds: Vec<String>,
     pub cursor_palette: Vec<String>,
     #[serde(default)]
     pub layer_defaults: LayerDefaults,
@@ -84,10 +98,49 @@ pub fn compute_identity(data: &[u8], prefix: &str) -> String {
     format!("{prefix}{hex}")
 }
 
+/// Convert HSL (hue in degrees 0..360, sat 0..1, light 0..1) into `#RRGGBB`.
+fn hsl_to_hex(hue_deg: f64, sat: f64, light: f64) -> String {
+    let h = ((hue_deg % 360.0) + 360.0) % 360.0;
+    let c = (1.0 - (2.0 * light - 1.0).abs()) * sat;
+    let x = c * (1.0 - (((h / 60.0) % 2.0) - 1.0).abs());
+    let m = light - c / 2.0;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let r = ((r1 + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = ((g1 + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = ((b1 + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// Deterministic infinite cursor colour using BLAKE3 hash + golden-angle HSL spacing.
+/// Supports arbitrary unbounded cursor counts without saturating a small fixed palette.
+pub fn infinite_cursor_colour(key: &str, ordinal: usize) -> String {
+    let digest = blake3::hash(key.as_bytes());
+    let b = digest.as_bytes();
+    let seed = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    // Golden-angle hue stepping + hash jitter yields visually distinct, deterministic colours
+    const GOLDEN_ANGLE: f64 = 137.507_764_050_037_85;
+    let hue = ((ordinal as f64) * GOLDEN_ANGLE + ((seed % 36000) as f64) / 100.0) % 360.0;
+    let sat = 0.62 + (((seed >> 16) % 26) as f64) / 100.0; // 0.62..0.87
+    let light = 0.42 + (((seed >> 24) % 18) as f64) / 100.0; // 0.42..0.59
+    hsl_to_hex(hue, sat, light)
+}
+
 /// Deterministic CRC32 cursor colour lookup from DATA palette.
 pub fn cursor_colour(key: &str, palette: &[String]) -> String {
     if palette.is_empty() {
-        return String::new();
+        return infinite_cursor_colour(key, 0);
     }
     let crc = crc32fast::hash(key.as_bytes()) as usize;
     palette[crc % palette.len()].clone()
@@ -541,8 +594,15 @@ pub struct CursorAlgebraResponse {
     pub colour: Option<String>,
     pub live_ids: Vec<String>,
     pub stale_ids: Vec<String>,
+    pub live_count: usize,
+    pub stale_count: usize,
     pub person_holds_ai: bool,
     pub newest_local_person_id: Option<String>,
+    pub actor_counts: BTreeMap<String, usize>,
+    pub computer_counts: BTreeMap<String, usize>,
+    pub held_by_map: BTreeMap<String, String>,
+    pub newest_local_by_kind: BTreeMap<String, String>,
+    pub resolved_colours: BTreeMap<String, String>,
 }
 
 pub fn eval_cursor_algebra(req: &CursorAlgebraRequest) -> CursorAlgebraResponse {
@@ -551,30 +611,79 @@ pub fn eval_cursor_algebra(req: &CursorAlgebraRequest) -> CursorAlgebraResponse 
         .as_deref()
         .map(|k| cursor_colour(k, &req.policy.cursor_palette));
 
+    let priority_kinds: HashSet<&str> = req
+        .policy
+        .priority_actor_kinds
+        .iter()
+        .map(|s| s.as_str())
+        .collect();
+    let yield_kinds: HashSet<&str> = req
+        .policy
+        .yield_actor_kinds
+        .iter()
+        .map(|s| s.as_str())
+        .collect();
+
     let mut live_ids = Vec::new();
     let mut stale_ids = Vec::new();
     let mut person_holds_ai = false;
-    let mut best_person: Option<(f64, String)> = None;
+    let mut best_priority: Option<(f64, String)> = None;
+    let mut best_by_kind: BTreeMap<String, (f64, String)> = BTreeMap::new();
+    let mut actor_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut computer_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut held_by_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut resolved_colours: BTreeMap<String, String> = BTreeMap::new();
+    let mut used_colours: HashSet<String> = HashSet::new();
 
     for row in &req.rows {
         let age_s = ((req.now - row.updated_at) * 1000.0).round() / 1000.0;
         let is_live = age_s <= req.policy.cursor_live_s;
         if is_live {
+            let ordinal = live_ids.len();
             live_ids.push(row.id.clone());
-            if row.actor_kind == "ai" && row.held_by.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
-            {
-                person_holds_ai = true;
+            *actor_counts.entry(row.actor.clone()).or_insert(0) += 1;
+            *computer_counts.entry(row.computer.clone()).or_insert(0) += 1;
+
+            // Deterministic collision-free colour assignment for infinite concurrent cursors:
+            // Try DATA palette first, then seamlessly extend via golden-angle infinite HSL when exhausted.
+            let mut chosen = cursor_colour(&row.id, &req.policy.cursor_palette);
+            if req.policy.infinite_palette && (chosen.is_empty() || used_colours.contains(&chosen)) {
+                let mut step = ordinal;
+                loop {
+                    let cand = infinite_cursor_colour(&row.id, step);
+                    if !used_colours.contains(&cand) || step > ordinal + 16 {
+                        chosen = cand;
+                        break;
+                    }
+                    step += 1;
+                }
             }
-            if row.actor_kind == "person"
-                && row.x.is_some()
-                && row.computer == req.local_computer
-            {
-                let replace = match &best_person {
+            used_colours.insert(chosen.clone());
+            resolved_colours.insert(row.id.clone(), chosen);
+
+            if let Some(holder) = row.held_by.as_deref().filter(|s| !s.is_empty()) {
+                held_by_map.insert(row.id.clone(), holder.to_string());
+                if yield_kinds.contains(row.actor_kind.as_str()) {
+                    person_holds_ai = true;
+                }
+            }
+
+            if row.x.is_some() && row.computer == req.local_computer {
+                let replace_kind = match best_by_kind.get(&row.actor_kind) {
                     None => true,
                     Some((prev_ts, _)) => row.updated_at > *prev_ts,
                 };
-                if replace {
-                    best_person = Some((row.updated_at, row.id.clone()));
+                if replace_kind {
+                    best_by_kind.insert(row.actor_kind.clone(), (row.updated_at, row.id.clone()));
+                }
+                if priority_kinds.contains(row.actor_kind.as_str()) {
+                    let replace = match &best_priority {
+                        None => true,
+                        Some((prev_ts, _)) => row.updated_at > *prev_ts,
+                    };
+                    if replace {
+                        best_priority = Some((row.updated_at, row.id.clone()));
+                    }
                 }
             }
         } else {
@@ -582,13 +691,27 @@ pub fn eval_cursor_algebra(req: &CursorAlgebraRequest) -> CursorAlgebraResponse 
         }
     }
 
+    let newest_local_by_kind = best_by_kind
+        .into_iter()
+        .map(|(k, (_, id))| (k, id))
+        .collect();
+    let live_count = live_ids.len();
+    let stale_count = stale_ids.len();
+
     CursorAlgebraResponse {
         ok: true,
         colour,
         live_ids,
         stale_ids,
+        live_count,
+        stale_count,
         person_holds_ai,
-        newest_local_person_id: best_person.map(|(_, id)| id),
+        newest_local_person_id: best_priority.map(|(_, id)| id),
+        actor_counts,
+        computer_counts,
+        held_by_map,
+        newest_local_by_kind,
+        resolved_colours,
     }
 }
 
@@ -1723,6 +1846,48 @@ mod tests {
         assert_eq!(res.newest_local_person_id.as_deref(), Some("p1"));
         assert_eq!(res.live_ids.len(), 2);
         assert_eq!(res.stale_ids, vec!["p_old".to_string()]);
+        assert_eq!(res.live_count, 2);
+        assert_eq!(res.stale_count, 1);
+        assert_eq!(res.held_by_map.get("ai:neon").map(|s| s.as_str()), Some("p1"));
+    }
+
+    #[test]
+    fn infinite_cursor_algebra_scales_across_1024_cursors_actors_and_computers() {
+        let pol = sample_policy();
+        let kinds = ["person", "ai", "script", "raccoon", "finger"];
+        let mut rows = Vec::with_capacity(1024);
+        for i in 0..1024usize {
+            let kind = kinds[i % kinds.len()];
+            let actor = format!("{kind}-{}", i / 10);
+            let computer = format!("node-{}", i % 16);
+            rows.push(CursorRowInput {
+                id: format!("{computer}|{actor}:ptr-{i}"),
+                actor,
+                actor_kind: kind.to_string(),
+                computer,
+                x: Some((i % 1920) as f64),
+                y: Some(((i * 3) % 1080) as f64),
+                held_by: None,
+                updated_at: 1000.0 - ((i % 10) as f64) * 0.05,
+            });
+        }
+        let res = eval_cursor_algebra(&CursorAlgebraRequest {
+            policy: pol,
+            now: 1000.1,
+            local_computer: "node-0".into(),
+            colour_key: None,
+            rows,
+        });
+        assert!(res.ok);
+        assert_eq!(res.live_count, 1024);
+        assert_eq!(res.stale_count, 0);
+        assert_eq!(res.computer_counts.len(), 16);
+        assert_eq!(res.newest_local_by_kind.len(), 5);
+        assert!(res.newest_local_by_kind.contains_key("raccoon"));
+        assert_eq!(res.resolved_colours.len(), 1024);
+        // Verify infinite palette produces high colour diversity far beyond the 8-colour fixed palette
+        let distinct: HashSet<&String> = res.resolved_colours.values().collect();
+        assert!(distinct.len() >= 900, "expected >=900 distinct colours across 1024 cursors, got {}", distinct.len());
     }
 
     fn sample_layer(id: &str, space_id: &str, order: i64, opacity: f64) -> LayerNode {

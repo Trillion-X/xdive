@@ -375,9 +375,10 @@ final class AppState: ObservableObject {
     @Published var isStartingMomentTour: Bool = false
     @Published var momentTourNote: String?
 
-    /// Shared Space Layers (V80-2) and Live Screen Sharing (V80-22) controllers.
+    /// Shared Space Layers (V80-2), Live Screen Sharing (V80-22), and Phase S2 Isolated Actor Surface Streaming Hub.
     @MainActor lazy var spaceLayers: SpaceLayersController = SpaceLayersController(appState: self)
     @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self)
+    @MainActor lazy var actorSurfaceHub: ActorSurfaceStreamHub = .shared
 
     /// Plan 2 thin open-DATA controllers (Party presence, Profile triggers, Chimes & schedules, 3-state Gate & spend, Spatial chrome placement).
     @MainActor lazy var partyPresence: PartyPresenceController = PartyPresenceController { [weak self] payload in

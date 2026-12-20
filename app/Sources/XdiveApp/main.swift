@@ -769,6 +769,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        MainActor.assumeIsolated {
+            surfaceViewerController?.close()
+            state.actorSurfaceHub.shutdown()
+        }
         state.session?.close()
         state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started

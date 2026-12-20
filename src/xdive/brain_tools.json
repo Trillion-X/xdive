@@ -3,13 +3,23 @@
   "tools": {
     "addressed-marks": {
       "files": [
+        "do-work/_rust_bridge.py",
+        "do-work/marks_grammar.py",
         "do-work/marks_store.py",
         "do-work/marks.mjs",
+        "do-work/rust/target/release/marks-engine",
+        "do-work/rust/target/release/libmarks_engine.dylib",
         "starting-marks.json",
         "read-data/*",
         "show/*.ts",
         "show/*.tsx",
         "what-this-tool-does-and-how-to-run-it.json"
+      ]
+    },
+    "agent-cursor": {
+      "files": [
+        "do-work/agent_cursor.py",
+        "read-data/cursor-collection.json"
       ]
     },
     "graph-canvas": {

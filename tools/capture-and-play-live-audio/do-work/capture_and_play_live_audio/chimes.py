@@ -1,19 +1,23 @@
-"""Non-blocking N×N micro-chimes, custom audio files, and sound-generator playback.
+"""Non-blocking N×N micro-chimes, custom audio files, and DATA-driven sound-design playback.
 
 Pure audio feedback primitive:
 - Resolves `(actor_id, event_kind, profile_chimes, availability)` using open
-  string keys (zero closed enums, zero product references).
+  string keys (zero closed enums, zero product references, zero hardcoded models).
 - Synthesizes subtle procedural PCM16 micro-chimes in pure Python + NumPy
   in `<2 ms` with zero external audio assets required.
-- Supports custom local audio files (`file://` or path to WAV/MP3/M4A/AIFF)
-  and pluggable sound-generation recipes (compatible with Diffusers.js,
-  ACE-Step, or any custom generator callable) with deterministic recipe caching.
+- Supports custom local audio files (`file://` or path to WAV/MP3/M4A/AIFF),
+  named sound-design recipes (`sfx:...` from `read-data/sound-design-catalog.json`),
+  and pluggable sound-generation adapters (local loopback HTTP or registered
+  generator callables) with deterministic recipe caching.
+- Enforces optional `sound_policy` modes from DATA (such as `real_sound_only`,
+  blocking procedural or neural generation when only real recordings are allowed).
 - Plays asynchronously on a dedicated daemon worker queue so callers never block
   and honors `availability.allow_chimes == False` under DND / quiet schedules.
 """
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import io
@@ -26,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 import wave
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -35,16 +40,16 @@ import numpy as np
 
 _TOOL_DIR = Path(__file__).resolve().parents[2]
 _DEFAULT_CHIMES_CATALOG_PATH = _TOOL_DIR / "read-data" / "chimes.json"
+_DEFAULT_SOUND_DESIGN_CATALOG_PATH = _TOOL_DIR / "read-data" / "sound-design-catalog.json"
 
 _CATALOG_CACHE: dict[Path, tuple[int, dict[str, Any]]] = {}
 
 _ALLOWED_AUDIO_EXTENSIONS = frozenset({".wav", ".mp3", ".m4a", ".aiff", ".aif", ".ogg", ".flac", ".caf"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
-def load_chimes_catalog(path: Path | str | None = None) -> dict[str, Any]:
-    """Load `read-data/chimes.json` with mtime caching."""
-    target = Path(path) if path is not None else _DEFAULT_CHIMES_CATALOG_PATH
-    resolved = target.resolve()
+def _load_json_cached(path: Path) -> dict[str, Any]:
+    resolved = path.resolve()
     mtime_ns = resolved.stat().st_mtime_ns
     cached = _CATALOG_CACHE.get(resolved)
     if cached is not None and cached[0] == mtime_ns:
@@ -54,6 +59,167 @@ def load_chimes_catalog(path: Path | str | None = None) -> dict[str, Any]:
     return copy.deepcopy(data)
 
 
+def load_chimes_catalog(path: Path | str | None = None) -> dict[str, Any]:
+    """Load `read-data/chimes.json` with mtime caching."""
+    target = Path(path) if path is not None else _DEFAULT_CHIMES_CATALOG_PATH
+    return _load_json_cached(target)
+
+
+def load_sound_design_catalog(path: Path | str | None = None) -> dict[str, Any]:
+    """Load `read-data/sound-design-catalog.json` with mtime caching."""
+    target = Path(path) if path is not None else _DEFAULT_SOUND_DESIGN_CATALOG_PATH
+    if not target.is_file():
+        return {"engines": {}, "sound_design_recipes": {}, "real_sound_policy": {}}
+    return _load_json_cached(target)
+
+
+def list_sound_design_engines(
+    catalog: Mapping[str, Any] | None = None,
+    *,
+    capability: str | None = None,
+    compliant_only: bool = False,
+) -> list[dict[str, Any]]:
+    """List DATA-registered sound-design engines, optionally filtered by capability or rule status."""
+    sd_cat = catalog if catalog is not None else load_sound_design_catalog()
+    engines = sd_cat.get("engines") or {}
+    out: list[dict[str, Any]] = []
+    for engine_id, row in engines.items():
+        if not isinstance(row, Mapping):
+            continue
+        if capability is not None:
+            caps = [str(c) for c in (row.get("capabilities") or ())]
+            if capability not in caps:
+                continue
+        if compliant_only and str(row.get("real_sound_rule_status") or "") != "compliant":
+            continue
+        item = copy.deepcopy(dict(row))
+        item["id"] = str(engine_id)
+        out.append(item)
+    return out
+
+
+def resolve_sound_policy(
+    profile_chimes: Mapping[str, Any] | None = None,
+    sound_design_catalog: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve effective real-sound policy flags from DATA + optional profile overrides."""
+    sd_cat = sound_design_catalog if sound_design_catalog is not None else load_sound_design_catalog()
+    policy_doc = sd_cat.get("real_sound_policy") or {}
+    modes = policy_doc.get("modes") or {}
+    cfg = dict(profile_chimes) if isinstance(profile_chimes, Mapping) else {}
+    raw_override = cfg.get("sound_policy")
+
+    mode_name = str(policy_doc.get("default_mode") or "permissive_micro_chimes")
+    override_dict: dict[str, Any] = {}
+    if isinstance(raw_override, str) and raw_override.strip():
+        mode_name = raw_override.strip()
+    elif isinstance(raw_override, Mapping):
+        override_dict = dict(raw_override)
+        if override_dict.get("mode"):
+            mode_name = str(override_dict["mode"]).strip()
+
+    base = dict(modes.get(mode_name) or {})
+    disallow_procedural = bool(override_dict.get("disallow_procedural", base.get("disallow_procedural", False)))
+    allow_neural = bool(override_dict.get("allow_neural_generation", base.get("allow_neural_generation", True)))
+    allow_recorded = bool(override_dict.get("allow_recorded_files", base.get("allow_recorded_files", True)))
+    return {
+        "mode": mode_name,
+        "rule_id": policy_doc.get("rule_id"),
+        "disallow_procedural": disallow_procedural,
+        "allow_neural_generation": allow_neural,
+        "allow_recorded_files": allow_recorded,
+    }
+
+
+def resolve_sound_design_recipe(
+    recipe_id: str,
+    *,
+    sound_design_catalog: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a named `sfx:...` recipe row from `read-data/sound-design-catalog.json`."""
+    sd_cat = sound_design_catalog if sound_design_catalog is not None else load_sound_design_catalog()
+    recipes = sd_cat.get("sound_design_recipes") or {}
+    raw = recipes.get(str(recipe_id).strip())
+    if not isinstance(raw, Mapping):
+        return None
+    row = copy.deepcopy(dict(raw))
+    row["id"] = str(recipe_id).strip()
+    engine_id = str(row.get("engine") or "").strip()
+    engines = sd_cat.get("engines") or {}
+    if engine_id and isinstance(engines.get(engine_id), Mapping):
+        row["engine_spec"] = copy.deepcopy(dict(engines[engine_id]))
+    return row
+
+
+def _decode_wav_bytes_to_pcm(wav_bytes: bytes) -> tuple[bytes, int, int]:
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        if wf.getsampwidth() != 2:
+            raise ValueError(f"unsupported WAV sample width: {wf.getsampwidth() * 8}-bit (expected 16-bit PCM)")
+        return wf.readframes(wf.getnframes()), wf.getframerate(), wf.getnchannels()
+
+
+def build_loopback_http_generator(
+    engine_row: Mapping[str, Any],
+    *,
+    timeout_s: float | None = None,
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """Build a generator callable from a DATA engine row pointing at a local loopback HTTP endpoint.
+
+    Refuses any non-loopback host to guarantee local-only execution with zero external exfiltration.
+    """
+    endpoint = str(engine_row.get("endpoint") or "").strip()
+    if not endpoint:
+        raise ValueError("engine_row missing required 'endpoint'")
+    parsed = urlparse(endpoint)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"unsupported endpoint scheme: {parsed.scheme!r}")
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        raise ValueError(f"refused non-loopback sound generator endpoint host: {host!r}")
+
+    method = str(engine_row.get("method") or "POST").upper()
+    effective_timeout = float(timeout_s if timeout_s is not None else engine_row.get("timeout_s", 30.0))
+    payload_map = dict(engine_row.get("payload_map") or {"prompt": "prompt", "duration_s": "duration_s"})
+    default_payload = copy.deepcopy(dict(engine_row.get("default_payload") or {}))
+    default_rate = int(engine_row.get("default_sample_rate_hz") or 24000)
+
+    def _invoke(recipe: dict[str, Any]) -> dict[str, Any]:
+        body = copy.deepcopy(default_payload)
+        for src_key, dst_key in payload_map.items():
+            if src_key in recipe and recipe[src_key] is not None:
+                body[str(dst_key)] = recipe[src_key]
+        if "prompt" not in body and recipe.get("prompt"):
+            body["prompt"] = recipe["prompt"]
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "audio/wav, application/json"},
+            method=method,
+        )
+        with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            raw = resp.read()
+        if "audio/wav" in ctype or raw[:4] == b"RIFF":
+            pcm, sr, ch = _decode_wav_bytes_to_pcm(raw)
+            return {"pcm": pcm, "sample_rate": sr, "channels": ch}
+        data = json.loads(raw.decode("utf-8"))
+        if isinstance(data, Mapping):
+            if data.get("file_path"):
+                return {"file_path": str(data["file_path"])}
+            if data.get("wav_base64"):
+                pcm, sr, ch = _decode_wav_bytes_to_pcm(base64.b64decode(str(data["wav_base64"])))
+                return {"pcm": pcm, "sample_rate": sr, "channels": ch}
+            if data.get("pcm_base64"):
+                return {
+                    "pcm": base64.b64decode(str(data["pcm_base64"])),
+                    "sample_rate": int(data.get("sample_rate") or default_rate),
+                    "channels": int(data.get("channels") or 1),
+                }
+        raise ValueError(f"unexpected sound generator response from {endpoint}")
+
+    return _invoke
+
+
 def _clamp(value: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, float(value)))
 
@@ -61,9 +227,13 @@ def _clamp(value: float, lo: float, hi: float) -> float:
 def _normalize_sound_entry(
     raw_sound: Any,
     catalog: Mapping[str, Any],
+    sound_design_catalog: Mapping[str, Any] | None = None,
 ) -> tuple[str, str | None, dict[str, Any] | None]:
-    """Normalize a sound reference (string URI/preset ID or dict recipe/spec)."""
+    """Normalize a sound reference (string URI/preset ID/sfx recipe ID or dict recipe/spec)."""
     presets = catalog.get("presets") or {}
+    sd_cat = sound_design_catalog if sound_design_catalog is not None else load_sound_design_catalog()
+    sd_recipes = sd_cat.get("sound_design_recipes") or {}
+    sd_engines = sd_cat.get("engines") or {}
 
     if raw_sound is None:
         return "silent", None, None
@@ -72,6 +242,19 @@ def _normalize_sound_entry(
         ref = raw_sound.strip()
         if not ref or ref.lower() == "silent":
             return "silent", "silent", {"kind": "silent"}
+        if ref in sd_recipes and isinstance(sd_recipes[ref], Mapping):
+            rec = copy.deepcopy(dict(sd_recipes[ref]))
+            real_uri = rec.get("real_sound_uri")
+            if isinstance(real_uri, str) and real_uri.strip():
+                return _normalize_sound_entry(real_uri.strip(), catalog, sd_cat)
+            engine_id = str(rec.get("engine") or "custom").strip()
+            engine_meta = sd_engines.get(engine_id) if isinstance(sd_engines.get(engine_id), Mapping) else {}
+            rec["kind"] = "generate"
+            rec["engine"] = engine_id
+            if engine_meta and engine_meta.get("protocol"):
+                rec.setdefault("protocol", str(engine_meta["protocol"]))
+            rec.setdefault("fallback_sound", catalog.get("default_sound", "chime:soft-marimba"))
+            return "generate", ref, rec
         if ref in presets:
             preset = copy.deepcopy(presets[ref])
             kind = str(preset.get("kind") or "procedural")
@@ -84,12 +267,15 @@ def _normalize_sound_entry(
             parts = ref.split(":", 2)
             engine = parts[1].strip() if len(parts) > 1 and parts[1].strip() else "custom"
             prompt = parts[2].strip() if len(parts) > 2 else ""
-            return "generate", ref, {
+            spec_out: dict[str, Any] = {
                 "kind": "generate",
                 "engine": engine,
                 "prompt": prompt,
                 "fallback_sound": catalog.get("default_sound", "chime:soft-marimba"),
             }
+            if isinstance(sd_engines.get(engine), Mapping) and sd_engines[engine].get("protocol"):
+                spec_out["protocol"] = str(sd_engines[engine]["protocol"])
+            return "generate", ref, spec_out
         # Direct local file path (e.g. /path/to/sound.wav or ~/sounds/ping.mp3)
         expanded = Path(ref).expanduser()
         if expanded.suffix.lower() in _ALLOWED_AUDIO_EXTENSIONS:
@@ -129,7 +315,7 @@ def _normalize_sound_entry(
             data["kind"] = "procedural"
             return "procedural", str(data.get("id") or "procedural:inline"), data
         if "sound" in data:
-            return _normalize_sound_entry(data["sound"], catalog)
+            return _normalize_sound_entry(data["sound"], catalog, sd_cat)
 
     return "silent", None, None
 
@@ -206,11 +392,14 @@ def resolve_chime(
     actor_groups: Sequence[str] = (),
     pan: float | None = None,
     catalog: Mapping[str, Any] | None = None,
+    sound_design_catalog: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve `(actor_id, event_kind)` against profile N×N chime matrix and availability state."""
     cat = catalog if catalog is not None else load_chimes_catalog()
+    sd_cat = sound_design_catalog if sound_design_catalog is not None else load_sound_design_catalog()
     cfg = dict(profile_chimes) if isinstance(profile_chimes, Mapping) else {}
     avail = dict(availability) if isinstance(availability, Mapping) else {}
+    policy = resolve_sound_policy(cfg, sd_cat)
 
     master_volume = _clamp(float(cfg.get("master_volume", cat.get("default_volume", 0.55))), 0.0, 1.0)
     spatial_enabled = bool(cfg.get("spatial_pan_enabled", True))
@@ -269,7 +458,7 @@ def resolve_chime(
     else:
         raw_sound = cfg.get("default_sound", cat.get("default_sound"))
 
-    sound_kind, sound_ref, spec = _normalize_sound_entry(raw_sound, cat)
+    sound_kind, sound_ref, spec = _normalize_sound_entry(raw_sound, cat, sd_cat)
     effective_volume = _clamp(master_volume * rule_volume, 0.0, 1.0)
     effective_pan = _clamp(pan if pan is not None else rule_pan, -1.0, 1.0) if spatial_enabled else 0.0
 
@@ -282,11 +471,21 @@ def resolve_chime(
             "volume": round(effective_volume, 4),
             "pan": round(effective_pan, 4),
             "matched_rule": clean_rule,
+            "sound_policy": policy,
         }
     )
 
     if sound_kind == "silent" or spec is None:
         base_out["reason"] = "silent"
+        return base_out
+    if sound_kind == "procedural" and policy.get("disallow_procedural"):
+        base_out["reason"] = "real_sound_policy_blocked_procedural"
+        return base_out
+    if sound_kind == "generate" and not policy.get("allow_neural_generation", True):
+        base_out["reason"] = "real_sound_policy_blocked_generation"
+        return base_out
+    if sound_kind == "file" and not policy.get("allow_recorded_files", True):
+        base_out["reason"] = "real_sound_policy_blocked_file"
         return base_out
     if effective_volume <= 0.0:
         base_out["reason"] = "muted_volume"
@@ -478,12 +677,16 @@ class ChimePlayer:
         self,
         *,
         catalog: Mapping[str, Any] | None = None,
+        sound_design_catalog: Mapping[str, Any] | None = None,
         playback_backend: Callable[[dict[str, Any]], Any] | None = None,
         generator_hooks: Mapping[str, Callable[[dict[str, Any]], Any]] | None = None,
         max_queue: int = 32,
         sample_rate: int | None = None,
     ) -> None:
         self._catalog = dict(catalog) if catalog is not None else load_chimes_catalog()
+        self._sound_design_catalog = (
+            dict(sound_design_catalog) if sound_design_catalog is not None else load_sound_design_catalog()
+        )
         self._backend = playback_backend or _default_system_playback
         self._generators: dict[str, Callable[[dict[str, Any]], Any]] = dict(generator_hooks or {})
         self._sample_rate = int(sample_rate or self._catalog.get("default_sample_rate_hz", 24000))
@@ -494,7 +697,7 @@ class ChimePlayer:
         self._worker.start()
 
     def register_generator(self, engine_name: str, hook: Callable[[dict[str, Any]], Any]) -> None:
-        """Register a generator callable for `generate_recipe` (e.g. 'diffusers-audio', 'ace-step', or '*')."""
+        """Register a generator callable for `generate_recipe` (any catalog engine ID, protocol key, or '*')."""
         self._generators[str(engine_name)] = hook
 
     def _run_loop(self) -> None:
@@ -568,7 +771,12 @@ class ChimePlayer:
                 }
 
             engine = str(recipe.get("engine") or "custom")
-            hook = self._generators.get(engine) or self._generators.get("*")
+            protocol = str(recipe.get("protocol") or "").strip()
+            hook = (
+                self._generators.get(engine)
+                or (self._generators.get(protocol) if protocol else None)
+                or self._generators.get("*")
+            )
             if hook is not None:
                 generated = hook(recipe)
                 materialized = self._coerce_generator_output(generated, engine, resolution)
@@ -582,9 +790,18 @@ class ChimePlayer:
                     "cache_hit": False,
                 }
 
-            # Graceful fallback when generator runtime is not attached
+            # Respect real-sound policy before falling back to procedural synthesis
+            policy = resolution.get("sound_policy") or {}
             fallback_id = str(recipe.get("fallback_sound") or self._catalog.get("default_sound") or "chime:soft-marimba")
-            fb_kind, fb_ref, fb_spec = _normalize_sound_entry(fallback_id, self._catalog)
+            fb_kind, fb_ref, fb_spec = _normalize_sound_entry(fallback_id, self._catalog, self._sound_design_catalog)
+            if fb_kind == "procedural" and policy.get("disallow_procedural"):
+                return {
+                    "sound_kind": "silent",
+                    "fallback_from": resolution.get("sound_ref"),
+                    "reason": "real_sound_policy_blocked_procedural",
+                    "actor_id": resolution.get("actor_id"),
+                    "event_kind": resolution.get("event_kind"),
+                }
             if fb_kind == "procedural" and fb_spec is not None:
                 pcm, rate, channels = synthesize_chime_pcm(
                     fb_spec,
@@ -674,6 +891,7 @@ class ChimePlayer:
             actor_groups=actor_groups,
             pan=pan,
             catalog=self._catalog,
+            sound_design_catalog=self._sound_design_catalog,
         )
         if not resolution["should_play"]:
             return {**resolution, "queued": False}

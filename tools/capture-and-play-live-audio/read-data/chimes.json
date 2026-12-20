@@ -6,10 +6,12 @@
   "default_sound": "chime:soft-marimba",
   "supported_uri_schemes": [
     "chime:",
+    "sfx:",
     "file://",
     "generate:",
     "silent"
   ],
+  "sound_design_catalog": "read-data/sound-design-catalog.json",
   "presets": {
     "chime:soft-marimba": {
       "kind": "procedural",

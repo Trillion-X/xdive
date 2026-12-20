@@ -99,11 +99,37 @@ sign() {
   if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
 }
 
-echo "==> swift build -c $CONFIG (XdiveApp, FixtureApp, xdive-client)"
-swift build -c "$CONFIG" --product XdiveApp
-swift build -c "$CONFIG" --product FixtureApp
-swift build -c "$CONFIG" --product xdive-client
-BIN="$(swift build -c "$CONFIG" --show-bin-path)"
+REPO_ROOT="$(cd .. && pwd)"
+REPO_ROOT_P="$(cd .. && pwd -P)"
+HOME_P="$(cd "$HOME" && pwd -P)"
+SWIFT_BUILD_FLAGS=""
+SCRATCH_ARGS=""
+if [ "$CONFIG" = release ]; then
+  # Keep SwiftPM's build scratch outside $HOME and $REPO_ROOT so synthesized
+  # resource_bundle_accessor.swift never embeds build-machine paths into the binary.
+  SCRATCH_DIR="${FREEFALL_SWIFT_SCRATCH:-/tmp/xdive-swift-build}"
+  mkdir -p "$SCRATCH_DIR"
+  set -- --scratch-path "$SCRATCH_DIR" \
+    -Xswiftc -file-prefix-map -Xswiftc "$REPO_ROOT=." \
+    -Xswiftc -file-prefix-map -Xswiftc "$REPO_ROOT_P=." \
+    -Xswiftc -file-prefix-map -Xswiftc "$HOME=/build" \
+    -Xswiftc -file-prefix-map -Xswiftc "$HOME_P=/build" \
+    -Xswiftc -debug-prefix-map -Xswiftc "$REPO_ROOT=." \
+    -Xswiftc -debug-prefix-map -Xswiftc "$REPO_ROOT_P=." \
+    -Xswiftc -debug-prefix-map -Xswiftc "$HOME=/build" \
+    -Xswiftc -debug-prefix-map -Xswiftc "$HOME_P=/build"
+  echo "==> swift build -c $CONFIG (XdiveApp, FixtureApp, xdive-client; scratch=$SCRATCH_DIR)"
+  swift build -c "$CONFIG" "$@" --product XdiveApp
+  swift build -c "$CONFIG" "$@" --product FixtureApp
+  swift build -c "$CONFIG" "$@" --product xdive-client
+  BIN="$(swift build -c "$CONFIG" --scratch-path "$SCRATCH_DIR" --show-bin-path)"
+else
+  echo "==> swift build -c $CONFIG (XdiveApp, FixtureApp, xdive-client)"
+  swift build -c "$CONFIG" --product XdiveApp
+  swift build -c "$CONFIG" --product FixtureApp
+  swift build -c "$CONFIG" --product xdive-client
+  BIN="$(swift build -c "$CONFIG" --show-bin-path)"
+fi
 
 make_app() {
   # data: the app's own rows (talk-modes.json ...), copied into Contents/Resources as they are.

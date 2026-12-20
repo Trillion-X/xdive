@@ -278,13 +278,23 @@ struct PermissionsAndSpendDocument: Codable, Equatable, Sendable {
 // MARK: - Tool DATA Discovery Helper
 
 enum OpenToolDataLocator {
-    static func discoverJSON(relativePath: String, startingFrom filePath: String = #filePath) -> Data? {
+    static func discoverJSON(relativePath: String, startingFrom filePath: String? = nil) -> Data? {
         let fm = FileManager.default
-        let roots: [URL] = [
-            URL(fileURLWithPath: filePath).deletingLastPathComponent(),
+        var roots: [URL] = []
+        if let resURL = Bundle.main.resourceURL {
+            roots.append(resURL.appendingPathComponent("brain"))
+            roots.append(resURL)
+        }
+        if let filePath {
+            roots.append(URL(fileURLWithPath: filePath).deletingLastPathComponent())
+        }
+        #if DEBUG
+        roots.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+        #endif
+        roots.append(contentsOf: [
             URL(fileURLWithPath: fm.currentDirectoryPath),
             Bundle.main.bundleURL,
-        ]
+        ])
         for start in roots {
             var dir = start
             for _ in 0..<10 {

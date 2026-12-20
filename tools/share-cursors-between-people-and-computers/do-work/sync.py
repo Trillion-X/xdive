@@ -107,3 +107,62 @@ def receive(conn, source: Path, name: str) -> dict:
         remote.append(row)
     rows.put_many(conn, remote)
     return {"name": name, "state": "kept", "identity": ident, "rows": len(remote), "computer": doc["computer"]}
+
+
+def snapshot_computer(conn, computer: str, *, actor: str | None = None) -> bytes:
+    """All cursor rows of `computer` (any actor kind: person, ai, script, raccoon, finger) as one JSON document."""
+    own = [
+        r for r in rows.read(conn)
+        if r["computer"] == computer and (actor is None or r["actor"] == actor)
+    ]
+    doc = {
+        "kind": DOC_KIND,
+        "person": actor or "*",
+        "computer": computer,
+        "rows": [
+            {k: r[k] for k in ("id", "actor", "actor_kind", "source", "computer", "mode", "x", "y", "colour",
+                               "label", "pinched", "clicks", "held_by")}
+            for r in own
+        ],
+    }
+    return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def send_computer(conn, outbox: Path, computer: str, *, actor: str | None = None) -> dict:
+    """Write all cursor rows of `computer` (optionally scoped to one actor) by BLAKE3 identity."""
+    outbox.mkdir(parents=True, exist_ok=True)
+    data = snapshot_computer(conn, computer, actor=actor)
+    ident = identity_of(data)
+    name = named(actor or "all", computer)
+    ref = outbox / (name + REF_SUFFIX)
+    previous = ref.read_text(encoding="utf-8").strip() if ref.exists() else None
+    blob = outbox / ident
+    if not blob.exists():
+        tmp = outbox / (ident + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, blob)
+    tmp_ref = outbox / (name + REF_SUFFIX + ".tmp")
+    tmp_ref.write_text(ident, encoding="utf-8")
+    os.replace(tmp_ref, ref)
+    if previous and previous != ident and (outbox / previous).exists():
+        (outbox / previous).unlink()
+    return {
+        "name": name,
+        "identity": ident,
+        "bytes": len(data),
+        "rows": len(json.loads(data)["rows"]),
+        "sent_at": round(time.time(), 3),
+    }
+
+
+def receive_all(conn, source: Path, *, exclude_computer: str | None = None) -> list[dict]:
+    """Receive every named cursor-rows ref in `source` by BLAKE3 identity, refusing tampered payloads."""
+    results: list[dict] = []
+    if not source.exists():
+        return results
+    for ref in sorted(source.glob("*" + REF_SUFFIX)):
+        name = ref.name[: -len(REF_SUFFIX)]
+        if exclude_computer and name.endswith(f":{exclude_computer}"):
+            continue
+        results.append(receive(conn, source, name))
+    return results

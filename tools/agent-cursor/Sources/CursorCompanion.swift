@@ -42,6 +42,7 @@ final class CursorCompanion {
         text: String,
         preset: String? = nil,
         skin: CursorSkinSpec? = nil,
+        colourHex: String? = nil,
         groups: [String]? = nil,
         persist: Bool? = nil,
         idleTimeout: Double? = nil,
@@ -51,6 +52,9 @@ final class CursorCompanion {
         actorLastText[id] = text
         actorActive.insert(id)
 
+        if let colourHex, let customTint = CursorTint.fromHex(colourHex) {
+            actorTints[id] = customTint
+        }
         if let groups {
             actorGroups[id] = normalizedGroups(groups)
         }
@@ -207,7 +211,7 @@ final class CursorCompanion {
             return existing
         }
         let taken = cursors.values.map(\.tint)
-        let assigned = CursorTint.assign(agent: agent, taken: taken)
+        let assigned = CursorTint.assign(agent: agent, taken: taken, cursorId: id, slot: nextSlot)
         actorTints[id] = assigned
         return assigned
     }
@@ -219,7 +223,13 @@ final class CursorCompanion {
 
     private func isActorVisible(id: String) -> Bool {
         let groups = actorGroups[id] ?? []
-        return visibility.isVisible(actor: id, groups: groups)
+        if !visibility.isVisible(actor: id, groups: groups) {
+            return false
+        }
+        if let actorName = actorDisplayNames[id], actorName != id {
+            return visibility.isVisible(actor: actorName, groups: groups)
+        }
+        return true
     }
 
     private func makeCursor(id: String, agent: String, skin: ResolvedCursorSkin) -> AgentCursor {

@@ -25,8 +25,16 @@
     "early": "do-work/capture_and_play_live_audio/early.py",
     "hearing_row": "do-work/capture_and_play_live_audio/hearing_row.py",
     "silent_words": "do-work/capture_and_play_live_audio/silent_words.py",
-    "speech_speed": "do-work/capture_and_play_live_audio/speech_speed.py"
+    "speech_speed": "do-work/capture_and_play_live_audio/speech_speed.py",
+    "chimes": "do-work/capture_and_play_live_audio/chimes.py"
   },
+  "data_catalogs": [
+    "read-data/chimes.json",
+    "read-data/sound-design-catalog.json",
+    "read-data/hearing.json",
+    "read-data/own-voice.json",
+    "read-data/voice-model.json"
+  ],
   "composes": [
     "tool:audio-transcription",
     "tool:decide-when-a-person-finished-talking",

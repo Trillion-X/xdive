@@ -54,12 +54,52 @@ struct CursorTint: Equatable {
     }
 
     /// The colour for a new cursor of `agent` while `taken` colours are on other active cursors:
-    /// its preferred colour when free, else the first free fallback, else (all taken) the preferred one.
-    static func assign(agent: String, taken: [CursorTint]) -> CursorTint {
+    /// its preferred colour when free, else the first free fallback, else an infinite deterministic
+    /// golden-angle HSL colour so unbounded cursor counts stay visually distinct.
+    static func assign(agent: String, taken: [CursorTint], cursorId: String? = nil, slot: Int = 0) -> CursorTint {
         let first = preferred(for: agent)
         if !taken.contains(first) { return first }
         let order = fallbacks + [.xdive, .claude, .deepseek, .gpt, .workbuddy]
-        return order.first(where: { !taken.contains($0) }) ?? first
+        if let free = order.first(where: { !taken.contains($0) }) {
+            return free
+        }
+        return infinite(for: cursorId ?? agent, slot: slot)
+    }
+
+    /// Construct a tint directly from a `#RRGGBB` hex colour string (e.g. from Rust/Python cursor algebra).
+    static func fromHex(_ rawHex: String) -> CursorTint? {
+        let trimmed = rawHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hex = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        guard hex.count == 6, let val = UInt32(hex, radix: 16) else { return nil }
+        let r = Double((val >> 16) & 0xFF) / 255.0
+        let g = Double((val >> 8) & 0xFF) / 255.0
+        let b = Double(val & 0xFF) / 255.0
+        return CursorTint(id: "hex:\(hex.uppercased())", color: rgb(r, g, b), gradient: nil)
+    }
+
+    /// Deterministic infinite colour derived via golden-angle hue spacing (matches Rust infinite_cursor_colour).
+    static func infinite(for key: String, slot: Int) -> CursorTint {
+        let hash = key.unicodeScalars.reduce(UInt64(1469598103934665603)) { ($0 ^ UInt64($1.value)) &* 1099511628211 }
+        let goldenAngle = 137.50776405003785
+        let hueDeg = (Double(slot) * goldenAngle + Double(hash % 36000) / 100.0).truncatingRemainder(dividingBy: 360.0)
+        let sat = 0.62 + Double((hash >> 16) % 26) / 100.0
+        let light = 0.42 + Double((hash >> 24) % 18) / 100.0
+        let c = (1.0 - abs(2.0 * light - 1.0)) * sat
+        let x = c * (1.0 - abs((hueDeg / 60.0).truncatingRemainder(dividingBy: 2.0) - 1.0))
+        let m = light - c / 2.0
+        let (r1, g1, b1): (Double, Double, Double) = {
+            if hueDeg < 60 { return (c, x, 0) }
+            if hueDeg < 120 { return (x, c, 0) }
+            if hueDeg < 180 { return (0, c, x) }
+            if hueDeg < 240 { return (0, x, c) }
+            if hueDeg < 300 { return (x, 0, c) }
+            return (c, 0, x)
+        }()
+        return CursorTint(
+            id: "inf:\(key):\(slot)",
+            color: rgb(min(1, max(0, r1 + m)), min(1, max(0, g1 + m)), min(1, max(0, b1 + m))),
+            gradient: nil
+        )
     }
 
     /// The colour an actor shows when it is alone on screen.

@@ -1,0 +1,25 @@
+[package]
+name = "marks-engine"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Sub-millisecond deterministic mark-grammar tokenizer, parser, 0-1000 norm-grid frame projector, wire serializer, and operation normalizer"
+
+[lib]
+name = "marks_engine"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "marks-engine"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

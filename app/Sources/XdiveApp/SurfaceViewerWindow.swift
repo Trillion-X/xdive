@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreGraphics
 import SwiftUI
 import XdiveClient
@@ -14,6 +15,7 @@ struct SurfaceViewerGridSpec: Equatable, Sendable {
     let idealWindowSize: CGSize
     let minWindowSize: CGSize
     let captureMaxEdgePx: Int
+    let targetFPS: Int
     let isSinglePiP: Bool
 }
 
@@ -27,6 +29,7 @@ enum SurfaceViewerLayout {
                 idealWindowSize: CGSize(width: 560, height: 390),
                 minWindowSize: CGSize(width: 400, height: 290),
                 captureMaxEdgePx: 1280,
+                targetFPS: 30,
                 isSinglePiP: true
             )
         case 2:
@@ -36,6 +39,7 @@ enum SurfaceViewerLayout {
                 idealWindowSize: CGSize(width: 820, height: 400),
                 minWindowSize: CGSize(width: 560, height: 300),
                 captureMaxEdgePx: 720,
+                targetFPS: 12,
                 isSinglePiP: false
             )
         case 3, 4:
@@ -45,6 +49,7 @@ enum SurfaceViewerLayout {
                 idealWindowSize: CGSize(width: 840, height: 580),
                 minWindowSize: CGSize(width: 580, height: 420),
                 captureMaxEdgePx: 640,
+                targetFPS: 8,
                 isSinglePiP: false
             )
         case 5, 6:
@@ -54,6 +59,7 @@ enum SurfaceViewerLayout {
                 idealWindowSize: CGSize(width: 1060, height: 580),
                 minWindowSize: CGSize(width: 720, height: 420),
                 captureMaxEdgePx: 520,
+                targetFPS: 6,
                 isSinglePiP: false
             )
         default:
@@ -64,13 +70,14 @@ enum SurfaceViewerLayout {
                 idealWindowSize: CGSize(width: 1080, height: 640),
                 minWindowSize: CGSize(width: 720, height: 440),
                 captureMaxEdgePx: 480,
+                targetFPS: 4,
                 isSinglePiP: false
             )
         }
     }
 }
 
-// MARK: - Demand-Tiered Live Surface Viewer Controller (`0 Hz` when closed)
+// MARK: - Demand-Tiered Live Surface Viewer Controller (`0 Hz` when closed; real Phase S2 `SCStream` / `CGVirtualDisplay`)
 
 @MainActor
 final class SurfaceViewerController: ObservableObject {
@@ -80,13 +87,66 @@ final class SurfaceViewerController: ObservableObject {
     @Published var focusedActorID: String? = nil
     @Published var showIdleZombies: Bool = false
     @Published var snapshots: [String: ActorGlanceSnapshot] = [:]
+    @Published var feedStates: [String: ActorSurfaceFeedState] = [:]
+    @Published var attachments: [String: ActorSurfaceAttachment] = [:]
+    @Published var availableWindows: [ActorSurfaceWindowCandidate] = []
     @Published var isVisible: Bool = false
 
-    private var refreshTask: Task<Void, Never>?
+    let surfaceHub: ActorSurfaceStreamHub
+    private var topologyTask: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
     private weak var appState: AppState?
 
-    init(appState: AppState) {
+    var virtualDisplayAvailable: Bool { surfaceHub.virtualDisplayAvailable }
+    var screenRecordingGranted: Bool { surfaceHub.screenRecordingGranted }
+
+    init(appState: AppState, surfaceHub: ActorSurfaceStreamHub? = nil) {
         self.appState = appState
+        let hub = surfaceHub ?? appState.actorSurfaceHub
+        self.surfaceHub = hub
+        bindHub(hub)
+        bindActors(appState)
+    }
+
+    private func bindHub(_ hub: ActorSurfaceStreamHub) {
+        hub.$frames
+            .receive(on: RunLoop.main)
+            .sink { [weak self] frames in
+                self?.snapshots = frames.mapValues { $0.asGlanceSnapshot() }
+            }
+            .store(in: &cancellables)
+
+        hub.$feedStates
+            .receive(on: RunLoop.main)
+            .sink { [weak self] states in
+                self?.feedStates = states
+            }
+            .store(in: &cancellables)
+
+        hub.$attachments
+            .receive(on: RunLoop.main)
+            .sink { [weak self] atts in
+                self?.attachments = atts
+            }
+            .store(in: &cancellables)
+
+        hub.$availableWindows
+            .receive(on: RunLoop.main)
+            .sink { [weak self] wins in
+                self?.availableWindows = wins
+            }
+            .store(in: &cancellables)
+    }
+
+    private func bindActors(_ state: AppState) {
+        state.$actors
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.isVisible else { return }
+                self.syncActiveStreams()
+            }
+            .store(in: &cancellables)
     }
 
     func activeStrip() -> ActiveActors.Strip {
@@ -125,19 +185,20 @@ final class SurfaceViewerController: ObservableObject {
             viewMode = "all"
         }
         isVisible = true
-        startLiveCaptureLoop()
+        syncActiveStreams()
+        startTopologyWatchdog()
     }
 
     func focusActor(_ actor: ActorSeen) {
         focusedActorID = actor.id
         viewMode = "single"
-        triggerImmediateCapture()
+        syncActiveStreams()
     }
 
     func showAll() {
         focusedActorID = nil
         viewMode = "all"
-        triggerImmediateCapture()
+        syncActiveStreams()
     }
 
     func showSubset() {
@@ -148,47 +209,95 @@ final class SurfaceViewerController: ObservableObject {
         focusedActorID = nil
         viewMode = selectedActorIDs.count == 1 ? "single" : "subset"
         if selectedActorIDs.count == 1 { focusedActorID = selectedActorIDs.first }
-        triggerImmediateCapture()
+        syncActiveStreams()
     }
 
     func stop() {
         isVisible = false
-        refreshTask?.cancel()
-        refreshTask = nil
+        topologyTask?.cancel()
+        topologyTask = nil
+        surfaceHub.stopAll()
     }
 
-    private func triggerImmediateCapture() {
-        guard isVisible else { return }
-        startLiveCaptureLoop()
+    @discardableResult
+    func attachVirtualDisplay(for actor: ActorSeen) -> ActorSurfaceAttachment? {
+        surfaceHub.attachVirtualDisplay(for: actor)
     }
 
-    /// Demand-tiered off-main-thread thumbnail refresh ONLY while the viewer window is visible.
-    /// `0 Hz` when closed (`stop()` cancels immediately).
-    private func startLiveCaptureLoop() {
-        refreshTask?.cancel()
+    @discardableResult
+    func attachWindow(_ candidate: ActorSurfaceWindowCandidate, for actor: ActorSeen) -> ActorSurfaceAttachment {
+        surfaceHub.attachWindow(candidate, for: actor)
+    }
+
+    func detachSurface(for actorID: String) {
+        surfaceHub.detachSurface(for: actorID)
+    }
+
+    func refreshAvailableWindows() async {
+        await surfaceHub.refreshAvailableWindows()
+    }
+
+    private func syncActiveStreams() {
+        guard isVisible else {
+            surfaceHub.stopAll()
+            return
+        }
+        let targets = displayedActors()
+        guard !targets.isEmpty else {
+            surfaceHub.stopAll()
+            return
+        }
+        let spec = SurfaceViewerLayout.spec(forCount: targets.count)
+        surfaceHub.setActiveTargets(
+            targets,
+            tierID: "live",
+            maxEdgePx: spec.captureMaxEdgePx,
+            targetFPS: spec.targetFPS
+        )
+    }
+
+    /// Lightweight topology refresh while the viewer is open so newly opened background windows
+    /// or attached displays appear automatically — zero screenshot polling (real `SCStream` pushes frames).
+    private func startTopologyWatchdog() {
+        topologyTask?.cancel()
         guard isVisible else { return }
-        refreshTask = Task { [weak self] in
+        topologyTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                guard let self, self.isVisible else { break }
-                let targets = self.displayedActors()
-                let spec = SurfaceViewerLayout.spec(forCount: targets.count)
-                let maxEdge = spec.captureMaxEdgePx
-
-                for actor in targets {
-                    guard !Task.isCancelled, self.isVisible else { break }
-                    if let snap = await ActorSurfaceGlanceCapturer.captureThumbnail(for: actor, maxEdgePx: maxEdge) {
-                        self.snapshots[actor.id] = snap
-                    }
-                }
-                // 2 Hz for single PiP, ~1 Hz for multi-tile grid to keep GPU/battery calm.
-                let intervalMs = spec.isSinglePiP ? 500 : 1000
-                try? await Task.sleep(for: .milliseconds(intervalMs))
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, !Task.isCancelled, self.isVisible else { break }
+                self.syncActiveStreams()
             }
         }
     }
 }
 
-// MARK: - Resizable Floating `1 / K / All` Surface Viewer Window
+// MARK: - Non-Activating Floating `1 / K / All` Surface Viewer Panel (Zero Focus Stealing)
+
+/// Floating `NSPanel` that displays live actor surfaces alongside Jibran's active Dia tab or T3 Code
+/// without stealing application focus (`nonactivatingPanel` + `becomesKeyOnlyIfNeeded = true`).
+/// Clicking into a Talk or Drop text field still receives keyboard input seamlessly.
+final class SurfaceViewerPanel: NSPanel {
+    init(contentViewController: NSViewController) {
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 390),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        self.contentViewController = contentViewController
+        title = ""
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        isMovableByWindowBackground = true
+        level = .floating
+        isFloatingPanel = true
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        isReleasedWhenClosed = false
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        sharingType = .readOnly
+    }
+}
 
 @MainActor
 final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
@@ -196,9 +305,9 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
     let controller: SurfaceViewerController
     private(set) var window: NSWindow?
 
-    init(state: AppState) {
+    init(state: AppState, surfaceHub: ActorSurfaceStreamHub? = nil) {
         self.state = state
-        self.controller = SurfaceViewerController(appState: state)
+        self.controller = SurfaceViewerController(appState: state, surfaceHub: surfaceHub)
         super.init()
     }
 
@@ -210,8 +319,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         if let existing = window {
             existing.appearance = state.appearanceMode.nsAppearance
             existing.minSize = spec.minWindowSize
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            existing.orderFront(nil)
             return
         }
 
@@ -221,24 +329,15 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
             onClose: { [weak self] in self?.close() }
         )
         let host = NSHostingController(rootView: root)
-        let w = NSWindow(contentViewController: host)
-        w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        w.title = ""
-        w.titleVisibility = .hidden
-        w.titlebarAppearsTransparent = true
-        w.isMovableByWindowBackground = true
-        w.level = .floating
-        w.isReleasedWhenClosed = false
-        w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        w.appearance = state.appearanceMode.nsAppearance
-        w.minSize = spec.minWindowSize
-        w.setContentSize(spec.idealWindowSize)
-        w.center()
-        w.delegate = self
-        w.setAccessibilityLabel("xdive live actor surfaces")
-        window = w
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        let panel = SurfaceViewerPanel(contentViewController: host)
+        panel.appearance = state.appearanceMode.nsAppearance
+        panel.minSize = spec.minWindowSize
+        panel.setContentSize(spec.idealWindowSize)
+        panel.center()
+        panel.delegate = self
+        panel.setAccessibilityLabel("xdive live actor surfaces")
+        window = panel
+        panel.orderFront(nil)
     }
 
     func close() {
@@ -279,6 +378,10 @@ struct SurfaceViewerView: View {
         PopoverView.distinctAvatarKeys(for: strip.visible + strip.idleZombies)
     }
 
+    private var liveStreamCount: Int {
+        displayed.filter { controller.feedStates[$0.id]?.isLiveStreaming == true }.count
+    }
+
     var body: some View {
         let isDark = colorScheme == .dark
         VStack(spacing: 0) {
@@ -302,6 +405,11 @@ struct SurfaceViewerView: View {
                                     avatarKey: avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor),
                                     connectedNames: state.connectedActorNames,
                                     snapshot: controller.snapshots[actor.id],
+                                    feedState: controller.feedStates[actor.id],
+                                    attachment: controller.attachments[actor.id],
+                                    availableWindows: controller.availableWindows,
+                                    virtualDisplayAvailable: controller.virtualDisplayAvailable,
+                                    screenRecordingGranted: controller.screenRecordingGranted,
                                     isSinglePiP: spec.isSinglePiP,
                                     onTalk: { text in
                                         await state.steerActor(actor, text: text)
@@ -311,6 +419,18 @@ struct SurfaceViewerView: View {
                                     },
                                     onOpenDraw: {
                                         state.openDrawingAndLayersToolbar()
+                                    },
+                                    onAttachVirtualDisplay: {
+                                        _ = controller.attachVirtualDisplay(for: actor)
+                                    },
+                                    onAttachWindow: { candidate in
+                                        _ = controller.attachWindow(candidate, for: actor)
+                                    },
+                                    onDetachSurface: {
+                                        controller.detachSurface(for: actor.id)
+                                    },
+                                    onRefreshWindows: {
+                                        Task { await controller.refreshAvailableWindows() }
                                     },
                                     onFocus: {
                                         if spec.isSinglePiP && strip.visible.count > 1 {
@@ -345,7 +465,7 @@ struct SurfaceViewerView: View {
                 .foregroundStyle(P.ink)
                 .lineLimit(1)
 
-            Text("\(displayed.count) live")
+            Text(surfaceCountSummary)
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
                 .foregroundStyle(P.ink3)
                 .padding(.horizontal, 7)
@@ -387,6 +507,13 @@ struct SurfaceViewerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private var surfaceCountSummary: String {
+        if liveStreamCount > 0 {
+            return "\(liveStreamCount)/\(displayed.count) streaming"
+        }
+        return "\(displayed.count) active"
     }
 
     private var headerTitle: String {
@@ -487,17 +614,26 @@ struct SurfaceViewerView: View {
     }
 }
 
-// MARK: - Single Actor Live Surface Tile (Live Frame or Calm Live Activity Card — NEVER a Black Box)
+// MARK: - Single Actor Live Surface Tile (Live Isolated Frame or Honest Live Activity Card — NEVER a Black Box)
 
 struct ActorSurfaceTileView: View {
     let actor: ActorSeen
     let avatarKey: String
     let connectedNames: Set<String>
     let snapshot: ActorGlanceSnapshot?
+    let feedState: ActorSurfaceFeedState?
+    let attachment: ActorSurfaceAttachment?
+    let availableWindows: [ActorSurfaceWindowCandidate]
+    let virtualDisplayAvailable: Bool
+    let screenRecordingGranted: Bool
     let isSinglePiP: Bool
     let onTalk: (String) async -> Bool
     let onDrop: (String) async -> Bool
     let onOpenDraw: () -> Void
+    let onAttachVirtualDisplay: () -> Void
+    let onAttachWindow: (ActorSurfaceWindowCandidate) -> Void
+    let onDetachSurface: () -> Void
+    let onRefreshWindows: () -> Void
     let onFocus: () -> Void
 
     @ViewState private var activeComposer: String = "" // "" | "talk" | "drop"
@@ -506,13 +642,20 @@ struct ActorSurfaceTileView: View {
     @ViewState private var flashNote: String? = nil
     @Environment(\.colorScheme) private var colorScheme
 
+    private var hasVirtualDisplay: Bool {
+        snapshot?.providerID == "virtual_display"
+            || feedState?.providerID == "virtual_display"
+            || attachment?.providerID == "virtual_display"
+    }
+
     private var projection: ActorHoverGlanceProjection {
         ActorHoverGlanceProjection.make(
             for: actor,
             connectedNames: connectedNames,
             windowAppName: snapshot?.appName,
             windowTitle: snapshot?.windowTitle,
-            hasLiveThumbnail: snapshot != nil
+            hasLiveThumbnail: snapshot != nil,
+            hasVirtualDisplay: hasVirtualDisplay
         )
     }
 
@@ -525,13 +668,31 @@ struct ActorSurfaceTileView: View {
         }
     }
 
+    private var sourceBadgeTooltip: String {
+        guard let feedState else {
+            return snapshot != nil ? "Live isolated surface capture" : "Live activity projection (no attached window)"
+        }
+        switch feedState.status {
+        case .streaming(let fps, let width, let height):
+            let roundedFPS = max(1, Int(fps.rounded()))
+            let source = feedState.providerID == "virtual_display" ? "Isolated off-screen virtual display" : "Isolated desktop-independent window"
+            return "\(source) · \(width)×\(height) @ \(roundedFPS) fps"
+        case .waitingForFirstFrame:
+            return "Connected to \(feedState.attachmentLabel ?? "isolated surface"), waiting for first frame"
+        case .noAttachedSurface(let reason):
+            return reason
+        case .dormant:
+            return "Capture paused (0 Hz)"
+        }
+    }
+
     var body: some View {
         let isDark = colorScheme == .dark
         let cardShape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
 
         VStack(alignment: .leading, spacing: 0) {
-            // Surface preview area (live window frame OR clean live activity canvas — never a black box)
-            ZStack(alignment: .topLeading) {
+            // Surface preview area (real live isolated frame OR honest live activity canvas — never a black box or mock frame)
+            ZStack(alignment: .top) {
                 if let snapshot {
                     Image(decorative: snapshot.image, scale: 1.0)
                         .resizable()
@@ -545,23 +706,29 @@ struct ActorSurfaceTileView: View {
                         .frame(minHeight: isSinglePiP ? 220 : 148, maxHeight: isSinglePiP ? 320 : 196)
                 }
 
-                // Subtle top-left status capsule
-                HStack(spacing: 5) {
-                    Circle().fill(statusColor).frame(width: 6, height: 6)
-                    Text(projection.statusLabel)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(P.ink)
+                // Top overlay bar: actor status capsule (left) + honest surface source badge (right)
+                HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        Circle().fill(statusColor).frame(width: 6, height: 6)
+                        Text(projection.statusLabel)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(P.ink)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.5))
+
+                    Spacer(minLength: 6)
+
+                    surfaceSourceBadge
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.5))
                 .padding(10)
             }
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card - 4, style: .continuous))
             .padding(6)
 
-            // Footer: actor identity + quick Talk / Draw-Drop / Focus controls
+            // Footer: actor identity + Surface source menu + quick Talk / Drop / Focus controls
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     ActorIdentityStack(
@@ -576,7 +743,7 @@ struct ActorSurfaceTileView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(P.ink)
                             .lineLimit(1)
-                        Text(projection.windowCaption ?? projection.contextLabel)
+                        Text(projection.windowCaption ?? attachment?.label ?? projection.contextLabel)
                             .font(.system(size: 10.5))
                             .foregroundStyle(P.ink3)
                             .lineLimit(1)
@@ -584,6 +751,8 @@ struct ActorSurfaceTileView: View {
                     Spacer(minLength: 6)
 
                     HStack(spacing: 4) {
+                        surfaceAttachMenu
+
                         tileActionButton(
                             icon: "bubble.left",
                             label: "Talk",
@@ -659,8 +828,104 @@ struct ActorSurfaceTileView: View {
         .shadow(color: Color.black.opacity(isDark ? 0.25 : 0.06), radius: 6, y: 2)
     }
 
+    private var surfaceSourceBadge: some View {
+        let isLive = feedState?.isLiveStreaming == true || snapshot != nil
+        let badgeIcon = feedState?.badgeIcon ?? (hasVirtualDisplay ? "display" : (snapshot != nil ? "macwindow" : "terminal"))
+        let badgeText = feedState?.badgeText ?? (hasVirtualDisplay ? "Isolated Display" : (snapshot != nil ? "Live Window" : "Activity view"))
+        return HStack(spacing: 4) {
+            if isLive {
+                Circle().fill(P.landed).frame(width: 5, height: 5)
+            }
+            Image(systemName: badgeIcon)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isLive ? P.ink : P.ink2)
+            Text(badgeText)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(isLive ? P.ink : P.ink2)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 22)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.5))
+        .xdiveTooltip(sourceBadgeTooltip, visibleTriggerLabel: badgeText)
+    }
+
+    private var surfaceAttachMenu: some View {
+        Menu {
+            if virtualDisplayAvailable {
+                if attachment?.providerID == "virtual_display" {
+                    Button(role: .destructive) {
+                        onDetachSurface()
+                    } label: {
+                        Label("Detach Virtual Display", systemImage: "display.trianglebadge.exclamationmark")
+                    }
+                } else {
+                    Button {
+                        onAttachVirtualDisplay()
+                    } label: {
+                        Label("Attach Isolated Virtual Display", systemImage: "display")
+                    }
+                }
+            }
+
+            Menu {
+                if availableWindows.isEmpty {
+                    Text(screenRecordingGranted ? "No eligible background windows" : "Grant Screen Recording in System Settings")
+                } else {
+                    ForEach(availableWindows.prefix(12), id: \.windowID) { cand in
+                        let title = cand.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let label = title.isEmpty ? cand.appName : "\(cand.appName) — \(title)"
+                        Button {
+                            onAttachWindow(cand)
+                        } label: {
+                            HStack {
+                                Text(label)
+                                if attachment?.windowID == cand.windowID {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    onRefreshWindows()
+                } label: {
+                    Label("Refresh Window List", systemImage: "arrow.clockwise")
+                }
+            } label: {
+                Label("Pin Background Window", systemImage: "macwindow")
+            }
+
+            if attachment != nil {
+                Divider()
+                Button {
+                    onDetachSurface()
+                } label: {
+                    Label("Use Automatic / Activity View", systemImage: "arrow.uturn.backward")
+                }
+            }
+        } label: {
+            Image(systemName: hasVirtualDisplay ? "display" : "rectangle.connected.to.line.below")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(attachment != nil ? P.canopy : P.ink2)
+                .frame(width: 24, height: 24)
+                .buttonFace(primary: false, pressed: attachment != nil, cornerRadius: Theme.Radius.chip)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .xdiveTooltip("Choose isolated virtual display or background window for \(projection.spokenName)")
+        .accessibilityLabel("Surface source for \(projection.spokenName)")
+    }
+
     private func liveActivityCanvas(isDark: Bool) -> some View {
-        ZStack {
+        let fallbackNote = feedState?.fallbackReason
+            ?? (screenRecordingGranted
+                ? "No window or virtual display attached — live activity view"
+                : "Grant Screen Recording in System Settings for live surface frames")
+        return ZStack {
             LinearGradient(
                 colors: isDark
                     ? [Color(white: 0.16), Color(white: 0.11)]
@@ -668,8 +933,8 @@ struct ActorSurfaceTileView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            VStack(alignment: .leading, spacing: 10) {
-                Spacer(minLength: 24)
+            VStack(alignment: .leading, spacing: 8) {
+                Spacer(minLength: 26)
                 HStack(spacing: 8) {
                     Image(systemName: projection.contextIcon)
                         .font(.system(size: 13, weight: .semibold))
@@ -687,7 +952,22 @@ struct ActorSurfaceTileView: View {
                     .foregroundStyle(P.ink)
                     .lineLimit(isSinglePiP ? 4 : 2)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
+                HStack(spacing: 8) {
+                    Text(fallbackNote)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(P.ink3)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if virtualDisplayAvailable && screenRecordingGranted && attachment == nil {
+                        Button("Attach display") {
+                            onAttachVirtualDisplay()
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .buttonStyle(SecondaryButton())
+                        .xdiveTooltip("Create an isolated off-screen virtual display for \(projection.spokenName)", visibleTriggerLabel: "Attach display")
+                    }
+                }
             }
             .padding(14)
         }
