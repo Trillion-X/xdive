@@ -138,4 +138,30 @@ struct CoordinatorDeskWindowTests {
         let themeScript = CoordinatorDeskWindowController.scriptForSetTheme(isDark: true)
         #expect(themeScript == "window.xdiveDeskBridge?.setTheme(\"dark\");")
     }
+
+    @Test func usesCompactDrawerSizeAndAnchorsBelowMenuBar() {
+        #expect(CoordinatorDeskWindowController.compactSize == NSSize(width: 380, height: 420))
+        #expect(CoordinatorDeskWindowController.expandedSize == NSSize(width: 480, height: 600))
+
+        let visible = NSRect(x: 0, y: 40, width: 1440, height: 835)
+        let compact = CoordinatorDeskWindowController.anchoredFrame(
+            size: CoordinatorDeskWindowController.compactSize,
+            visibleFrame: visible
+        )
+        #expect(compact.width == 380)
+        #expect(compact.height == 420)
+        #expect(compact.midX == visible.midX)
+        #expect(compact.maxY == visible.maxY - CoordinatorDeskWindowController.menuBarAnchorGap)
+
+        let state = onboardingState()
+        let controller = CoordinatorDeskWindowController(
+            state: state,
+            onOpenSurfaceViewer: { _ in }
+        )
+        #expect(controller.isExpanded == false)
+        controller.toggleExpanded()
+        #expect(controller.isExpanded == true)
+        controller.toggleExpanded()
+        #expect(controller.isExpanded == false)
+    }
 }

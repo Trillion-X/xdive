@@ -108,25 +108,87 @@ extension OnboardingView {
         }
     }
 
+    private static let systemPlaceholderNames: Set<String> = [
+        "system administrator",
+        "root",
+        "admin",
+        "administrator",
+        "user",
+        "guest",
+        "guest user",
+        "nobody",
+        "macos",
+    ]
+
+    /// Resolves only explicitly saved profile names (profile record or persisted `AppState`),
+    /// returning empty when none is stored yet.
+    static func resolvedSavedPersonalizeName(
+        profileName: String?,
+        savedStateName: String
+    ) -> PersonalizeNameParts {
+        for candidate in [profileName, savedStateName.isEmpty ? nil : savedStateName] {
+            let parsed = PersonalizeNameParts.parse(from: candidate)
+            if !parsed.isEmpty {
+                return parsed
+            }
+        }
+        return PersonalizeNameParts(firstName: "", lastName: "")
+    }
+
+    /// Resolves the initial display name for Personalize in priority order:
+    /// 1. Saved profile name
+    /// 2. Persisted `AppState.activeProfileName`
+    /// 3. macOS account full name (`NSFullUserName()`) so users never have to retype their own name.
+    static func resolvedInitialPersonalizeName(
+        profileName: String?,
+        savedStateName: String,
+        systemFullUserName: () -> String = { NSFullUserName() }
+    ) -> PersonalizeNameParts {
+        let saved = resolvedSavedPersonalizeName(profileName: profileName, savedStateName: savedStateName)
+        if !saved.isEmpty {
+            return saved
+        }
+        let systemParsed = PersonalizeNameParts.parse(from: systemFullUserName())
+        if !systemParsed.isEmpty,
+           !systemPlaceholderNames.contains(systemParsed.combinedName.lowercased()) {
+            return systemParsed
+        }
+        return PersonalizeNameParts(firstName: "", lastName: "")
+    }
+
     private func hydratePersonalizeNameIfUnset() {
+        let saved = Self.resolvedSavedPersonalizeName(
+            profileName: profileSetup.activeProfile?.name,
+            savedStateName: state.activeProfileName
+        )
+        if !saved.isEmpty && (!personalizeNameLoaded || personalizeNameHydratedFromSystem) {
+            personalizeFirstName = saved.firstName
+            personalizeLastName = saved.lastName
+            personalizeNameLoaded = true
+            personalizeNameHydratedFromSystem = false
+            return
+        }
         guard !personalizeNameLoaded,
               personalizeFirstName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               personalizeLastName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return
         }
-        let source = profileSetup.activeProfile?.name
-            ?? (state.activeProfileName.isEmpty ? nil : state.activeProfileName)
-        let parsed = PersonalizeNameParts.parse(from: source)
-        if !parsed.isEmpty {
-            personalizeFirstName = parsed.firstName
-            personalizeLastName = parsed.lastName
+        let resolved = Self.resolvedInitialPersonalizeName(
+            profileName: profileSetup.activeProfile?.name,
+            savedStateName: state.activeProfileName
+        )
+        if !resolved.isEmpty {
+            personalizeFirstName = resolved.firstName
+            personalizeLastName = resolved.lastName
             personalizeNameLoaded = true
+            personalizeNameHydratedFromSystem = true
         }
     }
 
     private func schedulePersonalizeNameSave() {
         guard !isStatic else { return }
         personalizeNameLoaded = true
+        personalizeNameHydratedFromSystem = false
         let first = personalizeFirstName
         let last = personalizeLastName
         let combined = PersonalizeNameParts(firstName: first, lastName: last).combinedName

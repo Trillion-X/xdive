@@ -166,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         // Migrate legacy app data folders once on upgrade (V58).
         XdiveDataMove.migrateHomeDirs()
-        state.appearanceMode.applyToApp()
+        state.applyCurrentScreenLook()
         // Apps a crashed or killed run asked for their accessibility tree go back first.
         try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true)
         SecureFieldMask.manualStateFile = UpdateController.profile.appendingPathComponent("manual-accessibility.json")
@@ -192,11 +192,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.setAccessibilityLabel("xdive")
         statusItem = item
 
-        state.overlay.model.visible = state.showBuddy
+        state.overlay.model.visible = state.showFloatingVoiceOrb
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening, state.$voiceGateNotice)
+            .combineLatest(state.$pendingDecisions)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -241,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         Task { @MainActor [weak self] in
             await self?.state.partyPresence.refresh()
+            self?.state.startCoordinatorDecisionPolling()
         }
         registerShortcuts()
         // Hands-free opens the microphone again when the Mac wakes or its default microphone changes (AirPods in or out).
@@ -401,6 +403,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keepPopoverOnScreen()
         }
         state.ensureHandsFreeMicActive()
+        Task { @MainActor [weak self] in
+            await self?.state.refreshPendingDecisions()
+        }
     }
 
     func commandView(
@@ -669,7 +674,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return event
             }
-            if let w = event.window, panel.childWindows?.contains(w) == true || w.className.contains("Menu") {
+            if let w = event.window,
+               panel.childWindows?.contains(w) == true
+                   || w is OpenInPopoverPanel
+                   || w.className.contains("ActorHoverGlancePanel")
+                   || w.className.contains("Menu") {
                 return event
             }
             self.closePopover()
@@ -925,6 +934,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ n: Notification) {
         MainActor.assumeIsolated {
+            state.stopCoordinatorDecisionPolling()
             coordinatorDeskController?.tearDown()
             surfaceViewerController?.close()
             state.actorSurfaceHub.shutdown()
@@ -943,15 +953,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         b.appearance = nil
         b.window?.appearance = nil
         let activity = state.menuBarActivity
+        let pendingCount = state.pendingDecisions.count
         item.length = NSStatusItem.squareLength
         b.title = ""
         b.imagePosition = .imageOnly
-        b.image = StatusIcon.image(activity: activity, status: state.status)
+        b.image = StatusIcon.image(activity: activity, status: state.status, pendingDecisionsCount: pendingCount)
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         if let notice = state.voiceGateNotice {
             b.toolTip = notice
             b.setAccessibilityLabel("xdive. \(notice)")
+        } else if pendingCount > 0 {
+            let summary = StatusIcon.pendingTooltip(coordinatorName: state.coordinatorDisplayName, pendingCount: pendingCount)
+            b.toolTip = summary
+            b.setAccessibilityLabel("xdive\(word). \(summary)")
         } else if state.status == .connected {
             b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
             b.setAccessibilityLabel("xdive\(word). \(state.sendingText)")
@@ -1304,6 +1319,22 @@ enum StatusIcon {
     static func image(activity: MenuBarActivity, status: ConnectionStatus) -> NSImage {
         _ = (activity, status)
         return image(dot: .none)
+    }
+
+    static func hasPendingIndicator(pendingDecisionsCount: Int) -> Bool {
+        _ = pendingDecisionsCount
+        return false
+    }
+
+    static func pendingTooltip(coordinatorName: String, pendingCount: Int) -> String {
+        let noun = pendingCount == 1 ? "decision" : "decisions"
+        return "\(coordinatorName): \(pendingCount) \(noun) ready to review."
+    }
+
+    /// Always renders the pure system-template Dive-X mark with zero dots of any color.
+    static func image(activity: MenuBarActivity, status: ConnectionStatus, pendingDecisionsCount: Int) -> NSImage {
+        _ = pendingDecisionsCount
+        return image(activity: activity, status: status)
     }
 
     static func image(running: Bool) -> NSImage {

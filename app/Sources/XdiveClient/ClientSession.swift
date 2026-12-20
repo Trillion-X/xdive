@@ -358,6 +358,9 @@ public final class ClientSession {
         }
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
+        if overlay?.model.onResume == nil {
+            overlay?.model.onResume = { [weak self] in self?.setMicPaused(false) }
+        }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))

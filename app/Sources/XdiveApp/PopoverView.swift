@@ -55,6 +55,7 @@ struct PopoverView: View {
     @ViewState private var focusedActorID: String?
     @ViewState private var targetedActorIDs: [String] = []
     @ViewState private var stepsHovered = false
+    @ViewState private var coordinatorHovered = false
     @ViewState private var inviteCopied = false
     @ViewState private var inviteHovered = false
     @ViewState private var installedHarnesses: [InstalledHarnessItem] = []
@@ -230,6 +231,7 @@ struct PopoverView: View {
     }
 
     var body: some View {
+        let _ = state.screenLookRevision
         let activeArrowHeight: CGFloat = showArrow ? Self.arrowHeight : 0
         let bubbleShape = PopoverBubbleShape(
             cornerRadius: Self.cornerRadius,
@@ -258,8 +260,10 @@ struct PopoverView: View {
                 .frame(width: Self.fixedWidth, height: activeArrowHeight + 16)
             }
 
-            VStack(spacing: 14) {
+            VStack(spacing: 10) {
                 header
+
+                coordinatorSection
 
                 if let note = state.brainNote, state.status != .connected, !hasConnectedLiveAgents {
                     brainProblem(note)
@@ -543,13 +547,6 @@ struct PopoverView: View {
                 if !showProblem {
                     PartyPresencePill(controller: state.partyPresence, compactIconOnly: true)
                 }
-                CompactHeaderIconButton(
-                    icon: "bubble.left.and.text.bubble.right",
-                    tooltip: "Open Coordinator Desk",
-                    shortcut: "⌘⇧K"
-                ) {
-                    state.onOpenCoordinatorDesk?()
-                }
                 if !liveAgents.visible.isEmpty {
                     CompactHeaderIconButton(
                         icon: "square.grid.2x2",
@@ -574,6 +571,182 @@ struct PopoverView: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .contentShape(Rectangle())
+    }
+
+    // MARK: - Front-and-Center Coordinator Entry + Inline 1-Click Decision Card (L083)
+
+    private var coordinatorAvatarKey: String {
+        if let actor = state.coordinatorActor {
+            let map = Self.distinctAvatarKeys(for: liveAgents.visible)
+            return map[actor.id] ?? Self.avatarIdentityKey(for: actor)
+        }
+        return state.coordinatorDisplayName
+    }
+
+    var coordinatorSection: some View {
+        let pendingCount = state.pendingDecisions.count
+        let hasPending = pendingCount > 0
+        let topDecision = state.pendingDecisions.first
+        let coordinatorName = state.coordinatorDisplayName
+        let coordinatorOnline = state.status == .connected || state.coordinatorActor != nil || hasPending
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                state.onOpenCoordinatorDesk?()
+            } label: {
+                HStack(spacing: 8) {
+                    ZStack(alignment: .bottomTrailing) {
+                        LivingActorAvatar(
+                            actorId: coordinatorAvatarKey,
+                            size: 22,
+                            speaking: state.coordinatorActor?.speaking ?? false,
+                            speechLevel: 0,
+                            provider: state.coordinatorActor?.provider
+                        )
+                        Circle()
+                            .fill(hasPending ? P.canopy : (coordinatorOnline ? P.landed : P.ink3))
+                            .frame(width: 7, height: 7)
+                            .overlay(Circle().stroke(P.surface, lineWidth: 1.25))
+                            .offset(x: 1, y: 1)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(width: 24, height: 24)
+
+                    HStack(spacing: 4) {
+                        Text(coordinatorName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(P.ink)
+                            .lineLimit(1)
+                        Text("· Coordinator")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(P.ink3)
+                            .lineLimit(1)
+                    }
+                    .layoutPriority(1)
+
+                    Spacer(minLength: 6)
+
+                    if hasPending {
+                        Text("\(pendingCount) waiting")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(P.buttonPrimaryText)
+                            .padding(.horizontal, 7)
+                            .frame(height: 19)
+                            .background(Capsule(style: .continuous).fill(P.canopy))
+                            .fixedSize()
+                    } else {
+                        Text("Ask")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(coordinatorHovered ? P.ink : P.ink2)
+                            .fixedSize()
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(coordinatorHovered ? P.ink : P.ink3)
+                }
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity)
+                .frame(height: 34)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(TactilePressStyle())
+            .onHover { coordinatorHovered = $0 }
+            .accessibilityLabel(hasPending
+                ? "\(coordinatorName), Coordinator, \(pendingCount) waiting. Open Coordinator Desk"
+                : "\(coordinatorName), Coordinator. Open Coordinator Desk")
+            .xdiveTooltip("Open Coordinator Desk", shortcut: "⌘⇧K")
+
+            if let decision = topDecision {
+                Rectangle()
+                    .fill(P.hairline)
+                    .frame(height: 0.5)
+                    .padding(.horizontal, 10)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(decision.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(P.ink)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let summary = decision.distinctSummary {
+                            Text(summary)
+                                .font(.system(size: 11.5, weight: .regular))
+                                .foregroundStyle(P.ink2)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        let actions = decision.quickActions
+                        ForEach(Array(actions.enumerated()), id: \.element.id) { index, choice in
+                            let isPrimary = index == 0 || choice.isPrimaryAction
+                            Button {
+                                Task { @MainActor in
+                                    await state.respondToDecision(id: decision.id, choice: choice.id)
+                                }
+                            } label: {
+                                Text(choice.label)
+                                    .font(.system(size: 11.5, weight: isPrimary ? .semibold : .medium))
+                                    .foregroundStyle(isPrimary ? P.buttonPrimaryText : P.ink2)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .padding(.horizontal, 10)
+                                    .frame(maxWidth: isPrimary ? .infinity : nil)
+                                    .frame(height: 28)
+                                    .background {
+                                        if isPrimary {
+                                            TactileButtonFace(primary: true, pressed: false, cornerRadius: Theme.Radius.button)
+                                        } else {
+                                            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                                                .fill(P.glassElevated)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                                                        .strokeBorder(P.glassBorder, lineWidth: 0.5)
+                                                )
+                                        }
+                                    }
+                                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+                            }
+                            .buttonStyle(TactilePressStyle())
+                            .accessibilityLabel("\(choice.label): \(decision.title)")
+                        }
+
+                        if let proofURL = decision.proofURL {
+                            Button {
+                                NSWorkspace.shared.open(proofURL)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("Proof")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(P.ink2)
+                                .padding(.horizontal, 9)
+                                .frame(height: 28)
+                                .glassControlFace(elevated: true, cornerRadius: Theme.Radius.button)
+                            }
+                            .buttonStyle(TactilePressStyle())
+                            .accessibilityLabel("Open proof for \(decision.title)")
+                            .xdiveTooltip("Open proof", visibleTriggerLabel: "Proof")
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassControlFace(elevated: hasPending, hovered: !hasPending && coordinatorHovered, cornerRadius: Theme.Radius.card)
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                .strokeBorder(hasPending ? P.canopy.opacity(0.45) : Color.clear, lineWidth: 0.75)
+                .allowsHitTesting(false)
+        )
+        .animation(Theme.Motion.snappy, value: state.pendingDecisions)
     }
 
     // MARK: - Living Signal Ribbon (velvety Siri-silk wave with generous vertical breathing room)
@@ -674,53 +847,93 @@ struct PopoverView: View {
 
     // MARK: - Active Task & Problem Banner (zero spoken-reply Copy/Insert dictation relic)
 
-    func problemCard(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(P.cutaway)
-                    .padding(.top, 3)
-                Text(text)
-                    .font(.system(size: 13.5, weight: .regular))
-                    .lineSpacing(4.5)
-                    .tracking(-0.1)
-                    .foregroundStyle(P.ink.opacity(0.90))
-                    .allowsTightening(false)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(6)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                AnswerDismissButton {
-                    state.answer = nil
-                }
-                .offset(x: 3, y: -2)
-            }
-            HStack(spacing: 4) {
-                AnswerMicroActionButton(
-                    icon: "doc.on.doc",
-                    label: "Copy report",
-                    tooltip: DiagnosticReport.contents
-                ) {
-                    state.copyReport()
-                }
-                Spacer(minLength: 8)
-                if let note = state.answerNote {
-                    Text(note)
-                        .font(T.caption)
-                        .foregroundStyle(P.ink3)
-                }
-            }
-            .padding(.leading, -6)
+    private func permissionPrompt(for text: String) -> (label: String, settingsURL: String)? {
+        let lower = text.lowercased()
+        if lower.contains("screen recording") {
+            return ("Screen Recording off", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(P.glassWell))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                .strokeBorder(P.cutaway.opacity(0.4), lineWidth: 0.5)
-        )
+        if lower.contains("accessibility") || lower.contains("protection override") {
+            return ("Accessibility off", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        }
+        if lower.contains("microphone is off") || lower.contains("microphone is blocked") {
+            return ("Microphone off", "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        }
+        return nil
+    }
+
+    func problemCard(_ text: String) -> some View {
+        Group {
+            if let perm = permissionPrompt(for: text) {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(P.cutaway)
+                    Text(perm.label)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(P.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Button {
+                        if let url = URL(string: perm.settingsURL) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        Text("Open Settings")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(P.ink)
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
+                            .background(
+                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                    .fill(P.glassWell)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                    .strokeBorder(P.glassBorder, lineWidth: 0.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    AnswerDismissButton {
+                        state.answer = nil
+                    }
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(P.glassWell))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                        .strokeBorder(P.glassBorder, lineWidth: 0.5)
+                )
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(P.cutaway)
+                            .padding(.top, 2)
+                        Text(text)
+                            .font(.system(size: 12.5, weight: .regular))
+                            .lineSpacing(3)
+                            .foregroundStyle(P.ink.opacity(0.90))
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        AnswerDismissButton {
+                            state.answer = nil
+                        }
+                    }
+                }
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(P.glassWell))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                        .strokeBorder(P.cutaway.opacity(0.35), lineWidth: 0.5)
+                )
+            }
+        }
     }
 
     /// Deterministic per-seat avatar seed: prefers the actor's unique seat/client `id`
@@ -984,7 +1197,8 @@ struct PopoverView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .glassControlFace(elevated: false, cornerRadius: Theme.Radius.card)
             .animation(Theme.Motion.soft, value: t.steps)
         }
@@ -1191,7 +1405,7 @@ struct PopoverLiveWaveView: View {
                 .frame(maxWidth: .infinity)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 46)
+            .frame(height: 40)
             .contentShape(Rectangle())
         }
         .buttonStyle(TactilePressStyle())

@@ -998,7 +998,10 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
 /// Displays the actor's live identity & status, a real live window thumbnail (when available) OR
 /// a clean native Live Activity Projection (never a blank/black rectangle), and a quiet focus hint.
 public struct ActorHoverGlanceCard: View {
-    public static let fixedWidth: CGFloat = 316
+    public static let minWidth: CGFloat = 210
+    public static let maxWidth: CGFloat = 300
+    public static let horizontalPadding: CGFloat = 12
+    public static let previewWidth: CGFloat = maxWidth - (horizontalPadding * 2)
     public static let previewHeight: CGFloat = 148
 
     public let actor: ActorSeen
@@ -1161,8 +1164,6 @@ public struct ActorHoverGlanceCard: View {
                     }
                 }
                 .layoutPriority(1)
-
-                Spacer(minLength: 4)
             }
 
             // 2. Adaptive visual surface: real live desktop/window frame ONLY when present;
@@ -1172,7 +1173,7 @@ public struct ActorHoverGlanceCard: View {
                     Image(decorative: cgImage, scale: 1.0)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: Self.fixedWidth - 24, height: Self.previewHeight)
+                        .frame(width: Self.previewWidth, height: Self.previewHeight)
                         .clipped()
 
                     if let caption = model.windowCaption {
@@ -1193,7 +1194,7 @@ public struct ActorHoverGlanceCard: View {
                         }
                     }
                 }
-                .frame(width: Self.fixedWidth - 24, height: Self.previewHeight)
+                .frame(width: Self.previewWidth, height: Self.previewHeight)
                 .clipShape(previewShape)
                 .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
             } else if let workLine {
@@ -1209,7 +1210,6 @@ public struct ActorHoverGlanceCard: View {
                         .foregroundStyle(Theme.Palette.ink2)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
@@ -1217,7 +1217,7 @@ public struct ActorHoverGlanceCard: View {
                 .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
             }
 
-            // 3. 0-click canonical action row (Open in / Surface / Message / Leave) directly inside hover popover
+            // 3. 0-click canonical action row (Open in / Surface / Message / Kick) directly inside hover popover
             if hasInteractiveActions {
                 FocusedActorDetailStrip(
                     actor: actor,
@@ -1239,8 +1239,10 @@ public struct ActorHoverGlanceCard: View {
                 )
             }
         }
-        .padding(12)
-        .frame(width: Self.fixedWidth, alignment: .leading)
+        .padding(Self.horizontalPadding)
+        .frame(minWidth: Self.minWidth, maxWidth: Self.maxWidth, alignment: .leading)
+        .fixedSize(horizontal: thumbnail == nil, vertical: true)
+        .animation(Theme.Motion.snappy, value: thumbnail != nil)
         .background {
             ZStack(alignment: .top) {
                 outerShape.fill(Theme.Palette.popoverGlassBacking)
@@ -1266,6 +1268,7 @@ public struct ActorHoverGlanceCard: View {
             }
             .clipShape(outerShape)
         }
+        .clipShape(outerShape)
         .overlay(outerShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75))
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.14), radius: 18, y: 8)
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), radius: 3, y: 1)
@@ -1498,7 +1501,7 @@ public final class ActorHoverGlanceController: ObservableObject {
 
     private var panel: ActorHoverGlancePanel?
     private var anchorRect: CGRect?
-    private var lastCardSize = CGSize(width: ActorHoverGlanceCard.fixedWidth, height: 112)
+    private var lastCardSize = CGSize(width: ActorHoverGlanceCard.minWidth, height: 100)
     private var pendingHoverActorID: String?
     private var isPointerInsideCard: Bool = false
     private var dwellTask: Task<Void, Never>?

@@ -76,4 +76,38 @@ import Testing
         #expect(throws: MediaFrame.DecodeError.tooShort) { try MediaFrame.decode(Data([1, 2])) }
         #expect(throws: MediaFrame.DecodeError.unknownKind(9)) { try MediaFrame.decode(Data(repeating: 9, count: 13)) }
     }
+
+    @Test func installedHarnessesLiveNineItemPayloadDecodesCleanly() throws {
+        // Representative 9-harness payload returned by `installed_harnesses`.
+        let liveJSON = #"""
+        [
+          {"accepts_workspace_arg":false,"app_path":"/Applications/Antigravity.app","binary_path":"/usr/local/bin/agy","category":"ide","cli_resume_flag":["--conversation"],"id":"antigravity","is_host":false,"launch_kind":"app","name":"Antigravity","provider":"antigravity","terminal":null},
+          {"accepts_workspace_arg":false,"app_path":"/Applications/Claude.app","binary_path":"/usr/local/bin/claude","category":"cli","cli_resume_flag":["--resume"],"id":"claude-code","is_host":false,"launch_kind":"terminal","name":"Claude Code","provider":"claude","terminal":"terminal"},
+          {"accepts_workspace_arg":false,"app_path":"/Applications/ChatGPT.app","binary_path":"/usr/local/bin/codex","category":"cli","cli_resume_flag":["resume"],"id":"codex","is_host":false,"launch_kind":"terminal","name":"Codex","provider":"openai","terminal":"terminal"},
+          {"accepts_workspace_arg":true,"app_path":"/Applications/Cursor.app","binary_path":"/usr/local/bin/cursor","category":"ide","cli_resume_flag":["--resume"],"id":"cursor","is_host":false,"launch_kind":"app","name":"Cursor","provider":"cursor","terminal":null},
+          {"accepts_workspace_arg":false,"app_path":"/Applications/T3 Code (Nightly).app","binary_path":"/usr/local/bin/t3","category":"ide","cli_resume_flag":["--thread"],"id":"t3-code","is_host":false,"launch_kind":"app","name":"T3 Code","provider":"t3-code","terminal":null},
+          {"accepts_workspace_arg":false,"app_path":null,"binary_path":"/usr/local/bin/gemini","category":"cli","cli_resume_flag":["--resume"],"id":"gemini-cli","is_host":false,"launch_kind":"terminal","name":"Gemini CLI","provider":"gemini","terminal":"terminal"},
+          {"accepts_workspace_arg":false,"app_path":null,"binary_path":"/usr/local/bin/hermes","category":"orchestrator","cli_resume_flag":["--session"],"id":"hermes","is_host":false,"launch_kind":"terminal","name":"Hermes","provider":"hermes","terminal":"terminal"},
+          {"accepts_workspace_arg":false,"app_path":null,"binary_path":"/usr/local/bin/opencode","category":"cli","cli_resume_flag":["--session"],"id":"opencode","is_host":false,"launch_kind":"terminal","name":"OpenCode","provider":"opencode","terminal":"terminal"},
+          {"app_path":"/System/Applications/Utilities/Terminal.app","binary_path":null,"category":"terminal","id":"terminal","is_host":false,"launch_kind":"terminal","name":"Terminal","provider":"local","terminal":"terminal"}
+        ]
+        """#
+        let decoded = try JSONDecoder().decode([InstalledHarnessItem].self, from: Data(liveJSON.utf8))
+        #expect(decoded.count == 9)
+        #expect(decoded.map(\.id) == [
+            "antigravity", "claude-code", "codex", "cursor", "t3-code",
+            "gemini-cli", "hermes", "opencode", "terminal",
+        ])
+        let agy = try #require(decoded.first(where: { $0.id == "antigravity" }))
+        #expect(agy.app_path == "/Applications/Antigravity.app")
+        #expect(agy.accepts_workspace_arg == false)
+        #expect(agy.cli_resume_flag == ["--conversation"])
+        #expect(agy.terminal == nil)
+
+        let terminal = try #require(decoded.first(where: { $0.id == "terminal" }))
+        #expect(terminal.binary_path == nil)
+        #expect(terminal.accepts_workspace_arg == nil)
+        #expect(terminal.cli_resume_flag == nil)
+        #expect(terminal.terminal == "terminal")
+    }
 }

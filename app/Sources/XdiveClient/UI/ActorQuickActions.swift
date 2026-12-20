@@ -94,17 +94,31 @@ public struct GlassSurfaceBackground: View {
     }
 }
 
-/// Tactile press scale (0.96, 140ms ease-out), respecting Reduce Motion.
+/// Asymmetric tactile press scale (0.97 text / 0.95 icon; 80ms press down, 150ms smooth-out release),
+/// respecting Reduce Motion and disabling press squish when the control is disabled.
 public struct TactilePressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
 
-    public init() {}
+    public var isIcon: Bool
+
+    public init(isIcon: Bool = false) {
+        self.isIcon = isIcon
+    }
+
+    public var pressedScale: CGFloat {
+        isIcon ? Theme.Motion.pressScaleIconValue : Theme.Motion.pressScaleValue
+    }
 
     public func makeBody(configuration: Configuration) -> some View {
+        let shouldScale = configuration.isPressed && isEnabled && !reduceMotion && !Theme.Motion.reduce
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .opacity(configuration.isPressed ? 0.86 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .scaleEffect(shouldScale ? pressedScale : 1.0)
+            .opacity(configuration.isPressed && isEnabled ? 0.86 : 1.0)
+            .animation(
+                configuration.isPressed ? Theme.Motion.pressDown : Theme.Motion.pressRelease,
+                value: configuration.isPressed
+            )
     }
 }
 
@@ -361,12 +375,24 @@ public enum ActiveActors {
 
 /// Reusable scrollable popover listing ONLY harnesses actually installed on this Mac,
 /// each with its official `ProviderLogoView` and the actor's live host harness pinned first.
-/// Shared 1:1 by both Menu Bar `TeammatesView` and floating on-screen actor cursors/avatars.
+/// Shared 1:1 by both Menu Bar `TeammatesView`, `ActorHoverGlanceCard`, and floating cursors.
+/// Renders inside a single unified `PopoverBubbleShape` (rounded-tip triangle nub + body)
+/// with one seamless Screen Look fill so AppKit never paints a flat gray `NSPopover` triangle seam.
 public struct AgentOpenInPopover: View {
+    public static let fixedWidth: CGFloat = 220
+    public static let cornerRadius: CGFloat = Theme.Radius.card
+    public static let arrowWidth: CGFloat = 20
+    public static let arrowHeight: CGFloat = 8
+    public static let apexRadius: CGFloat = 2.5
+    public static let baseFilletRadius: CGFloat = 4
+
     public let actorName: String
     public let harnesses: [InstalledHarnessItem]
     public var loading: Bool
     public var staticRender: Bool
+    public var showArrow: Bool
+    public var arrowEdge: Edge
+    public var arrowOffsetX: CGFloat?
     public let onSelect: (InstalledHarnessItem) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -377,17 +403,24 @@ public struct AgentOpenInPopover: View {
         harnesses: [InstalledHarnessItem],
         loading: Bool = false,
         staticRender: Bool = false,
+        showArrow: Bool = false,
+        arrowEdge: Edge = .top,
+        arrowOffsetX: CGFloat? = nil,
         onSelect: @escaping (InstalledHarnessItem) -> Void
     ) {
         self.actorName = actorName
         self.harnesses = harnesses
         self.loading = loading
         self.staticRender = staticRender
+        self.showArrow = showArrow
+        self.arrowEdge = arrowEdge
+        self.arrowOffsetX = arrowOffsetX
         self.onSelect = onSelect
     }
 
+    /// Unified seamless fill shared by both the rounded-tip triangle nub and popover body.
     private var surfaceFill: Color {
-        colorScheme == .dark ? Color(red: 0.10, green: 0.10, blue: 0.11) : Color.white
+        Theme.Palette.popoverGlassBacking
     }
 
     @ViewBuilder
@@ -402,6 +435,17 @@ public struct AgentOpenInPopover: View {
     }
 
     public var body: some View {
+        let activeArrowHeight: CGFloat = showArrow ? Self.arrowHeight : 0
+        let bubbleShape = PopoverBubbleShape(
+            cornerRadius: Self.cornerRadius,
+            arrowWidth: Self.arrowWidth,
+            arrowHeight: activeArrowHeight,
+            arrowOffsetX: arrowOffsetX,
+            apexRadius: Self.apexRadius,
+            baseFilletRadius: Self.baseFilletRadius,
+            arrowEdge: arrowEdge
+        )
+
         VStack(alignment: .leading, spacing: 6) {
             Text("Open \(ActiveActors.shortName(for: actorName)) in")
                 .font(.system(size: 11, weight: .semibold))
@@ -436,11 +480,535 @@ public struct AgentOpenInPopover: View {
                 .frame(maxHeight: 220)
             }
         }
-        .padding(8)
-        .frame(width: 220)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                .fill(surfaceFill)
+        .padding(.horizontal, 8)
+        .padding(.top, 8 + (arrowEdge == .top ? activeArrowHeight : 0))
+        .padding(.bottom, 8 + (arrowEdge == .bottom ? activeArrowHeight : 0))
+        .frame(width: Self.fixedWidth)
+        .background(bubbleShape.fill(surfaceFill))
+        .clipShape(bubbleShape)
+        .overlay(
+            bubbleShape
+                .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75)
+                .allowsHitTesting(false)
+        )
+        .contentShape(bubbleShape)
+    }
+}
+
+/// Pure AppKit screen-space placement calculator for the borderless transparent
+/// `OpenInPopoverPanel` so the seamless rounded-tip triangle nub stays aligned with
+/// the `Open in ▾` button and the popover stays clamped inside `visibleFrame`.
+public struct OpenInPopoverPlacement: Equatable {
+    public static let screenEdgeMargin: CGFloat = 8
+    public static let anchorGap: CGFloat = 2
+
+    public let panelFrame: CGRect
+    public let arrowEdge: Edge
+    public let arrowOffsetX: CGFloat
+
+    public init(panelFrame: CGRect, arrowEdge: Edge, arrowOffsetX: CGFloat) {
+        self.panelFrame = panelFrame
+        self.arrowEdge = arrowEdge
+        self.arrowOffsetX = arrowOffsetX
+    }
+
+    public static func compute(
+        bubbleSize: CGSize,
+        buttonFrame: CGRect,
+        visibleFrame: CGRect,
+        edgeMargin: CGFloat = screenEdgeMargin,
+        gap: CGFloat = anchorGap
+    ) -> OpenInPopoverPlacement {
+        let width = max(AgentOpenInPopover.fixedWidth, bubbleSize.width)
+        let height = max(44, bubbleSize.height)
+
+        let insetX: CGFloat = visibleFrame.width >= width + edgeMargin * 2 ? edgeMargin : 0
+        let minAllowedX = visibleFrame.minX + insetX
+        let maxAllowedX = visibleFrame.maxX - insetX - width
+        let rawMinX = (buttonFrame.midX - width * 0.5).rounded()
+        let bubbleMinX: CGFloat = minAllowedX <= maxAllowedX
+            ? min(max(rawMinX, minAllowedX), maxAllowedX)
+            : visibleFrame.minX
+
+        // AppKit screen coordinates: origin is bottom-left.
+        // Prefer dropping below the button (arrow on .top pointing up at buttonFrame.midX).
+        let belowMinY = (buttonFrame.minY - gap - height).rounded()
+        let aboveMinY = (buttonFrame.maxY + gap).rounded()
+        let fitsBelow = belowMinY >= visibleFrame.minY + edgeMargin
+        let fitsAbove = aboveMinY + height <= visibleFrame.maxY - edgeMargin
+
+        let arrowEdge: Edge
+        let bubbleMinY: CGFloat
+        if fitsBelow || !fitsAbove {
+            arrowEdge = .top
+            let clampedY = max(visibleFrame.minY + edgeMargin, min(belowMinY, visibleFrame.maxY - edgeMargin - height))
+            bubbleMinY = clampedY
+        } else {
+            arrowEdge = .bottom
+            let clampedY = max(visibleFrame.minY + edgeMargin, min(aboveMinY, visibleFrame.maxY - edgeMargin - height))
+            bubbleMinY = clampedY
+        }
+
+        let rawArrowX = buttonFrame.midX - bubbleMinX
+        let clampedArrowX = PopoverBubbleShape.clampedArrowOffsetX(
+            rawArrowX,
+            in: width,
+            cornerRadius: AgentOpenInPopover.cornerRadius,
+            arrowWidth: AgentOpenInPopover.arrowWidth,
+            baseFilletRadius: AgentOpenInPopover.baseFilletRadius
+        )
+
+        return OpenInPopoverPlacement(
+            panelFrame: CGRect(x: bubbleMinX, y: bubbleMinY, width: width, height: height),
+            arrowEdge: arrowEdge,
+            arrowOffsetX: clampedArrowX
+        )
+    }
+}
+
+/// Borderless, transparent, non-activating `NSPanel` hosting `AgentOpenInPopover`
+/// with a unified `PopoverBubbleShape` (no AppKit `NSPopover` gray triangle seam).
+public final class OpenInPopoverPanel: NSPanel {
+    public var onDismiss: (() -> Void)?
+
+    public init(contentRect: CGRect) {
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        sharingType = .readOnly
+    }
+
+    public override var canBecomeKey: Bool { true }
+    public override var canBecomeMain: Bool { false }
+
+    public override func cancelOperation(_ sender: Any?) {
+        onDismiss?()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Escape
+            onDismiss?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
+            onDismiss?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    public override func sendEvent(_ event: NSEvent) {
+        if OverlayPanel.dropsInjected(event.type, event.cgEvent) { return }
+        super.sendEvent(event)
+    }
+}
+
+private final class OpenInPopoverLiveState: ObservableObject {
+    @Published var actorName: String
+    @Published var harnesses: [InstalledHarnessItem]
+    @Published var loading: Bool
+    @Published var arrowEdge: Edge = .top
+    @Published var arrowOffsetX: CGFloat? = nil
+    @Published var isVisible: Bool = false
+    @Published var isClosing: Bool = false
+
+    init(actorName: String, harnesses: [InstalledHarnessItem], loading: Bool) {
+        self.actorName = actorName
+        self.harnesses = harnesses
+        self.loading = loading
+    }
+}
+
+public extension OpenInPopoverPlacement {
+    /// Caret-tip `UnitPoint` for scaling `PopoverBubbleShape` directly out of its trigger anchor.
+    static func scaleAnchor(arrowEdge: Edge, arrowOffsetX: CGFloat?, width: CGFloat) -> UnitPoint {
+        let clampedWidth = max(1, width)
+        let normalizedX = min(max((arrowOffsetX ?? (clampedWidth * 0.5)) / clampedWidth, 0.08), 0.92)
+        let y: CGFloat = arrowEdge == .top ? 0.0 : 1.0
+        return UnitPoint(x: normalizedX, y: y)
+    }
+}
+
+private struct OpenInPopoverHostView: View {
+    @ObservedObject var state: OpenInPopoverLiveState
+    let onSelect: (InstalledHarnessItem) -> Void
+    let onSizeChange: (CGSize) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let reduced = reduceMotion || Theme.Motion.reduce
+        let hiddenScale: CGFloat = reduced
+            ? 1.0
+            : (state.isClosing ? Theme.Motion.surfacePreScaleDropdownExit : Theme.Motion.surfacePreScaleDropdown)
+        let anchor = OpenInPopoverPlacement.scaleAnchor(
+            arrowEdge: state.arrowEdge,
+            arrowOffsetX: state.arrowOffsetX,
+            width: AgentOpenInPopover.fixedWidth
+        )
+
+        AgentOpenInPopover(
+            actorName: state.actorName,
+            harnesses: state.harnesses,
+            loading: state.loading,
+            showArrow: true,
+            arrowEdge: state.arrowEdge,
+            arrowOffsetX: state.arrowOffsetX,
+            onSelect: onSelect
+        )
+        .scaleEffect(state.isVisible ? 1.0 : hiddenScale, anchor: anchor)
+        .opacity(state.isVisible ? 1.0 : 0.0)
+        .animation(
+            state.isVisible ? Theme.Motion.overlayEnter : Theme.Motion.overlayExit,
+            value: state.isVisible
+        )
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+            guard size.width > 10, size.height > 10 else { return }
+            onSizeChange(size)
+        }
+    }
+}
+
+private final class OpenInAnchorNSView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct OpenInBubblePopoverAnchor: NSViewRepresentable {
+    @Binding var isPresented: Bool
+    let actorName: String
+    let harnesses: [InstalledHarnessItem]
+    let loading: Bool
+    let onSelect: (InstalledHarnessItem) -> Void
+
+    final class Coordinator {
+        weak var anchorView: NSView?
+        var panel: OpenInPopoverPanel?
+        var liveState: OpenInPopoverLiveState?
+        var lastBubbleSize = CGSize(width: AgentOpenInPopover.fixedWidth, height: 140)
+        var monitors: [Any] = []
+        var parentCloseObserver: NSObjectProtocol?
+        var onDismissBinding: (() -> Void)?
+        var onSelectCallback: ((InstalledHarnessItem) -> Void)?
+        var exitWorkItem: DispatchWorkItem?
+
+        deinit {
+            dismissPanel(notifyBinding: false, animated: false)
+        }
+
+        func sync(
+            isPresented: Bool,
+            actorName: String,
+            harnesses: [InstalledHarnessItem],
+            loading: Bool,
+            onSelect: @escaping (InstalledHarnessItem) -> Void,
+            onDismissBinding: @escaping () -> Void
+        ) {
+            self.onSelectCallback = onSelect
+            self.onDismissBinding = onDismissBinding
+
+            if let liveState {
+                if liveState.actorName != actorName { liveState.actorName = actorName }
+                if liveState.harnesses != harnesses { liveState.harnesses = harnesses }
+                if liveState.loading != loading { liveState.loading = loading }
+            }
+
+            if isPresented {
+                if panel == nil {
+                    presentPanel(actorName: actorName, harnesses: harnesses, loading: loading)
+                } else {
+                    reposition(bubbleSize: lastBubbleSize)
+                }
+            } else if panel != nil {
+                dismissPanel(notifyBinding: false)
+            }
+        }
+
+        private func anchorScreenFrame() -> (frame: CGRect, window: NSWindow)? {
+            guard let view = anchorView, let window = view.window else { return nil }
+            let inWindow = view.convert(view.bounds, to: nil)
+            let onScreen = window.convertToScreen(inWindow)
+            return (onScreen, window)
+        }
+
+        private func screenVisibleFrame(for buttonFrame: CGRect, parentWindow: NSWindow) -> CGRect {
+            let center = CGPoint(x: buttonFrame.midX, y: buttonFrame.midY)
+            if let match = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
+                return match.visibleFrame
+            }
+            return parentWindow.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        }
+
+        private func presentPanel(actorName: String, harnesses: [InstalledHarnessItem], loading: Bool) {
+            guard let (buttonFrame, parentWindow) = anchorScreenFrame() else { return }
+            let visibleFrame = screenVisibleFrame(for: buttonFrame, parentWindow: parentWindow)
+
+            let state = OpenInPopoverLiveState(actorName: actorName, harnesses: harnesses, loading: loading)
+            self.liveState = state
+
+            let hostView = OpenInPopoverHostView(
+                state: state,
+                onSelect: { [weak self] chosen in
+                    self?.dismissPanel(notifyBinding: true)
+                    self?.onSelectCallback?(chosen)
+                },
+                onSizeChange: { [weak self] newSize in
+                    self?.reposition(bubbleSize: newSize)
+                }
+            )
+            let host = NSHostingController(rootView: hostView)
+            host.sizingOptions = [.preferredContentSize]
+            host.view.wantsLayer = true
+            host.view.layer?.backgroundColor = NSColor.clear.cgColor
+
+            let measured = host.sizeThatFits(in: CGSize(width: AgentOpenInPopover.fixedWidth, height: 320))
+            let initialSize = CGSize(
+                width: AgentOpenInPopover.fixedWidth,
+                height: max(56, min(300, measured.height))
+            )
+            lastBubbleSize = initialSize
+
+            let placement = OpenInPopoverPlacement.compute(
+                bubbleSize: initialSize,
+                buttonFrame: buttonFrame,
+                visibleFrame: visibleFrame
+            )
+            state.arrowEdge = placement.arrowEdge
+            state.arrowOffsetX = placement.arrowOffsetX
+
+            let p = OpenInPopoverPanel(contentRect: placement.panelFrame)
+            p.appearance = parentWindow.appearance
+            p.level = NSWindow.Level(rawValue: max(parentWindow.level.rawValue, NSWindow.Level.popUpMenu.rawValue))
+            p.onDismiss = { [weak self] in
+                self?.dismissPanel(notifyBinding: true)
+            }
+            p.contentViewController = host
+            p.setFrame(placement.panelFrame, display: true)
+            parentWindow.addChildWindow(p, ordered: .above)
+            p.orderFront(nil)
+            p.invalidateShadow()
+            OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)
+            self.panel = p
+
+            state.isClosing = false
+            DispatchQueue.main.async { [weak state] in
+                state?.isVisible = true
+            }
+
+            installMonitors(panel: p, parentWindow: parentWindow)
+        }
+
+        private func reposition(bubbleSize: CGSize) {
+            guard let p = panel, let liveState, let (buttonFrame, parentWindow) = anchorScreenFrame() else { return }
+            let cleanSize = CGSize(
+                width: AgentOpenInPopover.fixedWidth,
+                height: max(56, min(300, bubbleSize.height))
+            )
+            lastBubbleSize = cleanSize
+            let visibleFrame = screenVisibleFrame(for: buttonFrame, parentWindow: parentWindow)
+            let placement = OpenInPopoverPlacement.compute(
+                bubbleSize: cleanSize,
+                buttonFrame: buttonFrame,
+                visibleFrame: visibleFrame
+            )
+            if liveState.arrowEdge != placement.arrowEdge {
+                liveState.arrowEdge = placement.arrowEdge
+            }
+            if liveState.arrowOffsetX != placement.arrowOffsetX {
+                liveState.arrowOffsetX = placement.arrowOffsetX
+            }
+            if abs(p.frame.origin.x - placement.panelFrame.origin.x) > 0.5
+                || abs(p.frame.origin.y - placement.panelFrame.origin.y) > 0.5
+                || abs(p.frame.size.width - placement.panelFrame.size.width) > 0.5
+                || abs(p.frame.size.height - placement.panelFrame.size.height) > 0.5 {
+                p.setFrame(placement.panelFrame, display: true)
+                p.invalidateShadow()
+            }
+        }
+
+        private func installMonitors(panel: OpenInPopoverPanel, parentWindow: NSWindow) {
+            removeMonitors()
+            let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+                self?.dismissPanel(notifyBinding: true)
+            }) {
+                monitors.append(global)
+            }
+            if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self, weak panel] event in
+                guard let self, let panel, panel.isVisible else { return event }
+                if event.window === panel { return event }
+                let mouseLoc = NSEvent.mouseLocation
+                if panel.frame.contains(mouseLoc) { return event }
+                if let (btnFrame, _) = self.anchorScreenFrame(), btnFrame.contains(mouseLoc) {
+                    // Let the Open in button's own toggle handle closing cleanly without double-toggling.
+                    return event
+                }
+                self.dismissPanel(notifyBinding: true)
+                return event
+            }) {
+                monitors.append(local)
+            }
+            if let keyMon = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak panel] event in
+                guard let self, let panel, panel.isVisible else { return event }
+                if event.keyCode == 53 { // Escape
+                    self.dismissPanel(notifyBinding: true)
+                    return nil
+                }
+                return event
+            }) {
+                monitors.append(keyMon)
+            }
+            parentCloseObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: parentWindow,
+                queue: .main
+            ) { [weak self] _ in
+                self?.dismissPanel(notifyBinding: true)
+            }
+        }
+
+        private func removeMonitors() {
+            for m in monitors { NSEvent.removeMonitor(m) }
+            monitors.removeAll()
+            if let obs = parentCloseObserver {
+                NotificationCenter.default.removeObserver(obs)
+                parentCloseObserver = nil
+            }
+        }
+
+        func dismissPanel(notifyBinding: Bool, animated: Bool = true) {
+            exitWorkItem?.cancel()
+            exitWorkItem = nil
+            removeMonitors()
+
+            let closingPanel = panel
+            let closingState = liveState
+            panel = nil
+            liveState = nil
+
+            if let p = closingPanel {
+                OwnWindows.set(p.windowNumber, ignoresMouseEvents: true)
+                p.ignoresMouseEvents = true
+                if animated, let state = closingState, state.isVisible {
+                    state.isClosing = true
+                    state.isVisible = false
+                    let work = DispatchWorkItem { [weak p] in
+                        guard let p else { return }
+                        if let parent = p.parent {
+                            parent.removeChildWindow(p)
+                        }
+                        p.orderOut(nil)
+                    }
+                    exitWorkItem = work
+                    let exitDelay = Theme.Motion.reduce ? Theme.Motion.reducedDuration : Theme.Duration.overlayExit
+                    DispatchQueue.main.asyncAfter(deadline: .now() + exitDelay, execute: work)
+                } else {
+                    if let parent = p.parent {
+                        parent.removeChildWindow(p)
+                    }
+                    p.orderOut(nil)
+                }
+            }
+
+            if notifyBinding {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onDismissBinding?()
+                }
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> OpenInAnchorNSView {
+        let view = OpenInAnchorNSView(frame: .zero)
+        context.coordinator.anchorView = view
+        return view
+    }
+
+    func updateNSView(_ nsView: OpenInAnchorNSView, context: Context) {
+        context.coordinator.anchorView = nsView
+        let presented = isPresented
+        let name = actorName
+        let items = harnesses
+        let isLoading = loading
+        let select = onSelect
+        let dismissBinding = {
+            if isPresented {
+                isPresented = false
+            }
+        }
+        DispatchQueue.main.async {
+            context.coordinator.sync(
+                isPresented: presented,
+                actorName: name,
+                harnesses: items,
+                loading: isLoading,
+                onSelect: select,
+                onDismissBinding: dismissBinding
+            )
+        }
+    }
+
+    static func dismantleNSView(_ nsView: OpenInAnchorNSView, coordinator: Coordinator) {
+        coordinator.dismissPanel(notifyBinding: false)
+    }
+}
+
+private struct OpenInBubblePopoverModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let actorName: String
+    let harnesses: [InstalledHarnessItem]
+    let loading: Bool
+    let onSelect: (InstalledHarnessItem) -> Void
+    @Environment(\.livingAvatarStatic) private var avatarStatic
+
+    func body(content: Content) -> some View {
+        if avatarStatic {
+            content
+        } else {
+            content.background(
+                OpenInBubblePopoverAnchor(
+                    isPresented: $isPresented,
+                    actorName: actorName,
+                    harnesses: harnesses,
+                    loading: loading,
+                    onSelect: onSelect
+                )
+            )
+        }
+    }
+}
+
+private extension View {
+    func openInBubblePopover(
+        isPresented: Binding<Bool>,
+        actorName: String,
+        harnesses: [InstalledHarnessItem],
+        loading: Bool,
+        onSelect: @escaping (InstalledHarnessItem) -> Void
+    ) -> some View {
+        modifier(
+            OpenInBubblePopoverModifier(
+                isPresented: isPresented,
+                actorName: actorName,
+                harnesses: harnesses,
+                loading: loading,
+                onSelect: onSelect
+            )
         )
     }
 }
@@ -495,7 +1063,7 @@ private struct HarnessPickerRow: View {
 
 /// Reusable compact detail strip for a selected agent, shared by BOTH the Menu Bar
 /// and Floating On-Screen Actor Cursors/Avatars:
-/// - Unmistakable **`On the call`** (emerald dot + `Leave`) vs **`Not on call yet`** (muted dot + 1-click `Invite`)
+/// - Unmistakable **`On the call`** (emerald dot + `Kick`) vs **`Not on call yet`** (muted dot + 1-click `Invite`)
 /// - **`Open in ⌄`** button presenting the scrollable `AgentOpenInPopover` (`Button` + `.popover`, never `Menu`)
 /// - Collapsible **`Message`** toggle revealing a single-line inline composer (`actor_steer`) with zero clutter when collapsed
 /// - Pure `#FFFFFF` white light mode with unified `TactileButtonFace` controls and zero colored borders/checkmarks
@@ -667,15 +1235,14 @@ public struct FocusedActorDetailStrip: View {
                         }
                         .buttonStyle(TactilePressStyle())
                         .onHover { openInHovered = $0 }
-                        .popover(isPresented: $openInPresented, arrowEdge: .bottom) {
-                            AgentOpenInPopover(
-                                actorName: actor.name,
-                                harnesses: installedHarnesses,
-                                loading: loadingHarnesses
-                            ) { chosen in
-                                openInPresented = false
-                                onOpenIn?(actor, chosen)
-                            }
+                        .openInBubblePopover(
+                            isPresented: $openInPresented,
+                            actorName: actor.name,
+                            harnesses: installedHarnesses,
+                            loading: loadingHarnesses
+                        ) { chosen in
+                            openInPresented = false
+                            onOpenIn?(actor, chosen)
                         }
                         .xdiveTooltip("Open \(shortName) in an installed app or terminal", visibleTriggerLabel: "Open in")
                         .accessibilityLabel("Open \(shortName) in")
@@ -705,22 +1272,23 @@ public struct FocusedActorDetailStrip: View {
                             }
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "bubble.left")
+                                Image(systemName: sentNotice ? "checkmark" : "bubble.left")
                                     .font(.system(size: 10, weight: .semibold))
-                                if embeddedInCard {
-                                    Text(sentNotice ? "Sent" : "Message")
-                                        .font(.system(size: 11, weight: .medium))
+                                if sentNotice {
+                                    Text("Sent")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .fixedSize()
                                 }
                             }
-                            .foregroundStyle(messageExpanded || msgHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                            .padding(.horizontal, embeddedInCard ? 7 : 0)
+                            .foregroundStyle(sentNotice ? Theme.Palette.landed : (messageExpanded || msgHovered ? Theme.Palette.ink : Theme.Palette.ink2))
+                            .padding(.horizontal, sentNotice ? 7 : 0)
                             .frame(minWidth: 26, minHeight: 24)
                             .frame(height: 24)
                             .buttonFace(primary: false, pressed: messageExpanded, cornerRadius: Theme.Radius.chip)
                         }
                         .buttonStyle(TactilePressStyle())
                         .onHover { msgHovered = $0 }
-                        .xdiveTooltip("Message \(shortName)", visibleTriggerLabel: embeddedInCard ? (sentNotice ? "Sent" : "Message") : nil)
+                        .xdiveTooltip("Message \(shortName)")
                         .accessibilityLabel("Message \(shortName)")
                     }
 
@@ -729,7 +1297,7 @@ public struct FocusedActorDetailStrip: View {
                             Button {
                                 onLeave(actor)
                             } label: {
-                                Text("Leave")
+                                Text("Kick")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(callActionHovered ? Theme.Palette.cutaway : Theme.Palette.ink2)
                                     .padding(.horizontal, 7)
@@ -738,8 +1306,8 @@ public struct FocusedActorDetailStrip: View {
                             }
                             .buttonStyle(TactilePressStyle())
                             .onHover { callActionHovered = $0 }
-                            .xdiveTooltip("Disconnect \(shortName) from this live call", visibleTriggerLabel: "Leave")
-                            .accessibilityLabel("Leave call for \(shortName)")
+                            .xdiveTooltip("Kick \(shortName) from this live call", visibleTriggerLabel: "Kick")
+                            .accessibilityLabel("Kick \(shortName) from call")
                         } else if let onRename {
                             Button("Rename") { onRename(actor) }
                                 .buttonStyle(LinkButton(color: Theme.Palette.ink2))
@@ -1191,7 +1759,7 @@ public struct ActorQuickActionCard: View {
                 }
             }
 
-            // Shared single-source-of-truth action strip (On the call / Open in ⌄ / Message / Leave or Invite)
+            // Shared single-source-of-truth action strip (On the call / Open in ⌄ / Message / Kick or Invite)
             FocusedActorDetailStrip(
                 actor: actor,
                 connectedNames: connectedNames,

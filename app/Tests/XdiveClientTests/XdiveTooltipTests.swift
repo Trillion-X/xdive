@@ -131,6 +131,8 @@ import Testing
         #expect(controller.isPresented == true)
         #expect(controller.state.label == "Settings")
         #expect(controller.state.shortcut == "⌘,")
+        #expect(controller.state.isWarmSwitch == false, "cold open must animate in with 150ms easeOut")
+        #expect(XdiveTooltipPolicy.preScale == 0.98, "tooltip pre-scale must match --scale-small (0.98)")
 
         // 4. Leaving btn-a starts the 400ms warm window; hovering btn-b at +150ms opens INSTANTLY (0ms).
         controller.endHover(ownerID: "btn-a")
@@ -146,6 +148,8 @@ import Testing
             openPanelWindow: false
         )
         #expect(controller.isPresented == true, "adjacent control inside 400ms warm window must open immediately")
+        #expect(controller.state.isWarmSwitch == true, "warm-window handoff must skip enter animation (0ms)")
+        #expect(controller.state.visualVisible == true, "warm-window handoff must become visually visible synchronously")
         #expect(controller.state.label == "Quit xdive")
         #expect(controller.state.shortcut == "⌘Q")
 

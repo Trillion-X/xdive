@@ -18,6 +18,8 @@ public enum XdiveTooltipPolicy {
     public static let preferredOffset: CGFloat = 6
     /// Screen edge collision padding (matching `TOOLTIP_PLACEMENT.collisionPadding = 8`).
     public static let collisionPadding: CGFloat = 8
+    /// Cold-open pre-scale matching transitions-ds `--scale-small: 0.98`.
+    public static var preScale: CGFloat { Theme.Motion.surfacePreScaleTooltip }
 
     /// Normalizes whitespace and case for `titleRepeatsLabel` comparison.
     public static func normalized(_ text: String) -> String {
@@ -248,12 +250,14 @@ public final class XdiveTooltipState: ObservableObject {
     @Published public var placedAbove: Bool = true
     @Published public var isPresented: Bool = false
     @Published public var visualVisible: Bool = false
+    @Published public var isWarmSwitch: Bool = false
 
     public init() {}
 
     public func reset() {
         isPresented = false
         visualVisible = false
+        isWarmSwitch = false
         ownerID = nil
         label = ""
         shortcut = nil
@@ -300,7 +304,10 @@ private struct XdiveTooltipHostView: View {
     var body: some View {
         let reduced = reduceMotion || Theme.Motion.reduce
         let hiddenYOffset: CGFloat = reduced ? 0 : (state.placedAbove ? 3 : -3)
-        let hiddenScale: CGFloat = reduced ? 1.0 : 0.96
+        let hiddenScale: CGFloat = reduced ? 1.0 : XdiveTooltipPolicy.preScale
+        let activeAnimation: Animation = (state.isWarmSwitch || !state.visualVisible)
+            ? Theme.Motion.tooltipExit
+            : Theme.Motion.tooltipEnter
 
         Group {
             if state.isPresented, !state.label.isEmpty {
@@ -311,10 +318,7 @@ private struct XdiveTooltipHostView: View {
                     .scaleEffect(state.visualVisible ? 1.0 : hiddenScale, anchor: state.placedAbove ? .bottom : .top)
                     .offset(y: state.visualVisible ? 0 : hiddenYOffset)
                     .opacity(state.visualVisible ? 1.0 : 0.0)
-                    .animation(
-                        reduced ? .easeOut(duration: 0.12) : .spring(response: 0.18, dampingFraction: 0.86),
-                        value: state.visualVisible
-                    )
+                    .animation(activeAnimation, value: state.visualVisible)
                     .padding(.top, XdiveTooltipPlacement.shadowTop)
                     .padding(.bottom, XdiveTooltipPlacement.shadowBottom)
                     .padding(.horizontal, XdiveTooltipPlacement.shadowHorizontal)
@@ -409,14 +413,16 @@ public final class XdiveTooltipController: ObservableObject {
         showTask = nil
         pendingOwnerID = ownerID
 
-        let delay = isWarm ? 0 : max(0, initialDelayMs)
+        let warm = isWarm
+        let delay = warm ? 0 : max(0, initialDelayMs)
         if delay == 0 {
             presentNow(
                 ownerID: ownerID,
                 label: trimmedLabel,
                 shortcut: shortcut,
                 anchorRect: anchorRect,
-                openPanelWindow: openPanelWindow
+                openPanelWindow: openPanelWindow,
+                isWarmSwitch: warm
             )
             return
         }
@@ -429,7 +435,8 @@ public final class XdiveTooltipController: ObservableObject {
                 label: trimmedLabel,
                 shortcut: shortcut,
                 anchorRect: anchorRect,
-                openPanelWindow: openPanelWindow
+                openPanelWindow: openPanelWindow,
+                isWarmSwitch: false
             )
         }
     }
@@ -472,7 +479,8 @@ public final class XdiveTooltipController: ObservableObject {
         label: String,
         shortcut: String?,
         anchorRect: CGRect?,
-        openPanelWindow: Bool
+        openPanelWindow: Bool,
+        isWarmSwitch: Bool = false
     ) {
         let estimate = Self.estimatedSize(label: label, shortcut: shortcut)
         self.lastCardSize = estimate
@@ -481,6 +489,7 @@ public final class XdiveTooltipController: ObservableObject {
         state.ownerID = ownerID
         state.label = label
         state.shortcut = shortcut
+        state.isWarmSwitch = isWarmSwitch
         state.isPresented = true
 
         if openPanelWindow, let anchorRect {
@@ -488,7 +497,9 @@ public final class XdiveTooltipController: ObservableObject {
             installDismissMonitor()
         }
 
-        if !state.visualVisible {
+        if isWarmSwitch {
+            state.visualVisible = true
+        } else if !state.visualVisible {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.state.isPresented, self.state.ownerID == ownerID else { return }
                 self.state.visualVisible = true

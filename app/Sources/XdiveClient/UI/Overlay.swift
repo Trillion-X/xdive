@@ -142,10 +142,15 @@ struct OverlayRootView: View {
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
 
-    /// Listening presents ONE unified, serene hazy silk-wave capsule on screen (never stacking a duplicate
-    /// floating orb above the listening wave). Other active/resting states show the single companion.
+    /// Listening and Paused present ONE unified, serene floating capsule on screen (never stacking
+    /// a duplicate floating orb or circular pause icon above the pill). Other active/resting states show the single companion.
     static func showsBuddyOrb(state: BuddyState, hasConfirm: Bool) -> Bool {
-        !(state == .listening && !hasConfirm)
+        !((state == .listening || state == .paused) && !hasConfirm)
+    }
+
+    /// The floating companion pill is smoothly draggable in every visible pill state (including Paused).
+    static func isPillDraggable(state: BuddyState, hasConfirm: Bool) -> Bool {
+        hasConfirm || state != .idle
     }
 
     private func updatePillCursor(hovering: Bool, dragging: Bool) {
@@ -223,13 +228,12 @@ struct OverlayRootView: View {
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         let livingActive = model.state == .listening || model.state == .thinking || model.state == .working
         let showOrb = Self.showsBuddyOrb(state: model.state, hasConfirm: model.confirm != nil)
-        let isDraggableListeningPill = !showOrb
-        let timelinePaused = Theme.Motion.reduce || !livingActive
+        let isDraggablePill = Self.isPillDraggable(state: model.state, hasConfirm: model.confirm != nil)
 
-        let pillAnchor: CGPoint = isDraggableListeningPill
+        let pillAnchor: CGPoint = !showOrb
             ? (model.followPointer ? center : BuddyModel.defaultFloatingPillAnchor(in: visibleFrame))
             : CGPoint(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
-        let pillPos: CGPoint = isDraggableListeningPill
+        let pillPos: CGPoint = isDraggablePill
             ? BuddyModel.clampedFloatingPillPosition(
                 anchor: pillAnchor,
                 offset: model.floatingPillOffset,
@@ -242,7 +246,7 @@ struct OverlayRootView: View {
                 in: visibleFrame,
                 margin: 8
             )
-        let bubbleAnchor = isDraggableListeningPill ? pillPos : center
+        let bubbleAnchor = !showOrb ? pillPos : center
         let liveFloatingActors = model.floatingActors
         // Only render floating on-screen actor cursor badges for agents actively working at an explicit live screen anchor.
         let anchoredActors: [(actor: ActorSeen, anchor: CGPoint)] = liveFloatingActors.compactMap { actor in
@@ -305,10 +309,10 @@ struct OverlayRootView: View {
                             .position(x: x, y: bubbleAnchor.y)
                             .allowsHitTesting(false)
                     }
-                    // Unified listening pill floats smoothly and can be dragged anywhere inside `visibleFrame`.
+                    // Floating pill stays smoothly draggable across every state (including Listening & Paused).
                     pillInteractiveView(
                         time: pose.time,
-                        draggable: isDraggableListeningPill,
+                        draggable: isDraggablePill,
                         anchor: pillAnchor
                     )
                     .livingMaterialize(visible: model.visible, active: false)
@@ -389,7 +393,7 @@ struct OverlayRootView: View {
                 releasePillInteraction()
             }
         }
-        .onChange(of: isDraggableListeningPill) { _, draggable in
+        .onChange(of: isDraggablePill) { _, draggable in
             if !draggable {
                 releasePillInteraction()
             }
@@ -575,15 +579,16 @@ struct PillContent: View {
                 ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
-            } else if model.state == .listening || (model.state != .idle && !model.labelText.isEmpty) {
+            } else if model.state == .listening || model.state == .paused || (model.state != .idle && !model.labelText.isEmpty) {
                 LabelPill(
                     state: model.state,
-                    text: model.labelText,
+                    text: model.labelText.isEmpty && model.state == .paused ? "Paused" : model.labelText,
                     time: time,
                     micLevel: model.micLevel,
                     micBands: model.micBands,
                     audioMeter: model.audioMeter,
-                    onStop: { model.onStop?() }
+                    onStop: { model.onStop?() },
+                    onResume: { model.onResume?() }
                 )
             }
         }

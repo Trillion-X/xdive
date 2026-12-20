@@ -12,9 +12,13 @@ import XdiveCore
 /// approve `DecisionCard` prompts, and jump to worker surfaces without stealing focus from
 /// the active foreground application.
 final class CoordinatorDeskPanel: NSPanel {
+    static let compactSize = NSSize(width: 380, height: 420)
+    static let expandedSize = NSSize(width: 480, height: 600)
+    static let minimumSize = NSSize(width: 340, height: 320)
+
     init(contentViewController: NSViewController) {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 700),
+            contentRect: NSRect(origin: .zero, size: Self.compactSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -23,6 +27,9 @@ final class CoordinatorDeskPanel: NSPanel {
         title = ""
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
         isMovableByWindowBackground = true
         level = .floating
         isFloatingPanel = true
@@ -31,7 +38,7 @@ final class CoordinatorDeskPanel: NSPanel {
         isReleasedWhenClosed = false
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         sharingType = .readOnly
-        minSize = NSSize(width: 380, height: 440)
+        minSize = Self.minimumSize
     }
 }
 
@@ -67,12 +74,21 @@ private struct CoordinatorDeskWebViewHost: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 }
 
-// MARK: - Unified 36pt Screen-Look Chrome + Embedded WKWebView
+// MARK: - Minimal Translucent Floating Glass Shell + Embedded WKWebView
+
+@MainActor
+private final class CoordinatorDeskChromeModel: ObservableObject {
+    @Published var isExpanded: Bool = false
+}
 
 private struct CoordinatorDeskShellView: View {
     @ObservedObject var state: AppState
+    @ObservedObject var chrome: CoordinatorDeskChromeModel
     let webView: WKWebView
+    let onToggleExpanded: () -> Void
     let onOpenSurfaceViewer: ([ActorSeen]) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
 
     private var isVoiceLive: Bool {
         state.listening || state.live
@@ -83,27 +99,44 @@ private struct CoordinatorDeskShellView: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
         VStack(spacing: 0) {
             headerBar
-            Divider().opacity(0.2)
+            Divider().opacity(0.14)
             CoordinatorDeskWebViewHost(webView: webView)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(P.surfaceBase)
+        .background {
+            ZStack(alignment: .top) {
+                shape.fill(P.popoverGlassBacking)
+                LinearGradient(
+                    stops: [
+                        .init(color: P.glassRim.opacity(colorScheme == .dark ? 0.42 : 0.72), location: 0.0),
+                        .init(color: P.glassRim.opacity(colorScheme == .dark ? 0.10 : 0.22), location: 0.18),
+                        .init(color: Color.clear, location: 0.40),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+            }
+            .clipShape(shape)
+        }
+        .overlay(shape.strokeBorder(P.glassBorder, lineWidth: 0.75))
     }
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Spacer().frame(width: SurfaceViewerChrome.trafficLightLeadingClearance)
 
-            XdiveMark(size: 15)
+            XdiveMark(size: 13)
 
-            Text("Coordinator Desk")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(P.ink)
+            Text(isVoiceLive ? "Live" : "Desk")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isVoiceLive ? P.landed : P.ink)
                 .lineLimit(1)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             Button {
                 if isVoiceLive {
@@ -114,45 +147,54 @@ private struct CoordinatorDeskShellView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: isVoiceLive ? "mic.fill" : "mic")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(isVoiceLive ? "Mic Live" : "Mic")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(isVoiceLive ? "End" : "Mic")
                         .font(.system(size: 10.5, weight: .medium))
                         .fixedSize()
                 }
                 .foregroundStyle(isVoiceLive ? P.landed : P.ink2)
                 .padding(.horizontal, 7)
-                .frame(height: 22)
+                .frame(height: 21)
                 .background(
-                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                    Capsule(style: .continuous)
                         .fill(isVoiceLive ? P.landedSoft : P.glassWell)
                 )
             }
             .buttonStyle(.plain)
-            .xdiveTooltip(isVoiceLive ? "Stop live microphone" : "Start live microphone")
+            .xdiveTooltip(isVoiceLive ? "End live voice (Esc)" : "Start live voice")
+
+            Button {
+                onToggleExpanded()
+            } label: {
+                Image(systemName: chrome.isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(P.ink2)
+                    .frame(width: 22, height: 21)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(P.glassWell)
+                    )
+            }
+            .buttonStyle(.plain)
+            .xdiveTooltip(chrome.isExpanded ? "Compact drawer (380×420)" : "Expand drawer (480×600)")
 
             Button {
                 onOpenSurfaceViewer(strip.visible)
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("Surfaces")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .fixedSize()
-                }
-                .foregroundStyle(P.ink2)
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                        .fill(P.glassWell)
-                )
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(P.ink2)
+                    .frame(width: 22, height: 21)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(P.glassWell)
+                    )
             }
             .buttonStyle(.plain)
-            .xdiveTooltip("Jump to live actor surfaces")
+            .xdiveTooltip("Open live actor surfaces")
         }
         .padding(.horizontal, 10)
-        .frame(height: SurfaceViewerChrome.headerHeight)
+        .frame(height: 32)
     }
 }
 
@@ -162,8 +204,12 @@ private struct CoordinatorDeskShellView: View {
 final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate {
     static let messageHandlerName = ScreenLayerHostController.messageHandlerName
     static let defaultDeskURL = URL(string: "http://127.0.0.1:8765/desk")!
+    static let compactSize = CoordinatorDeskPanel.compactSize
+    static let expandedSize = CoordinatorDeskPanel.expandedSize
+    static let menuBarAnchorGap: CGFloat = 8
 
     private let state: AppState
+    private let chrome = CoordinatorDeskChromeModel()
     private let onOpenSurfaceViewer: ([ActorSeen]) -> Void
     private let onOpenSourceURL: (URL) -> Void
 
@@ -173,6 +219,8 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
     private var loadedLiveDaemon = false
     private var pendingScripts: [String] = []
     private var cancellables: Set<AnyCancellable> = []
+
+    var isExpanded: Bool { chrome.isExpanded }
 
     /// Optional injectable override for unit-testing `desk:send` routing without a live socket.
     var onDeskSendOverride: ((_ text: String, _ targetActorIDs: [String]) -> Void)?
@@ -189,6 +237,26 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
         self.onOpenSourceURL = onOpenSourceURL
         super.init()
         bindState()
+    }
+
+    /// Computes a top-center floating frame anchored cleanly below the Mac menu bar,
+    /// clamped inside `visibleFrame`.
+    static func anchoredFrame(
+        size: NSSize,
+        visibleFrame: NSRect,
+        topGap: CGFloat = menuBarAnchorGap,
+        edgeMargin: CGFloat = 12
+    ) -> NSRect {
+        let clampedW = min(size.width, max(200, visibleFrame.width - edgeMargin * 2))
+        let clampedH = min(size.height, max(200, visibleFrame.height - topGap - edgeMargin))
+        let rawX = (visibleFrame.midX - clampedW * 0.5).rounded()
+        let minX = visibleFrame.minX + edgeMargin
+        let maxX = visibleFrame.maxX - edgeMargin - clampedW
+        let x = minX <= maxX ? min(max(rawX, minX), maxX) : visibleFrame.minX
+        let rawY = (visibleFrame.maxY - topGap - clampedH).rounded()
+        let minY = visibleFrame.minY + edgeMargin
+        let y = max(minY, rawY)
+        return NSRect(x: x, y: y, width: clampedW, height: clampedH)
     }
 
     func tearDown() {
@@ -209,6 +277,35 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
         ScreenLayerHostController.deskURL(home: home, environment: environment)
     }
 
+    func toggleExpanded() {
+        chrome.isExpanded.toggle()
+        let targetSize = chrome.isExpanded ? Self.expandedSize : Self.compactSize
+        guard let panel = window else { return }
+        let current = panel.frame
+        let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let nextFrame: NSRect
+        if let vf = screen?.visibleFrame {
+            // Preserve the current horizontal center and top edge while resizing cleanly inside visibleFrame.
+            let clampedW = min(targetSize.width, max(200, vf.width - 24))
+            let clampedH = min(targetSize.height, max(200, vf.height - Self.menuBarAnchorGap - 12))
+            let rawX = (current.midX - clampedW * 0.5).rounded()
+            let minX = vf.minX + 12
+            let maxX = vf.maxX - 12 - clampedW
+            let x = minX <= maxX ? min(max(rawX, minX), maxX) : vf.minX
+            let topY = min(current.maxY, vf.maxY - Self.menuBarAnchorGap)
+            let y = max(vf.minY + 12, (topY - clampedH).rounded())
+            nextFrame = NSRect(x: x, y: y, width: clampedW, height: clampedH)
+        } else {
+            nextFrame = NSRect(
+                x: (current.midX - targetSize.width * 0.5).rounded(),
+                y: (current.maxY - targetSize.height).rounded(),
+                width: targetSize.width,
+                height: targetSize.height
+            )
+        }
+        panel.setFrame(nextFrame, display: true, animate: true)
+    }
+
     func show() {
         if let existing = window {
             existing.appearance = state.appearanceMode.nsAppearance
@@ -223,7 +320,11 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
 
         let root = CoordinatorDeskShellView(
             state: state,
+            chrome: chrome,
             webView: wv,
+            onToggleExpanded: { [weak self] in
+                self?.toggleExpanded()
+            },
             onOpenSurfaceViewer: onOpenSurfaceViewer
         )
         let host = NSHostingController(rootView: root)
@@ -231,8 +332,13 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
 
         let panel = CoordinatorDeskPanel(contentViewController: host)
         panel.appearance = state.appearanceMode.nsAppearance
-        panel.setContentSize(NSSize(width: 520, height: 700))
-        panel.center()
+        let initialSize = chrome.isExpanded ? Self.expandedSize : Self.compactSize
+        if let vf = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            panel.setFrame(Self.anchoredFrame(size: initialSize, visibleFrame: vf), display: false)
+        } else {
+            panel.setContentSize(initialSize)
+            panel.center()
+        }
         panel.delegate = self
         panel.setAccessibilityLabel("xdive coordinator desk")
         window = panel
@@ -292,6 +398,16 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
             .sink { [weak self] mode in
                 guard let self else { return }
                 let nsApp = mode.nsAppearance
+                self.window?.appearance = nsApp
+                self.syncTheme(isDark: self.isDarkAppearance(nsApp))
+            }
+            .store(in: &cancellables)
+
+        state.$screenLookRevision
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let nsApp = self.state.appearanceMode.nsAppearance
                 self.window?.appearance = nsApp
                 self.syncTheme(isDark: self.isDarkAppearance(nsApp))
             }
@@ -494,6 +610,9 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
                 } else {
                     onOpenSurfaceViewer(state.actors)
                 }
+            }
+            Task { @MainActor [weak self] in
+                await self?.state.refreshPendingDecisions()
             }
 
         case "source:open":

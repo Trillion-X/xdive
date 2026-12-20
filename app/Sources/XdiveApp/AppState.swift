@@ -241,10 +241,84 @@ final class AppState: ObservableObject {
     @Published var appearanceMode: AppAppearanceMode {
         didSet {
             defaults.set(appearanceMode.rawValue, forKey: "appearanceMode")
-            appearanceMode.applyToApp()
+            applyCurrentScreenLook()
         }
     }
-    @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
+    /// Selected canonical Screen Look preset ID (persisted in UserDefaults; decoded from
+    /// bundled `screen-look-presets.json`). Switching updates Popover, Settings, Onboarding,
+    /// and embedded Screen Layer / Desk WebViews instantaneously.
+    @Published var screenLookID: String {
+        didSet {
+            let resolved = Theme.selectLook(screenLookID, notify: false)
+            if resolved.id != screenLookID {
+                screenLookID = resolved.id
+                return
+            }
+            defaults.set(screenLookID, forKey: "screenLookID")
+            applyCurrentScreenLook()
+        }
+    }
+    /// Monotonic tick bumped on every Screen Look or Light/Dark switch so SwiftUI surfaces
+    /// re-evaluate dynamic `Theme.Palette` tokens in-place without resetting navigation/scroll.
+    @Published var screenLookRevision: Int = 0
+
+    /// True when the active appearance resolves to dark mode (explicit Dark or macOS system dark).
+    var effectiveIsDark: Bool {
+        switch appearanceMode {
+        case .dark: return true
+        case .light: return false
+        case .system:
+            let app = NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing()
+            return Theme.isDark(app)
+        }
+    }
+
+    /// Applies the persisted `appearanceMode` + `screenLookID` across AppKit windows,
+    /// SwiftUI views (`screenLookRevision`), and embedded WKWebViews (`overlay.screenLayer`).
+    func applyCurrentScreenLook() {
+        let resolved = Theme.selectLook(screenLookID, notify: false)
+        appearanceMode.applyToApp()
+        let isDark = effectiveIsDark
+        let webPayload = Theme.webThemePayload(for: resolved.id, isDark: isDark)
+        overlay.screenLayer.setTheme(webPayload)
+        let refresh = { [weak self] in
+            guard let self else { return }
+            self.screenLookRevision &+= 1
+            for window in NSApp?.windows ?? [] where !AppAppearanceMode.isSystemStatusBarWindow(window) {
+                window.contentView?.needsDisplay = true
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.viewsNeedDisplay = true
+                window.invalidateShadow()
+            }
+            NotificationCenter.default.post(
+                name: Theme.lookDidChangeNotification,
+                object: nil,
+                userInfo: [
+                    "lookID": resolved.id,
+                    "isDark": isDark,
+                    "webTheme": webPayload,
+                ]
+            )
+        }
+        if Thread.isMainThread {
+            refresh()
+        } else {
+            DispatchQueue.main.async(execute: refresh)
+        }
+    }
+    /// Controls whether the floating voice orb / companion pill is shown on screen.
+    /// Hidden by default (`false`); all companion code stays intact and activates immediately when toggled ON.
+    @Published var showFloatingVoiceOrb: Bool {
+        didSet {
+            defaults.set(showFloatingVoiceOrb, forKey: "showFloatingVoiceOrb")
+            overlay.model.visible = showFloatingVoiceOrb
+        }
+    }
+    /// Source-compatible alias for `showFloatingVoiceOrb`.
+    var showBuddy: Bool {
+        get { showFloatingVoiceOrb }
+        set { showFloatingVoiceOrb = newValue }
+    }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeXdive: Bool { didSet { defaults.set(letModelSeeXdive, forKey: "seeXdive") } }
@@ -369,6 +443,14 @@ final class AppState: ObservableObject {
 
     /// Streams live voice transcripts, coordinator replies, and typed turns into Coordinator Desk.
     var onDeskTranscript: ((_ role: String, _ text: String, _ partial: Bool, _ modality: String) -> Void)?
+
+    /// Live pending Coordinator decisions auto-polled from `GET /api/decisions` (L083).
+    @Published var pendingDecisions: [CoordinatorDecisionItem] = []
+    @Published var respondingDecisionIDs: Set<String> = []
+    var decisionsBaseURLOverride: URL?
+    var decisionsTransport: ((URLRequest) async throws -> (Data, URLResponse))?
+    var decisionPollIntervalSeconds: TimeInterval = 5.0
+    var coordinatorDecisionPollTask: Task<Void, Never>?
 
     /// Active layer selected in the Space Layers switcher (V80-2).
     @Published var activeSpaceLayerID: String?
@@ -718,7 +800,9 @@ final class AppState: ObservableObject {
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
         appearanceMode = AppAppearanceMode(rawValue: d.string(forKey: "appearanceMode") ?? "") ?? .system
-        showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
+        let storedLook = d.string(forKey: "screenLookID") ?? ScreenLookCatalog.defaultLookID
+        screenLookID = Theme.preset(id: storedLook)?.id ?? ScreenLookCatalog.defaultLookID
+        showFloatingVoiceOrb = d.object(forKey: "showFloatingVoiceOrb") as? Bool ?? false
         followCursor = d.object(forKey: "followCursor") as? Bool ?? false
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeXdive = d.object(forKey: "seeXdive") as? Bool ?? d.bool(forKey: "seeOwnWindows")
@@ -756,19 +840,27 @@ final class AppState: ObservableObject {
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
+        overlay.model.visible = showFloatingVoiceOrb
+        overlay.model.followPointer = followCursor
+        let initialPreset = Theme.selectLook(screenLookID, notify: false)
+        overlay.screenLayer.setTheme(Theme.webThemePayload(for: initialPreset.id, isDark: effectiveIsDark))
         overlay.screenLayer.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.screenLayer.setPaused(true) }
         overlay.screenLayer.onBridgeEvent = { [weak self] type, payload in
             guard let self else { return }
-            if type == "decision:respond",
-               (payload["choice_kind"] as? String) == "jump_to_worker",
-               let workerID = payload["worker_id"] as? String,
-               !workerID.isEmpty {
-                let matched = self.actors.first(where: {
-                    $0.id.caseInsensitiveCompare(workerID) == .orderedSame
-                        || $0.name.caseInsensitiveCompare(workerID) == .orderedSame
-                })
-                self.onOpenSurfaceViewer?(matched.map { [$0] } ?? self.actors)
+            if type == "decision:respond" {
+                if (payload["choice_kind"] as? String) == "jump_to_worker",
+                   let workerID = payload["worker_id"] as? String,
+                   !workerID.isEmpty {
+                    let matched = self.actors.first(where: {
+                        $0.id.caseInsensitiveCompare(workerID) == .orderedSame
+                            || $0.name.caseInsensitiveCompare(workerID) == .orderedSame
+                    })
+                    self.onOpenSurfaceViewer?(matched.map { [$0] } ?? self.actors)
+                }
+                Task { @MainActor [weak self] in
+                    await self?.refreshPendingDecisions()
+                }
             } else if type == "worker:focus",
                       let actorID = payload["actor_id"] as? String,
                       !actorID.isEmpty {
@@ -787,6 +879,9 @@ final class AppState: ObservableObject {
         overlay.model.restingState = { [weak self] in
             guard let self else { return .idle }
             return (self.listening || self.live) && !self.audioWarningShowing ? .listening : .idle
+        }
+        overlay.model.onResume = { [weak self] in
+            self?.resumeTalkingFromPill()
         }
         overlay.actorActions = FloatingActorActionHandlers(
             onLoadHarnesses: { [weak self] actor in
@@ -815,6 +910,22 @@ final class AppState: ObservableObject {
     func resetFloatingPillPosition() {
         overlay.model.resetFloatingPillPosition()
         hasCustomFloatingPillOffset = false
+    }
+
+    /// Resumes talking when the user clicks the waveform Talk icon on the Paused floating pill.
+    func resumeTalkingFromPill() {
+        if session?.micPaused == true {
+            session?.setMicPaused(false)
+        }
+        if !live && !listening {
+            if handsFree && status == .connected {
+                startListening()
+            } else {
+                setLive(true)
+            }
+        } else {
+            overlay.model.set(state: .listening)
+        }
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -1278,6 +1389,9 @@ final class AppState: ObservableObject {
             if self.live {
                 let localCascaded = self.voiceKeptLocal || self.voiceStaysLocal
                 s.startLive(provider: localCascaded ? nil : LiveProviders.forApp(self.liveProvider))
+            }
+            Task { @MainActor [weak self] in
+                await self?.refreshPendingDecisions()
             }
         }
         s.events.disconnected = { [weak self, weak s] why in
@@ -1956,11 +2070,11 @@ final class AppState: ObservableObject {
         answerIsProblem = true
     }
 
-    /// The companion says it in a few words (40 characters at most), the
-    /// bubble next to it and the card say it in full.
+    /// The companion says it in a few words (40 characters at most) — never a raw multi-line wall
+    /// floating over other apps; full detail stays inside the popover banner only.
     func notify(_ n: CompanionNotice, state: BuddyState) {
         overlay.model.set(state: state, text: n.short)
-        overlay.model.say(n.full)
+        overlay.model.say(n.short)
         showProblem(n.full)
     }
 
@@ -2095,7 +2209,7 @@ final class AppState: ObservableObject {
             payload["provider"] = provider
         }
         guard let reply = try? await controlSocketSend(socketPath, payload, 4.0),
-              let rawList = reply["harnesses"],
+              let rawList = reply["harnesses"] ?? (reply["value"] as? [String: Any])?["harnesses"],
               let data = try? JSONSerialization.data(withJSONObject: rawList),
               let decoded = try? JSONDecoder().decode([InstalledHarnessItem].self, from: data) else {
             return []

@@ -708,6 +708,23 @@ public struct InstalledHarnessItem: Codable, Equatable, Identifiable, Sendable {
     public var binary_path: String?
     public var launch_kind: String
     public var is_host: Bool
+    public var accepts_workspace_arg: Bool?
+    public var cli_resume_flag: [String]?
+    public var terminal: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case provider
+        case category
+        case app_path
+        case binary_path
+        case launch_kind
+        case is_host
+        case accepts_workspace_arg
+        case cli_resume_flag
+        case terminal
+    }
 
     public init(
         id: String,
@@ -717,7 +734,10 @@ public struct InstalledHarnessItem: Codable, Equatable, Identifiable, Sendable {
         app_path: String? = nil,
         binary_path: String? = nil,
         launch_kind: String = "app",
-        is_host: Bool = false
+        is_host: Bool = false,
+        accepts_workspace_arg: Bool? = nil,
+        cli_resume_flag: [String]? = nil,
+        terminal: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -727,6 +747,25 @@ public struct InstalledHarnessItem: Codable, Equatable, Identifiable, Sendable {
         self.binary_path = binary_path
         self.launch_kind = launch_kind
         self.is_host = is_host
+        self.accepts_workspace_arg = accepts_workspace_arg
+        self.cli_resume_flag = cli_resume_flag
+        self.terminal = terminal
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedID = try c.decode(String.self, forKey: .id)
+        self.id = decodedID
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? decodedID
+        self.provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? decodedID
+        self.category = try c.decodeIfPresent(String.self, forKey: .category) ?? "cli"
+        self.app_path = try c.decodeIfPresent(String.self, forKey: .app_path)
+        self.binary_path = try c.decodeIfPresent(String.self, forKey: .binary_path)
+        self.launch_kind = try c.decodeIfPresent(String.self, forKey: .launch_kind) ?? "app"
+        self.is_host = try c.decodeIfPresent(Bool.self, forKey: .is_host) ?? false
+        self.accepts_workspace_arg = try c.decodeIfPresent(Bool.self, forKey: .accepts_workspace_arg)
+        self.cli_resume_flag = try c.decodeIfPresent([String].self, forKey: .cli_resume_flag)
+        self.terminal = try c.decodeIfPresent(String.self, forKey: .terminal)
     }
 }
 

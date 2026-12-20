@@ -67,13 +67,34 @@
     "micro": 0.12,
     "fast": 0.18,
     "base": 0.24,
-    "slow": 0.40
+    "slow": 0.40,
+    "hover_in": 0.12,
+    "hover_out": 0.20,
+    "press": 0.08,
+    "release": 0.15,
+    "overlay_enter": 0.25,
+    "overlay_exit": 0.15,
+    "sheet_enter": 0.40,
+    "sheet_exit": 0.25,
+    "toast_enter": 0.35,
+    "toast_exit": 0.25,
+    "tooltip_enter": 0.15,
+    "tooltip_exit": 0.0,
+    "stagger": 0.04
   },
   "motion": {
-    "reduced_duration": 0.20,
+    "reduced_duration": 0.15,
     "snappy": { "response": 0.28, "damping_fraction": 0.82 },
     "buddy": { "response": 0.42, "damping_fraction": 0.72 },
     "soft": { "response": 0.55, "damping_fraction": 0.90 },
-    "pop": { "response": 0.32, "damping_fraction": 0.60 }
+    "pop": { "response": 0.32, "damping_fraction": 0.60 },
+    "smooth_out_curve": [0.22, 1.0, 0.36, 1.0],
+    "drawer_curve": [0.32, 0.72, 0.0, 1.0],
+    "press_scale": 0.97,
+    "press_scale_icon": 0.95,
+    "surface_pre_scale_dialog": 0.96,
+    "surface_pre_scale_dropdown": 0.97,
+    "surface_pre_scale_dropdown_exit": 0.99,
+    "surface_pre_scale_tooltip": 0.98
   }
 }

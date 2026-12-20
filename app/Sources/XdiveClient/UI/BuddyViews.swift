@@ -156,7 +156,7 @@ private struct LiquidOverlaySurface<S: InsettableShape>: ViewModifier {
             .background {
                 ZStack {
                     shape.fill(material)
-                    shape.fill(Theme.Palette.glassWell.opacity(0.42))
+                    shape.fill(Theme.Palette.popoverGlassBacking.opacity(0.76))
                 }
             }
             .overlay(alignment: .top) {
@@ -173,6 +173,11 @@ private struct LiquidOverlaySurface<S: InsettableShape>: ViewModifier {
                 .padding(.horizontal, max(8, radius * 0.6))
                 .allowsHitTesting(false)
             }
+            .overlay(
+                shape
+                    .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            )
             .clipShape(shape)
             .shadow(color: Color.black.opacity(0.18), radius: 14, y: 6)
     }
@@ -214,8 +219,10 @@ public struct FloatingListeningWaveView: View {
 
 /// Floating Liquid Glass status capsule under the companion:
 /// Shows a compact living wave when listening (zero redundant "Listening" text),
-/// or calm state text + quiet stop control while working/thinking.
+/// a clean resume-talking waveform action when paused, or calm state text + quiet stop control while working/thinking.
 public struct LabelPill: View {
+    public static let pausedResumeSymbol = "waveform"
+
     public let state: BuddyState
     public let text: String
     public var time: Double = 0
@@ -223,6 +230,7 @@ public struct LabelPill: View {
     public var micBands: [Double] = []
     public var audioMeter: AudioSignalMeter? = nil
     public var onStop: () -> Void
+    public var onResume: (() -> Void)?
 
     public init(
         state: BuddyState,
@@ -231,7 +239,8 @@ public struct LabelPill: View {
         micLevel: Double = 0,
         micBands: [Double] = [],
         audioMeter: AudioSignalMeter? = nil,
-        onStop: @escaping () -> Void
+        onStop: @escaping () -> Void,
+        onResume: (() -> Void)? = nil
     ) {
         self.state = state
         self.text = text
@@ -240,6 +249,13 @@ public struct LabelPill: View {
         self.micBands = micBands
         self.audioMeter = audioMeter
         self.onStop = onStop
+        self.onResume = onResume
+    }
+
+    private var resolvedText: String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return state == .paused ? "Paused" : state.word
     }
 
     public var body: some View {
@@ -277,17 +293,31 @@ public struct LabelPill: View {
                     .frame(width: 6, height: 6)
                 labelText
             }
-            Button(action: onStop) {
-                ZStack {
-                    Circle().fill(Theme.Palette.ink.opacity(0.08))
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(Theme.Palette.ink.opacity(0.85))
-                        .frame(width: 6.5, height: 6.5)
+            if state == .paused {
+                Button(action: { (onResume ?? onStop)() }) {
+                    ZStack {
+                        Circle().fill(Theme.Palette.canopySoft)
+                        Image(systemName: Self.pausedResumeSymbol)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.Palette.canopy)
+                    }
+                    .frame(width: 20, height: 20)
                 }
-                .frame(width: 18, height: 18)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Resume talking")
+            } else {
+                Button(action: onStop) {
+                    ZStack {
+                        Circle().fill(Theme.Palette.ink.opacity(0.08))
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(Theme.Palette.ink.opacity(0.85))
+                            .frame(width: 6.5, height: 6.5)
+                    }
+                    .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop task")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop task")
         }
         .padding(.leading, 10)
         .padding(.trailing, 5)
@@ -296,11 +326,11 @@ public struct LabelPill: View {
         .contentShape(Capsule())
         .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("xdive, \(text)")
+        .accessibilityLabel("xdive, \(resolvedText)")
     }
 
     @ViewBuilder var labelText: some View {
-        let t = Text(text).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+        let t = Text(resolvedText).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
         if state == .thinking && !Theme.Motion.reduce {
             let phase = time.truncatingRemainder(dividingBy: 1.1) / 1.1
             t.overlay(
@@ -542,7 +572,7 @@ private struct FloatingActorClickCatcher: NSViewRepresentable {
 }
 
 /// Interactive floating on-screen actor cursor / avatar badge.
-/// Left-click opens the unified `ActorQuickActionCard` (`Open in ⌄`, `Message`, `On the call` / `Invite` / `Leave`);
+/// Left-click opens the unified `ActorQuickActionCard` (`Open in ⌄`, `Message`, `On the call` / `Invite` / `Kick`);
 /// right-click opens it with the quick inline `Message` composer already expanded and ready to type.
 /// Uses the exact shared `TactileButtonFace` (pure `#FFFFFF` light mode, obsidian dark mode, zero yellow/beige).
 public struct FloatingActorCursorBadge: View {

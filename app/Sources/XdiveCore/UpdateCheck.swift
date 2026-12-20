@@ -213,6 +213,7 @@ public enum UpdateCheck {
             p.arguments = prefix + arguments
             var env = environment
             env["PYTHONUNBUFFERED"] = "1"
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
             p.environment = env
             let out = Pipe(), err = Pipe()
             p.standardOutput = out

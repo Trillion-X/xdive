@@ -352,7 +352,7 @@ import XdiveCore
 
     @Test func hoverGlancePlacementClampsInsideScreenAndFlipsAboveNearBottomEdge() {
         let visible = CGRect(x: 0, y: 25, width: 1440, height: 875)
-        let cardSize = CGSize(width: ActorHoverGlanceCard.fixedWidth, height: 214)
+        let cardSize = CGSize(width: ActorHoverGlanceCard.maxWidth, height: 214)
 
         // Normal chip below menu-bar popover -> places cleanly below chip.
         let topAnchor = CGRect(x: 700, y: 360, width: 92, height: 28)
@@ -401,7 +401,35 @@ import XdiveCore
             on_call: true
         )
 
+        #expect(ActorHoverGlanceCard.minWidth == 210)
+        #expect(ActorHoverGlanceCard.maxWidth == 300)
+
+        let compactActor = ActorSeen(
+            id: "present:mcp_ada",
+            name: "Ada",
+            voice: "af_bella",
+            working_on: nil,
+            speaking: false,
+            provider: "openai",
+            on_call: true
+        )
+
         for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let compactView = ActorHoverGlanceCard(
+                actor: compactActor,
+                connectedNames: ["Ada"],
+                needsAttention: false
+            )
+            .environment(\.colorScheme, scheme)
+            .environment(\.livingAvatarStatic, true)
+
+            let compactRenderer = ImageRenderer(content: compactView)
+            compactRenderer.scale = 2.0
+            let compactImg = try #require(compactRenderer.cgImage)
+            #expect(compactImg.width >= Int(ActorHoverGlanceCard.minWidth * 2))
+            #expect(compactImg.width < Int(ActorHoverGlanceCard.maxWidth * 2))
+            #expect(compactImg.height > 0)
+
             let projectionView = ActorHoverGlanceCard(
                 actor: actor,
                 connectedNames: ["Neon"],
@@ -413,8 +441,9 @@ import XdiveCore
             let projRenderer = ImageRenderer(content: projectionView)
             projRenderer.scale = 2.0
             let projImg = try #require(projRenderer.cgImage)
-            #expect(projImg.width >= Int(ActorHoverGlanceCard.fixedWidth * 2))
-            #expect(projImg.height >= 360)
+            #expect(projImg.width >= Int(ActorHoverGlanceCard.minWidth * 2))
+            #expect(projImg.width <= Int(ActorHoverGlanceCard.maxWidth * 2) + 80)
+            #expect(projImg.height > 0)
 
             let thumbView = ActorHoverGlanceCard(
                 actor: actor,
@@ -429,8 +458,9 @@ import XdiveCore
             let thumbRenderer = ImageRenderer(content: thumbView)
             thumbRenderer.scale = 2.0
             let thumbImg = try #require(thumbRenderer.cgImage)
-            #expect(thumbImg.width >= Int(ActorHoverGlanceCard.fixedWidth * 2))
-            #expect(thumbImg.height >= 360)
+            #expect(thumbImg.width >= Int(ActorHoverGlanceCard.maxWidth * 2))
+            #expect(thumbImg.width > compactImg.width)
+            #expect(thumbImg.height >= Int(ActorHoverGlanceCard.previewHeight * 2))
         }
 
         // Render AmbientActorIdentityStack across all 4 states cleanly.

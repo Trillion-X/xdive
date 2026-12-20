@@ -108,6 +108,35 @@ public struct ThemeTokens: Codable, Equatable, Sendable {
         public let fast: Double?
         public let base: Double?
         public let slow: Double?
+        public let hoverIn: Double?
+        public let hoverOut: Double?
+        public let press: Double?
+        public let release: Double?
+        public let overlayEnter: Double?
+        public let overlayExit: Double?
+        public let sheetEnter: Double?
+        public let sheetExit: Double?
+        public let toastEnter: Double?
+        public let toastExit: Double?
+        public let tooltipEnter: Double?
+        public let tooltipExit: Double?
+        public let stagger: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case micro, fast, base, slow
+            case hoverIn = "hover_in"
+            case hoverOut = "hover_out"
+            case press, release
+            case overlayEnter = "overlay_enter"
+            case overlayExit = "overlay_exit"
+            case sheetEnter = "sheet_enter"
+            case sheetExit = "sheet_exit"
+            case toastEnter = "toast_enter"
+            case toastExit = "toast_exit"
+            case tooltipEnter = "tooltip_enter"
+            case tooltipExit = "tooltip_exit"
+            case stagger
+        }
     }
 
     public struct MotionSpec: Codable, Equatable, Sendable {
@@ -116,10 +145,26 @@ public struct ThemeTokens: Codable, Equatable, Sendable {
         public let buddy: ThemeSpringToken?
         public let soft: ThemeSpringToken?
         public let pop: ThemeSpringToken?
+        public let smoothOutCurve: [Double]?
+        public let drawerCurve: [Double]?
+        public let pressScale: Double?
+        public let pressScaleIcon: Double?
+        public let surfacePreScaleDialog: Double?
+        public let surfacePreScaleDropdown: Double?
+        public let surfacePreScaleDropdownExit: Double?
+        public let surfacePreScaleTooltip: Double?
 
         enum CodingKeys: String, CodingKey {
             case reducedDuration = "reduced_duration"
             case snappy, buddy, soft, pop
+            case smoothOutCurve = "smooth_out_curve"
+            case drawerCurve = "drawer_curve"
+            case pressScale = "press_scale"
+            case pressScaleIcon = "press_scale_icon"
+            case surfacePreScaleDialog = "surface_pre_scale_dialog"
+            case surfacePreScaleDropdown = "surface_pre_scale_dropdown"
+            case surfacePreScaleDropdownExit = "surface_pre_scale_dropdown_exit"
+            case surfacePreScaleTooltip = "surface_pre_scale_tooltip"
         }
     }
 
@@ -184,6 +229,170 @@ public struct ThemeTokens: Codable, Equatable, Sendable {
     }
 }
 
+/// Preview swatch colours for a single light/dark variant of a canonical Screen Look preset.
+public struct ScreenLookSwatch: Codable, Equatable, Sendable {
+    public let background: String
+    public let surface: String
+    public let accent: String
+    public let ink: String
+
+    public init(background: String, surface: String, accent: String, ink: String) {
+        self.background = background
+        self.surface = surface
+        self.accent = accent
+        self.ink = ink
+    }
+}
+
+/// A canonical Screen Look preset decoded from bundled `screen-look-presets.json`
+/// (compiled directly from `Trillion-X/tool-registry/tools/screen-look/things-to-store-and-run.json`
+/// via `resolve-screen-look-palette.js` — zero inline hardcoded look tables in Swift).
+public struct ScreenLookPreset: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let subtitle: String
+    public let sourceLightID: String
+    public let sourceDarkID: String
+    public let swatchLight: ScreenLookSwatch
+    public let swatchDark: ScreenLookSwatch
+    public let palette: [String: ThemeColorToken]
+    public let webLight: [String: String]
+    public let webDark: [String: String]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, subtitle, palette
+        case sourceLightID = "source_light_id"
+        case sourceDarkID = "source_dark_id"
+        case swatchLight = "swatch_light"
+        case swatchDark = "swatch_dark"
+        case webLight = "web_light"
+        case webDark = "web_dark"
+    }
+
+    public init(
+        id: String,
+        name: String,
+        subtitle: String,
+        sourceLightID: String,
+        sourceDarkID: String,
+        swatchLight: ScreenLookSwatch,
+        swatchDark: ScreenLookSwatch,
+        palette: [String: ThemeColorToken],
+        webLight: [String: String] = [:],
+        webDark: [String: String] = [:]
+    ) {
+        self.id = id
+        self.name = name
+        self.subtitle = subtitle
+        self.sourceLightID = sourceLightID
+        self.sourceDarkID = sourceDarkID
+        self.swatchLight = swatchLight
+        self.swatchDark = swatchDark
+        self.palette = palette
+        self.webLight = webLight
+        self.webDark = webDark
+    }
+
+    public func swatch(isDark: Bool) -> ScreenLookSwatch {
+        isDark ? swatchDark : swatchLight
+    }
+
+    public func themeTokens(inheriting base: ThemeTokens) -> ThemeTokens {
+        ThemeTokens(
+            palette: palette,
+            radius: base.radius,
+            space: base.space,
+            duration: base.duration,
+            motion: base.motion
+        )
+    }
+
+    /// Concrete payload consumed directly by `overlay-look-tokens.js` (`window.xdiveLayerBridge?.setTheme(...)`
+    /// and `window.xdiveDeskBridge?.setTheme(...)`) so every embedded WKWebView switches in lockstep.
+    public func webThemePayload(isDark: Bool) -> [String: Any] {
+        let swatch = swatch(isDark: isDark)
+        let vars = isDark ? webDark : webLight
+        var payload: [String: Any] = [
+            "id": isDark ? sourceDarkID : sourceLightID,
+            "preset_id": id,
+            "mode": isDark ? "dark" : "light",
+            "base": swatch.background,
+            "surface": swatch.surface,
+            "foreground": swatch.ink,
+            "accent": swatch.accent,
+        ]
+        for (k, v) in vars {
+            payload[k] = v
+        }
+        return payload
+    }
+}
+
+/// Decoded catalog of canonical Screen Look presets loaded from bundled `screen-look-presets.json`.
+public struct ScreenLookCatalog: Codable, Equatable, Sendable {
+    public static let defaultLookID = "trillion"
+
+    public let defaultID: String
+    public let presets: [ScreenLookPreset]
+
+    enum CodingKeys: String, CodingKey {
+        case defaultID = "default_id"
+        case presets
+    }
+
+    public init(defaultID: String = ScreenLookCatalog.defaultLookID, presets: [ScreenLookPreset]) {
+        self.defaultID = defaultID
+        self.presets = presets
+    }
+
+    public static func fallback(from tokens: ThemeTokens) -> ScreenLookCatalog {
+        let lightSwatch = ScreenLookSwatch(
+            background: tokens.palette["surface_base"]?.light ?? "#F4F0E8",
+            surface: tokens.palette["surface"]?.light ?? "#FFFDF8",
+            accent: tokens.palette["canopy"]?.light ?? "#FF1D1D",
+            ink: tokens.palette["ink"]?.light ?? "#191919"
+        )
+        let darkSwatch = ScreenLookSwatch(
+            background: tokens.palette["surface_base"]?.dark ?? "#000000",
+            surface: tokens.palette["surface"]?.dark ?? "#141414",
+            accent: tokens.palette["canopy"]?.dark ?? "#FF1D1D",
+            ink: tokens.palette["ink"]?.dark ?? "#FFFFFF"
+        )
+        let preset = ScreenLookPreset(
+            id: defaultLookID,
+            name: "Trillion",
+            subtitle: "Warm paper & obsidian with thread red",
+            sourceLightID: "trillion-light",
+            sourceDarkID: "trillion-black",
+            swatchLight: lightSwatch,
+            swatchDark: darkSwatch,
+            palette: tokens.palette
+        )
+        return ScreenLookCatalog(defaultID: defaultLookID, presets: [preset])
+    }
+
+    public static func load(
+        from bundle: Bundle? = nil,
+        fallbackTokens: ThemeTokens = .empty
+    ) -> (catalog: ScreenLookCatalog, loadedFromBundle: Bool) {
+        guard let data = ThemeTokens.loadBundledJSON(named: "screen-look-presets", from: bundle),
+              let decoded = try? JSONDecoder().decode(ScreenLookCatalog.self, from: data),
+              !decoded.presets.isEmpty else {
+            return (fallback(from: fallbackTokens), false)
+        }
+        return (decoded, true)
+    }
+
+    public func preset(id: String) -> ScreenLookPreset? {
+        let normalized = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return presets.first { $0.id.lowercased() == normalized }
+    }
+
+    public var defaultPreset: ScreenLookPreset {
+        preset(id: defaultID) ?? presets[0]
+    }
+}
+
 private struct OneLookRulesHeader: Decodable {
     struct Rule: Decodable {
         let id: String
@@ -192,18 +401,25 @@ private struct OneLookRulesHeader: Decodable {
 }
 
 /// xdive design tokens loaded at runtime from bundled Trillion `screen-look` DATA
-/// (`screen-look-palette.json`, `colour-ladder.json`, and `one-look-rules.json`,
-/// sourced from `Trillion-X/tool-registry/tools/screen-look`), with safe compiled
-/// fallbacks only when a JSON key is absent.
+/// (`screen-look-palette.json`, `screen-look-presets.json`, `colour-ladder.json`, and
+/// `one-look-rules.json`, sourced from `Trillion-X/tool-registry/tools/screen-look`), with
+/// safe compiled fallbacks only when a JSON key is absent.
 public enum Theme {
+    /// Posted on the main thread whenever the active Screen Look preset changes so
+    /// native windows, popovers, and embedded WKWebViews refresh in lockstep.
+    public static let lookDidChangeNotification = Notification.Name("XdiveScreenLookDidChange")
+
     private static let bootstrap: (
         tokens: ThemeTokens,
         loadedFromBundle: Bool,
+        catalog: ScreenLookCatalog,
+        presetsLoadedFromBundle: Bool,
         colourLadder: ColourLadderSpec,
         colourLadderLoaded: Bool,
         oneLookRuleCount: Int
     ) = {
         let paletteResult = ThemeTokens.load()
+        let catalogResult = ScreenLookCatalog.load(fallbackTokens: paletteResult.tokens)
         let ladderData = ThemeTokens.loadBundledJSON(named: "colour-ladder")
         let decodedLadder = ladderData.flatMap { try? JSONDecoder().decode(ColourLadderSpec.self, from: $0) }
         let rulesData = ThemeTokens.loadBundledJSON(named: "one-look-rules")
@@ -211,22 +427,94 @@ public enum Theme {
         return (
             tokens: paletteResult.tokens,
             loadedFromBundle: paletteResult.loadedFromBundle,
+            catalog: catalogResult.catalog,
+            presetsLoadedFromBundle: catalogResult.loadedFromBundle,
             colourLadder: decodedLadder ?? .compiledDefault,
             colourLadderLoaded: decodedLadder != nil,
             oneLookRuleCount: decodedRules?.rules.count ?? 0
         )
     }()
 
+    private static let activeStateLock = NSLock()
+    nonisolated(unsafe) private static var _activeLookID: String?
+    nonisolated(unsafe) private static var _activeTokens: ThemeTokens?
+
     /// Decoded `screen-look-palette.json` loaded at startup from `Bundle.module`.
     public static var tokens: ThemeTokens { bootstrap.tokens }
     /// True when `screen-look-palette.json` was loaded from the app bundle at runtime.
     public static var loadedFromBundle: Bool { bootstrap.loadedFromBundle }
+    /// Canonical Screen Look preset catalog decoded from bundled `screen-look-presets.json`.
+    public static var catalog: ScreenLookCatalog { bootstrap.catalog }
+    /// All available Screen Look presets in canonical display order.
+    public static var presets: [ScreenLookPreset] { bootstrap.catalog.presets }
+    /// True when `screen-look-presets.json` was loaded from the app bundle at runtime.
+    public static var presetsLoadedFromBundle: Bool { bootstrap.presetsLoadedFromBundle }
     /// Canonical `colour-ladder.json` rules loaded from the app bundle at runtime.
     public static var colourLadder: ColourLadderSpec { bootstrap.colourLadder }
     /// True when `colour-ladder.json` was loaded from the app bundle at runtime.
     public static var colourLadderLoadedFromBundle: Bool { bootstrap.colourLadderLoaded }
     /// Number of canonical rules parsed from bundled `one-look-rules.json`.
     public static var oneLookRuleCount: Int { bootstrap.oneLookRuleCount }
+
+    /// Identifier of the currently active Screen Look preset (defaults to `"trillion"`).
+    public static var activeLookID: String {
+        activeStateLock.lock()
+        defer { activeStateLock.unlock() }
+        return _activeLookID ?? bootstrap.catalog.defaultPreset.id
+    }
+
+    /// Currently active Screen Look preset metadata and swatches.
+    public static var activePreset: ScreenLookPreset {
+        let id = activeLookID
+        return bootstrap.catalog.preset(id: id) ?? bootstrap.catalog.defaultPreset
+    }
+
+    /// Live runtime token set for the active Screen Look preset. Every dynamic `Theme.Palette`
+    /// colour evaluates against this snapshot on each draw pass.
+    public static var activeTokens: ThemeTokens {
+        activeStateLock.lock()
+        defer { activeStateLock.unlock() }
+        return _activeTokens ?? bootstrap.catalog.defaultPreset.themeTokens(inheriting: bootstrap.tokens)
+    }
+
+    public static func preset(id: String) -> ScreenLookPreset? {
+        bootstrap.catalog.preset(id: id)
+    }
+
+    /// Switches the active Screen Look preset across all native `Theme.Palette` dynamic colours.
+    /// Unknown IDs degrade safely to the catalog default (`"trillion"`).
+    @discardableResult
+    public static func selectLook(_ id: String, notify: Bool = true) -> ScreenLookPreset {
+        let resolved = bootstrap.catalog.preset(id: id) ?? bootstrap.catalog.defaultPreset
+        let nextTokens = resolved.themeTokens(inheriting: bootstrap.tokens)
+        activeStateLock.lock()
+        let changed = _activeLookID != resolved.id
+        _activeLookID = resolved.id
+        _activeTokens = nextTokens
+        activeStateLock.unlock()
+
+        if notify && changed {
+            let post = {
+                NotificationCenter.default.post(
+                    name: lookDidChangeNotification,
+                    object: nil,
+                    userInfo: ["lookID": resolved.id]
+                )
+            }
+            if Thread.isMainThread {
+                post()
+            } else {
+                DispatchQueue.main.async(execute: post)
+            }
+        }
+        return resolved
+    }
+
+    /// Concrete CSS variable & look-ref payload for embedded WKWebViews (`screen-layer-host`, `coordinator-desk`).
+    public static func webThemePayload(for id: String? = nil, isDark: Bool) -> [String: Any] {
+        let preset = id.flatMap { bootstrap.catalog.preset(id: $0) } ?? activePreset
+        return preset.webThemePayload(isDark: isDark)
+    }
 
     /// True when `app` resolves to a dark appearance. Passing only dark names to
     /// `bestMatch(from:)` always returned non-nil even in light mode, rendering
@@ -237,6 +525,12 @@ public enum Theme {
             .darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua,
         ])
         return match == .darkAqua || match == .vibrantDark || match == .accessibilityHighContrastDarkAqua
+    }
+
+    /// Concrete SwiftUI `Color` decoded from a `#rgb`/`#rrggbb` string via `colour-ladder.json`.
+    public static func color(hex raw: String?, fallback: UInt32 = 0x808080, alpha: Double = 1.0) -> Color {
+        let parsed = parseHex(raw, fallback: fallback)
+        return Color(nsColor: NSColor(hex: parsed, alpha: CGFloat(min(1.0, max(0.0, alpha)))))
     }
 
     /// Parses `#rgb`, `#rrggbb`, `#rgba`, or `#rrggbbaa` according to `colour-ladder.json`,
@@ -284,33 +578,46 @@ public enum Theme {
         })
     }
 
-    /// Resolves a palette entry from `tokens`, falling back to compiled defaults only if a key is missing.
+    /// Resolves a palette entry from `source` (or dynamically from `Theme.activeTokens` when `source` is nil),
+    /// falling back to compiled defaults only if a key is missing.
     public static func resolvedColor(
         key: String,
-        in source: ThemeTokens = Theme.tokens,
+        in source: ThemeTokens? = nil,
         fallbackLight: UInt32,
         fallbackDark: UInt32,
         fallbackLA: CGFloat = 1,
         fallbackDA: CGFloat = 1
     ) -> Color {
-        guard let entry = source.palette[key] else {
-            return dynamic(fallbackLight, fallbackDark, la: fallbackLA, da: fallbackDA)
+        if let fixed = source {
+            guard let entry = fixed.palette[key] else {
+                return dynamic(fallbackLight, fallbackDark, la: fallbackLA, da: fallbackDA)
+            }
+            let lightHex = parseHex(entry.light, fallback: fallbackLight)
+            let darkHex = parseHex(entry.dark, fallback: fallbackDark)
+            let la = CGFloat(min(1.0, max(0.0, entry.lightAlpha)))
+            let da = CGFloat(min(1.0, max(0.0, entry.darkAlpha)))
+            return dynamic(lightHex, darkHex, la: la, da: da)
         }
-        let lightHex = parseHex(entry.light, fallback: fallbackLight)
-        let darkHex = parseHex(entry.dark, fallback: fallbackDark)
-        let la = CGFloat(min(1.0, max(0.0, entry.lightAlpha)))
-        let da = CGFloat(min(1.0, max(0.0, entry.darkAlpha)))
-        return dynamic(lightHex, darkHex, la: la, da: da)
+        return Color(nsColor: NSColor(name: nil) { app in
+            let dark = isDark(app)
+            if let entry = Theme.activeTokens.palette[key] {
+                let hex = parseHex(dark ? entry.dark : entry.light, fallback: dark ? fallbackDark : fallbackLight)
+                let alpha = CGFloat(min(1.0, max(0.0, dark ? entry.darkAlpha : entry.lightAlpha)))
+                return NSColor(hex: hex, alpha: alpha)
+            }
+            return NSColor(hex: dark ? fallbackDark : fallbackLight, alpha: dark ? fallbackDA : fallbackLA)
+        })
     }
 
     /// Resolves raw light/dark hex integers for a palette key (useful for verification tests).
     public static func resolvedHexPair(
         key: String,
-        in source: ThemeTokens = Theme.tokens,
+        in source: ThemeTokens? = nil,
         fallbackLight: UInt32,
         fallbackDark: UInt32
     ) -> (light: UInt32, dark: UInt32) {
-        guard let entry = source.palette[key] else {
+        let active = source ?? Theme.activeTokens
+        guard let entry = active.palette[key] else {
             return (fallbackLight, fallbackDark)
         }
         return (
@@ -319,15 +626,16 @@ public enum Theme {
         )
     }
 
-    /// Canonical `screen-look` palette tokens (`trillion` light / `trillion-black` dark),
-    /// decoded dynamically at startup from bundled `screen-look-palette.json`.
+    /// Canonical `screen-look` palette tokens loaded dynamically from the active Screen Look preset
+    /// (`screen-look-presets.json` / `screen-look-palette.json`). Every property re-evaluates on
+    /// appearance or Screen Look preset switches with zero restart required.
     public enum Palette {
-        // Primary accent (`--accent-primary` / `--button-primary-bg`, Trillion thread red `#FF1D1D`).
+        // Primary accent (`--accent-primary` / `--button-primary-bg`).
         public static let canopy = resolvedColor(key: "canopy", fallbackLight: 0xFF1D1D, fallbackDark: 0xFF1D1D)
         public static let canopyHi = resolvedColor(key: "canopy_hi", fallbackLight: 0xFF4141, fallbackDark: 0xFF4141)
         public static let canopyDeep = resolvedColor(key: "canopy_deep", fallbackLight: 0xE01212, fallbackDark: 0xE01212)
         public static let canopySoft = resolvedColor(key: "canopy_soft", fallbackLight: 0xFF1D1D, fallbackDark: 0xFF1D1D, fallbackLA: 0.11, fallbackDA: 0.18)
-        public static let buttonPrimaryText = Color(.sRGB, red: 1, green: 1, blue: 1, opacity: 1)
+        public static let buttonPrimaryText = resolvedColor(key: "button_primary_text", fallbackLight: 0xFFFFFF, fallbackDark: 0xFFFFFF)
 
         // Semantic tones (`--color-info`, `--color-warning`, `--color-error`, `--color-success`).
         // `--color-error` stays distinct from `--accent-primary` per `one-look-rules.json`.
@@ -362,7 +670,7 @@ public enum Theme {
         /// native macOS `.popover` blur backdrop) so text never washes out or turns see-through
         /// over bright webpages while WindowServer renders an unclipped native popover shadow.
         public static let popoverGlassBacking = resolvedColor(key: "popover_glass_backing", fallbackLight: 0xFFFFFF, fallbackDark: 0x141416, fallbackLA: 0.96, fallbackDA: 0.96)
-        public static let stratos = Color(nsColor: NSColor(hex: resolvedHexPair(key: "stratos", fallbackLight: 0x0D0D0D, fallbackDark: 0x0D0D0D).dark))
+        public static let stratos = resolvedColor(key: "stratos", fallbackLight: 0x0D0D0D, fallbackDark: 0x0D0D0D)
 
         // Button face depth tokens (`resolveScreenLookButton` / `ButtonLook.swift`).
         public static let buttonSheenTop = Color(.sRGB, red: 1, green: 1, blue: 1, opacity: 0.16)
@@ -443,7 +751,56 @@ public enum Theme {
 
     public enum Motion {
         public static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-        private static var reducedDuration: Double { Theme.tokens.motion?.reducedDuration ?? 0.2 }
+        public static var reducedDuration: Double { Theme.tokens.motion?.reducedDuration ?? 0.15 }
+
+        /// Canonical transitions-ds curves loaded from bundled DATA (`screen-look-palette.json`).
+        public static var smoothOutCurve: (Double, Double, Double, Double) {
+            let c = Theme.tokens.motion?.smoothOutCurve
+            if let c, c.count == 4 { return (c[0], c[1], c[2], c[3]) }
+            return (0.22, 1.0, 0.36, 1.0)
+        }
+        public static var drawerCurve: (Double, Double, Double, Double) {
+            let c = Theme.tokens.motion?.drawerCurve
+            if let c, c.count == 4 { return (c[0], c[1], c[2], c[3]) }
+            return (0.32, 0.72, 0.0, 1.0)
+        }
+
+        /// Spatial scales from DATA (neutralized to 1.0 when Reduce Motion is active).
+        public static var pressScaleValue: CGFloat { CGFloat(Theme.tokens.motion?.pressScale ?? 0.97) }
+        public static var pressScaleIconValue: CGFloat { CGFloat(Theme.tokens.motion?.pressScaleIcon ?? 0.95) }
+        public static var pressScale: CGFloat { reduce ? 1.0 : pressScaleValue }
+        public static var pressScaleIcon: CGFloat { reduce ? 1.0 : pressScaleIconValue }
+        public static var surfacePreScaleDialog: CGFloat { CGFloat(Theme.tokens.motion?.surfacePreScaleDialog ?? 0.96) }
+        public static var surfacePreScaleDropdown: CGFloat { CGFloat(Theme.tokens.motion?.surfacePreScaleDropdown ?? 0.97) }
+        public static var surfacePreScaleDropdownExit: CGFloat { CGFloat(Theme.tokens.motion?.surfacePreScaleDropdownExit ?? 0.99) }
+        public static var surfacePreScaleTooltip: CGFloat { CGFloat(Theme.tokens.motion?.surfacePreScaleTooltip ?? 0.98) }
+
+        /// Smooth-out easing (`cubic-bezier(0.22, 1, 0.36, 1)`); degrades to a quiet opacity fade under Reduce Motion.
+        public static func smoothOut(duration: Double) -> Animation {
+            if reduce { return .easeOut(duration: reducedDuration) }
+            let c = smoothOutCurve
+            return .timingCurve(c.0, c.1, c.2, c.3, duration: duration)
+        }
+
+        /// Sheet / drawer easing (`cubic-bezier(0.32, 0.72, 0, 1)`); degrades to a quiet opacity fade under Reduce Motion.
+        public static func drawer(duration: Double) -> Animation {
+            if reduce { return .easeOut(duration: reducedDuration) }
+            let c = drawerCurve
+            return .timingCurve(c.0, c.1, c.2, c.3, duration: duration)
+        }
+
+        /// Semantic enter/exit & tactile animations (transitions-ds 1:1).
+        public static var overlayEnter: Animation { smoothOut(duration: Theme.Duration.overlayEnter) }
+        public static var overlayExit: Animation { smoothOut(duration: Theme.Duration.overlayExit) }
+        public static var sheetEnter: Animation { drawer(duration: Theme.Duration.sheetEnter) }
+        public static var sheetExit: Animation { smoothOut(duration: Theme.Duration.sheetExit) }
+        public static var pressDown: Animation {
+            reduce ? .easeOut(duration: Theme.Duration.press) : .easeOut(duration: Theme.Duration.press)
+        }
+        public static var pressRelease: Animation { smoothOut(duration: Theme.Duration.release) }
+        public static var tooltipEnter: Animation { .easeOut(duration: Theme.Duration.tooltipEnter) }
+        public static var tooltipExit: Animation { .linear(duration: Theme.Duration.tooltipExit) }
+
         static func spring(_ r: Double, _ d: Double) -> Animation {
             reduce ? .easeOut(duration: reducedDuration) : .spring(response: r, dampingFraction: d)
         }
@@ -470,6 +827,19 @@ public enum Theme {
         public static let fast = Theme.tokens.duration?.fast ?? 0.18
         public static let base = Theme.tokens.duration?.base ?? 0.24
         public static let slow = Theme.tokens.duration?.slow ?? 0.40
+        public static let hoverIn = Theme.tokens.duration?.hoverIn ?? 0.12
+        public static let hoverOut = Theme.tokens.duration?.hoverOut ?? 0.20
+        public static let press = Theme.tokens.duration?.press ?? 0.08
+        public static let release = Theme.tokens.duration?.release ?? 0.15
+        public static let overlayEnter = Theme.tokens.duration?.overlayEnter ?? 0.25
+        public static let overlayExit = Theme.tokens.duration?.overlayExit ?? 0.15
+        public static let sheetEnter = Theme.tokens.duration?.sheetEnter ?? 0.40
+        public static let sheetExit = Theme.tokens.duration?.sheetExit ?? 0.25
+        public static let toastEnter = Theme.tokens.duration?.toastEnter ?? 0.35
+        public static let toastExit = Theme.tokens.duration?.toastExit ?? 0.25
+        public static let tooltipEnter = Theme.tokens.duration?.tooltipEnter ?? 0.15
+        public static let tooltipExit = Theme.tokens.duration?.tooltipExit ?? 0.0
+        public static let stagger = Theme.tokens.duration?.stagger ?? 0.04
     }
 
     public enum Buddy {

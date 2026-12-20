@@ -5,6 +5,12 @@ import SwiftUI
 /// Centralized Grade-5 plain-English help popovers shared across all Settings panes.
 /// Explanations live here in `?` popovers rather than verbose multi-line paragraphs under rows.
 enum SettingsHelpCatalog {
+    static let screenLook = SettingHelpContent(
+        id: "settings.screen-look",
+        title: "Screen Look",
+        summary: "Switches the colour palette across your menu bar popover, Settings, onboarding, and live Screen Layer overlays instantaneously — all loaded from canonical Trillion Screen Look DATA tokens."
+    )
+
     static let agentAvatars = SettingHelpContent(
         id: "settings.agent-avatars",
         title: "Agent avatars",
@@ -38,11 +44,13 @@ enum SettingsHelpCatalog {
         summary: "Careful waits for your screen to settle after every step. Fast moves straight into the next action."
     )
 
-    static let showBuddy = SettingHelpContent(
-        id: "settings.show-buddy",
-        title: "Show the buddy",
-        summary: "Shows the small live floating companion badge on your screen so you can see when xdive is listening or working."
+    static let floatingVoiceOrb = SettingHelpContent(
+        id: "settings.floating-voice-orb",
+        title: "Floating voice orb",
+        summary: "Shows the floating voice orb and status pill on your screen so you can see when xdive is listening, paused, or working. Off by default."
     )
+
+    static let showBuddy = floatingVoiceOrb
 
     static let followCursor = SettingHelpContent(
         id: "settings.follow-cursor",
@@ -225,7 +233,7 @@ enum SettingsHelpCatalog {
     )
 
     static let allGeneral: [SettingHelpContent] = [
-        agentAvatars, inputMode, actionSpeed, showBuddy, followCursor, modelSeesDrawings,
+        screenLook, agentAvatars, inputMode, actionSpeed, showBuddy, followCursor, modelSeesDrawings,
     ]
 }
 
@@ -358,7 +366,7 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "avatar", "avatars", "globs", "characters", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "tour"]
+                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "globs", "characters", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "tour"]
             case .layers:
                 return ["layers", "space layers", "solo", "hide", "show", "canvas", "stack", "nest", "drawing toolbar"]
             case .sharing:
@@ -502,6 +510,7 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let _ = state.screenLookRevision
         let isDark = colorScheme == .dark
         NavigationSplitView {
             List {
@@ -744,6 +753,8 @@ struct SettingsView: View {
                     }
                 }
 
+                ScreenLookPickerRow(selection: $state.screenLookID)
+
                 AvatarStylePickerRow()
             }
 
@@ -776,9 +787,9 @@ struct SettingsView: View {
                 }
 
                 SettingsToggleRow(
-                    title: "Show the buddy",
-                    help: SettingsHelpCatalog.showBuddy,
-                    isOn: $state.showBuddy
+                    title: "Floating voice orb",
+                    help: SettingsHelpCatalog.floatingVoiceOrb,
+                    isOn: $state.showFloatingVoiceOrb
                 )
 
                 SettingsToggleRow(
@@ -2785,6 +2796,148 @@ struct SettingsSidebarColumn: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 12)
         }
+    }
+}
+
+// MARK: - Unified DATA-Driven Screen Look Switcher (Canonical `screen-look-presets.json`)
+
+/// Renders all canonical Screen Look presets loaded from bundled `screen-look-presets.json`
+/// (`Theme.presets`, resolved from `tools/screen-look/read-data/resolve-screen-look-palette.js`)
+/// in a clean responsive 4-column swatch grid with live instant switching across native surfaces
+/// and embedded WKWebViews.
+struct ScreenLookPickerRow: View {
+    @Binding var selection: String
+    var presets: [ScreenLookPreset] = Theme.presets
+
+    private let gridColumns = [
+        GridItem(.flexible(minimum: 112), spacing: 10),
+        GridItem(.flexible(minimum: 112), spacing: 10),
+        GridItem(.flexible(minimum: 112), spacing: 10),
+        GridItem(.flexible(minimum: 112), spacing: 10),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s8) {
+            HStack(spacing: 5) {
+                Text("Screen Look")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(P.ink3)
+                SettingHelpButton(SettingsHelpCatalog.screenLook)
+            }
+            .padding(.horizontal, Theme.Space.s4)
+
+            LazyVGrid(columns: gridColumns, spacing: 10) {
+                ForEach(presets) { preset in
+                    let isSelected = preset.id.caseInsensitiveCompare(selection) == .orderedSame
+                    ScreenLookOptionCard(
+                        preset: preset,
+                        selected: isSelected
+                    ) {
+                        withAnimation(Theme.Motion.snappy) {
+                            selection = preset.id
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ScreenLookOptionCard: View {
+    let preset: ScreenLookPreset
+    let selected: Bool
+    let action: () -> Void
+
+    @ViewState private var hovered = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private func swatchColor(_ hex: String) -> Color {
+        Theme.color(hex: hex)
+    }
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let swatch = preset.swatch(isDark: isDark)
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        let previewShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+        let bg = swatchColor(swatch.background)
+        let surface = swatchColor(swatch.surface)
+        let accent = swatchColor(swatch.accent)
+        let ink = swatchColor(swatch.ink)
+
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 7) {
+                // Miniature live Screen Look preview chip (ground + raised surface + ink bars + accent pill)
+                ZStack(alignment: .topLeading) {
+                    previewShape.fill(bg)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 4) {
+                            Circle().fill(accent).frame(width: 7, height: 7)
+                            Capsule().fill(ink.opacity(0.72)).frame(width: 28, height: 4)
+                            Spacer(minLength: 2)
+                            Circle().fill(ink.opacity(0.24)).frame(width: 5, height: 5)
+                        }
+
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(ink.opacity(0.12), lineWidth: 0.5)
+                            )
+                            .overlay(alignment: .leading) {
+                                HStack(spacing: 4) {
+                                    Capsule().fill(ink.opacity(0.42)).frame(width: 26, height: 3.5)
+                                    Spacer(minLength: 2)
+                                    Capsule().fill(accent).frame(width: 14, height: 6)
+                                }
+                                .padding(.horizontal, 5)
+                            }
+                            .frame(height: 16)
+                    }
+                    .padding(6)
+                }
+                .frame(height: 40)
+                .overlay(
+                    previewShape.strokeBorder(
+                        selected ? accent.opacity(0.85) : ink.opacity(0.14),
+                        lineWidth: selected ? 1.5 : 0.75
+                    )
+                )
+
+                HStack(spacing: 4) {
+                    Text(preset.name)
+                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? P.ink : P.ink2)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(P.canopy)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if selected {
+                    TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.card)
+                } else {
+                    shape.fill(hovered
+                        ? (isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.055))
+                        : (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.032)))
+                }
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(TactilePressStyle())
+        .onHover { hovered = $0 }
+        .help(preset.subtitle)
+        .accessibilityLabel("Screen Look: \(preset.name), \(preset.subtitle)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

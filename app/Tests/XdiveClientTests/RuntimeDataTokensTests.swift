@@ -23,6 +23,27 @@ import Testing
         #expect(Theme.tokens.space?.popoverPadding == 12)
         #expect(Theme.tokens.duration?.base == 0.24)
         #expect(Theme.tokens.motion?.snappy?.response == 0.28)
+
+        // Verify transitions-ds semantic motion tokens loaded from screen-look-palette.json DATA
+        #expect(Theme.Duration.hoverIn == 0.12)
+        #expect(Theme.Duration.hoverOut == 0.20)
+        #expect(Theme.Duration.press == 0.08)
+        #expect(Theme.Duration.release == 0.15)
+        #expect(Theme.Duration.overlayEnter == 0.25)
+        #expect(Theme.Duration.overlayExit == 0.15)
+        #expect(Theme.Duration.sheetEnter == 0.40)
+        #expect(Theme.Duration.sheetExit == 0.25)
+        #expect(Theme.Duration.tooltipEnter == 0.15)
+        #expect(Theme.Duration.tooltipExit == 0.0)
+        #expect(Theme.Duration.stagger == 0.04)
+        #expect(Theme.Motion.smoothOutCurve == (0.22, 1.0, 0.36, 1.0))
+        #expect(Theme.Motion.drawerCurve == (0.32, 0.72, 0.0, 1.0))
+        #expect(Theme.Motion.pressScaleValue == 0.97)
+        #expect(Theme.Motion.pressScaleIconValue == 0.95)
+        #expect(Theme.Motion.surfacePreScaleDialog == 0.96)
+        #expect(Theme.Motion.surfacePreScaleDropdown == 0.97)
+        #expect(Theme.Motion.surfacePreScaleDropdownExit == 0.99)
+        #expect(Theme.Motion.surfacePreScaleTooltip == 0.98)
     }
 
     @Test func themeDecodesCustomJSONPayloadAndAppliesColourLadderDegradation() throws {

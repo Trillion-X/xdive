@@ -28,12 +28,19 @@ struct OnboardingView: View {
     @ViewState var personalizeFirstName: String = ""
     @ViewState var personalizeLastName: String = ""
     @ViewState var personalizeNameLoaded: Bool = false
+    @ViewState var personalizeNameHydratedFromSystem: Bool = false
     @ViewState var personalizeNameSaveTask: Task<Void, Never>?
     @ViewState var apps: [String] = []
     @ViewState var detectedHarnesses: [HarnessStatus] = []
     @ViewState var selectedHarnessID: String?
     @ViewState var connectedAgentIDs: Set<String> = []
+    @ViewState var connectingAgentIDs: Set<String> = []
+    @ViewState var isConnectingAllAgents: Bool = false
     @ViewState var copiedConnectPrompt: Bool = false
+    @ViewState var openedPermissionPane: String?
+    @ViewState var permissionProgressNote: String?
+    @ViewState var permissionPollTask: Task<Void, Never>?
+    @ViewState var permissionAutoAdvanceTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var scheme
     @Environment(\.onboardingStatic) var isStatic
@@ -50,6 +57,7 @@ struct OnboardingView: View {
     init(state: AppState, flow: OnboardingFlow = OnboardingFlow(),
          previewGrants: [Bool]? = nil, speechPreview: SpeechInstall? = nil, keyCheck: KeyCheckPhase = .idle,
          manualOpen: Bool? = nil, previewHarnesses: [HarnessStatus]? = nil,
+         previewConnectingAgentIDs: Set<String> = [],
          profilePreview: ProfileSetupController? = nil, finish: @escaping () -> Void = {}) {
         self.state = state
         _flow = State(initialValue: flow)
@@ -58,12 +66,20 @@ struct OnboardingView: View {
         _keyCheck = State(initialValue: keyCheck)
         _manualOpen = State(initialValue: manualOpen)
         _detectedHarnesses = State(initialValue: previewHarnesses ?? HarnessCatalog.detectInstalled())
-        let initialNameSource = profilePreview?.activeProfile?.name
-            ?? (state.activeProfileName.isEmpty ? nil : state.activeProfileName)
-        let initialNameParts = PersonalizeNameParts.parse(from: initialNameSource)
-        _personalizeFirstName = State(initialValue: initialNameParts.firstName)
-        _personalizeLastName = State(initialValue: initialNameParts.lastName)
-        _personalizeNameLoaded = State(initialValue: !initialNameParts.isEmpty)
+        _connectingAgentIDs = State(initialValue: previewConnectingAgentIDs)
+        let savedProfileName = profilePreview?.activeProfile?.name
+        let savedParts = Self.resolvedSavedPersonalizeName(
+            profileName: savedProfileName,
+            savedStateName: state.activeProfileName
+        )
+        let resolvedParts = Self.resolvedInitialPersonalizeName(
+            profileName: savedProfileName,
+            savedStateName: state.activeProfileName
+        )
+        _personalizeFirstName = State(initialValue: resolvedParts.firstName)
+        _personalizeLastName = State(initialValue: resolvedParts.lastName)
+        _personalizeNameLoaded = State(initialValue: !resolvedParts.isEmpty)
+        _personalizeNameHydratedFromSystem = State(initialValue: savedParts.isEmpty && !resolvedParts.isEmpty)
         self.previewGrants = previewGrants
         self.previewHarnesses = previewHarnesses
         self.finish = finish
@@ -92,14 +108,28 @@ struct OnboardingView: View {
             apps = SettingsView.appChoices(state.privateApp)
             if !isStatic {
                 remember(flow.step)
+                syncPermissionFastPolling(for: flow.step)
             }
         }
         .onDisappear {
             perms.stopPolling()
+            permissionPollTask?.cancel()
+            permissionAutoAdvanceTask?.cancel()
             personalizeNameSaveTask?.cancel()
             state.testVoice?.stop()
         }
-        .onChange(of: flow.step) { _, step in if !isStatic { remember(step) } }
+        .onChange(of: flow.step) { _, step in
+            if !isStatic {
+                remember(step)
+                permissionAutoAdvanceTask?.cancel()
+                permissionProgressNote = nil
+                openedPermissionPane = nil
+                syncPermissionFastPolling(for: step)
+            }
+        }
+        .onChange(of: grants) { oldGrants, newGrants in
+            handlePermissionGrantTransition(from: oldGrants, to: newGrants)
+        }
         // Back from System Settings: pick up a switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             mic.refresh()
@@ -177,7 +207,7 @@ struct OnboardingView: View {
         switch flow.step {
         case .welcome, .agent, .voice, .personalize, .practice: return 0
         case .share: return 160
-        case .permissions: return 132
+        case .permissions: return 172
         }
     }
 
@@ -376,12 +406,12 @@ struct OnboardingView: View {
     var copy: Copy {
         switch flow.step {
         case .welcome: return Copy(title: "Meet xdive", subtitle: "")
-        case .agent: return Copy(title: "Connect any AI", subtitle: "Bring as many AIs as you want. Paste one link into any chat you already use.")
+        case .agent: return Copy(title: "Connect any AI", subtitle: "Connect local apps or paste an invite link.")
         case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves this computer until you agree.")
         case .permissions:
             return grantedCount == 3
-                ? Copy(title: "All allowed", subtitle: "xdive can see, hear and act. Nothing more to do here.")
-                : Copy(title: "Let xdive see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
+                ? Copy(title: "All allowed", subtitle: "Ready to see, hear, act.")
+                : Copy(title: "Let xdive see, hear and act", subtitle: "Allowed permissions fold away automatically.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Private on this computer, or instant in the cloud.")
         case .personalize: return Copy(title: "Personalize xdive", subtitle: "")
         case .practice: return Copy(title: "You're ready.", subtitle: "Press Esc twice to stop anytime.")
@@ -400,42 +430,34 @@ struct OnboardingView: View {
         }
     }
 
-    // MARK: - 1. Welcome (Lightspeed)
+    // MARK: - 1. Welcome (Layered Spaces + Lightspeed)
 
     @ViewBuilder var welcomeStep: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 32)
-            VStack(spacing: 18) {
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [P.prismWarm.opacity(0.32), P.prismCoral.opacity(0.18), Color.clear],
-                                center: .center,
-                                startRadius: 6,
-                                endRadius: 56
-                            )
-                        )
-                        .frame(width: 112, height: 112)
-                        .blur(radius: 12)
-                        .accessibilityHidden(true)
-                    XdiveMark(size: 56)
-                }
+            Spacer(minLength: 14)
 
+            HStack(spacing: 10) {
+                XdiveMark(size: 30)
+                    .accessibilityHidden(true)
                 Text("Meet xdive")
-                    .font(.system(size: 32, weight: .bold))
-                    .tracking(-0.7)
+                    .font(.system(size: 28, weight: .bold))
+                    .tracking(-0.65)
                     .foregroundStyle(OB.ink)
                     .obLabel("Meet xdive")
                     .accessibilityAddTraits(.isHeader)
             }
 
-            LightspeedProofView()
-                .frame(maxWidth: 540)
-                .padding(.top, 44)
-                .padding(.horizontal, 48)
+            LayeredSpacesArt()
+                .frame(maxWidth: 596)
+                .padding(.top, 18)
+                .padding(.horizontal, 40)
 
-            Spacer(minLength: 56)
+            LightspeedProofView()
+                .frame(maxWidth: 596)
+                .padding(.top, 18)
+                .padding(.horizontal, 44)
+
+            Spacer(minLength: 24)
         }
     }
 
@@ -507,16 +529,38 @@ struct OnboardingView: View {
 
     static let permissionInfo = [
         PermissionInfo(icon: "hand.tap.fill", name: ControlPermission.name(),
-                       why: "Press buttons and type for you. Stops the moment you touch the mouse.", pane: "Privacy_Accessibility"),
+                       why: "Click and type when asked.", pane: "Privacy_Accessibility"),
         PermissionInfo(icon: "rectangle.dashed.badge.record", name: "Screen Recording",
-                       why: "See your screen, so it knows where to click.", pane: "Privacy_ScreenCapture"),
+                       why: "See windows to point accurately.", pane: "Privacy_ScreenCapture"),
         PermissionInfo(icon: "mic.fill", name: "Microphone",
-                       why: "Hear you while you hold the talk keys.", pane: "Privacy_Microphone"),
+                       why: "Hear you while holding talk.", pane: "Privacy_Microphone"),
     ]
 
     @ViewBuilder var permissionsStep: some View {
         let focus = PermissionFocus.rows(grants)
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
+            if let note = permissionProgressNote {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(P.landed)
+                    Text(note)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(P.ink)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                        .fill(P.landedSoft)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                        .strokeBorder(P.landed.opacity(0.45), lineWidth: 1)
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
             ForEach(0..<3, id: \.self) { i in
                 if focus[i] == .done {
                     permissionDone(Self.permissionInfo[i])
@@ -525,9 +569,51 @@ struct OnboardingView: View {
                 }
             }
         }
+        .animation(Theme.Motion.buddy, value: grants)
         if grantedCount < 3 {
-            Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
-                .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
+            Text("Turn these on later in Settings > Privacy.")
+                .font(.callout).foregroundStyle(OB.ink2).padding(.top, 10).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Fast 0.5 s permission check while on the Permissions step so flipping a macOS toggle
+    /// side-by-side folds the card and advances the guided cursor immediately.
+    func syncPermissionFastPolling(for step: OnboardingStep) {
+        permissionPollTask?.cancel()
+        guard step == .permissions, !isStatic, previewGrants == nil else { return }
+        permissionPollTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { break }
+                perms.refresh()
+                mic.refresh()
+            }
+        }
+    }
+
+    /// Reacts the instant any macOS permission flips ON: surfaces a calm step-advance note and
+    /// automatically advances to Voice once all 3 permissions are granted.
+    func handlePermissionGrantTransition(from oldGrants: [Bool], to newGrants: [Bool]) {
+        guard flow.step == .permissions, !isStatic, previewGrants == nil else { return }
+        let oldCount = oldGrants.filter { $0 }.count
+        let newCount = newGrants.filter { $0 }.count
+        guard newCount > oldCount else { return }
+
+        if newCount == 3 {
+            withAnimation(Theme.Motion.snappy) {
+                permissionProgressNote = "All 3 allowed. Moving to Voice."
+            }
+            permissionAutoAdvanceTask?.cancel()
+            permissionAutoAdvanceTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(850))
+                guard !Task.isCancelled, flow.step == .permissions, grantedCount == 3 else { return }
+                move { $0.next(facts) }
+            }
+        } else if let next = GuidedPermissionLayout.activeTarget(for: newGrants) {
+            withAnimation(Theme.Motion.snappy) {
+                permissionProgressNote = "Allowed. Next up: \(next.paneTitle)."
+                openedPermissionPane = nil
+            }
         }
     }
 
@@ -566,6 +652,14 @@ struct OnboardingView: View {
                 if i == 0, let note = ControlPermission.note() {
                     Text(note).font(.system(size: 12)).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 }
+                if current && openedPermissionPane == p.pane {
+                    Text(isMic
+                         ? "Click Allow. Advances automatically."
+                         : "Turn xdive ON. Advances automatically.")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(OB.accentText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
@@ -573,6 +667,7 @@ struct OnboardingView: View {
                 .accessibilityElement(children: .ignore)
                 .obLabel("\(p.name): not allowed yet")
             Button(button) {
+                openedPermissionPane = p.pane
                 if isMic {
                     Task { await mic.resolve { PermissionsModel.open(p.pane) } }
                 } else {
@@ -598,28 +693,38 @@ struct OnboardingView: View {
 
     // MARK: - Ready (calm finish)
 
+    private struct ReadyChipItem: Identifiable {
+        let id: String
+        let text: String
+        let ready: Bool
+    }
+
+    private var readyConfirmationItems: [ReadyChipItem] {
+        let connectedCount = connectableApps.filter { isAppConnected($0) }.count
+        let aiText = connectedCount > 0
+            ? "\(connectedCount) AI \(connectedCount == 1 ? "app" : "apps") ready"
+            : "Invite link ready"
+        let permsText = grantedCount == 3
+            ? "Permissions allowed"
+            : "\(grantedCount) of 3 permissions"
+        let voiceReady = state.voiceOn || !state.speechModel.isEmpty
+        let voiceText = voiceReady ? "Voice ready" : "Voice optional"
+        return [
+            ReadyChipItem(id: "ai", text: aiText, ready: true),
+            ReadyChipItem(id: "perms", text: permsText, ready: grantedCount == 3),
+            ReadyChipItem(id: "voice", text: voiceText, ready: voiceReady),
+        ]
+    }
+
     @ViewBuilder var practiceStep: some View {
+        let chips = readyConfirmationItems
         VStack(spacing: 0) {
-            Spacer(minLength: 48)
+            Spacer(minLength: 42)
             VStack(spacing: 20) {
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [P.landed.opacity(0.24), P.prismCobalt.opacity(0.10), Color.clear],
-                                center: .center,
-                                startRadius: 6,
-                                endRadius: 56
-                            )
-                        )
-                        .frame(width: 112, height: 112)
-                        .blur(radius: 12)
-                        .accessibilityHidden(true)
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 52, weight: .regular))
-                        .foregroundStyle(P.landed)
-                        .accessibilityHidden(true)
-                }
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 52, weight: .regular))
+                    .foregroundStyle(P.landed)
+                    .accessibilityHidden(true)
 
                 Text("You're ready.")
                     .font(.system(size: 32, weight: .bold))
@@ -627,6 +732,31 @@ struct OnboardingView: View {
                     .foregroundStyle(OB.ink)
                     .obLabel("You're ready.")
                     .accessibilityAddTraits(.isHeader)
+
+                HStack(spacing: 8) {
+                    ForEach(chips) { chip in
+                        HStack(spacing: 5) {
+                            Image(systemName: chip.ready ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(chip.ready ? P.landed : P.ink3)
+                            Text(chip.text)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(chip.ready ? P.ink : P.ink2)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                .fill(chip.ready ? P.landedSoft : P.glassWell)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                .strokeBorder(chip.ready ? P.landed.opacity(0.42) : P.glassBorder, lineWidth: 0.75)
+                        )
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .obLabel(chips.map(\.text).joined(separator: ", "))
 
                 HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
                     HStack(spacing: 4) {
@@ -642,7 +772,7 @@ struct OnboardingView: View {
                 .obLabel("Press Escape twice to stop anytime.")
             }
             .padding(.horizontal, 48)
-            Spacer(minLength: 72)
+            Spacer(minLength: 68)
         }
     }
 

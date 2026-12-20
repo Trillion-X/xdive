@@ -578,7 +578,7 @@ private struct ActorChip: View {
                 Button(role: .destructive) {
                     onLeave()
                 } label: {
-                    Label("Leave call", systemImage: "phone.down")
+                    Label("Kick from call", systemImage: "phone.down")
                 }
             }
             if let onRename {

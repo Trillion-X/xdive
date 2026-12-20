@@ -120,11 +120,37 @@ extension OnboardingView {
                 connectAllCard
                 individualAppsCard
             } else if checkingAccounts {
-                HStack(spacing: 8) {
-                    if isStatic { Image(systemName: "hourglass").foregroundStyle(OB.ink2) } else { ProgressView().controlSize(.small) }
-                    Text("Looking for AI apps on this computer").font(.callout).foregroundStyle(OB.ink2)
+                UnifiedActionCard(spacing: 0, showBorder: true) {
+                    HStack(spacing: Theme.Space.s12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                                .fill(P.glassWell)
+                                .frame(width: 34, height: 34)
+                            if isStatic {
+                                Image(systemName: "arrow.trianglehead.2.clockwise")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(P.canopy)
+                            } else {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .scaleEffect(0.85)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Scanning for AI apps…")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(P.ink)
+                            Text("Checking local apps on this computer")
+                                .font(T.callout)
+                                .foregroundStyle(P.ink2)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                 }
-                .obLabel("Looking for AI apps on this computer")
+                .accessibilityElement(children: .ignore)
+                .obLabel("Scanning for AI apps on this computer")
             }
             optionalManualDisclosure
         }
@@ -219,6 +245,8 @@ extension OnboardingView {
 
     private var connectAllCard: some View {
         let allConnected = allConnectableAppsConnected
+        let connectingCount = connectableApps.filter { connectingAgentIDs.contains($0.harnessID) }.count
+        let isConnectingAny = isConnectingAllAgents || connectingCount > 0
 
         return UnifiedActionCard(spacing: 0, showBorder: true) {
             HStack(spacing: Theme.Space.s12) {
@@ -243,9 +271,11 @@ extension OnboardingView {
                             SettingHelpButton(OnboardingAgentHelp.connectApps)
                         }
                     }
-                    Text(allConnected
-                        ? "xdive MCP installed in every detected app below"
-                        : "Installs xdive MCP in all \(connectableApps.count) apps below at once")
+                    Text(isConnectingAny
+                        ? "Connecting \(max(1, connectingCount)) AI \(max(1, connectingCount) == 1 ? "app" : "apps")…"
+                        : (allConnected
+                            ? "xdive MCP installed in every detected app below"
+                            : "Installs xdive MCP in all \(connectableApps.count) apps below at once"))
                         .font(T.callout)
                         .foregroundStyle(allConnected ? OB.ok : P.ink2)
                         .lineLimit(1)
@@ -253,7 +283,9 @@ extension OnboardingView {
 
                 Spacer(minLength: Theme.Space.s8)
 
-                if allConnected {
+                if isConnectingAny {
+                    connectingStatusPill(accessibilityLabel: "Connecting AI apps")
+                } else if allConnected {
                     Label("All connected", systemImage: "checkmark.circle.fill")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(OB.ok)
@@ -279,11 +311,35 @@ extension OnboardingView {
         }
     }
 
+    private func connectingStatusPill(accessibilityLabel: String) -> some View {
+        HStack(spacing: 6) {
+            if isStatic {
+                Image(systemName: "arrow.trianglehead.2.clockwise")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(P.canopy)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.76)
+            }
+            Text("Connecting…")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(P.ink2)
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 28)
+        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.button)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .obLabel(accessibilityLabel)
+    }
+
     // MARK: - 3. Individual local apps (Real disk-verified MCP status + 1-click install per app)
 
     private var individualAppsCard: some View {
         UnifiedActionCard(spacing: 4, showBorder: true) {
             ForEach(connectableApps) { app in
+                let connecting = connectingAgentIDs.contains(app.harnessID)
                 let connected = isAppConnected(app)
                 UnifiedActionRow(
                     title: app.name,
@@ -296,7 +352,9 @@ extension OnboardingView {
                         foreground: nil
                     )
                 } trailing: {
-                    if connected {
+                    if connecting {
+                        connectingStatusPill(accessibilityLabel: "\(app.name): connecting")
+                    } else if connected {
                         Label("Connected", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(OB.ok)
@@ -336,7 +394,7 @@ extension OnboardingView {
         }
     }
 
-    private func isAppConnected(_ app: ConnectableApp) -> Bool {
+    func isAppConnected(_ app: ConnectableApp) -> Bool {
         if connectedAgentIDs.contains(app.harnessID) { return true }
         if app.isLocalRuntime && state.provider == "Local" { return true }
         if let cli = app.cli, case .provider(let name) = cli.route, state.provider == name {
@@ -356,26 +414,70 @@ extension OnboardingView {
     }
 
     private func connectSingleApp(_ app: ConnectableApp) {
+        guard !connectingAgentIDs.contains(app.harnessID) else { return }
+        withAnimation(Theme.Motion.snappy) {
+            _ = connectingAgentIDs.insert(app.harnessID)
+        }
+        Task { @MainActor in
+            await performConnect(app)
+            withAnimation(Theme.Motion.snappy) {
+                _ = connectingAgentIDs.remove(app.harnessID)
+            }
+        }
+    }
+
+    private func connectAllDetectedApps() {
+        guard !isConnectingAllAgents else { return }
+        let targets = connectableApps.filter { !isAppConnected($0) }
+        guard !targets.isEmpty else { return }
+        withAnimation(Theme.Motion.snappy) {
+            isConnectingAllAgents = true
+            for app in targets {
+                _ = connectingAgentIDs.insert(app.harnessID)
+            }
+        }
+        Task { @MainActor in
+            for app in targets {
+                await performConnect(app)
+                withAnimation(Theme.Motion.snappy) {
+                    _ = connectingAgentIDs.remove(app.harnessID)
+                }
+            }
+            withAnimation(Theme.Motion.snappy) {
+                isConnectingAllAgents = false
+            }
+        }
+    }
+
+    @MainActor
+    private func performConnect(_ app: ConnectableApp) async {
+        let startedAt = Date()
         if app.isLocalRuntime {
             pick("Local")
+            if !isStatic {
+                try? await Task.sleep(for: .milliseconds(160))
+            }
             connectedAgentIDs.insert(app.harnessID)
             return
         }
         if let cli = app.cli, case .provider(let name) = cli.route {
             pick(name)
         }
-        let outcome = HarnessMCPInstaller.connect(harnessID: app.harnessID)
+        let harnessID = app.harnessID
+        let outcome = await Task.detached(priority: .userInitiated) {
+            HarnessMCPInstaller.connect(harnessID: harnessID)
+        }.value
+        if !isStatic {
+            let elapsed = Date().timeIntervalSince(startedAt)
+            if elapsed < 0.18 {
+                try? await Task.sleep(for: .milliseconds(Int((0.18 - elapsed) * 1000)))
+            }
+        }
         if outcome.connected {
             connectedAgentIDs.insert(app.harnessID)
         } else if outcome.configPath == nil {
             // Harness has no local MCP file (e.g. generic protocol); copy invite link as real fallback.
             copyLiveInviteLink()
-        }
-    }
-
-    private func connectAllDetectedApps() {
-        for app in connectableApps {
-            connectSingleApp(app)
         }
     }
 
@@ -467,7 +569,24 @@ extension OnboardingView {
                         }
                     }
                     .obControl("\(chosen.name) API key", hint: "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this.")
-                    Button(keyCheck == .checking ? "Checking" : "Check and save", action: checkAndSaveKey)
+                    Button(action: checkAndSaveKey) {
+                        HStack(spacing: 6) {
+                            if keyCheck == .checking {
+                                if isStatic {
+                                    Image(systemName: "arrow.trianglehead.2.clockwise")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(P.canopy)
+                                } else {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .scaleEffect(0.75)
+                                }
+                                Text("Checking…")
+                            } else {
+                                Text("Check and save")
+                            }
+                        }
+                    }
                         .buttonStyle(OBSecondaryButton())
                         .disabled(!keyDraft.canSave || keyCheck == .checking)
                         .obControl("Check and save key", hint: "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain")

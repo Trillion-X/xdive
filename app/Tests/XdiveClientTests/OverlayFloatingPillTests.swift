@@ -254,4 +254,142 @@ import XdiveCore
                 "floating listening pill must stay compact & solo without a horizontal agent train, got width \(pillSize.width)")
         #expect(pillSize.height <= 36)
     }
+
+    @MainActor
+    @Test func pausedFloatingPillHidesRedundantOrbStaysDraggableAndUsesTalkWaveformIcon() throws {
+        _ = NSApplication.shared
+
+        // Paused hides the redundant circular `||` orb above the pill (zero double pause).
+        #expect(OverlayRootView.showsBuddyOrb(state: .paused, hasConfirm: false) == false)
+        #expect(OverlayRootView.showsBuddyOrb(state: .listening, hasConfirm: false) == false)
+
+        // Pill stays draggable in EVERY visible pill state including Paused.
+        for state in [BuddyState.paused, .listening, .working, .thinking, .waiting, .done, .error] {
+            #expect(OverlayRootView.isPillDraggable(state: state, hasConfirm: false) == true)
+        }
+        #expect(OverlayRootView.isPillDraggable(state: .idle, hasConfirm: true) == true)
+
+        // Paused action button uses the exact same Talk waveform symbol as the main menu bar popover.
+        #expect(LabelPill.pausedResumeSymbol == "waveform")
+
+        // Dragging while Paused still computes live delta and commits cleanly.
+        let visibleFrame = CGRect(x: 0, y: 25, width: 1440, height: 815)
+        let anchor = BuddyModel.defaultFloatingPillAnchor(in: visibleFrame)
+        let drag = OverlayRootView.clampedDragUpdate(
+            startOffset: .zero,
+            translation: CGSize(width: -160, height: -200),
+            anchor: anchor,
+            pillSize: CGSize(width: 112, height: 28),
+            in: visibleFrame
+        )
+        #expect(abs(drag.committedOffset.width + 160) < 1e-6)
+        #expect(abs(drag.committedOffset.height + 200) < 1e-6)
+
+        // Compact Paused pill renders crisply in both light and dark modes.
+        let model = BuddyModel()
+        model.visible = true
+        model.set(state: .paused, text: "Paused")
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let pillView = PillContent(model: model, time: 0)
+                .padding(8)
+                .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: pillView)
+            renderer.scale = 2
+            let cg = try #require(renderer.cgImage)
+            #expect(cg.width > 120 && cg.height > 40)
+        }
+    }
+
+    @MainActor
+    @Test func openInPopoverUsesSeamlessRoundedTriangleNubWithZeroColorSeam() throws {
+        _ = NSApplication.shared
+
+        // 1. Placement prefers dropping below with .top arrow pointing straight at buttonFrame.midX,
+        // and flips above with .bottom arrow near the bottom edge of visibleFrame.
+        let visible = CGRect(x: 0, y: 40, width: 1440, height: 835)
+        let upperBtn = CGRect(x: 680, y: 600, width: 72, height: 24)
+        let below = OpenInPopoverPlacement.compute(
+            bubbleSize: CGSize(width: 220, height: 180),
+            buttonFrame: upperBtn,
+            visibleFrame: visible
+        )
+        #expect(below.arrowEdge == .top)
+        #expect(abs((below.panelFrame.minX + below.arrowOffsetX) - upperBtn.midX) <= 1.0)
+        #expect(below.panelFrame.maxY <= upperBtn.minY)
+
+        let bottomBtn = CGRect(x: 680, y: 70, width: 72, height: 24)
+        let above = OpenInPopoverPlacement.compute(
+            bubbleSize: CGSize(width: 220, height: 180),
+            buttonFrame: bottomBtn,
+            visibleFrame: visible
+        )
+        #expect(above.arrowEdge == .bottom)
+        #expect(above.panelFrame.minY >= bottomBtn.maxY)
+
+        // 2. Unified PopoverBubbleShape renders seamless fill across rounded triangle tip + body
+        // in BOTH dark and light modes with zero AppKit gray triangle seam.
+        let sampleHarnesses = [
+            InstalledHarnessItem(id: "antigravity", name: "Antigravity", provider: "antigravity", category: "ide", launch_kind: "app", is_host: true),
+            InstalledHarnessItem(id: "claude-code", name: "Claude Code", provider: "claude", category: "cli", launch_kind: "terminal", is_host: false),
+            InstalledHarnessItem(id: "terminal", name: "Terminal", provider: "local", category: "terminal", launch_kind: "terminal", is_host: false),
+        ]
+
+        let configs: [(scheme: ColorScheme, appearance: NSAppearance.Name)] = [
+            (.dark, .darkAqua),
+            (.light, .aqua),
+        ]
+        for cfg in configs {
+            let pop = AgentOpenInPopover(
+                actorName: "Antigravity",
+                harnesses: sampleHarnesses,
+                loading: false,
+                staticRender: true,
+                showArrow: true,
+                arrowEdge: .top,
+                arrowOffsetX: 110,
+                onSelect: { _ in }
+            )
+            .environment(\.colorScheme, cfg.scheme)
+
+            let renderer = ImageRenderer(content: pop)
+            renderer.scale = 2
+            let appearance = try #require(NSAppearance(named: cfg.appearance))
+            var cgImage: CGImage?
+            appearance.performAsCurrentDrawingAppearance {
+                cgImage = renderer.cgImage
+            }
+            let cg = try #require(cgImage)
+            let rep = NSBitmapImageRep(cgImage: cg)
+
+            // Sample pixel inside the triangle nub (center x=220px, y=10px at 2x) vs solid popover body margin (x=14px, y=44px).
+            let nubColor = try #require(rep.colorAt(x: cg.width / 2, y: 10)?.usingColorSpace(.sRGB))
+            let bodyColor = try #require(rep.colorAt(x: 14, y: 44)?.usingColorSpace(.sRGB))
+            #expect(nubColor.alphaComponent > 0.90, "triangle nub should be filled with the popover surface")
+            #expect(abs(nubColor.redComponent - bodyColor.redComponent) < 0.03,
+                    "triangle nub red \(nubColor.redComponent) must match body \(bodyColor.redComponent)")
+            #expect(abs(nubColor.greenComponent - bodyColor.greenComponent) < 0.03,
+                    "triangle nub green \(nubColor.greenComponent) must match body \(bodyColor.greenComponent)")
+            #expect(abs(nubColor.blueComponent - bodyColor.blueComponent) < 0.03,
+                    "triangle nub blue \(nubColor.blueComponent) must match body \(bodyColor.blueComponent)")
+        }
+    }
+
+    @Test func tactilePressStyleAndPopoverScaleAnchorFollowDesignSystemMotionContract() {
+        let textPress = TactilePressStyle()
+        let iconPress = TactilePressStyle(isIcon: true)
+        #expect(textPress.pressedScale == 0.97)
+        #expect(iconPress.pressedScale == 0.95)
+        #expect(Theme.Duration.press == 0.08)
+        #expect(Theme.Duration.release == 0.15)
+        #expect(Theme.Duration.overlayEnter == 0.25)
+        #expect(Theme.Duration.overlayExit == 0.15)
+
+        let topAnchor = OpenInPopoverPlacement.scaleAnchor(arrowEdge: .top, arrowOffsetX: 110, width: 220)
+        #expect(abs(topAnchor.x - 0.5) < 0.001)
+        #expect(topAnchor.y == 0.0)
+
+        let bottomLeftAnchor = OpenInPopoverPlacement.scaleAnchor(arrowEdge: .bottom, arrowOffsetX: 44, width: 220)
+        #expect(abs(bottomLeftAnchor.x - 0.2) < 0.001)
+        #expect(bottomLeftAnchor.y == 1.0)
+    }
 }

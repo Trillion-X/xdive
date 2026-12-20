@@ -228,6 +228,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     public var onStop: (() -> Void)?
+    public var onResume: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
     /// State to return to when a transient `.done` or `.error` badge clears after 4 s.
     /// Defaults to `.idle`; `AppState` returns `.listening` while the mic remains open

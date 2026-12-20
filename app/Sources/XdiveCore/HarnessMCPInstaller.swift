@@ -52,15 +52,16 @@ public enum HarnessMCPInstaller {
     private static let catalogRelPath = "tools/route-model-calls/read-data/agent-harnesses.json"
 
     public static func defaultPythonCommand(bundlePath: String = Bundle.main.bundlePath) -> (command: String, args: [String]) {
+        let args = ["-I", "-B", "-m", "xdive.cli", "mcp"]
         let bundled = "/Applications/xdive.app/Contents/Resources/brain/python/bin/python3"
         if FileManager.default.isExecutableFile(atPath: bundled) {
-            return (bundled, ["-I", "-m", "xdive.cli", "mcp"])
+            return (bundled, args)
         }
         let local = (bundlePath as NSString).appendingPathComponent("Contents/Resources/brain/python/bin/python3")
         if bundlePath.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: local) {
-            return (local, ["-I", "-m", "xdive.cli", "mcp"])
+            return (local, args)
         }
-        return (bundled, ["-I", "-m", "xdive.cli", "mcp"])
+        return (bundled, args)
     }
 
     /// Locate canonical `tools/route-model-calls/read-data/agent-harnesses.json` without hardcoded build paths.
@@ -231,7 +232,7 @@ public enum HarnessMCPInstaller {
         if text.contains(header) { return }
         let escapedArgs = args.map { "\"\($0.replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
         let escapedCmd = command.replacingOccurrences(of: "\"", with: "\\\"")
-        let block = "\n\(header)\ncommand = \"\(escapedCmd)\"\nargs = [\(escapedArgs)]\n"
+        let block = "\n\(header)\ncommand = \"\(escapedCmd)\"\nargs = [\(escapedArgs)]\nenv = { PYTHONDONTWRITEBYTECODE = \"1\" }\n"
         if !text.isEmpty && !text.hasSuffix("\n") { text.append("\n") }
         text.append(block)
         try text.write(to: url, atomically: true, encoding: .utf8)
@@ -243,8 +244,8 @@ public enum HarnessMCPInstaller {
         let escapedArgs = args.map { "\"\($0.replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
         let escapedCmd = command.replacingOccurrences(of: "\"", with: "\\\"")
         let block = text.contains("\(serversKey):")
-            ? "  xdive:\n    command: \"\(escapedCmd)\"\n    args: [\(escapedArgs)]\n"
-            : "\(serversKey):\n  xdive:\n    command: \"\(escapedCmd)\"\n    args: [\(escapedArgs)]\n"
+            ? "  xdive:\n    command: \"\(escapedCmd)\"\n    args: [\(escapedArgs)]\n    env:\n      PYTHONDONTWRITEBYTECODE: \"1\"\n"
+            : "\(serversKey):\n  xdive:\n    command: \"\(escapedCmd)\"\n    args: [\(escapedArgs)]\n    env:\n      PYTHONDONTWRITEBYTECODE: \"1\"\n"
         if !text.isEmpty && !text.hasSuffix("\n") { text.append("\n") }
         text.append(block)
         try text.write(to: url, atomically: true, encoding: .utf8)
@@ -262,6 +263,7 @@ public enum HarnessMCPInstaller {
             servers["xdive"] = [
                 "type": "local",
                 "command": [command] + args,
+                "environment": ["PYTHONDONTWRITEBYTECODE": "1"],
                 "enabled": true,
             ] as [String: Any]
         case "t3_transport":
@@ -279,11 +281,13 @@ public enum HarnessMCPInstaller {
                 "type": "stdio",
                 "command": command,
                 "args": args,
+                "env": ["PYTHONDONTWRITEBYTECODE": "1"],
             ] as [String: Any]
         default:
             servers["xdive"] = [
                 "command": command,
                 "args": args,
+                "env": ["PYTHONDONTWRITEBYTECODE": "1"],
             ] as [String: Any]
         }
         root[spec.serversKey] = servers
