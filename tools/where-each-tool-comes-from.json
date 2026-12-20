@@ -38,9 +38,9 @@
       },
       "synced": true,
       "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "copied_at_files_blake3": "460ec1e300dfb0a1d78ccd7e4cd28f4bc01ddfb7d382a5d62438b4a1616e0f53",
+      "copied_at_files_blake3": "897947804870b561d8dbf04939fb06138b2a270c6a1caa9122a5b2f81a56993b",
       "source_files_blake3": "460ec1e300dfb0a1d78ccd7e4cd28f4bc01ddfb7d382a5d62438b4a1616e0f53",
-      "closure_blake3": "460ec1e300dfb0a1d78ccd7e4cd28f4bc01ddfb7d382a5d62438b4a1616e0f53",
+      "closure_blake3": "8ccc00107aec2e80e8956a54172ef64cbbcf761b606e2b99c17f6a2229882ac8",
       "needs_tools": [],
       "files": {
         "do-work/marks.mjs": "534757ec2a13a4e4589196c0222eba6d46a05df1813cf954699bb00c28e6057c",
@@ -193,9 +193,8 @@
       },
       "synced": true,
       "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "copied_at_files_blake3": "bb8ee3f9932855a95a61efbbf39a68d51e2d00735fcfc88b477390159e8e9096",
-      "source_files_blake3": "bb8ee3f9932855a95a61efbbf39a68d51e2d00735fcfc88b477390159e8e9096",
-      "closure_blake3": "bb8ee3f9932855a95a61efbbf39a68d51e2d00735fcfc88b477390159e8e9096",
+      "copied_at_files_blake3": "1c68e04bbd408841a5ab66f35a4504858834bef78ae32c5654fd2c3192893a91",
+      "closure_blake3": "b5a0babf943f789abdb55671725d041c767a988a21ee214a8a6467ebeb4b267b",
       "needs_tools": [],
       "files": {
         "README.md": "039a63795d189800a20bdd93d300296ad8272632a32330fdea50335159baeeb6",
@@ -224,6 +223,7 @@
         "read-data/hearing.json": "25c3da8187c766d72bc5e1972aedc86da2217bc762c2966caddee2f6d661c740",
         "read-data/own-voice.json": "8a829274fe281c6107f318102901221cad93103de793a0940fbbdc5dcfdc1eb1",
         "read-data/voice-model.json": "e81ac9cdc8d410ba056a29a40e5a1ffeb1a314004518b071b6521bfb6a7546c1",
+        "test/test_capture_and_play_live_audio.py": "bdfac1132a3701f4493e9300ff17279696c09d0f16dc22a78b171230b8c29aa6",
         "tool.json": "95f507b0681366decb30973a172a2c2dc90d50da47133f5369c00d9d053f5b76",
         "what-this-tool-does-and-how-to-run-it.json": "159340c0d481f4bc8eb7825678f39d4ed1969219adb8067e28ff9fa3e61620b6"
       },
@@ -232,8 +232,7 @@
         "path": "tools/capture-and-play-live-audio"
       },
       "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "c1c688335a083ee06f346f4f5a7aefb3baa838f0d9bd5e02dc79a02cb34d2b03"
+      "module_requests": "relative"
     },
     "capture-the-screen": {
       "at": "tools/capture-the-screen",
@@ -285,9 +284,8 @@
       },
       "synced": true,
       "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "copied_at_files_blake3": "09af8830123d45c65981dc8161b4f6b998314c0ede9bcf68e76fa54e5f5939c0",
-      "source_files_blake3": "09af8830123d45c65981dc8161b4f6b998314c0ede9bcf68e76fa54e5f5939c0",
-      "closure_blake3": "09af8830123d45c65981dc8161b4f6b998314c0ede9bcf68e76fa54e5f5939c0",
+      "copied_at_files_blake3": "d095383ddacfe69f77c3a7e1fca472acf5aa1c8ab57e473184a331acd9769148",
+      "closure_blake3": "a7833b00fd909f9fcee5b2ec1af7ebca9fec406f46f82e15cf574369e5e21caa",
       "needs_tools": [],
       "files": {
         "README.md": "94216d2ed5a2dc2d9205b45f617c4aa33954ae1c651e8304af2e36e3f0ccb8cd",
@@ -318,6 +316,8 @@
         "proofs/src/Lib.antt": "f368ba3a5d3b35788038655bdbd126a1075b96183ddb579039cd30dcd2efd224",
         "read-data/acting-lock.json": "d9e49f8919d6db48da4dd303302b780a51478c4a7a23ba5d507d8149994de461",
         "read-data/rlcd-decision.json": "e94d29e22ae0808ade856da77c38953a5b9fddfa916b285319376b25759a11d1",
+        "test/test_action_gate_and_deciders.py": "2d033feca20d91ea603007fcb06d6cd64f25c3d48c09c79f576f42dd3161ddc0",
+        "test/test_rlcd_decision.py": "0086989c6a965ef74c31873d8fcfa92e359860af16a75796dffeb3769195f465",
         "tool.json": "cb58049938b2237c13701906f21fe9ca4739b96f797e669275a88c3a1efa42e8",
         "what-this-tool-does-and-how-to-run-it.json": "9592468a291eb5af59964fd4f4be0899f4b0ea0bc3f2b034f9b03e41d9521936"
       },
@@ -326,8 +326,7 @@
         "path": "tools/check-an-action-before-an-ai-takes-it"
       },
       "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "f1e674f812204ffd4d63d03a8346cba93eb8e960dd07837599552e469b2af3b8"
+      "module_requests": "relative"
     },
     "content-identity": {
       "at": "tools/content-identity",
@@ -1907,11 +1906,13 @@
       },
       "synced": true,
       "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "copied_at_files_blake3": "7fc1f8196a20fc4a3f23751ac7ee06b902ab01e712b4ac0be8e77959fe3b34c3",
-      "source_files_blake3": "7fc1f8196a20fc4a3f23751ac7ee06b902ab01e712b4ac0be8e77959fe3b34c3",
-      "closure_blake3": "7fc1f8196a20fc4a3f23751ac7ee06b902ab01e712b4ac0be8e77959fe3b34c3",
+      "copied_at_files_blake3": "496e81f0e4158172c30ae6ede7d9472b2725308e44020b096310b45a5aebb1d3",
+      "closure_blake3": "c49fd794cac7e678977ebd65721e2a8a50cd18e16abf0f62aaeb0923e2d7cd05",
       "needs_tools": [],
       "files": {
+        "README.md": "e0a17feb4ca704aacd480b357d30e1a714dd1ba030cf80068af6684e82df0f45",
+        "do-work/__pycache__/rows.cpython-311.pyc": "317d5062eb66c5a661b9ee57253025ff8ee39c8ae8f3e51a584e93cf8d075364",
+        "do-work/__pycache__/sync.cpython-311.pyc": "02dc5e2fcff776e16cb3693ae0060e25541f5762e949296f20f9012eb8c5261e",
         "do-work/cli.py": "baeb91a6a9af55072d3d8aab28414d4a426ae6d14565e85003f3d49294a35d92",
         "do-work/fingers.py": "451619270fed1c345ea7b57fc6b19da00154e86033420eb89ca42478635de53f",
         "do-work/gesture_tracker.py": "3b6e03a8d3c08e948c8bf1c4a8f58ba6ee7ff96e7a12ec7af020629db1bfcac3",
@@ -1924,6 +1925,7 @@
         "do-work/sync.py": "e9af147fcd11b513092e76b090763557ebc22eab18d57dbc242980d83466695c",
         "do-work/sync_transports.mjs": "7ecfc88a40f62b42833e88cbe43c7a576f24cb180a2aec6e9733a734ee267c4a",
         "do-work/sync_transports.py": "ca16dae08ddf5e3fca072bfc4779e33f0324199d28729cc134328bb9c4b60dac",
+        "part.json": "df4dcb0dbe3a73c1ba62920f3e55688c8da12deed7e6863922de0057435f1afe",
         "proofs/README.md": "cd9bb16c31ecfa057cff1998232ad7a8f46e47949fe9c45bc310bc84289ab3df",
         "proofs/antt-project.json": "eeaad2733a4d683f32c92fef01c5ed11443a8de6575d9872737d0a13f8b1b0a5",
         "proofs/rattle/BUILD.bazel": "25f753e8d3b620a4083c69a30d1e0529d245317f84ac9093dfd13c661813baa6",
@@ -1934,6 +1936,15 @@
         "read-data/default-gestures.json": "bb2bae3c7dc383a895fbf58675f28c2906b5d5645ea309e1471a15891588631d",
         "read-data/settings.json": "321387c82ef96172c6009cbc2d902ae3de488908d137b1b51beaeb6455547f1d",
         "read-data/sync-policies.json": "e817704641c23aef7e7a2ebe691e9d405a249f8b6178fa148b5834e9642c43a7",
+        "show/embed-sdk/README.md": "04ae8f0da673dff587edff99f2db70d5014c6df87d0dc9a3668a4cc66635dcd3",
+        "show/embed-sdk/examples/ethos-live-coaching.mjs": "fc3c2e2bdbdb1f53e174ba10a5a9d6c379b119fd3b6b6c7253369a2732d32d99",
+        "show/embed-sdk/package.json": "fe697d1b5b1aafde70e7619e3c424be1d766faf1f75d723b191d9dae9eadd2e8",
+        "show/embed-sdk/xdive-embed.d.ts": "576eefbf3b46b647be221bb97a236740a767e0288011b2cba401b74c9386e530",
+        "show/embed-sdk/xdive-embed.mjs": "90213e6bbd543496c0ff3f4beedd9a13ceba861901fab8f7bb2c96f8ee01e141",
+        "test/hybrid-sync-and-b2b-sdk.test.mjs": "c30afc67ab3dc9d1cadb0c6202c98ed03a2c512aaa2dbaeb3db70ff81684830e",
+        "test/test_point_lane.py": "e508bcbc1c9d9554d2edfa315f95c64f7d387ab48cef46b365b80cadc8ed76e8",
+        "test/test_space_layer_and_gestures.py": "e679277d104f44d552981764cf40a80d53a7e63d1e731728e8364d3e066179d0",
+        "test/test_sync_transports.py": "132ab6701eec0a3597aa82173b2a80c081c3148391b2f86b90c5c137a6df6496",
         "what-this-tool-does-and-how-to-run-it.json": "8b497fdec8aa0dd19aa8c7a74240c25d7a728898c0122750389b3371aed0ade5"
       },
       "source": {
@@ -1941,8 +1952,7 @@
         "path": "tools/share-cursors-between-people-and-computers"
       },
       "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "c3df10961dec6910418f45fad0cdba916eae6136f2d81a093183e8d74605dced"
+      "module_requests": "relative"
     },
     "show-an-ai-as-a-living-face": {
       "at": "tools/show-an-ai-as-a-living-face",
