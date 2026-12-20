@@ -180,3 +180,21 @@ private func floating(_ size: CGSize, on visible: CGRect) -> CGRect {
     #expect(!ShortcutRules.allowed(Shortcut(keyCode: 53, modifiers: [.control]), others: []))  // Esc
     #expect(!ShortcutRules.allowed(Shortcut("cmd+space")!, others: []))  // Spotlight
 }
+
+@Test func statusItemPreferredPositionSeedsRightHandDefaultWithoutClobberingUserDrag() throws {
+    let suite = "ai.xdive.tests.statusitem.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    #expect(CommandBox.statusItemAutosaveName == "xdive")
+    #expect(CommandBox.statusItemPreferredPositionKey == "NSStatusItem Preferred Position xdive")
+
+    // First launch seeds a high-priority right-hand position so MacBook notches don't hide the icon.
+    #expect(CommandBox.seedDefaultStatusItemPosition(in: defaults) == true)
+    #expect(defaults.double(forKey: CommandBox.statusItemPreferredPositionKey) == CommandBox.defaultStatusItemPreferredPosition)
+
+    // Subsequent launches preserve a user's manual Command-drag position.
+    defaults.set(420.0, forKey: CommandBox.statusItemPreferredPositionKey)
+    #expect(CommandBox.seedDefaultStatusItemPosition(in: defaults) == false)
+    #expect(defaults.double(forKey: CommandBox.statusItemPreferredPositionKey) == 420.0)
+}

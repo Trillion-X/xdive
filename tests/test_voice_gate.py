@@ -372,6 +372,94 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_barge_in_stops_speaker_even_when_bleed_drops_voice_gate_score(self):
+        from xdive.config import Config
+        from xdive.server.session import Session
+
+        async def run():
+            with tempfile.TemporaryDirectory() as folder:
+                cfg = Config(provider="fake:demo", data_dir=folder)
+                s = Session(cfg)
+                stopped: list[bool] = []
+
+                class _BusySpeaker:
+                    busy = True
+                    base_url = None
+
+                    def touch(self, _device: str) -> None:
+                        return None
+
+                    async def own_voice(self, _text: str) -> bool:
+                        return False
+
+                    async def stop(self) -> None:
+                        stopped.append(True)
+                        self.busy = False
+
+                s.speaker = _BusySpeaker()
+                s.transcribe = lambda _pcm: asyncio.sleep(0, result="hey wait a second")
+                done = asyncio.get_running_loop().create_future()
+                done.set_result((None, 12.0))
+                s.voice_gate.start = lambda _pcm: done
+
+                async def fake_judge(_m):
+                    s.voice_gate.last_rejection = {"similarity": 0.34, "threshold": 0.54}
+                    return "other"
+
+                s.voice_gate.judge = fake_judge
+                pcm = _pcm_tone(1.2, amp=0.25)
+                await s.listen(pcm, source="live")
+                self.assertEqual(stopped, [True])
+
+        asyncio.run(run())
+
+    def test_watch_never_speaks_raw_urls_or_model_origin_tasks(self):
+        import importlib.util
+
+        wc_path = Path(__file__).resolve().parents[1] / "tools" / "keep-a-step-log" / "do-work" / "watch_controller.py"
+        spec = importlib.util.spec_from_file_location("watch_controller_test", wc_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        Watch = mod.Watch
+
+        async def run():
+            with tempfile.TemporaryDirectory() as folder:
+                said: list[str] = []
+                w = Watch(folder, say=said.append)
+
+                async def noop_emit(*_a, **_k):
+                    return None
+
+                # Automated model-origin task must not spam TTS with raw URLs
+                await w.task(
+                    {
+                        "task_id": 1,
+                        "title": "Open https://www.amazon.com/dp/B0CCF99VZ9 in Dia and click Add to Cart.",
+                        "state": "active",
+                        "origin": "model",
+                        "notes": [],
+                    },
+                    noop_emit,
+                )
+                self.assertEqual(said, [])
+
+                # Human-origin task with URL strips raw https:// path down to clean host
+                await w.task(
+                    {
+                        "task_id": 2,
+                        "title": "Open https://www.amazon.com/dp/B0CCF99VZ9 in Dia",
+                        "state": "active",
+                        "origin": "person",
+                        "notes": [],
+                    },
+                    noop_emit,
+                )
+                self.assertEqual(len(said), 1)
+                self.assertNotIn("https://", said[0])
+                self.assertIn("amazon.com", said[0])
+
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()

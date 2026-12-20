@@ -300,6 +300,7 @@ pub struct RoutingConfig {
     pub default_scope: String,
     pub conversation_s: f64,
     pub fast_tier_policy: String,
+    pub anonymous_mcp_default_policy: String,
     pub turn_release: TurnReleaseConfig,
     pub continuation: ContinuationRule,
     pub session_id_keys: Vec<String>,
@@ -315,7 +316,8 @@ impl Default for RoutingConfig {
         Self {
             default_scope: "all_on_call".to_string(),
             conversation_s: 180.0,
-            fast_tier_policy: "ack_and_deliver".to_string(),
+            fast_tier_policy: "silent_on_agent_delivery".to_string(),
+            anonymous_mcp_default_policy: "fallback_only".to_string(),
             turn_release: TurnReleaseConfig::default(),
             continuation: ContinuationRule::default(),
             session_id_keys: vec![
@@ -417,6 +419,8 @@ pub struct RouteRequest {
     pub signal_confidence: Option<f64>,
     #[serde(default = "default_true")]
     pub use_config_triggers: bool,
+    #[serde(default)]
+    pub fast_tier_policy: Option<String>,
     #[serde(default)]
     pub config: RoutingConfig,
 }
@@ -1098,7 +1102,7 @@ fn active_actors(actors: &[ActorEntry]) -> Vec<&ActorEntry> {
         .collect()
 }
 
-fn on_call_actors<'a>(actors: &[&'a ActorEntry]) -> Vec<&'a ActorEntry> {
+fn on_call_actors<'a>(actors: &[&'a ActorEntry], cfg: &RoutingConfig) -> Vec<&'a ActorEntry> {
     // Collect session keys already represented by a named, non-anonymous on-call actor so
     // an anonymous `mcp_<hex>` bridge socket sharing the same thread never duplicates it.
     let named_sessions: HashSet<String> = actors
@@ -1106,21 +1110,50 @@ fn on_call_actors<'a>(actors: &[&'a ActorEntry]) -> Vec<&'a ActorEntry> {
         .filter(|a| a.on_call && !a.is_anonymous_mcp)
         .filter_map(|a| canonical_session_key(a))
         .collect();
+    let has_named_on_call = actors.iter().any(|a| a.on_call && !a.is_anonymous_mcp);
+    let anon_policy = cfg.anonymous_mcp_default_policy.trim().to_ascii_lowercase();
+
     actors
         .iter()
         .copied()
         .filter(|a| {
-            a.on_call
-                && !(a.is_anonymous_mcp
-                    && canonical_session_key(a)
-                        .map(|sk| named_sessions.contains(&sk))
-                        .unwrap_or(false))
+            if !a.on_call {
+                return false;
+            }
+            if !a.is_anonymous_mcp {
+                return true;
+            }
+            if canonical_session_key(a)
+                .map(|sk| named_sessions.contains(&sk))
+                .unwrap_or(false)
+            {
+                return false;
+            }
+            match anon_policy.as_str() {
+                "always" => true,
+                "never" => false,
+                // Default `"fallback_only"`: passive unnamed `mcp_<hex>` transport sockets do NOT
+                // get fanned out alongside named on-call actors unless they are actively blocking
+                // in `waiting`; when no named on-call actors exist, they remain eligible fallback.
+                _ => !has_named_on_call || a.waiting,
+            }
         })
         .collect()
 }
 
-fn select_ack_mode(config: &RoutingConfig, intent: &IntentClassification, explicit_multi_or_pinned: bool) -> String {
-    let policy = config.fast_tier_policy.trim().to_ascii_lowercase();
+fn select_ack_mode(
+    req: &RouteRequest,
+    intent: &IntentClassification,
+    explicit_multi_or_pinned: bool,
+    has_agent_targets: bool,
+) -> String {
+    let raw_policy = req
+        .fast_tier_policy
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| req.config.fast_tier_policy.trim());
+    let policy = raw_policy.to_ascii_lowercase();
     if policy == "silent_ack" {
         return "silent_ack".to_string();
     }
@@ -1132,6 +1165,9 @@ fn select_ack_mode(config: &RoutingConfig, intent: &IntentClassification, explic
     }
     if policy == "local_only" {
         return "local_only".to_string();
+    }
+    if has_agent_targets && policy != "ack_and_deliver" {
+        return "silent_ack".to_string();
     }
     "ack_and_deliver".to_string()
 }
@@ -1239,13 +1275,13 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
 
     // 2. Explicit broadcast (`everyone`, `all agents`, `all, ...`)
     if any_matches(&cfg.all_actor_patterns, &req.text) {
-        let on_call = on_call_actors(&active);
+        let on_call = on_call_actors(&active, cfg);
         let pool = if !on_call.is_empty() { on_call } else { active.clone() };
         if !pool.is_empty() {
             let targets = dedupe_targets_by_session(
                 pool.iter().map(|a| (*a, to_target(a, "broadcast"))).collect(),
             );
-            let ack = select_ack_mode(cfg, &intent, true);
+            let ack = select_ack_mode(req, &intent, true, !targets.is_empty());
             return finish(
                 "broadcast",
                 ack,
@@ -1314,7 +1350,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         }
         let targets = dedupe_targets_by_session(pairs);
         let explicit_multi = targets.len() >= 2;
-        let ack = select_ack_mode(cfg, &intent, explicit_multi);
+        let ack = select_ack_mode(req, &intent, explicit_multi, !targets.is_empty());
         return finish(
             "addressed",
             ack,
@@ -1351,7 +1387,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
             .iter()
             .any(|s| s == "*" || s.eq_ignore_ascii_case("all"));
         let pairs: Vec<(&ActorEntry, TargetDecision)> = if is_all_token {
-            let on_call = on_call_actors(&active);
+            let on_call = on_call_actors(&active, cfg);
             let pool = if !on_call.is_empty() { on_call } else { active.clone() };
             pool.iter().map(|a| (*a, to_target(a, "ui_selected_all"))).collect()
         } else {
@@ -1375,7 +1411,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         };
         let targets = dedupe_targets_by_session(pairs);
         if !targets.is_empty() {
-            let ack = select_ack_mode(cfg, &intent, true);
+            let ack = select_ack_mode(req, &intent, true, true);
             return finish(
                 "selected",
                 ack,
@@ -1389,10 +1425,10 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
     }
 
     // 6. Default unaddressed routing (`ui_selected_ids == []` => ALL on-call or scope per DATA)
-    let on_call = on_call_actors(&active);
+    let on_call = on_call_actors(&active, cfg);
     if !on_call.is_empty() {
         let scope = cfg.default_scope.trim().to_ascii_lowercase();
-        let ack = select_ack_mode(cfg, &intent, false);
+        let ack = select_ack_mode(req, &intent, false, true);
 
         // Topic/work fit on spoken utterances when configured
         if req.spoken && scope == "work_fit" {
@@ -1482,7 +1518,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
     }
 
     // 7. No connected on-call actors -> fallback to local planner (unless fast-tier answered locally)
-    let ack = select_ack_mode(cfg, &intent, false);
+    let ack = select_ack_mode(req, &intent, false, false);
     finish(
         "planner",
         ack,
@@ -1584,6 +1620,7 @@ mod tests {
             speaker_verified: false,
             signal_confidence: None,
             use_config_triggers: true,
+            fast_tier_policy: None,
             config: cfg,
         }
     }
@@ -1597,30 +1634,38 @@ mod tests {
             actor("a3", "Codex", false, "inbox"),
         ];
 
-        // Single explicit name -> Neon, ack_and_deliver (NEVER skipped slow wake!)
+        // Single explicit name -> Neon, silent_ack by default so clueless fast-tier never hijacks Neon
         let r1 = route_turn(&base_req("Neon, fix the voice router", actors.clone(), cfg.clone()));
         assert_eq!(r1.kind, "addressed");
-        assert_eq!(r1.ack_mode, "ack_and_deliver");
+        assert_eq!(r1.ack_mode, "silent_ack");
         assert_eq!(r1.targets.len(), 1);
         assert_eq!(r1.targets[0].id, "a1");
 
         // Multi explicit names across transports -> Neon + Codex!
         let r2 = route_turn(&base_req("Neon and Codex check the tests", actors.clone(), cfg.clone()));
         assert_eq!(r2.kind, "addressed");
-        assert_eq!(r2.ack_mode, "ack_and_deliver");
+        assert_eq!(r2.ack_mode, "silent_ack");
         assert_eq!(
             r2.targets.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["a1", "a3"]
         );
 
         // Broadcast "everyone" -> all on-call actors (a1, a2)
-        let r3 = route_turn(&base_req("Hey everyone, give me a quick status", actors, cfg));
+        let r3 = route_turn(&base_req("Hey everyone, give me a quick status", actors.clone(), cfg.clone()));
         assert_eq!(r3.kind, "broadcast");
-        assert_eq!(r3.ack_mode, "ack_and_deliver");
+        assert_eq!(r3.ack_mode, "silent_ack");
         assert_eq!(
             r3.targets.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["a1", "a2"]
         );
+
+        // Explicit opt-in (`fast_tier_policy = "ack_and_deliver"`) restores fast-tier ack alongside delivery!
+        let mut r4_req = base_req("Neon, fix the voice router", actors, cfg);
+        r4_req.fast_tier_policy = Some("ack_and_deliver".to_string());
+        let r4 = route_turn(&r4_req);
+        assert_eq!(r4.ack_mode, "ack_and_deliver");
+        assert_eq!(r4.targets.len(), 1);
+        assert_eq!(r4.targets[0].id, "a1");
     }
 
     #[test]
@@ -1637,16 +1682,16 @@ mod tests {
         req_sub.ui_selected_ids = vec!["a1".to_string(), "a3".to_string()];
         let r_sub = route_turn(&req_sub);
         assert_eq!(r_sub.kind, "selected");
-        assert_eq!(r_sub.ack_mode, "ack_and_deliver");
+        assert_eq!(r_sub.ack_mode, "silent_ack");
         assert_eq!(
             r_sub.targets.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["a1", "a3"]
         );
 
-        // UI selected empty ([] = ALL) -> delivers to ALL 3 on-call actors!
+        // UI selected empty ([] = ALL) -> delivers to ALL 3 on-call actors with silent_ack by default!
         let r_all = route_turn(&base_req("i am saying so many words", actors, cfg));
         assert_eq!(r_all.kind, "default");
-        assert_eq!(r_all.ack_mode, "ack_and_deliver");
+        assert_eq!(r_all.ack_mode, "silent_ack");
         assert_eq!(r_all.targets.len(), 3);
         assert!(r_all.elapsed_us < 2_000, "routing took {} us", r_all.elapsed_us);
     }
@@ -1664,9 +1709,19 @@ mod tests {
         assert_eq!(r_cursor.ack_mode, "local_only");
         assert!(r_cursor.intent.is_cursor_query);
 
-        let r_work = route_turn(&base_req("Clive, run the full build", actors, cfg));
-        assert_eq!(r_work.ack_mode, "ack_and_deliver");
+        let r_work = route_turn(&base_req("Clive, run the full build", actors.clone(), cfg.clone()));
+        assert_eq!(r_work.ack_mode, "silent_ack");
         assert_eq!(r_work.targets.len(), 1);
+
+        // No connected external agents -> planner fallback still allows fast-tier ack_and_deliver!
+        let r_planner = route_turn(&base_req("what is the capital of france", Vec::new(), cfg.clone()));
+        assert_eq!(r_planner.kind, "planner");
+        assert_eq!(r_planner.ack_mode, "ack_and_deliver");
+
+        // Explicit silent_ack silences even local check-ins.
+        let mut req_silent = base_req("Can you hear me?", actors, cfg);
+        req_silent.fast_tier_policy = Some("silent_ack".to_string());
+        assert_eq!(route_turn(&req_silent).ack_mode, "silent_ack");
     }
 
     #[test]
@@ -1700,6 +1755,59 @@ mod tests {
             r.targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
             vec!["Neon", "Claude"]
         );
+    }
+
+    #[test]
+    fn passive_anonymous_mcp_on_other_thread_is_not_fanned_out_alongside_named_agents_but_works_as_fallback() {
+        let cfg = load_shipped_config();
+        let mut neon = actor("present:t3-neon-5bab9ceb", "Neon", true, "socket");
+        neon.session_key = Some("session:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d".to_string());
+
+        let mut other_anon = actor(
+            "present:mcp_21f46cfc5ea44722bbd3f397921c444e",
+            "mcp_21f46cfc5ea44722bbd3f397921c444e",
+            true,
+            "socket",
+        );
+        other_anon.session_key = Some("session:743d32ec-07bf-4abc-a610-e90d0abd29b5".to_string());
+        other_anon.is_anonymous_mcp = true;
+        other_anon.waiting = false;
+
+        // 1. Named Neon + passive unnamed mcp_<hex> on a DIFFERENT thread -> ONLY Neon receives unaddressed speech!
+        let r_named = route_turn(&base_req(
+            "Alright, are we live?",
+            vec![other_anon.clone(), neon.clone()],
+            cfg.clone(),
+        ));
+        assert_eq!(r_named.ack_mode, "silent_ack");
+        assert_eq!(
+            r_named.targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["Neon"]
+        );
+
+        // 2. When NO named on-call actor exists, the single unnamed open chat still receives speech as fallback!
+        let r_fallback = route_turn(&base_req("Alright, are we live?", vec![other_anon.clone()], cfg.clone()));
+        assert_eq!(
+            r_fallback.targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["mcp_21f46cfc5ea44722bbd3f397921c444e"]
+        );
+
+        // 3. Explicit DATA policy `"always"` restores fan-out to distinct-session anonymous sockets;
+        //    `"never"` excludes anonymous sockets even when no named actor exists.
+        let mut cfg_always = cfg.clone();
+        cfg_always.anonymous_mcp_default_policy = "always".to_string();
+        let r_always = route_turn(&base_req(
+            "Alright, are we live?",
+            vec![other_anon.clone(), neon],
+            cfg_always,
+        ));
+        assert_eq!(r_always.targets.len(), 2);
+
+        let mut cfg_never = cfg;
+        cfg_never.anonymous_mcp_default_policy = "never".to_string();
+        let r_never = route_turn(&base_req("Alright, are we live?", vec![other_anon], cfg_never));
+        assert!(r_never.targets.is_empty());
+        assert_eq!(r_never.kind, "planner");
     }
 
     #[test]

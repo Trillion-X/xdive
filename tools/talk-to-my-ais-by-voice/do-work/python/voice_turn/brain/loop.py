@@ -2396,6 +2396,10 @@ class Brain:
                 self.tasks.activate(self.note_task_id)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
+            held = self.frames_held() if self.frames_held else None
+            if held is not None:
+                reason, _since = held
+                return RunResult("error", error=f"the app is not sending the screen ({reason})")
             return RunResult(
                 "error",
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",

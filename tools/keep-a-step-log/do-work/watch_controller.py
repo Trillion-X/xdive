@@ -3,9 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+
+_URL_RE = re.compile(r"https?://(?:www\.)?([^/\s]+)[^\s]*", re.IGNORECASE)
+
+
+def _clean_for_speech(text: str, *, max_chars: int = 80) -> str:
+    """Make a task title or status line safe to read aloud: never spell out raw URLs or long prompts."""
+    cleaned = _URL_RE.sub(r"\1", text or "")
+    cleaned = " ".join(cleaned.split()).strip()
+    if len(cleaned) > max_chars:
+        cut = cleaned[:max_chars]
+        for sep in (". ", "! ", "? ", "; ", ", "):
+            idx = cut.rfind(sep)
+            if idx >= 24:
+                cut = cut[:idx]
+                break
+        cleaned = cut.rstrip(" ,;:-")
+    return cleaned
 
 if __package__:
     from . import progress_switch as progress
@@ -42,7 +60,9 @@ class Watch:
 
     def _speak(self, line: str) -> None:
         if self.say is not None and progress.is_on(self.data_dir):
-            self.say(line[:200])
+            spoken = _clean_for_speech(line, max_chars=140)
+            if spoken:
+                self.say(spoken)
 
     def link(self, job: str) -> str:
         if self._link_builder is not None:
@@ -54,6 +74,8 @@ class Watch:
         job = str(data["task_id"])
         title = data.get("title", "")
         state = data.get("state", "")
+        origin = str(data.get("origin") or "")
+        spoken_title = _clean_for_speech(title, max_chars=72)
         notes = [str(n) for n in (data.get("notes") or [])]
         st = self._jobs.get(job)
         if st is None:
@@ -70,14 +92,15 @@ class Watch:
             st["started"] = True
             self.store.add(job, "started", title)
             st["last_mono"] = time.monotonic()
-            self._speak(f"Started: {title}.")
+            if origin != "model":
+                self._speak(f"Started: {spoken_title}.")
         prev = st["notes"]
         new = notes[len(prev) :] if notes[: len(prev)] == prev else [n for n in notes if n not in prev]
         for note in new:
             failed = any(w in note.lower() for w in FAILED_WORDS)
             self.store.add(job, "failed" if failed else "check", note, ok=not failed)
             st["last_mono"] = time.monotonic()
-            if failed:
+            if failed and origin != "model":
                 self._speak(note)
         st["notes"] = prev + new
         if state in ("done", "stopped") and not st["finished"]:
@@ -85,7 +108,8 @@ class Watch:
             outcome = "stopped" if state == "stopped" else "finished"
             self.store.add(job, "finished", f"{outcome}: {title}")
             st["last_mono"] = time.monotonic()
-            self._speak(f"{outcome.capitalize()}: {title}.")
+            if origin != "model":
+                self._speak(f"{outcome.capitalize()}: {spoken_title}.")
         if self._ticker is None:
             self._ticker = asyncio.get_running_loop().create_task(self._sweep())
 

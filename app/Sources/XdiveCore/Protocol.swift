@@ -71,6 +71,10 @@ public enum EventType {
     public static let triggerOperation = "trigger.operation"
     /// Explicit surface placement update from profile/control trigger.
     public static let surfacePlacement = "surface.placement"
+    /// Live runtime update of mode, target app, capture mode, or drive consent (brain -> client).
+    public static let sessionConfigure = "session.configure"
+    /// Virtual display / surface status report (client -> brain).
+    public static let sessionSurface = "session.surface"
     public static let error = "error"
 }
 
@@ -176,6 +180,61 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.capture = capture.rawValue
         self.confirmations = confirmations ? nil : false
         self.capabilities = capabilities
+    }
+}
+
+public struct SessionConfigure: Codable, Equatable, Sendable {
+    public var mode: String? = nil
+    public var target_app: String? = nil
+    public var clear_target_app: Bool? = nil
+    public var capture_mode: String? = nil
+    public var drive_consent: Bool? = nil
+    public var surface: String? = nil
+    public var actor_id: String? = nil
+    public var virtual_width: Int? = nil
+    public var virtual_height: Int? = nil
+    public var detach_virtual: Bool? = nil
+    public var place_app_on_virtual: String? = nil
+    public var create_new_window: Bool? = nil
+}
+
+public struct SessionSurfaceReport: Codable, Equatable, Sendable {
+    public var actor_id: String
+    public var surface: String
+    public var display_id: UInt32
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public var available: Bool
+    public var placed_app: String? = nil
+    public var placed_ok: Bool? = nil
+    public var error: String? = nil
+
+    public init(
+        actor_id: String,
+        surface: String,
+        display_id: UInt32,
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        available: Bool,
+        placed_app: String? = nil,
+        placed_ok: Bool? = nil,
+        error: String? = nil
+    ) {
+        self.actor_id = actor_id
+        self.surface = surface
+        self.display_id = display_id
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.available = available
+        self.placed_app = placed_app
+        self.placed_ok = placed_ok
+        self.error = error
     }
 }
 

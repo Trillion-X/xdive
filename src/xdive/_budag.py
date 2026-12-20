@@ -219,6 +219,7 @@ def ensure_voice_turn() -> ModuleType:
             smart_turn_env="XDIVE_SMART_TURN",
             span_cli_env="XDIVE_SPAN_CLI",
             pointer_env="XDIVE_POINTER",
+            line_join_ms_env="XDIVE_LINE_JOIN_MS",
             marks=marks_adapter,
             hearing_data=_hearing_data,
             get_provider=_get_provider,

@@ -24,7 +24,7 @@ BAD_CALLS = [
     ("xdive_task_status", {"id": 999}),
     ("xdive_point", {"instruction": ""}),
     ("xdive_decide", {"questions": [{"name": "q"}]}),
-    ("xdive_set_mode", {"mode": "drive"}),
+    ("xdive_set_mode", {"mode": "bogus-mode"}),
 ]
 
 

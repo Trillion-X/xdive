@@ -111,6 +111,7 @@ def test_fast_tier_ack_never_swallows_real_command_and_delivers_to_all_targeted_
     async def run():
         h = hub()
         h.cfg.answer_routes = str(routes)
+        h.cfg.fast_ack_on_agent_delivery = True
         deliveries: list[tuple[str, str]] = []
         h.hearing.on_unanswered = lambda listener, heard: deliveries.append((listener.name or listener.client, heard["text"])) or True
         with socket_dir() as tmp:
@@ -386,6 +387,7 @@ def test_bug3_fast_first_words_uses_targeted_actors_seat_voice(monkeypatch, tmp_
     async def run():
         h = hub()
         h.cfg.answer_routes = str(routes)
+        h.cfg.fast_ack_on_agent_delivery = True
         h.hearing.voices["Neon"] = "record:voice:kokoro-af_bella"
         h.hearing.on_unanswered = lambda listener, heard: True
         neon = h.hearing.touch("t3-neon-1", name="Neon", where={"T3CODE_THREAD_ID": "thread-1"})
@@ -398,5 +400,272 @@ def test_bug3_fast_first_words_uses_targeted_actors_seat_voice(monkeypatch, tmp_
                 s.speaker = sp
                 await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
                 assert spoken_calls == [("On it right now.", "record:voice:kokoro-af_bella")]
+
+    asyncio.run(run())
+
+
+def test_default_silent_on_agent_delivery_prevents_clueless_fast_tier_replies_while_delivering_to_agent(
+    monkeypatch, tmp_path
+):
+    """Default `silent_on_agent_delivery`: when a live connected external agent (e.g. Neon) is the
+    delivery target, the local fast-tier model NEVER speaks fake out-of-context replies on its behalf,
+    while pure local check-ins (`Can you hear me?`) still answer locally unless `fast_tier_policy=silent_ack`."""
+    routes = tmp_path / "model-routes.json"
+    routes.write_text(
+        json.dumps(
+            {
+                "answer-a-persons-message": {
+                    "answerer": {"model": "fast-ack", "url": "http://127.0.0.1:1/a", "system": "You are {name}."},
+                    "router": {
+                        "url": "http://127.0.0.1:1/r",
+                        "question": "answer now or real work?",
+                        "options": ["answer now", "real work"],
+                        "answers_now_when": "answer now",
+                    },
+                }
+            }
+        )
+    )
+
+    fast_calls: list[str] = []
+
+    async def fast_route(row, text):
+        fast_calls.append(f"route:{text}")
+        return "answer now"
+
+    async def fast_sentences(row, text, name, context=None):
+        fast_calls.append(f"sentences:{text}")
+        yield "Yes, we are live."
+
+    spoken = iter(
+        [
+            "Alright, are we live?",
+            "Can you hear me?",
+            "Can you hear me?",
+        ]
+    )
+
+    async def transcribe(pcm, rate):
+        return next(spoken)
+
+    monkeypatch.setattr(answer, "route", fast_route)
+    monkeypatch.setattr(answer, "sentences", fast_sentences)
+    monkeypatch.setattr("xdive.server.session.make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+    monkeypatch.setattr("xdive.server.session.heard_speech", lambda *_: True)
+
+    async def run():
+        h = hub()
+        h.cfg.answer_routes = str(routes)
+        assert h.cfg.fast_ack_on_agent_delivery is False
+        deliveries: list[tuple[str, str]] = []
+        h.hearing.on_unanswered = (
+            lambda listener, heard: deliveries.append((listener.name or listener.client, heard["text"])) or True
+        )
+        with socket_dir() as tmp:
+            async with app_session(h, tmp, "app") as (ws, s):
+                s.conversation.folder = tmp_path / "conversation"
+                said: list[str] = []
+                s.speaker = fake_speaker(said)
+                receipts: list[dict] = []
+                orig_emit = s.emit
+
+                async def capture_emit(kind, **data):
+                    if kind == "voice.routing.receipt":
+                        receipts.append(data)
+                    return await orig_emit(kind, **data)
+
+                s.emit = capture_emit
+                neon = h.hearing.touch("t3-neon-1", name="Neon", where={"T3CODE_THREAD_ID": "thread-1"})
+                neon.listens = True
+
+                # 1. Ordinary speech routed to Neon -> fast-tier NEVER invoked, silent_ack, delivered to Neon!
+                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
+                assert said == []
+                assert fast_calls == []
+                assert deliveries == [("Neon", "Alright, are we live?")]
+                assert receipts[-1]["ack_mode"] == "silent_ack"
+                assert receipts[-1]["fast_spoke"] is False
+
+                # 2. Pure local check-in ("Can you hear me?") STILL answers locally without waking Neon!
+                deliveries.clear()
+                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
+                assert said == ["Yes, we are live."]
+                assert deliveries == []
+                assert receipts[-1]["ack_mode"] == "local_only"
+                assert receipts[-1]["fast_spoke"] is True
+
+                # 3. Session override `fast_tier_policy="silent_ack"` silences even local check-ins!
+                said.clear()
+                fast_calls.clear()
+                s.speaker = None
+                await s.create({"modes": ["dry-run"], "fast_tier_policy": "silent_ack"})
+                s.speaker = fake_speaker(said)
+                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
+                assert said == []
+                assert fast_calls == []
+                assert deliveries == [("Neon", "Can you hear me?")]
+                assert receipts[-1]["ack_mode"] == "silent_ack"
+                assert receipts[-1]["fast_spoke"] is False
+
+    asyncio.run(run())
+
+
+def test_fast_ack_on_agent_delivery_configurable_via_env_config_and_session(monkeypatch, tmp_path):
+    """Verify full N x N configurability across env vars, Config, session overrides, and planner fallback."""
+    import pytest
+    from xdive.config import ConfigError, load_config
+
+    # 1. Config/env defaults & overrides
+    monkeypatch.delenv("XDIVE_FAST_ACK_ON_AGENT_DELIVERY", raising=False)
+    monkeypatch.delenv("XDIVE_FAST_TIER_POLICY", raising=False)
+    cfg_default = load_config(path=tmp_path / "empty.toml") if (tmp_path / "empty.toml").exists() else load_config()
+    assert cfg_default.fast_ack_on_agent_delivery is False
+    assert cfg_default.fast_tier_policy == ""
+
+    monkeypatch.setenv("XDIVE_FAST_ACK_ON_AGENT_DELIVERY", "1")
+    cfg_env_on = load_config()
+    assert cfg_env_on.fast_ack_on_agent_delivery is True
+
+    monkeypatch.setenv("XDIVE_FAST_TIER_POLICY", "ack_and_deliver")
+    cfg_policy_on = load_config()
+    assert cfg_policy_on.fast_tier_policy == "ack_and_deliver"
+
+    monkeypatch.setenv("XDIVE_FAST_TIER_POLICY", "bogus_policy")
+    with pytest.raises(ConfigError):
+        load_config()
+    monkeypatch.delenv("XDIVE_FAST_ACK_ON_AGENT_DELIVERY", raising=False)
+    monkeypatch.delenv("XDIVE_FAST_TIER_POLICY", raising=False)
+
+    # 2. Session-level opt-in & opt-out overrides + planner fallback when no agents are connected
+    routes = tmp_path / "model-routes.json"
+    routes.write_text(
+        json.dumps(
+            {
+                "answer-a-persons-message": {
+                    "answerer": {"model": "fast-ack", "url": "http://127.0.0.1:1/a", "system": "You are {name}."},
+                    "router": {
+                        "url": "http://127.0.0.1:1/r",
+                        "question": "answer now or real work?",
+                        "options": ["answer now", "real work"],
+                        "answers_now_when": "answer now",
+                    },
+                }
+            }
+        )
+    )
+
+    async def fast_route(row, text):
+        return "answer now"
+
+    async def fast_sentences(row, text, name, context=None):
+        yield "Fast reply here."
+
+    spoken = iter(
+        [
+            "Check the build status",  # session opt-in=True with Neon -> fast reply + delivery
+            "Check the build status",  # session opt-out=False overriding cfg=True -> silent + delivery
+            "What time is it?",  # no connected agents (planner fallback) -> fast reply allowed under default!
+        ]
+    )
+
+    async def transcribe(pcm, rate):
+        return next(spoken)
+
+    monkeypatch.setattr(answer, "route", fast_route)
+    monkeypatch.setattr(answer, "sentences", fast_sentences)
+    monkeypatch.setattr("xdive.server.session.make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+    monkeypatch.setattr("xdive.server.session.heard_speech", lambda *_: True)
+
+    async def run():
+        h = hub()
+        h.cfg.answer_routes = str(routes)
+        deliveries: list[str] = []
+        h.hearing.on_unanswered = lambda listener, heard: deliveries.append(listener.name or listener.client) or True
+        with socket_dir() as tmp:
+            async with app_session(h, tmp, "app") as (ws, s):
+                s.conversation.folder = tmp_path / "conversation"
+                said: list[str] = []
+                s.speaker = fake_speaker(said)
+                neon = h.hearing.touch("t3-neon-1", name="Neon", where={"T3CODE_THREAD_ID": "thread-1"})
+                neon.listens = True
+
+                # Session opt-in enables fast-tier ack alongside Neon delivery
+                s.speaker = None
+                await s.create({"modes": ["dry-run"], "fast_ack_on_agent_delivery": True})
+                s.speaker = fake_speaker(said)
+                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
+                assert said == ["Fast reply here."]
+                assert deliveries == ["Neon"]
+
+                # Session explicit False overrides config True
+                said.clear()
+                deliveries.clear()
+                h.cfg.fast_ack_on_agent_delivery = True
+                s.speaker = None
+                await s.create({"modes": ["dry-run"], "fast_ack_on_agent_delivery": False})
+                s.speaker = fake_speaker(said)
+                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
+                assert said == []
+                assert deliveries == ["Neon"]
+
+                # Planner fallback (zero connected agents) still allows fast-tier under default policy!
+                deliveries.clear()
+                h.hearing.listeners.clear()
+                h.cfg.fast_ack_on_agent_delivery = False
+                s.fast_ack_on_agent_delivery = None
+                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
+                assert said == ["Fast reply here."]
+                assert deliveries == []
+
+    asyncio.run(run())
+
+
+def test_passive_anonymous_mcp_on_different_thread_never_fanned_out_alongside_named_agent(monkeypatch):
+    """Live bug regression (`mcp_21f46cfc5ea44722bbd3f397921c444e, Neon` waking `you` + `Neon`):
+    an unnamed passive `mcp_<hex>` present socket on another T3 thread must NOT be fanned out
+    alongside named `Neon` on unaddressed speech, while still working as fallback when alone."""
+    spoken = iter(["Alright, are we live?", "Are you still there on your own?"])
+
+    async def transcribe(pcm, rate):
+        return next(spoken)
+
+    monkeypatch.setattr("xdive.server.session.make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+    monkeypatch.setattr("xdive.server.session.heard_speech", lambda *_: True)
+
+    async def run():
+        h = hub()
+        woke: list[str] = []
+        h.hearing.can_wake = lambda listener: bool(listener.where)
+        h.hearing.on_unanswered = lambda listener, heard: woke.append(listener.name or listener.client) or True
+
+        # Passive unnamed MCP socket on a DIFFERENT T3 thread (never called listen, no name)
+        anon = h.hearing.touch(
+            "mcp_21f46cfc5ea44722bbd3f397921c444e",
+            where={"T3CODE_THREAD_ID": "743d32ec-07bf-4abc-a610-e90d0abd29b5"},
+        )
+        anon.present = 1
+        anon.listens = False
+
+        # Named Neon on its own T3 thread
+        neon = h.hearing.touch(
+            "mcp_b16be749b26f4146bb857161281bdc47#neon",
+            name="Neon",
+            where={"T3CODE_THREAD_ID": "5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d"},
+        )
+        neon.listens = True
+
+        with socket_dir() as tmp:
+            async with app_session(h, tmp, "app") as (ws, s):
+                s.speaker = fake_speaker([])
+
+                # 1. With Neon on-call, unaddressed speech goes ONLY to Neon (never spams passive mcp_<hex>!)
+                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
+                assert woke == ["Neon"], f"expected only Neon, got {woke}"
+
+                # 2. If Neon leaves and only the unnamed open chat remains, fallback still delivers to it!
+                woke.clear()
+                del h.hearing.listeners["mcp_b16be749b26f4146bb857161281bdc47#neon"]
+                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
+                assert woke == ["mcp_21f46cfc5ea44722bbd3f397921c444e"], f"expected fallback delivery, got {woke}"
 
     asyncio.run(run())

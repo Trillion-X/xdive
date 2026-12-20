@@ -86,6 +86,7 @@ fn run_bench() {
         speaker_verified: true,
         signal_confidence: Some(0.95),
         use_config_triggers: true,
+        fast_tier_policy: None,
         config: cfg.clone(),
     };
     let t0 = Instant::now();

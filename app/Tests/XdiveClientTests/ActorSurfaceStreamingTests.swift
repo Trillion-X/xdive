@@ -389,4 +389,82 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
         #expect(hub.feedStates[actor.id]?.providerID == "activity_canvas")
         #expect(hub.feedStates[actor.id]?.fallbackReason?.contains("Screen Recording") == true)
     }
+
+    @Test func virtualDisplayBoundsWaitPollsUntilCoreGraphicsReportsNonZeroBounds() {
+        var polls = 0
+        let resolved = ClientSession.waitForDisplayBounds(
+            displayID: 4242,
+            maxWaitSeconds: 0.2,
+            pollIntervalUs: 1_000,
+            boundsProvider: { _ in
+                polls += 1
+                if polls < 4 {
+                    return .zero
+                }
+                return CGRect(x: 1512, y: 0, width: 1280, height: 800)
+            }
+        )
+        #expect(polls == 4)
+        #expect(resolved == CGRect(x: 1512, y: 0, width: 1280, height: 800))
+    }
+
+    @Test func virtualDisplayWindowFrameInsetsBelowMenuBarAndEnforcesMinSize() {
+        let standard = ClientSession.virtualDisplayWindowFrame(
+            for: CGRect(x: 1512, y: 0, width: 1280, height: 800)
+        )
+        #expect(standard.origin == CGPoint(x: 1512, y: 32))
+        #expect(standard.size == CGSize(width: 1280, height: 768))
+
+        let compact = ClientSession.virtualDisplayWindowFrame(
+            for: CGRect(x: 2000, y: 100, width: 600, height: 490)
+        )
+        #expect(compact.origin == CGPoint(x: 2000, y: 132))
+        #expect(compact.size == CGSize(width: 640, height: 480))
+    }
+
+    @Test func newWindowMenuItemPriorityMatchesFileNewWindowAndExcludesPrivateOrTabItems() {
+        let exactFile = ClientSession.newWindowMenuItemPriority(
+            title: "New Window",
+            cmdChar: "N",
+            cmdModifiers: 0,
+            topMenuTitle: "File"
+        )
+        let finderWin = ClientSession.newWindowMenuItemPriority(
+            title: "New Finder Window",
+            cmdChar: "N",
+            cmdModifiers: 0,
+            topMenuTitle: "File"
+        )
+        let cmdNFallback = ClientSession.newWindowMenuItemPriority(
+            title: "New Document…",
+            cmdChar: "N",
+            cmdModifiers: 0,
+            topMenuTitle: "File"
+        )
+        let privateWin = ClientSession.newWindowMenuItemPriority(
+            title: "New Private Window",
+            cmdChar: "N",
+            cmdModifiers: 1,
+            topMenuTitle: "File"
+        )
+        let incognitoWin = ClientSession.newWindowMenuItemPriority(
+            title: "New Incognito Window",
+            cmdChar: "N",
+            cmdModifiers: 1,
+            topMenuTitle: "File"
+        )
+        let newTab = ClientSession.newWindowMenuItemPriority(
+            title: "New Tab",
+            cmdChar: "T",
+            cmdModifiers: 0,
+            topMenuTitle: "File"
+        )
+
+        #expect(exactFile == 100)
+        #expect(finderWin > cmdNFallback)
+        #expect(cmdNFallback > 0)
+        #expect(privateWin == 0)
+        #expect(incognitoWin == 0)
+        #expect(newTab == 0)
+    }
 }

@@ -134,7 +134,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updates = u
         installMenu()
         u.start()
+        CommandBox.seedDefaultStatusItemPosition(in: .standard)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.autosaveName = CommandBox.statusItemAutosaveName
         item.button?.appearance = nil
         item.button?.window?.appearance = nil
         item.button?.image = StatusIcon.image(running: false)

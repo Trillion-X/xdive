@@ -16,9 +16,9 @@ from xdive.audio.vad import EnergyVAD
 WINDOW_S = json.loads(files("xdive").joinpath("hearing.json").read_text(encoding="utf-8"))["line_join"]["join_window_ms"] / 1000
 
 
-def _run(fragments):
+def _run(fragments, window_s: float = WINDOW_S):
     """What the session does with each heard piece: finished goes out, unfinished is held. Returns (time, text) sent."""
-    join = LineJoin(WINDOW_S)
+    join = LineJoin(window_s)
     sent = []
     for t, text, finished in fragments:
         # a held line whose window passed in quiet goes out before the next piece is heard
@@ -34,17 +34,93 @@ def _run(fragments):
     return sent
 
 
+def test_default_join_window_is_2500_ms():
+    assert WINDOW_S == 2.5
+
+
 def test_four_fragments_become_one_line_sent_when_the_person_finishes():
     fragments = [
         (0.0, "And what I'm basically thinking here", False),
         (1.0, "Is", False),
         (2.0, "That", False),
-        (10.0, "You could please uh okay, what the fuck dude? I'm talking and it's just sending the messages way too early.", True),
+        (4.0, "You could please check the build and run the tests.", True),
     ]
     assert _run(fragments) == [
+        (4.0, "And what I'm basically thinking here Is That You could please check the build and run the tests."),
+    ]
+
+
+def test_longer_pause_requires_configured_window_so_default_never_freezes_10s():
+    long_pause_fragments = [
+        (0.0, "And what I'm basically thinking here", False),
+        (1.0, "Is", False),
+        (2.0, "That", False),
+        (10.0, "You could please uh okay, what the fuck dude? I'm talking and it's just sending the messages way too early.", True),
+    ]
+    # Default 2.5s window releases after the 2.5s quiet gap rather than freezing for 10s.
+    default_sent = _run(long_pause_fragments)
+    assert len(default_sent) == 2
+    assert default_sent[0][1] == "And what I'm basically thinking here Is That"
+    # Users who prefer a 10s window can configure it explicitly and join across an 8s gap.
+    assert _run(long_pause_fragments, window_s=10.0) == [
         (10.0, "And what I'm basically thinking here Is That You could please uh okay, what the fuck dude? "
                "I'm talking and it's just sending the messages way too early."),
     ]
+
+
+def test_line_join_window_is_configurable_via_env_config_profile_and_session(monkeypatch, tmp_path):
+    from xdive.config import Config, load_config
+    from xdive.server.session import Session
+
+    monkeypatch.delenv("XDIVE_LINE_JOIN_MS", raising=False)
+    monkeypatch.delenv("VOICE_TURN_LINE_JOIN_MS", raising=False)
+
+    # 1. Default from hearing.json is 2500 ms.
+    cfg = Config(data_dir=str(tmp_path))
+    s = Session(cfg)
+    assert s._resolve_line_join_ms() == 2500
+    assert s.line_join.window_s == 2.5
+
+    # 2. Active person profile (`actor-profiles.json`) overrides default.
+    profile_path = tmp_path / "actor-profiles.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                "active_profile_id": "p1",
+                "profiles": {"p1": {"turn_release": {"join_window_ms": 3400}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert s._resolve_line_join_ms() == 3400
+
+    # Top-level profile `line_join_ms` also works.
+    profile_path.write_text(
+        json.dumps(
+            {
+                "active_profile_id": "p1",
+                "profiles": {"p1": {"line_join_ms": 3800}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert s._resolve_line_join_ms() == 3800
+
+    # 3. Config `line_join_ms` overrides profile.
+    cfg_explicit = Config(data_dir=str(tmp_path), line_join_ms=4200)
+    s_cfg = Session(cfg_explicit)
+    assert s_cfg._resolve_line_join_ms() == 4200
+    assert s_cfg.line_join.window_s == 4.2
+
+    # 4. XDIVE_LINE_JOIN_MS env var overrides config/profile and loads via load_config().
+    monkeypatch.setenv("XDIVE_LINE_JOIN_MS", "1750")
+    loaded = load_config(overrides={"data_dir": str(tmp_path)})
+    assert loaded.line_join_ms == 1750
+    assert s_cfg._resolve_line_join_ms() == 1750
+
+    # 5. Per-session `turn_release_overrides` takes top precedence.
+    s_cfg.turn_release_overrides = {"join_window_ms": 5000}
+    assert s_cfg._resolve_line_join_ms() == 5000
 
 
 def test_a_held_line_goes_out_once_the_person_stays_quiet_for_the_window():

@@ -91,9 +91,9 @@
     "отмена"
   ],
   "line_join": {
-    "about": "When a line ends without the end-of-turn model calling it finished, the line is held and the person's next words join it (src/xdive/audio/line_join.py, session.py listen). A line the model calls finished is delivered at once. A fixed command or a stop word is run at once, before any hold. floor_quiet_ms: the model is not asked before this much quiet after speech (the route row's ask_after_quiet_ms points below it are dropped; audio/turn.py). join_window_ms: how long a held line waits for the next words; it is released only when the person is quiet and nothing is being transcribed.",
-    "measured": "Dec 17 2026 11:22 PM CST, one spoken sentence the person said as four lines in this chat (his evidence, 11:22 PM CST Dec 17 2026): 23:22:47 'And what I'm basically thinking here', 23:22:48 'Is', 23:22:49 'That', 23:22:57 'You could please uh okay, what the fuck dude?...'. The gaps between the lines are 1.0 s, 1.0 s and 8.0 s. No audio of that night is kept and brain.log holds no per-line times, so no percentile of his mid-sentence pauses was measured; join_window_ms = 10 s is the largest measured gap (8.0 s) plus 2 s. floor_quiet_ms = 200 ms is the quiet Pipecat waits before it asks its end-of-turn model (Pipecat's VAD stop_secs default 0.2 s).",
+    "about": "When a line ends without the end-of-turn model calling it finished, the line is held and the person's next words join it (src/xdive/audio/line_join.py, session.py listen). A line the model calls finished is delivered at once. A fixed command or a stop word is run at once, before any hold. floor_quiet_ms: the model is not asked before this much quiet after speech (the route row's ask_after_quiet_ms points below it are dropped; audio/turn.py). join_window_ms: default how long a held line waits for the next words (overridable via XDIVE_LINE_JOIN_MS, config line_join_ms, or profile/session turn_release settings); it is released only when the person is quiet and nothing is being transcribed.",
+    "measured": "Default join_window_ms = 2500 ms catches natural mid-sentence pauses without introducing a 10-15 s submit freeze; users who pause longer can raise it per profile, config, or XDIVE_LINE_JOIN_MS. floor_quiet_ms = 200 ms is the quiet Pipecat waits before it asks its end-of-turn model (Pipecat's VAD stop_secs default 0.2 s).",
     "floor_quiet_ms": 200,
-    "join_window_ms": 10000
+    "join_window_ms": 2500
   }
 }

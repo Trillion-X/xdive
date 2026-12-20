@@ -83,6 +83,7 @@ _STATE: dict[str, Any] = {
     "smart_turn_env": "VOICE_TURN_SMART_TURN",
     "span_cli_env": "VOICE_TURN_SPAN_CLI",
     "pointer_env": "VOICE_TURN_POINTER",
+    "line_join_ms_env": "VOICE_TURN_LINE_JOIN_MS",
     "marks": _NullMarks,
     "hearing_data": None,
     "get_provider": None,
@@ -177,7 +178,7 @@ def hearing_data() -> dict[str, Any]:
         "ask_which": "Which one did you mean: {names}?",
         "mic": {"pause_phrases": ["pause"], "resume_phrases": ["resume", "continue", "unpause"]},
         "stop_on_onset": {"loudspeaker_transports": ["bltn"], "confirm_ms": 250, "speech_threshold": 0.7, "speech_share": 0.6},
-        "line_join": {"floor_quiet_ms": 200, "join_window_ms": 10000},
+        "line_join": {"floor_quiet_ms": 200, "join_window_ms": 2500},
     }
 
 

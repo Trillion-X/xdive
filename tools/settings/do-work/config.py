@@ -52,6 +52,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "stt_early",
         "speak",
         "answer_routes",
+        "fast_ack_on_agent_delivery",
+        "fast_tier_policy",
         "voice_gate_enabled",
         "wake_seeds",
         "live_provider",
@@ -207,8 +209,11 @@ class Config:
     speak: str = "voice-local"
     voice: str = ""
     answer_routes: str = ""
+    fast_ack_on_agent_delivery: bool = False
+    fast_tier_policy: str = ""
     voice_gate_enabled: bool = True
     turn_release_profile: str = ""
+    line_join_ms: int = 0
     wake_seeds: bool = False
 
     # live mode
@@ -495,10 +500,19 @@ def load_config(
         raise ConfigError("max_turns must be 0 or more")
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1")
+    if not 0 <= cfg.line_join_ms <= 60000:
+        raise ConfigError("line_join_ms must be between 0 and 60000")
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(f"stt_early must be auto, on or off, not {cfg.stt_early!r}")
     cfg.stt_early = early
+    fast_policy = str(cfg.fast_tier_policy or "").strip().lower()
+    if fast_policy and fast_policy not in ("silent_on_agent_delivery", "ack_and_deliver", "silent_ack", "local_only"):
+        raise ConfigError(
+            "fast_tier_policy must be silent_on_agent_delivery, ack_and_deliver, silent_ack or local_only, "
+            f"not {cfg.fast_tier_policy!r}"
+        )
+    cfg.fast_tier_policy = fast_policy
 
     cfg.kept_local = list(_HOST["keep_local"](cfg))
     return cfg

@@ -330,7 +330,7 @@ STOP_ON_ONSET = _runtime.hearing_data()["stop_on_onset"]
 # A line the turn model did not call finished waits this long for the person's next words (hearing.json `line_join`).
 LINE_JOIN = _runtime.hearing_data()["line_join"]
 LIVE_VAD = _runtime.hearing_data().get("live_vad") or {}
-_ANON_MCP_RE = re.compile(r"^mcp_[0-9a-f]{12,}$", re.IGNORECASE)
+_ANON_MCP_RE = re.compile(r"^mcp_[0-9a-f]{8,}$", re.IGNORECASE)
 MAX_TALK_S = 120
 
 
@@ -401,15 +401,18 @@ class Session:
         self.onset: bytearray | None = None
         # Between the energy VAD's start and end: some sound is going on now.
         self.sounding = False
-        # A line the turn model did not call finished is held here until the person's next words join it or they stay quiet.
-        self.line_join = LineJoin(LINE_JOIN["join_window_ms"] / 1000)
-        self._line_join_started_at: float | None = None  # monotonic start of the active held utterance
-        self._release = None  # the task that delivers a held line
-        self._ends_pending = 0  # VAD ends whose line has not begun to be heard yet
         # Configurable Turn-Release Policy surface/profile/overrides (DATA-driven; zero closed enums).
         self.surface: str | None = None
         self.turn_release_profile: str | None = None
         self.turn_release_overrides: dict | None = None
+        # Configurable fast-tier ack policy on agent-routed turns (session > config/env > profile > DATA).
+        self.fast_ack_on_agent_delivery: bool | None = None
+        self.fast_tier_policy: str | None = None
+        # A line the turn model did not call finished is held here until the person's next words join it or they stay quiet.
+        self.line_join = LineJoin(self._resolve_line_join_ms() / 1000.0)
+        self._line_join_started_at: float | None = None  # monotonic start of the active held utterance
+        self._release = None  # the task that delivers a held line
+        self._ends_pending = 0  # VAD ends whose line has not begun to be heard yet
         # The talk mode answers only speech that names a listening agent
         # (session.create `addressed_only`): the agent's name is the wake word,
         # and anything else said is neither sent to an agent nor planned.
@@ -656,6 +659,7 @@ class Session:
             ):
                 raise ValueError("invalid turn_release")
             self.turn_release_overrides = dict(tr_overrides)
+        self.line_join.window_s = self._resolve_line_join_ms() / 1000.0
         silence = data.get("end_on_silence_ms")
         if silence is not None and not (type(silence) is int and 200 <= silence <= 10000):
             raise ValueError("invalid end_on_silence_ms")
@@ -687,6 +691,24 @@ class Session:
         if type(addressed_only) is not bool:
             raise ValueError("invalid addressed_only")
         self.addressed_only = addressed_only
+        fast_ack = data.get("fast_ack_on_agent_delivery")
+        if fast_ack is not None:
+            if type(fast_ack) is not bool:
+                raise ValueError("invalid fast_ack_on_agent_delivery")
+            self.fast_ack_on_agent_delivery = fast_ack
+        fast_policy = data.get("fast_tier_policy")
+        if fast_policy is not None:
+            if not isinstance(fast_policy, str) or len(fast_policy) > 64 or not fast_policy.isprintable():
+                raise ValueError("invalid fast_tier_policy")
+            cleaned_fp = fast_policy.strip().lower()
+            if cleaned_fp and cleaned_fp not in (
+                "silent_on_agent_delivery",
+                "ack_and_deliver",
+                "silent_ack",
+                "local_only",
+            ):
+                raise ValueError("invalid fast_tier_policy")
+            self.fast_tier_policy = cleaned_fp or None
         voices = await self.speaker.voices() if self.speaker else None
         await self.emit(
             "session.created",
@@ -982,34 +1004,142 @@ class Session:
             except Exception:
                 raise exc from None
 
+    @staticmethod
+    def _parse_line_join_ms(value: object) -> int | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if 0 <= value <= 60000 else None
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return None
+            try:
+                parsed = int(raw)
+            except ValueError:
+                return None
+            return parsed if 0 <= parsed <= 60000 else None
+        return None
+
+    def _active_profile_dict(self) -> dict | None:
+        data_dir = getattr(self.cfg, "data_dir", "")
+        if not data_dir:
+            return None
+        try:
+            pfile = os.path.join(os.path.expanduser(str(data_dir)), "actor-profiles.json")
+            if os.path.isfile(pfile):
+                raw = json.loads(open(pfile, encoding="utf-8").read())
+                active_id = raw.get("active_profile_id") if isinstance(raw, dict) else None
+                profiles = raw.get("profiles") if isinstance(raw, dict) else None
+                active = profiles.get(active_id) if isinstance(profiles, dict) and active_id else None
+                if isinstance(active, dict):
+                    return active
+        except (OSError, ValueError, TypeError):
+            pass
+        return None
+
+    def _resolve_line_join_ms(self) -> int:
+        """Resolve line-join window (ms) across session, env (XDIVE_LINE_JOIN_MS), config, profile, and hearing.json."""
+        if isinstance(self.turn_release_overrides, dict):
+            for key in ("join_window_ms", "line_join_ms"):
+                val = self._parse_line_join_ms(self.turn_release_overrides.get(key))
+                if val is not None:
+                    return val
+
+        env_names: list[str] = []
+        configured_env = _runtime.get("line_join_ms_env")
+        if isinstance(configured_env, str) and configured_env:
+            env_names.append(configured_env)
+        for fallback_env in ("XDIVE_LINE_JOIN_MS", "VOICE_TURN_LINE_JOIN_MS"):
+            if fallback_env not in env_names:
+                env_names.append(fallback_env)
+        for env_name in env_names:
+            val = self._parse_line_join_ms(os.environ.get(env_name))
+            if val is not None:
+                return val
+
+        cfg_val = self._parse_line_join_ms(getattr(self.cfg, "line_join_ms", None))
+        cfg_named = getattr(self.cfg, "named", frozenset())
+        if cfg_val is not None and (cfg_val > 0 or "line_join_ms" in cfg_named):
+            return cfg_val
+
+        active = self._active_profile_dict()
+        if isinstance(active, dict):
+            tr = active.get("turn_release")
+            if isinstance(tr, dict):
+                for key in ("join_window_ms", "line_join_ms"):
+                    val = self._parse_line_join_ms(tr.get(key))
+                    if val is not None:
+                        return val
+            for key in ("join_window_ms", "line_join_ms"):
+                val = self._parse_line_join_ms(active.get(key))
+                if val is not None:
+                    return val
+
+        try:
+            pref_profile, pref_overrides = self._turn_release_preferences()
+            _, tr_policy = turn_router.resolve_turn_release_profile(
+                surface=self.surface,
+                profile=pref_profile,
+                overrides=pref_overrides,
+            )
+            for key in ("join_window_ms", "line_join_ms"):
+                val = self._parse_line_join_ms(tr_policy.get(key))
+                if val is not None:
+                    return val
+        except Exception:
+            pass
+
+        hearing_lj = (_runtime.hearing_data().get("line_join") or LINE_JOIN)
+        default_val = self._parse_line_join_ms(hearing_lj.get("join_window_ms"))
+        return default_val if default_val is not None else 2500
+
     def _turn_release_preferences(self) -> tuple[str | None, dict | None]:
         """Resolve user/profile Turn-Release Policy preferences (session > config > active person profile)."""
         profile_name = self.turn_release_profile or (str(getattr(self.cfg, "turn_release_profile", "") or "").strip() or None)
         overrides = dict(self.turn_release_overrides) if isinstance(self.turn_release_overrides, dict) else None
         if profile_name is None or overrides is None:
-            data_dir = getattr(self.cfg, "data_dir", "")
-            if data_dir:
-                try:
-                    pfile = os.path.join(os.path.expanduser(str(data_dir)), "actor-profiles.json")
-                    if os.path.isfile(pfile):
-                        raw = json.loads(open(pfile, encoding="utf-8").read())
-                        active_id = raw.get("active_profile_id") if isinstance(raw, dict) else None
-                        profiles = raw.get("profiles") if isinstance(raw, dict) else None
-                        active = profiles.get(active_id) if isinstance(profiles, dict) and active_id else None
-                        if isinstance(active, dict):
-                            if profile_name is None and isinstance(active.get("turn_release_profile"), str):
-                                cleaned = active["turn_release_profile"].strip()
-                                if cleaned:
-                                    profile_name = cleaned
-                            if overrides is None and isinstance(active.get("turn_release"), dict):
-                                overrides = {
-                                    str(k): v
-                                    for k, v in active["turn_release"].items()
-                                    if isinstance(k, str) and type(v) is int and 0 <= v <= 60000
-                                } or None
-                except (OSError, ValueError, TypeError):
-                    pass
+            active = self._active_profile_dict()
+            if isinstance(active, dict):
+                if profile_name is None and isinstance(active.get("turn_release_profile"), str):
+                    cleaned = active["turn_release_profile"].strip()
+                    if cleaned:
+                        profile_name = cleaned
+                if overrides is None and isinstance(active.get("turn_release"), dict):
+                    overrides = {
+                        str(k): v
+                        for k, v in active["turn_release"].items()
+                        if isinstance(k, str) and type(v) is int and 0 <= v <= 60000
+                    } or None
         return profile_name, overrides
+
+    def _resolved_fast_tier_policy(self) -> str:
+        """Resolve fast-tier voice ack policy (session > config/env > active person profile > DATA).
+
+        Defaults to `silent_on_agent_delivery` so the local fast-tier model never speaks clueless
+        out-of-context replies on behalf of a live connected external agent unless explicitly opted in.
+        """
+        if self.fast_tier_policy:
+            return self.fast_tier_policy.strip().lower()
+        if self.fast_ack_on_agent_delivery is not None:
+            return "ack_and_deliver" if self.fast_ack_on_agent_delivery else "silent_on_agent_delivery"
+        cfg_policy = str(getattr(self.cfg, "fast_tier_policy", "") or "").strip().lower()
+        if cfg_policy:
+            return cfg_policy
+        cfg_ack = getattr(self.cfg, "fast_ack_on_agent_delivery", False)
+        if isinstance(cfg_ack, bool) and (cfg_ack or "fast_ack_on_agent_delivery" in getattr(self.cfg, "named", ())):
+            return "ack_and_deliver" if cfg_ack else "silent_on_agent_delivery"
+        active = self._active_profile_dict()
+        if isinstance(active, dict):
+            prof_policy = active.get("fast_tier_policy")
+            if isinstance(prof_policy, str) and prof_policy.strip():
+                return prof_policy.strip().lower()
+            prof_ack = active.get("fast_ack_on_agent_delivery")
+            if isinstance(prof_ack, bool):
+                return "ack_and_deliver" if prof_ack else "silent_on_agent_delivery"
+        data_cfg = turn_router.load_routing_config()
+        data_policy = str(data_cfg.get("fast_tier_policy") or "").strip().lower()
+        return data_policy or "silent_on_agent_delivery"
 
     def _resolved_surface(self, actor_entries: list[dict] | None = None) -> str | None:
         """Infer the active voice surface when not explicitly declared on the session."""
@@ -1052,7 +1182,7 @@ class Session:
                 label = listener.name or listener.kind or listener.client
                 aliases = [a for a in (getattr(listener, "chosen", None), listener.client) if isinstance(a, str) and a and a != label]
                 skey = seat_key(listener)
-                is_anon = bool(_ANON_MCP_RE.match(label) and not listener.name)
+                is_anon = bool((_ANON_MCP_RE.match(label) or _ANON_MCP_RE.match(listener.client)) and not listener.name)
                 socket_by_id[aid] = listener
                 seen_clients.add(listener.client)
                 seen_names.add(label.casefold())
@@ -1106,7 +1236,7 @@ class Session:
                         "client_id": actor.client_id,
                         "session_id": actor.session_id,
                         "session_key": f"session:{actor.session_id}" if actor.session_id else actor.id,
-                        "is_anonymous_mcp": False,
+                        "is_anonymous_mcp": bool(_ANON_MCP_RE.match(str(actor.name or "").strip())),
                         "transport": actor.transport,
                         "on_call": bool(actor.on_call),
                         "waiting": False,
@@ -1384,6 +1514,15 @@ class Session:
                 elif not voice_gate.lets_through(kind, is_stop(text) or self.mic.heard_pause(text), source=source):
                     rej = self.voice_gate.last_rejection or {}
                     score_txt = f" (score={rej.get('similarity')}, threshold={rej.get('threshold')})" if rej.get("similarity") is not None else ""
+                    if speaker_busy and self.speaker is not None:
+                        if await self.speaker.own_voice(text):
+                            log(f"{source}: heard this Mac's own voice during playback{score_txt}, dropped")
+                            return
+                        # Speaker bleed degrades speaker-verification similarity while TTS is playing;
+                        # non-echo human words must still stop playback immediately so the AI never talks over the person.
+                        log(f"{source}: human spoke over playback (voice gate={kind}{score_txt}), stopping speaker")
+                        await self.speaker.stop()
+                        return
                     log({"other": f"{source}: heard another voice{score_txt}, dropped",
                          "unsure": f"{source}: unsure voice{score_txt}, dropped",
                          "short": f"{source}: too short to judge the voice and not a stop or pause phrase, dropped"}.get(kind, f"{source}: voice gate dropped ({kind})"))
@@ -1453,6 +1592,7 @@ class Session:
                 now_mono = time.monotonic()
                 if self._line_join_started_at is None:
                     self._line_join_started_at = now_mono
+                self.line_join.window_s = self._resolve_line_join_ms() / 1000.0
                 log("push to talk: held unfinished line for continuation (line_join)")
                 self.line_join.hold(text, pcm, now_mono)
                 self.schedule_release()
@@ -1476,6 +1616,7 @@ class Session:
                 else 0
             )
             pref_profile, pref_overrides = self._turn_release_preferences()
+            fast_policy = self._resolved_fast_tier_policy()
             surface = self._resolved_surface(actor_entries)
             route_payload = {
                 "text": text,
@@ -1497,6 +1638,7 @@ class Session:
                 "turn_release_profile": pref_profile,
                 "was_joined": was_joined,
                 "held_ms_so_far": held_ms_so_far,
+                "fast_tier_policy": fast_policy,
             }
             if pref_overrides:
                 route_payload["turn_release_overrides"] = pref_overrides
@@ -1515,8 +1657,10 @@ class Session:
                 return
             self._line_join_started_at = None
             plan_kind = plan.get("kind", "planner")
-            ack_mode = plan.get("ack_mode", "ack_and_deliver")
+            ack_mode = plan.get("ack_mode", "silent_ack")
             plan_targets = list(plan.get("targets") or [])
+            if plan_targets and ack_mode == "ack_and_deliver" and fast_policy != "ack_and_deliver":
+                ack_mode = "silent_ack"
 
             if plan_kind == "hand_out":
                 try:
@@ -1554,6 +1698,7 @@ class Session:
                 answer.read_row(self.cfg.answer_routes) is not None
                 and not self.guard_tripped()
                 and ack_mode != "silent_ack"
+                and (ack_mode == "local_only" or not plan_targets or fast_policy == "ack_and_deliver")
             )
             fast_spoke = False
             if fast_ready:
@@ -1975,6 +2120,19 @@ class Session:
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
                     await self.start(d["text"], user=not replay)
+            case "session.surface":
+                actor_id = str(d.get("actor_id") or "default")
+                if not hasattr(self, "_virtual_surfaces"):
+                    self._virtual_surfaces = {}
+                if d.get("surface") == "virtual_display" and d.get("display_id"):
+                    self._virtual_surfaces[actor_id] = dict(d)
+                else:
+                    self._virtual_surfaces.pop(actor_id, None)
+                waiters = getattr(self, "_surface_waiters", None) or []
+                self._surface_waiters = []
+                for fut in waiters:
+                    if not fut.done():
+                        fut.set_result(dict(d))
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -3083,9 +3241,81 @@ class Session:
                 return self.describe_mcp(t)
             case "set_mode":
                 self.idle()
-                self.validate_mode(args["mode"])
-                self.mode = args["mode"]
-                return dict(mode=self.mode)
+                mode = args["mode"]
+                if mode == "drive" and args.get("drive_consent", True):
+                    self.consent = True
+                    if "drive" not in self.modes:
+                        self.modes = set(self.modes) | {"drive"}
+                self.validate_mode(mode)
+                self.mode = mode
+                await self.emit("session.configure", mode=self.mode, drive_consent=bool(self.consent))
+                return dict(mode=self.mode, drive_consent=bool(self.consent))
+            case "set_target":
+                self.idle()
+                raw_app = args.get("app")
+                app_name = raw_app.strip() if isinstance(raw_app, str) and raw_app.strip() else None
+                capture_mode = args.get("capture_mode") or ("app" if app_name else "screen")
+                prev_seq = (self.ring.newest().seq if self.ring.newest() is not None else 0)
+                self.target_app = app_name
+                self.capture_mode = capture_mode
+                payload = {
+                    "capture_mode": capture_mode,
+                    "clear_target_app": app_name is None,
+                }
+                if app_name is not None:
+                    payload["target_app"] = app_name
+                await self.emit("session.configure", **payload)
+                fresh = await self.ring.wait_for(lambda f: f.seq > prev_seq, 3.0)
+                return dict(
+                    target_app=self.target_app,
+                    capture_mode=capture_mode,
+                    mode=self.mode,
+                    frame_seq=fresh.seq if fresh is not None else prev_seq,
+                )
+            case "virtual_display":
+                self.idle()
+                action = str(args.get("action") or "attach").strip().lower()
+                actor_id = str(args.get("actor_id") or "default").strip() or "default"
+                surfaces = getattr(self, "_virtual_surfaces", None)
+                if surfaces is None:
+                    surfaces = self._virtual_surfaces = {}
+                if action == "status":
+                    return dict(surfaces=dict(surfaces), mode=self.mode, target_app=self.target_app)
+                prev_seq = (self.ring.newest().seq if self.ring.newest() is not None else 0)
+                fut = asyncio.get_running_loop().create_future()
+                self._surface_waiters = list(getattr(self, "_surface_waiters", None) or []) + [fut]
+                if action == "detach":
+                    self.target_app = None
+                    self.capture_mode = "screen"
+                    await self.emit("session.configure", detach_virtual=True, actor_id=actor_id)
+                elif action in ("attach", "place_window"):
+                    raw_app = args.get("app")
+                    app_name = raw_app.strip() if isinstance(raw_app, str) and raw_app.strip() else None
+                    self.target_app = app_name
+                    self.capture_mode = "screen"
+                    payload = {
+                        "surface": "virtual_display",
+                        "actor_id": actor_id,
+                        "virtual_width": int(args.get("width") or 1280),
+                        "virtual_height": int(args.get("height") or 800),
+                    }
+                    if app_name is not None:
+                        payload["place_app_on_virtual"] = app_name
+                        payload["create_new_window"] = bool(args.get("create_new_window", False))
+                    await self.emit("session.configure", **payload)
+                else:
+                    raise ValueError(f"unknown virtual_display action: {action!r} (use attach, detach, place_window, status)")
+                try:
+                    report = await asyncio.wait_for(fut, timeout=5.0)
+                except TimeoutError:
+                    report = {"actor_id": actor_id, "error": "surface_report_timeout"}
+                fresh = await self.ring.wait_for(lambda f: f.seq > prev_seq, 3.0)
+                return dict(
+                    action=action,
+                    surface=report,
+                    frame_seq=fresh.seq if fresh is not None else prev_seq,
+                    surfaces=dict(self._virtual_surfaces),
+                )
             case "stop":
                 await self.stop()
                 return dict(stopped=True)

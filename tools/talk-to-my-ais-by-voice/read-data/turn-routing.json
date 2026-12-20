@@ -2,7 +2,8 @@
   "about": "DATA-driven rules for unified voice turn routing, intent classification, addressing, and AckMode x DeliverySet policy. Consumed by native Rust turn-router and thin Python/Swift adapters (zero hardcoded regexes or closed session-id lists in code).",
   "default_scope": "all_on_call",
   "conversation_s": 180.0,
-  "fast_tier_policy": "ack_and_deliver",
+  "fast_tier_policy": "silent_on_agent_delivery",
+  "anonymous_mcp_default_policy": "fallback_only",
   "turn_release": {
     "about": "DATA-driven Turn-Release Policy across all voice surfaces (live voice calls, coding/turn-based agent chats, multiplayer rooms, deliberate dictation). Open profile map with zero closed enums: users, profiles, or surfaces can select any profile id or supply custom profiles/overrides in DATA.",
     "default_profile": "thoughtful",

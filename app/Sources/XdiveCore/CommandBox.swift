@@ -11,6 +11,30 @@ import Foundation
 public enum CommandBox {
     public enum Presentation: Equatable, Sendable { case popover, floating }
 
+    /// Stable `NSStatusItem.autosaveName` so macOS persists the icon's menu-bar
+    /// slot under a predictable defaults key (`NSStatusItem Preferred Position xdive`).
+    public static let statusItemAutosaveName = "xdive"
+
+    /// AppKit's `UserDefaults` key controlling where the menu-bar icon is placed
+    /// (points from the right edge of the menu bar; smaller values sit closer to
+    /// Clock / Wi-Fi / Battery and stay visible on notched MacBooks).
+    public static let statusItemPreferredPositionKey = "NSStatusItem Preferred Position \(statusItemAutosaveName)"
+
+    /// Default right-hand priority (points from the right edge): sits immediately
+    /// beside the system indicators (Battery ~247, Wi-Fi ~209) so MacBook notches
+    /// never clip xdive off the built-in display on first launch.
+    public static let defaultStatusItemPreferredPosition: Double = 255
+
+    /// Seeds `defaultStatusItemPreferredPosition` only when the user has not
+    /// already stored a position (e.g. via Command-dragging the icon in the bar).
+    /// Must be called before creating the `NSStatusItem` / setting `autosaveName`.
+    @discardableResult
+    public static func seedDefaultStatusItemPosition(in defaults: UserDefaults) -> Bool {
+        guard defaults.object(forKey: statusItemPreferredPositionKey) == nil else { return false }
+        defaults.set(defaultStatusItemPreferredPosition, forKey: statusItemPreferredPositionKey)
+        return true
+    }
+
     /// The popover only when the icon's button is drawn, visible, on its
     /// screen and clear of the notch; the floating window otherwise.
     /// All rects in screen coordinates.

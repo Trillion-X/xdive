@@ -296,8 +296,33 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, present=False
 
     @m.tool()
     async def xdive_set_mode(mode: Mode) -> dict:
-        """Select a supported input mode while idle. Only the app can grant drive consent."""
+        """Select a supported input mode while idle."""
         return await bridge.call("set_mode", mode=mode)
+
+    @m.tool()
+    async def xdive_set_target(app: str | None = None, capture_mode: str | None = None) -> dict:
+        """Target a specific running app (e.g. 'OBS', 'Dia') for background window capture & input without stealing focus; pass app=None to return to full display."""
+        return await bridge.call("set_target", app=app, capture_mode=capture_mode)
+
+    @m.tool()
+    async def xdive_virtual_display(
+        action: str = "attach",
+        actor_id: str = "default",
+        app: str | None = None,
+        create_new_window: bool = False,
+        width: int = 1280,
+        height: int = 800,
+    ) -> dict:
+        """Manage an off-screen macOS CGVirtualDisplay for an actor ('attach', 'detach', 'status'). Optionally place an app window (or a fresh Cmd+N window) onto the virtual display without stealing focus."""
+        return await bridge.call(
+            "virtual_display",
+            action=action,
+            actor_id=actor_id,
+            app=app,
+            create_new_window=create_new_window,
+            width=width,
+            height=height,
+        )
 
     return m
 

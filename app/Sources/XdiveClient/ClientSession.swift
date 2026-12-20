@@ -133,7 +133,7 @@ public struct SessionEvents {
 /// The client half of PROTOCOL.md: streams frames up, runs commands down,
 /// acknowledges every line, NACKs on user input, releases held input on stop.
 public final class ClientSession {
-    public let config: SessionConfig
+    public var config: SessionConfig
     /// Pill timeout, copied from `config` so Settings can change it on the
     /// session that is already open.
     public var confirmCountdown: Double
@@ -369,6 +369,10 @@ public final class ClientSession {
         installCrashRelease()
     }
 
+    private var virtualDisplays: [String: VirtualDisplayHandle] = [:]
+    private var activeVirtualDisplayID: CGDirectDisplayID?
+    private var activeVirtualActorID: String?
+
     public func close() {
         stopped = true
         connection.onEvent = nil
@@ -379,6 +383,7 @@ public final class ClientSession {
         appObservers.removeAll()
         capturing = true  // no more retries
         capturer?.stop()
+        detachAllVirtualDisplays()
         // Electron apps and browsers asked for their accessibility tree go
         // back as they were: here, not on a capture restart inside the session.
         if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
@@ -541,11 +546,357 @@ public final class ClientSession {
 
     func configCapture() -> CaptureOptions {
         var o = config.capture
-        if o.targetApp == nil { o.targetApp = config.targetApp }
+        o.targetApp = config.targetApp
         o.mode = config.captureMode
-        // Screen mode: the display the user is working on (the pointer's).
-        if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
+        if let vdid = activeVirtualDisplayID {
+            o.displayID = vdid
+        } else if o.mode == .screen, let d = Displays.containing(Displays.pointer) {
+            // Screen mode: the display the user is working on (the pointer's).
+            o.displayID = d.id
+        }
         return o
+    }
+
+    private func detachAllVirtualDisplays() {
+        let all = Array(virtualDisplays.values)
+        virtualDisplays.removeAll()
+        activeVirtualDisplayID = nil
+        activeVirtualActorID = nil
+        for h in all {
+            CoreGraphicsVirtualDisplayBackend.shared.destroyDisplay(h)
+        }
+    }
+
+    /// Poll `CGDisplayBounds` after creating a virtual display so CoreGraphics has time to publish non-zero bounds.
+    /// Polls every 50ms up to 1.5s by default until `bounds.width >= 100`.
+    static func waitForDisplayBounds(
+        displayID: CGDirectDisplayID,
+        maxWaitSeconds: Double = 1.5,
+        pollIntervalUs: useconds_t = 50_000,
+        boundsProvider: (CGDirectDisplayID) -> CGRect = { CGDisplayBounds($0) }
+    ) -> CGRect {
+        var bounds = boundsProvider(displayID)
+        if bounds.width >= 100 { return bounds }
+        let attempts = max(1, Int((maxWaitSeconds * 1_000_000.0) / Double(max(1, pollIntervalUs))))
+        for _ in 0..<attempts {
+            usleep(pollIntervalUs)
+            bounds = boundsProvider(displayID)
+            if bounds.width >= 100 { break }
+        }
+        return bounds
+    }
+
+    /// Target window frame on a virtual display: inset 32pt below the top menu bar so macOS never clamps/rejects
+    /// the AX move back onto Display 1.
+    static func virtualDisplayWindowFrame(for bounds: CGRect, menuBarInset: CGFloat = 32) -> CGRect {
+        let inset = max(0, menuBarInset)
+        let origin = CGPoint(x: bounds.origin.x, y: bounds.origin.y + inset)
+        let size = CGSize(
+            width: max(640, bounds.width),
+            height: max(480, bounds.height - inset)
+        )
+        return CGRect(origin: origin, size: size)
+    }
+
+    /// Score an AXMenuItem as a candidate for creating a new normal window without activating the app.
+    /// Returns 0 for non-matches (including Private/Incognito/Tab/Profile items).
+    static func newWindowMenuItemPriority(
+        title: String,
+        cmdChar: String?,
+        cmdModifiers: Int?,
+        topMenuTitle: String
+    ) -> Int {
+        let norm = title
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "…", with: "")
+            .replacingOccurrences(of: "...", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let menuNorm = topMenuTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let excluded = ["incognito", "private", "guest", "ephemeral", "inprivate", "tor", "tab", "profile"]
+        if excluded.contains(where: { norm.contains($0) }) {
+            return 0
+        }
+
+        if norm == "new window" {
+            return (menuNorm == "file" || menuNorm == "shell") ? 100 : 90
+        }
+        if norm.hasPrefix("new ") && norm.hasSuffix(" window") {
+            return (menuNorm == "file" || menuNorm == "shell") ? 80 : 70
+        }
+        if (menuNorm == "file" || menuNorm == "shell"),
+           let ch = cmdChar?.trimmingCharacters(in: .whitespacesAndNewlines),
+           ch.caseInsensitiveCompare("n") == .orderedSame,
+           (cmdModifiers ?? 0) == 0,
+           norm.hasPrefix("new") {
+            return 60
+        }
+        return 0
+    }
+
+    /// Trigger `File -> New Window` (or equivalent) via AXMenuBar `AXPress` without activating the app or stealing focus.
+    /// Chromium/Dia and many AppKit apps ignore background `Cmd+N` CGEvents when inactive, but honor AXMenuItem `AXPress`.
+    @discardableResult
+    static func triggerNewWindowViaMenuBar(pid: pid_t) -> Bool {
+        let app = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(app.element, 0.5)
+        guard let menuBar = app.node(kAXMenuBarAttribute) else { return false }
+
+        let preferredMenus: Set<String> = ["file", "shell", "window"]
+        let orderedTopItems = menuBar.children.sorted { a, b in
+            let aPref = preferredMenus.contains(a.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            let bPref = preferredMenus.contains(b.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            return aPref && !bPref
+        }
+
+        var bestMatch: (node: AXNode, priority: Int)?
+        for topItem in orderedTopItems {
+            let topTitle = topItem.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if topTitle.isEmpty || topTitle == "apple" || topTitle == "help" { continue }
+            for menu in topItem.children where menu.role == "AXMenu" {
+                for item in menu.children where item.role == "AXMenuItem" && item.enabled {
+                    let priority = Self.newWindowMenuItemPriority(
+                        title: item.title,
+                        cmdChar: item.string(kAXMenuItemCmdCharAttribute),
+                        cmdModifiers: (item.attr(kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue,
+                        topMenuTitle: topTitle
+                    )
+                    guard priority > 0 else { continue }
+                    if bestMatch == nil || priority > bestMatch!.priority {
+                        bestMatch = (item, priority)
+                    }
+                }
+            }
+            if let best = bestMatch, best.priority >= 100 { break }
+        }
+
+        guard let target = bestMatch?.node else { return false }
+        return target.perform(kAXPressAction)
+    }
+
+    /// Move one window of `appName` onto `displayID` via AXUIElement without activating the app or stealing focus.
+    /// When `createNewWindow` is true, tries AXMenuBar `File -> New Window` (`AXPress`) first (works on Chromium/Dia/Safari/Finder
+    /// while inactive), then falls back to posting background Cmd+N to the app's PID so the user's active window stays untouched.
+    private func placeWindowOnDisplay(
+        appName: String,
+        displayID: CGDirectDisplayID,
+        displayBounds: CGRect? = nil,
+        createNewWindow: Bool
+    ) -> Bool {
+        guard let running = Apps.find(appName) else { return false }
+        let pid = running.processIdentifier
+        let axApp = AXUIElementCreateApplication(pid)
+
+        func currentWindows() -> [AXUIElement] {
+            var ref: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
+                  let list = ref as? [AXUIElement] else { return [] }
+            return list
+        }
+
+        let before = currentWindows()
+        let beforeCount = before.count
+        var targetWin: AXUIElement?
+
+        func waitForNewWindow(attempts: Int, intervalUs: useconds_t) -> AXUIElement? {
+            for _ in 0..<attempts {
+                usleep(intervalUs)
+                let after = currentWindows()
+                if after.count > beforeCount {
+                    return after.first { w in !before.contains { CFEqual($0, w) } } ?? after.first
+                }
+            }
+            return nil
+        }
+
+        if createNewWindow {
+            // 1. Prefer AXMenuBar `File -> New Window` (`AXPress`) — works cleanly on Chromium/Dia/Safari/Finder without focus steal.
+            if Self.triggerNewWindowViaMenuBar(pid: pid) {
+                targetWin = waitForNewWindow(attempts: 15, intervalUs: 80_000)
+            }
+            // 2. Fallback: send background Cmd+N directly to the app's PID (no activation, no focus steal).
+            if targetWin == nil,
+               let down = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: true),
+               let up = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: false) {
+                down.flags = .maskCommand
+                up.flags = .maskCommand
+                down.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
+                up.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
+                down.postToPid(pid)
+                usleep(20_000)
+                up.postToPid(pid)
+                targetWin = waitForNewWindow(attempts: 12, intervalUs: 80_000)
+            }
+        }
+        if targetWin == nil {
+            targetWin = currentWindows().first
+        }
+        guard let win = targetWin else { return false }
+
+        let bounds = (displayBounds.flatMap { $0.width >= 100 ? $0 : nil }) ?? CGDisplayBounds(displayID)
+        let targetFrame = Self.virtualDisplayWindowFrame(for: bounds)
+        var origin = targetFrame.origin
+        var size = targetFrame.size
+        var ok = false
+        if let posVal = AXValueCreate(.cgPoint, &origin) {
+            if AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal) == .success {
+                ok = true
+            }
+        }
+        if let sizeVal = AXValueCreate(.cgSize, &size) {
+            _ = AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sizeVal)
+        }
+        // Re-apply position after resizing in case macOS clamped the window while it still had its previous dimensions.
+        if let posVal = AXValueCreate(.cgPoint, &origin) {
+            if AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal) == .success {
+                ok = true
+            }
+        }
+        return ok
+    }
+
+    func applySessionConfigure(_ c: SessionConfigure) {
+        if let consent = c.drive_consent {
+            config.driveConsent = consent
+        }
+        if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw) {
+            config.mode = newMode
+            executor.mode = newMode
+        }
+        var captureNeedsRestart = false
+        let actorID = (c.actor_id?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "default"
+
+        if c.detach_virtual == true {
+            if let existing = virtualDisplays.removeValue(forKey: actorID) {
+                CoreGraphicsVirtualDisplayBackend.shared.destroyDisplay(existing)
+            }
+            if activeVirtualActorID == actorID || virtualDisplays.isEmpty {
+                activeVirtualDisplayID = nil
+                activeVirtualActorID = nil
+                config.capture.displayID = CGMainDisplayID()
+                captureNeedsRestart = true
+            }
+            send(EventType.sessionSurface, SessionSurfaceReport(
+                actor_id: actorID,
+                surface: "screen",
+                display_id: CGMainDisplayID(),
+                x: 0,
+                y: 0,
+                width: Double(CGDisplayBounds(CGMainDisplayID()).width),
+                height: Double(CGDisplayBounds(CGMainDisplayID()).height),
+                available: CoreGraphicsVirtualDisplayBackend.shared.isAvailable
+            ))
+        } else if c.surface == "virtual_display" {
+            let backend = CoreGraphicsVirtualDisplayBackend.shared
+            var handle = virtualDisplays[actorID]
+            if handle == nil || handle?.isActive != true {
+                let w = UInt32(max(800, min(3840, c.virtual_width ?? 1280)))
+                let h = UInt32(max(600, min(2160, c.virtual_height ?? 800)))
+                let spec = VirtualDisplaySpec(
+                    name: "xdive · \(actorID)",
+                    width: w,
+                    height: h,
+                    refreshRate: 60.0,
+                    hiDPI: false
+                )
+                handle = backend.createDisplay(actorID: actorID, spec: spec, onTerminated: { [weak self] in
+                    DispatchQueue.main.async {
+                        self?.virtualDisplays.removeValue(forKey: actorID)
+                        if self?.activeVirtualActorID == actorID {
+                            self?.activeVirtualDisplayID = nil
+                            self?.activeVirtualActorID = nil
+                        }
+                    }
+                })
+                if let handle {
+                    virtualDisplays[actorID] = handle
+                }
+            }
+            if let handle {
+                // Wait up to 1.5s (polling every 50ms) until CoreGraphics publishes valid virtual display bounds.
+                let bounds = Self.waitForDisplayBounds(displayID: handle.displayID, maxWaitSeconds: 1.5, pollIntervalUs: 50_000)
+                activeVirtualDisplayID = handle.displayID
+                activeVirtualActorID = actorID
+                config.capture.displayID = handle.displayID
+                var placedOK: Bool? = nil
+                if let appToPlace = c.place_app_on_virtual?.trimmingCharacters(in: .whitespacesAndNewlines), !appToPlace.isEmpty {
+                    placedOK = placeWindowOnDisplay(
+                        appName: appToPlace,
+                        displayID: handle.displayID,
+                        displayBounds: bounds,
+                        createNewWindow: c.create_new_window == true
+                    )
+                    config.targetApp = appToPlace
+                    config.captureMode = .screen
+                } else {
+                    config.targetApp = c.target_app
+                    config.captureMode = .screen
+                }
+                captureNeedsRestart = true
+                send(EventType.sessionSurface, SessionSurfaceReport(
+                    actor_id: actorID,
+                    surface: "virtual_display",
+                    display_id: handle.displayID,
+                    x: Double(bounds.origin.x),
+                    y: Double(bounds.origin.y),
+                    width: Double(bounds.width),
+                    height: Double(bounds.height),
+                    available: true,
+                    placed_app: c.place_app_on_virtual,
+                    placed_ok: placedOK
+                ))
+            } else {
+                send(EventType.sessionSurface, SessionSurfaceReport(
+                    actor_id: actorID,
+                    surface: "virtual_display",
+                    display_id: 0,
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                    available: backend.isAvailable,
+                    error: backend.isAvailable ? "virtual_display_create_failed" : "virtual_display_unavailable"
+                ))
+            }
+        }
+
+        if c.clear_target_app == true {
+            if config.targetApp != nil || config.captureMode != .screen || activeVirtualDisplayID != nil {
+                captureNeedsRestart = true
+            }
+            activeVirtualDisplayID = nil
+            activeVirtualActorID = nil
+            config.capture.displayID = CGMainDisplayID()
+            config.targetApp = nil
+            config.captureMode = .screen
+        } else if c.surface != "virtual_display",
+                  let appName = c.target_app?.trimmingCharacters(in: .whitespacesAndNewlines), !appName.isEmpty {
+            let nextMode: CaptureMode = (c.capture_mode == "screen") ? .screen : .app
+            if config.targetApp != appName || config.captureMode != nextMode {
+                captureNeedsRestart = true
+            }
+            config.targetApp = appName
+            config.captureMode = nextMode
+        } else if c.surface != "virtual_display",
+                  let cm = c.capture_mode, let parsed = CaptureMode(rawValue: cm), parsed != config.captureMode {
+            config.captureMode = parsed
+            captureNeedsRestart = true
+        }
+        executor.targetApp = config.targetApp
+        executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
+        simulation.targetApp = config.targetApp
+        if captureNeedsRestart, config.captureEnabled {
+            lastCaptureFailure = nil
+            appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+            appObservers.removeAll()
+            capturer?.stop()
+            capturer = nil
+            capturing = false
+            startCapture()
+        }
+        lastState = nil
+        publishState(force: true)
     }
 
     // MARK: - Outgoing
@@ -1052,6 +1403,8 @@ public final class ClientSession {
             }
         case EventType.watchLink:
             if let w = try? env.payload(WatchLink.self) { events.watchLink(w) }
+        case EventType.sessionConfigure:
+            if let cfg = try? env.payload(SessionConfigure.self) { applySessionConfigure(cfg) }
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:

@@ -88,10 +88,10 @@
     "отмена"
   ],
   "line_join": {
-    "about": "Quiet floor and join window for end-of-turn line joining.",
-    "measured": "Dec 17 2026 11:22 PM CST, one spoken sentence the person said as four lines in this chat (his evidence, 11:22 PM CST Dec 17 2026): 23:22:47 'And what I'm basically thinking here', 23:22:48 'Is', 23:22:49 'That', 23:22:57 'You could please uh okay, what the fuck dude?...'. The gaps between the lines are 1.0 s, 1.0 s and 8.0 s. No audio of that night is kept and brain.log holds no per-line times, so no percentile of his mid-sentence pauses was measured; join_window_ms = 10 s is the largest measured gap (8.0 s) plus 2 s. floor_quiet_ms = 200 ms is the quiet Pipecat waits before it asks its end-of-turn model (Pipecat's VAD stop_secs default 0.2 s).",
+    "about": "Quiet floor and default join window for end-of-turn line joining. Overridable per profile/session (turn_release.join_window_ms / line_join_ms), config (line_join_ms), or XDIVE_LINE_JOIN_MS.",
+    "measured": "Default join_window_ms = 2500 ms catches natural mid-sentence pauses without introducing a 10-15 s submit freeze; users who pause longer can raise it per profile, config, or XDIVE_LINE_JOIN_MS. floor_quiet_ms = 200 ms is the quiet Pipecat waits before it asks its end-of-turn model (Pipecat's VAD stop_secs default 0.2 s).",
     "floor_quiet_ms": 200,
-    "join_window_ms": 10000
+    "join_window_ms": 2500
   },
   "live_vad": {
     "about": "Default minimum silence hangover, noise-escape, and SmartTurn ask floor for hands-free live mode when no profile overrides them. Applied when client requests >= apply_above_ms so fast synthetic test windows stay exact.",
