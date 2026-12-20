@@ -634,6 +634,7 @@ struct SettingsView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .navigationTitle("")
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
                 Button(action: navigateBack) {
@@ -1866,8 +1867,6 @@ struct SettingsScrollChromeModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .scrollClipDisabled(false)
-            .clipped()
             .modifier(
                 ScrollGeometryCollapseModifier(
                     onCompactTitleChange: onCompactTitleChange,

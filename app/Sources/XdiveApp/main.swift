@@ -1210,11 +1210,12 @@ enum AppWindows {
         }
         if name == "settings" || name == "history" {
             // TRUE native macOS 26 Tahoe unified split-view toolbar + floating Liquid Glass sidebar:
-            // empty title + hidden titlebar + unified toolbar style pulls the traffic lights inside
-            // the top of the floating Liquid Glass sidebar and aligns the detail < > capsule with them.
+            // empty title + hidden titlebar + unified toolbar style + .none separator removes any
+            // hard opaque bottom border so content dissolves smoothly into the translucent top blur.
             w.title = ""
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
+            w.titlebarSeparatorStyle = .none
             w.toolbarStyle = .unified
             w.isMovableByWindowBackground = true
             w.minSize = NSSize(width: 740, height: 520)
