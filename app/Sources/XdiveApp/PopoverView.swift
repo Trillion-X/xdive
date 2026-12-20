@@ -287,9 +287,12 @@ struct PopoverView: View {
                     updateNotice(note)
                 }
 
-                if liveAgents.visible.count >= 2 {
+                let activeProgressActors = liveAgents.visible.filter {
+                    $0.speaking || !($0.working_on?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                }
+                if activeProgressActors.count >= 2 {
                     ActorProgressPillsView(
-                        actors: liveAgents.visible,
+                        actors: activeProgressActors,
                         onFocusActor: { actor in
                             withAnimation(Theme.Motion.snappy) {
                                 focusedActorID = actor.id

@@ -210,39 +210,50 @@
   "answer-a-persons-message": {
     "_what": "The model route a person's own message takes when it must be answered at once (spoken in Freefall, typed in T3, sent from the phone through tool:say-it-to-my-ai-and-hear-the-answer): the router decides in one step whether a small model answers now or the words are real work for a big agent, and the answerer writes the first spoken sentence, streamed. Every caller reads its model from this row and names none itself; changing the model is changing this row. Chosen by measurement on this Mac (facts), the fastest that meets the quality bar. Why: the person, Dec 16 2026 10:01 PM CST: \"2 seconds is TOO FUCKGIN SLWO ANYWAY IT SHOULD BE 1 MS or less\"; 10:03 PM: \"IS IT A LOCAL MODEL IS IT HAIKU IS IT INFINITELY CONFIGURABLE\".",
     "router": {
-      "model": "Mapika/decider-2b",
-      "url": "http://127.0.0.1:8099/v1/systemone",
-      "served_by": "the judges' resident decider (ai-command-center .claude/hooks/judges/serve-a-local-classifier.mjs, port 8099); no second copy",
+      "kind": "onnx_potion32m_turn",
+      "model": "potion32m_pure_turn.onnx",
+      "model_path": "read-data/models/potion32m_pure_turn.onnx",
+      "meta_path": "read-data/models/potion32m_pure_turn.meta.json",
+      "served_by": "In-process sub-1ms CPU ONNX turn router (0.258 ms p50 / 0.651 ms p95, 12/12 accuracy; replaces retired :8099 decider-2b)",
+      "abstain_band": [0.35, 0.65],
+      "escalation": {
+        "url": "http://127.0.0.1:8181/v1/chat/completions",
+        "model": "mlx-community/Qwen4-35B-A3B-4bit",
+        "wait_ms": 450,
+        "extra_body": {
+          "chat_template_kwargs": {
+            "enable_thinking": false
+          },
+          "reasoning_effort": "low"
+        }
+      },
       "question": "Can a voice assistant answer this in one short spoken sentence right now, or is it a request for real work on the computer that a big agent must do?",
       "options": [
         "answer now",
         "real work"
       ],
       "answers_now_when": "answer now",
-      "wait_ms": 1500
+      "wait_ms": 50
+    },
+    "slop_gate": {
+      "kind": "lexical_hybrid_linear",
+      "model": "slop_lexical_linear.json",
+      "weights_path": "read-data/models/slop_lexical_linear.json",
+      "threshold": 0.55
     },
     "answerer": {
-      "model": "mlx-community/Qwen3.5-4B-MLX-8bit",
-      "url": "http://127.0.0.1:8180/v1/chat/completions",
-      "serve": [
-        "python3",
-        "-m",
-        "mlx_lm.server",
-        "--model",
-        "{model}",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "8180"
-      ],
+      "model": "mlx-community/Qwen4-35B-A3B-4bit",
+      "url": "http://127.0.0.1:8181/v1/chat/completions",
+      "served_by": "Splash 1.9.0 resident Metal 4 + DFlash2 server (port 8181, thinking off; 94.1 ms p50 wall / 61.5 ms compute)",
       "system": "You are {name}, a voice assistant the person is talking to out loud. Answer in one or two short spoken sentences, plain words, no lists or markdown. Say only what the words you were given say. Never say that you are working on anything, busy with it, or about to do a task: real work is handed to the agent and is spoken only when it happens.",
       "max_tokens": 60,
       "extra_body": {
         "chat_template_kwargs": {
           "enable_thinking": false
-        }
+        },
+        "reasoning_effort": "low"
       },
-      "wait_ms": 3000
+      "wait_ms": 2000
     },
     "facts": {
       "measured_at": "2026-12-16 10:06-10:12 PM CST on this Mac (Apple silicon, 18 cores)",

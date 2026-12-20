@@ -141,6 +141,7 @@
         "do-work/rust/target/release/turn-router",
         "do-work/rust/target/release/libturn_router.dylib",
         "read-data/*.json",
+        "read-data/models/*",
         "what-this-tool-does-and-how-to-run-it.json"
       ]
     },

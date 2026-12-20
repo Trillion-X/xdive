@@ -93,11 +93,20 @@ def is_unasked_cursor_coords(reply_text: str, user_text: str = "") -> bool:
 
 def is_blind_or_slop(text: str, user_text: str | None = None) -> bool:
     """True when a model output is a blind screen/cursor denial, generic therapist/chatbot slop,
-    or unasked raw cursor coordinates (DATA: `turn-routing.json`)."""
-    if _intent_re("blind_or_slop").search(text or ""):
+    or unasked raw cursor coordinates (DATA: `turn-routing.json` + sub-1ms lexical slop gate)."""
+    cleaned = (text or "").strip()
+    if _intent_re("blind_or_slop").search(cleaned):
         return True
-    if user_text is not None and is_unasked_cursor_coords(text or "", user_text):
+    if user_text is not None and is_unasked_cursor_coords(cleaned, user_text):
         return True
+    if len(cleaned) >= 60:
+        try:
+            from .sub1ms_classifiers import score_slop
+            scored = score_slop(cleaned, threshold=0.82)
+            if scored is not None and scored[0]:
+                return True
+        except Exception:
+            pass
     return False
 
 
@@ -232,7 +241,40 @@ def read_row(path: str) -> dict | None:
 async def route(row: dict, text: str) -> str | None:
     """The router's choice for `text` (an option of the row), or None when it has no router or does not answer."""
     r = row.get("router")
-    if not isinstance(r, dict) or not r.get("url"):
+    if not isinstance(r, dict):
+        return None
+    if r.get("kind") == "onnx_potion32m_turn":
+        from .sub1ms_classifiers import classify_turn, escalate_turn_splash
+
+        res = classify_turn(
+            text,
+            onnx_path=r.get("model_path"),
+            meta_path=r.get("meta_path"),
+        )
+        if res is not None:
+            label = res["label"]
+            conf = float(res["confidence"])
+            band = r.get("abstain_band") or [0.35, 0.65]
+            lo, hi = float(band[0]), float(band[1])
+            if lo <= conf <= hi and isinstance(r.get("escalation"), dict) and r["escalation"].get("url"):
+                esc = r["escalation"]
+                escalated = await escalate_turn_splash(
+                    text,
+                    url=esc["url"],
+                    model=esc.get("model", "mlx-community/Qwen4-35B-A3B-4bit"),
+                    timeout_s=float(esc.get("wait_ms", 450)) / 1000.0,
+                    extra_body=esc.get("extra_body"),
+                )
+                if escalated:
+                    return escalated
+            if label in ("interrupt_stop", "livestream_audience", "camera_monologue"):
+                return "stay_quiet"
+            if is_voice_checkin(text) or is_cursor_query(text):
+                return "answer now"
+            return "real work"
+        if not r.get("url"):
+            return None
+    if not r.get("url"):
         return None
     body = {
         "state": {"the_person_said": text},
