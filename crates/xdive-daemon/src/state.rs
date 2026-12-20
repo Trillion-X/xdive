@@ -929,6 +929,9 @@ pub struct DaemonConfig {
     pub turn_router_dylib: Option<PathBuf>,
     pub action_gate_dylib: Option<PathBuf>,
     pub token: Option<String>,
+    pub owner_token: Option<String>,
+    pub app_provider: Option<String>,
+    pub screen_layer_dir: Option<PathBuf>,
     pub enable_native_engines: bool,
     pub listener_ttl_s: f64,
 }
@@ -948,6 +951,9 @@ impl Default for DaemonConfig {
             turn_router_dylib: None,
             action_gate_dylib: None,
             token: None,
+            owner_token: None,
+            app_provider: None,
+            screen_layer_dir: None,
             enable_native_engines: true,
             listener_ttl_s: DEFAULT_LISTENER_TTL_S,
         }
@@ -1037,6 +1043,73 @@ impl DaemonState {
 
     pub fn http_url(&self) -> String {
         format!("http://{}:{}", self.config.http_host, self.http_port())
+    }
+
+    pub fn owner_token(&self) -> Option<&str> {
+        self.config.owner_token.as_deref()
+    }
+
+    pub fn metrics_payload(&self) -> Value {
+        let status = self.status_payload();
+        json!({
+            "ok": true,
+            "daemon": DAEMON_NAME,
+            "version": DAEMON_VERSION,
+            "engine": "rust",
+            "pid": std::process::id(),
+            "uptime_ms": self.started_at.elapsed().as_millis() as u64,
+            "http_url": self.http_url(),
+            "socket_path": self.config.socket_path.display().to_string(),
+            "app_provider": self.config.app_provider,
+            "native_engines": status["native_engines"],
+            "actors_count": status["actors"],
+            "decisions_count": self.list_decisions(None)["decisions"].as_array().map(|a| a.len()).unwrap_or(0),
+            "placed_items_count": self.list_placed_items(&Map::new())["items"].as_array().map(|a| a.len()).unwrap_or(0),
+            "auto_approve_rules_count": self.list_auto_approve_rules().len(),
+        })
+    }
+
+    pub fn load_screen_layer_asset(&self, filename: &str) -> Option<(Vec<u8>, &'static str)> {
+        let (safe_name, content_type) = match filename {
+            "screen-layer-host.js" => ("screen-layer-host.js", "application/javascript; charset=utf-8"),
+            "screen-layer-host.css" => ("screen-layer-host.css", "text/css; charset=utf-8"),
+            "screen-layer-host.html" | "" => ("screen-layer-host.html", "text/html; charset=utf-8"),
+            _ => return None,
+        };
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(d) = &self.config.screen_layer_dir {
+            dirs.push(d.clone());
+        }
+        let mut roots = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            for anc in exe.ancestors().take(6) {
+                roots.push(anc.to_path_buf());
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            for anc in cwd.ancestors().take(5) {
+                roots.push(anc.to_path_buf());
+            }
+        }
+        let manifest_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for anc in manifest_root.ancestors().take(4) {
+            roots.push(anc.to_path_buf());
+        }
+        for root in roots {
+            dirs.push(root.join("tools/screens/show/built"));
+            dirs.push(root.join("app/Sources/XdiveClient/Resources/ScreenLayer"));
+            dirs.push(root.join("Contents/Resources/ScreenLayer"));
+            dirs.push(root.join("Contents/Resources/brain/tools/screens/show/built"));
+        }
+        for dir in dirs {
+            let candidate = dir.join(safe_name);
+            if candidate.is_file() {
+                if let Ok(bytes) = fs::read(&candidate) {
+                    return Some((bytes, content_type));
+                }
+            }
+        }
+        None
     }
 
     pub fn ws_url(&self) -> String {

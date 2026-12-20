@@ -218,6 +218,8 @@ pub fn dispatch_op(
 ) -> Result<Value, DaemonError> {
     match op {
         "status" | "hello" => Ok(state.status_payload()),
+        "ping" => Ok(json!({ "ok": true, "pong": true, "daemon": crate::state::DAEMON_NAME })),
+        "metrics" => Ok(state.metrics_payload()),
         "whoami" => {
             let Some(c) = client.filter(|s| !s.trim().is_empty()) else {
                 return Err(DaemonError::BadRequest("whoami needs a client".to_string()));
@@ -264,7 +266,7 @@ pub fn dispatch_op(
             let fallback_actor = client.unwrap_or("person");
             state.put_placed_item(&put_req, fallback_actor)
         }
-        "list_placed" => Ok(state.list_placed_items(req)),
+        "list_placed" | "placed_items" => Ok(state.list_placed_items(req)),
         "clear_placed" => Ok(state.clear_placed_items(req)),
         "decisions_list" => {
             let status_filter = req
@@ -298,7 +300,7 @@ pub fn dispatch_op(
             "ok": true,
             "rules": state.list_auto_approve_rules(),
         })),
-        "policy_evaluate" => {
+        "policy_evaluate" | "policy_check" => {
             let action = req
                 .get("action")
                 .cloned()

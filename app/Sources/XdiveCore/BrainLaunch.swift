@@ -578,14 +578,59 @@ public enum BrainLaunch {
         return exists(routes) ? routes : nil
     }
 
-    /// Pick the command: the brain bundled in the app (DMG build), then the
-    /// recorded venv Python, then the venv next to the app, then `uv run` in
-    /// the repo. `exists` is injected for tests. The model goes as
-    /// `--app-provider`: a model the user's config file names for the same
-    /// service wins over the app's default (public #1276).
+    /// Native arm64 Rust daemon shipped inside xdive.app (`Contents/MacOS/xdive-daemon` or
+    /// `Contents/Resources/brain/xdive-daemon`) or built in the repo checkout
+    /// (`crates/xdive-daemon/target/release/xdive-daemon`).
+    public static func bundledRustDaemon(bundlePath: String) -> String {
+        bundlePath + "/Contents/MacOS/xdive-daemon"
+    }
+
+    public static func rustDaemonCandidates(install: Install?, bundlePath: String) -> [String] {
+        var out: [String] = []
+        if bundlePath.hasPrefix("/") {
+            out.append(bundledRustDaemon(bundlePath: bundlePath))
+            out.append(bundlePath + "/" + bundledBrainDir + "/xdive-daemon")
+            let nearRoot = rootNextTo(bundlePath: bundlePath)
+            out.append(nearRoot + "/crates/xdive-daemon/target/release/xdive-daemon")
+        }
+        if let root = install?.root, !root.isEmpty {
+            out.append(root + "/crates/xdive-daemon/target/release/xdive-daemon")
+        }
+        return out
+    }
+
+    /// Resolves a native arm64 Rust `xdive-daemon` command when available and not disabled
+    /// via `XDIVE_ENGINE=python`. Returns `nil` when no native binary is installed or Python
+    /// fallback was explicitly requested.
+    public static func rustCommand(install: Install?, bundlePath: String,
+                                   host: String, port: Int, providerSpec: String,
+                                   extraArguments: [String] = [],
+                                   environment: [String: String] = ProcessInfo.processInfo.environment,
+                                   exists: (String) -> Bool) -> Command? {
+        if let explicit = environment["XDIVE_ENGINE"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           explicit == "python" {
+            return nil
+        }
+        let candidates = rustDaemonCandidates(install: install, bundlePath: bundlePath)
+        guard let bin = candidates.first(where: exists) else { return nil }
+        let args = ["serve", "--host", host, "--port", String(port), "--app-provider", providerSpec] + extraArguments
+        let isBundled = bin.hasPrefix(bundlePath + "/Contents/")
+        return Command(executable: bin, arguments: args, bundled: isBundled)
+    }
+
+    /// Pick the command: native arm64 Rust `xdive-daemon` when `XDIVE_ENGINE=rust` is enabled
+    /// and a binary is present, otherwise the brain bundled in the app (DMG build), then the
+    /// recorded venv Python, then the venv next to the app, then `uv run` in the repo.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
+                               environment: [String: String] = ProcessInfo.processInfo.environment,
                                exists: (String) -> Bool) throws -> Command {
+        if environment["XDIVE_ENGINE"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "rust",
+           let rust = rustCommand(install: install, bundlePath: bundlePath, host: host, port: port,
+                                  providerSpec: providerSpec, extraArguments: extraArguments,
+                                  environment: environment, exists: exists) {
+            return rust
+        }
         let serve = ["-m", "xdive.cli", "serve", "--host", host, "--port", String(port), "--app-provider", providerSpec]
             + extraArguments
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,

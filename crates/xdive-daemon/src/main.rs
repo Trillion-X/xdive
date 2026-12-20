@@ -52,10 +52,14 @@ fn print_usage() {
 
 fn parse_args() -> Result<Option<DaemonConfig>, String> {
     let mut cfg = DaemonConfig::default();
+    let mut explicit_socket = false;
     let mut args = std::env::args().skip(1);
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "serve" => {
+                // Compatible with BrainLaunch `serve --host ... --port ... --app-provider ...`
+            }
             "-h" | "--help" => {
                 print_usage();
                 return Ok(None);
@@ -69,19 +73,45 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                     .next()
                     .ok_or_else(|| "--socket requires a path".to_string())?;
                 cfg.socket_path = PathBuf::from(val);
+                explicit_socket = true;
             }
-            "--http-host" => {
+            "--http-host" | "--host" => {
                 cfg.http_host = args
                     .next()
                     .ok_or_else(|| "--http-host requires a host address".to_string())?;
             }
-            "--http-port" => {
+            "--http-port" | "--port" => {
                 let raw = args
                     .next()
                     .ok_or_else(|| "--http-port requires a port number".to_string())?;
                 cfg.http_port = raw
                     .parse::<u16>()
                     .map_err(|_| format!("invalid --http-port: {raw}"))?;
+                if !explicit_socket && cfg.http_port > 0 {
+                    let home = std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| PathBuf::from("/tmp"));
+                    cfg.socket_path = home
+                        .join(".xdive")
+                        .join(format!("control-{}.sock", cfg.http_port));
+                }
+            }
+            "--app-provider" => {
+                cfg.app_provider = Some(
+                    args.next()
+                        .ok_or_else(|| "--app-provider requires a provider spec".to_string())?,
+                );
+            }
+            "--stt" | "--stt-language" | "--answer-routes" => {
+                let _ = args
+                    .next()
+                    .ok_or_else(|| format!("{arg} requires a value"))?;
+            }
+            "--screen-layer-dir" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--screen-layer-dir requires a path".to_string())?;
+                cfg.screen_layer_dir = Some(PathBuf::from(val));
             }
             "--auto-approve-rules" => {
                 let val = args
@@ -120,6 +150,17 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
         }
     }
 
+    // Pop owner token from env once at start (never logged or echoed)
+    if let Ok(tok) = std::env::var("XDIVE_OWNER_TOKEN")
+        .or_else(|_| std::env::var("FREEFALL_OWNER_TOKEN"))
+    {
+        if !tok.trim().is_empty() {
+            cfg.owner_token = Some(tok);
+        }
+        std::env::remove_var("XDIVE_OWNER_TOKEN");
+        std::env::remove_var("FREEFALL_OWNER_TOKEN");
+    }
+
     Ok(Some(cfg))
 }
 
@@ -147,13 +188,46 @@ fn main() {
         }
     };
 
+    if let Some(ref spec) = handle.state().config().app_provider {
+        eprintln!("xdive-daemon provider={spec}");
+    }
+    if let Ok(app_keys) = std::env::var("XDIVE_APP_KEYS")
+        .or_else(|_| std::env::var("FREEFALL_APP_KEYS"))
+    {
+        for key_name in app_keys.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if std::env::var_os(key_name).is_some() {
+                eprintln!("xdive-daemon uses {key_name}, from xdive.app (Keychain)");
+            }
+        }
+    }
+
+    if std::env::var("XDIVE_EXIT_WITH_APP").as_deref() == Ok("1")
+        || std::env::var("FREEFALL_EXIT_WITH_APP").as_deref() == Ok("1")
+    {
+        let _ = thread::Builder::new()
+            .name("xdive-stdin-eof".to_string())
+            .spawn(|| {
+                use std::io::Read;
+                let mut stdin = std::io::stdin();
+                let mut buf = [0u8; 64];
+                while let Ok(n) = stdin.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+                SIGNAL_STOP.store(true, Ordering::SeqCst);
+            });
+    }
+
     let ready = serde_json::json!({
         "event": "ready",
         "daemon": DAEMON_NAME,
         "version": DAEMON_VERSION,
+        "engine": "rust",
         "pid": std::process::id(),
         "socket": handle.socket_path().display().to_string(),
         "http_url": format!("http://{}", handle.http_addr()),
+        "ws_session_url": format!("ws://{}/v1/session", handle.http_addr()),
         "auto_approve_rules": handle.state().config().auto_approve_rules_path.display().to_string(),
         "native_engines": handle.state().status_payload()["native_engines"],
     });

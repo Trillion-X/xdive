@@ -69,6 +69,7 @@ struct HttpRequest {
     method: String,
     path: String,
     query: HashMap<String, String>,
+    headers: HashMap<String, String>,
     body: Vec<u8>,
 }
 
@@ -116,17 +117,20 @@ fn parse_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, Strin
     let (path, query) = split_path_query(raw_target);
 
     let mut content_length: usize = 0;
+    let mut headers = HashMap::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v
-                    .trim()
+            let key_lower = k.trim().to_ascii_lowercase();
+            let val_trim = v.trim();
+            if key_lower == "content-length" {
+                content_length = val_trim
                     .parse::<usize>()
                     .map_err(|_| (400, "invalid Content-Length".to_string()))?;
                 if content_length > MAX_BODY_BYTES {
                     return Err((413, "request body too large".to_string()));
                 }
             }
+            headers.insert(key_lower, val_trim.to_string());
         }
     }
 
@@ -149,6 +153,7 @@ fn parse_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, Strin
         method,
         path,
         query,
+        headers,
         body,
     })
 }
@@ -238,8 +243,21 @@ fn write_json_response(stream: &mut TcpStream, status: u16, payload: &Value) {
     let _ = stream.flush();
 }
 
+fn write_raw_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
+    let header = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n",
+        status,
+        reason_phrase(status),
+        content_type,
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
 fn write_cors_preflight(stream: &mut TcpStream) {
-    let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     let _ = stream.write_all(resp.as_bytes());
     let _ = stream.flush();
 }
@@ -263,6 +281,45 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>) {
         return;
     }
 
+    // RFC 6455 WebSocket Upgrade (/v1/session, /ws, and /v1/xdive-probe Close 1008)
+    let is_ws_upgrade = req
+        .headers
+        .get("upgrade")
+        .map(|v| v.eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false);
+    if req.method == "GET" && is_ws_upgrade {
+        if let Some(ws_key) = req.headers.get("sec-websocket-key") {
+            crate::ws::handle_websocket(stream, state, &req.path, ws_key);
+            return;
+        }
+        write_json_response(
+            &mut stream,
+            400,
+            &json!({ "ok": false, "error": "missing Sec-WebSocket-Key" }),
+        );
+        return;
+    }
+
+    // Static Screen-Layer Host bundle assets
+    if req.method == "GET"
+        && matches!(
+            req.path.as_str(),
+            "/" | "/screen-layer-host.html" | "/screen-layer-host.js" | "/screen-layer-host.css"
+        )
+    {
+        let asset = req.path.trim_start_matches('/');
+        if let Some((bytes, ctype)) = state.load_screen_layer_asset(asset) {
+            write_raw_response(&mut stream, 200, ctype, &bytes);
+            return;
+        }
+        write_json_response(
+            &mut stream,
+            404,
+            &json!({ "ok": false, "error": format!("screen-layer asset not found: {}", req.path) }),
+        );
+        return;
+    }
+
     let (status, payload) = route_http(&state, &req);
     write_json_response(&mut stream, status, &payload);
 }
@@ -270,12 +327,34 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>) {
 fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => (200, state.health_payload()),
+        ("GET", "/status") => (200, state.status_payload()),
+        ("GET", "/metrics") => (200, state.metrics_payload()),
         ("GET", "/api/state") => (200, state.http_state_snapshot()),
-        ("GET", "/api/decisions") => {
+        ("GET", "/v1/actors") | ("GET", "/api/actors") => (200, state.list_actors(None)),
+        ("GET", "/v1/wake/status") => (200, state.wake_status(req.query.get("chat").map(|s| s.as_str()))),
+        ("GET", "/v1/placed-items") | ("GET", "/api/placed-items") => {
+            (200, state.list_placed_items(&serde_json::Map::new()))
+        }
+        ("POST", "/v1/placed-items") | ("POST", "/api/placed-items") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "placed item payload must be an object" }));
+            };
+            match state.put_placed_item(obj, "http") {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("DELETE", "/v1/placed-items") | ("DELETE", "/api/placed-items") => {
+            (200, state.clear_placed_items(&serde_json::Map::new()))
+        }
+        ("GET", "/api/decisions") | ("GET", "/v1/decisions") => {
             let status_filter = req.query.get("status").map(|s| s.as_str());
             (200, state.list_decisions(status_filter))
         }
-        ("POST", "/api/decisions") => {
+        ("POST", "/api/decisions") | ("POST", "/v1/decisions") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
                 return (
                     400,
@@ -293,7 +372,7 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
-        ("POST", "/api/decisions/respond") => {
+        ("POST", "/api/decisions/respond") | ("POST", "/v1/decisions/respond") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
                 return (
                     400,
@@ -330,14 +409,14 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
-        ("GET", "/api/auto-approve-rules") => (
+        ("GET", "/api/auto-approve-rules") | ("GET", "/v1/auto-approve-rules") => (
             200,
             json!({
                 "ok": true,
                 "rules": state.list_auto_approve_rules(),
             }),
         ),
-        ("POST", "/api/policy/evaluate") => {
+        ("POST", "/api/policy/evaluate") | ("POST", "/v1/policy/check") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
                 return (
                     400,
@@ -350,12 +429,30 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
+        ("POST", "/v1/turn/route") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            match state.route_turn(&val) {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
         (_, "/health")
+        | (_, "/status")
+        | (_, "/metrics")
         | (_, "/api/state")
+        | (_, "/v1/actors")
+        | (_, "/v1/placed-items")
         | (_, "/api/decisions")
+        | (_, "/v1/decisions")
         | (_, "/api/decisions/respond")
+        | (_, "/v1/decisions/respond")
         | (_, "/api/auto-approve-rules")
-        | (_, "/api/policy/evaluate") => (
+        | (_, "/v1/auto-approve-rules")
+        | (_, "/api/policy/evaluate")
+        | (_, "/v1/policy/check")
+        | (_, "/v1/turn/route") => (
             405,
             json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
         ),

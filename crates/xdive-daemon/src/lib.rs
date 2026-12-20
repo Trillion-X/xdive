@@ -3,6 +3,7 @@
 pub mod http;
 pub mod socket;
 pub mod state;
+pub mod ws;
 
 use crate::http::HttpServer;
 use crate::socket::SocketServer;
