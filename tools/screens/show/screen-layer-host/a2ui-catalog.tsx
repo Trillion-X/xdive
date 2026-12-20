@@ -1304,6 +1304,79 @@ const xdiveBuiltinCatalogDefinitions = {
     }),
   },
 
+  VideoCompare: {
+    description:
+      'Side-by-side contact-synced video comparison wrapping compare-two-movements-side-by-side with shared scrub bar and dual video-frame ink overlays (ledger:use:001).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      pairId: z.string().optional(),
+      caption: CommonSchemas.DynamicString.optional(),
+      fps: z.number().optional(),
+      durationSeconds: z.number().optional(),
+      initialDeltaSeconds: z.number().optional(),
+      left: z
+        .object({
+          label: z.string().optional(),
+          src: z.string().optional(),
+          video: z.string().optional(),
+          contactSeconds: z.number().optional(),
+          start_s: z.number().optional(),
+          mediaId: z.string().optional(),
+        })
+        .optional(),
+      right: z
+        .object({
+          label: z.string().optional(),
+          src: z.string().optional(),
+          video: z.string().optional(),
+          contactSeconds: z.number().optional(),
+          start_s: z.number().optional(),
+          mediaId: z.string().optional(),
+        })
+        .optional(),
+      annotations: z
+        .object({
+          left: z
+            .array(
+              z.object({
+                id: z.string().optional(),
+                space: z.string().optional(),
+                media_id: z.string().optional(),
+                time_ms: z.number().optional(),
+                frame_index: z.number().optional(),
+                label: z.string().optional(),
+                box: z.object({
+                  x: z.number(),
+                  y: z.number(),
+                  width: z.number(),
+                  height: z.number(),
+                }),
+              }),
+            )
+            .optional(),
+          right: z
+            .array(
+              z.object({
+                id: z.string().optional(),
+                space: z.string().optional(),
+                media_id: z.string().optional(),
+                time_ms: z.number().optional(),
+                frame_index: z.number().optional(),
+                label: z.string().optional(),
+                box: z.object({
+                  x: z.number(),
+                  y: z.number(),
+                  width: z.number(),
+                  height: z.number(),
+                }),
+              }),
+            )
+            .optional(),
+        })
+        .optional(),
+    }),
+  },
+
   SearchResultCard: {
     description: 'Web search result synthesis card with clickable ranked sources (ledger:item:035).',
     props: z.object({
@@ -3866,6 +3939,233 @@ const xdiveBuiltinCatalogRenderers = {
               dispatch?.({ event: { name: 'image-compare:scrub', context: { position: next } } });
             }}
           />
+        </div>
+      );
+    },
+
+    VideoCompare: ({ props, dispatch }) => {
+      const leftRef = useRef<HTMLVideoElement | null>(null);
+      const rightRef = useRef<HTMLVideoElement | null>(null);
+      const pairId = String(props.pairId ?? 'pair:default');
+      const fps = Math.max(1, Number(props.fps ?? 60));
+      const leftSpec = (props.left ?? {}) as Record<string, unknown>;
+      const rightSpec = (props.right ?? {}) as Record<string, unknown>;
+      const leftContact = Number(leftSpec.contactSeconds ?? leftSpec.start_s ?? 0);
+      const rightContact = Number(rightSpec.contactSeconds ?? rightSpec.start_s ?? 0);
+      const leftLabel = toText(leftSpec.label ?? 'Reference');
+      const rightLabel = toText(rightSpec.label ?? 'Comparison');
+      const leftSrc = safeMediaHref(String(leftSpec.src ?? leftSpec.video ?? ''));
+      const rightSrc = safeMediaHref(String(rightSpec.src ?? rightSpec.video ?? ''));
+      const span = Math.max(1, Number(props.durationSeconds ?? 2));
+      const [deltaS, setDeltaS] = useState(Number(props.initialDeltaSeconds ?? 0));
+      const [playing, setPlaying] = useState(false);
+
+      const initialLeftAnns = Array.isArray(props.annotations?.left) ? props.annotations.left : [];
+      const initialRightAnns = Array.isArray(props.annotations?.right) ? props.annotations.right : [];
+      const [leftAnns, setLeftAnns] = useState(initialLeftAnns);
+      const [rightAnns, setRightAnns] = useState(initialRightAnns);
+
+      const leftTime = Math.max(0, Number((leftContact + deltaS).toFixed(3)));
+      const rightTime = Math.max(0, Number((rightContact + deltaS).toFixed(3)));
+      const leftFrame = Math.round(leftTime * fps);
+      const rightFrame = Math.round(rightTime * fps);
+
+      const applySyncedTime = (nextDelta: number) => {
+        setDeltaS(nextDelta);
+        const lt = Math.max(0, leftContact + nextDelta);
+        const rt = Math.max(0, rightContact + nextDelta);
+        if (leftRef.current) {
+          try {
+            leftRef.current.currentTime = lt;
+          } catch {
+            // ignore before metadata load
+          }
+        }
+        if (rightRef.current) {
+          try {
+            rightRef.current.currentTime = rt;
+          } catch {
+            // ignore before metadata load
+          }
+        }
+        dispatch?.({
+          event: {
+            name: 'video-compare:scrub',
+            context: {
+              pairId,
+              deltaSeconds: nextDelta,
+              leftTime,
+              rightTime,
+              leftFrame: Math.round(lt * fps),
+              rightFrame: Math.round(rt * fps),
+            },
+          },
+        });
+      };
+
+      const togglePlayBoth = () => {
+        const next = !playing;
+        setPlaying(next);
+        if (next) {
+          applySyncedTime(deltaS);
+          void leftRef.current?.play().catch(() => {});
+          void rightRef.current?.play().catch(() => {});
+        } else {
+          leftRef.current?.pause();
+          rightRef.current?.pause();
+        }
+        dispatch?.({
+          event: {
+            name: 'video-compare:play',
+            context: { pairId, playing: next, leftTime, rightTime },
+          },
+        });
+      };
+
+      const addInkMark = (side: 'left' | 'right', e: React.MouseEvent<SVGSVGElement>) => {
+        e.stopPropagation();
+        const rect = e.currentTarget.getBoundingClientRect();
+        const relX = rect.width > 0 ? Math.round(((e.clientX - rect.left) / rect.width) * 320) : 120;
+        const relY = rect.height > 0 ? Math.round(((e.clientY - rect.top) / rect.height) * 180) : 80;
+        const tMs = Math.round((side === 'left' ? leftTime : rightTime) * 1000);
+        const ann = {
+          id: `vmark:${side}:${Date.now()}`,
+          space: 'video_frame',
+          media_id: String((side === 'left' ? leftSpec.mediaId : rightSpec.mediaId) ?? `${pairId}:${side}`),
+          time_ms: tMs,
+          frame_index: side === 'left' ? leftFrame : rightFrame,
+          label: `${side} @ ${tMs}ms`,
+          box: { x: Math.max(0, relX - 24), y: Math.max(0, relY - 18), width: 48, height: 36 },
+        };
+        if (side === 'left') setLeftAnns((cur) => [...cur, ann]);
+        else setRightAnns((cur) => [...cur, ann]);
+        dispatch?.({ event: { name: 'video-compare:mark', context: { pairId, side, region: ann } } });
+      };
+
+      const renderSide = (
+        side: 'left' | 'right',
+        label: string,
+        src: string,
+        startS: number,
+        curTime: number,
+        curFrame: number,
+        videoRef: React.MutableRefObject<HTMLVideoElement | null>,
+        anns: typeof leftAnns,
+      ) => (
+        <figure
+          className="sl-a2ui-vc-pane"
+          data-side-by-side-video={side}
+          data-start-s={String(startS)}
+          data-synced-time={curTime.toFixed(3)}
+          data-synced-frame={String(curFrame)}
+        >
+          <div className="sl-a2ui-vc-stage">
+            {src ? (
+              <video
+                ref={videoRef}
+                className="sl-a2ui-vc-video"
+                src={`${src}#t=${startS}`}
+                muted
+                playsInline
+                preload="metadata"
+              />
+            ) : (
+              <div className="sl-a2ui-compare-fallback">
+                <span>{label}</span>
+                <span className="sl-a2ui-mono">{curTime.toFixed(2)}s · f{curFrame}</span>
+              </div>
+            )}
+            <svg
+              className="sl-a2ui-vc-ink"
+              viewBox="0 0 320 180"
+              data-video-ink-side={side}
+              onClick={(e) => addInkMark(side, e)}
+            >
+              {anns.map((ann, idx) => (
+                <g key={ann.id ?? `${side}:${idx}`} data-video-frame-region={ann.space ?? 'video_frame'}>
+                  <rect
+                    className="sl-a2ui-vc-ink-box"
+                    x={ann.box.x}
+                    y={ann.box.y}
+                    width={ann.box.width}
+                    height={ann.box.height}
+                    rx={4}
+                  />
+                  {ann.label ? (
+                    <text className="sl-a2ui-vc-ink-label" x={ann.box.x} y={Math.max(12, ann.box.y - 4)}>
+                      {ann.label}
+                    </text>
+                  ) : null}
+                </g>
+              ))}
+            </svg>
+          </div>
+          <figcaption className="sl-a2ui-vc-caption">
+            <span>{label}</span>
+            <span className="sl-a2ui-muted sl-a2ui-mono">
+              contact {startS.toFixed(2)}s · now {curTime.toFixed(2)}s (f{curFrame})
+            </span>
+          </figcaption>
+        </figure>
+      );
+
+      return (
+        <div
+          className="sl-a2ui-widget sl-a2ui-video-compare"
+          data-a2ui-component="VideoCompare"
+          data-side-by-side={pairId}
+          data-contact-delta={deltaS.toFixed(3)}
+          data-no-drag="true"
+        >
+          <div className="sl-a2ui-widget-head">
+            <div className="sl-a2ui-card-title">{toText(props.title ?? 'Contact-Synced Video Comparison')}</div>
+            <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">
+              {deltaS >= 0 ? `+${deltaS.toFixed(2)}s` : `${deltaS.toFixed(2)}s`} @ {fps}fps
+            </span>
+          </div>
+
+          <div className="sl-a2ui-vc-grid">
+            {renderSide('left', leftLabel, leftSrc, leftContact, leftTime, leftFrame, leftRef, leftAnns)}
+            {renderSide('right', rightLabel, rightSrc, rightContact, rightTime, rightFrame, rightRef, rightAnns)}
+          </div>
+
+          <div className="sl-a2ui-vc-controls">
+            <button
+              type="button"
+              className="sl-a2ui-btn"
+              data-side-by-side-play={pairId}
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePlayBoth();
+              }}
+            >
+              {playing ? 'Pause both' : 'Play both'}
+            </button>
+            <button
+              type="button"
+              className="sl-mini-btn"
+              data-testid="video-compare-contact-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                applySyncedTime(0);
+              }}
+            >
+              Contact (0.00s)
+            </button>
+            <input
+              type="range"
+              className="sl-a2ui-compare-slider"
+              data-testid="video-compare-scrub"
+              aria-label="Contact-synced timeline offset"
+              min={-span}
+              max={span}
+              step={0.05}
+              value={deltaS}
+              onChange={(e) => applySyncedTime(Number(e.target.value))}
+            />
+          </div>
+
+          {props.caption ? <div className="sl-a2ui-muted">{toText(props.caption)}</div> : null}
         </div>
       );
     },

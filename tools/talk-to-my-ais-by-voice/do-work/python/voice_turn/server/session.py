@@ -492,6 +492,14 @@ class Session:
         self.fan_rows = lambda: []
         # Unified live actor space (Hub sets this, V80-18) for two-way voice/text/gesture steering.
         self.live_actors = None
+        # Optional live ScreenLayerBridge for spoken drafting, room captions, actor-scoped undo, and clutter focus (Batch 3).
+        self.screen_layer_bridge = None
+        self.drafting_mode: bool = False
+        self.active_draft_id: str | None = None
+        self.active_draft_layer: str = "/workspace/draft"
+        self.room_captions_enabled: bool = False
+        self.active_speaker_id: str = "actor:person"
+        self.active_speaker_name: str = "Person"
         # UI-selected actor ids ([] = ALL connected on-call actors; Hub mirrors Popover `set_targeted_actors`).
         self.targeted_actor_ids: list[str] = []
         self.fan_sink = fan_out.file_sink(os.path.join(os.path.expanduser(cfg.data_dir), "fan-out", "answers.jsonl"))
@@ -1113,12 +1121,88 @@ class Session:
             return committed.strip()
         return None
 
+    def enable_drafting_mode(
+        self,
+        draft_id: str | None = None,
+        *,
+        actor: str | None = None,
+        layer_path: str = "/workspace/draft",
+    ) -> str:
+        """Activate spoken drafting into `SpokenDraftStream` on the Screen Layer (`ledger:talk:001`)."""
+        did = str(draft_id or self.active_draft_id or f"draft:{uuid.uuid4().hex[:8]}").strip()
+        self.drafting_mode = True
+        self.active_draft_id = did
+        self.active_draft_layer = str(layer_path or "/workspace/draft")
+        if actor:
+            self.active_speaker_id = str(actor)
+        if self.screen_layer_bridge is not None and hasattr(self.screen_layer_bridge, "ensure_draft"):
+            self.screen_layer_bridge.ensure_draft(
+                did,
+                actor=self.active_speaker_id,
+                layer_path=self.active_draft_layer,
+            )
+        return did
+
+    def disable_drafting_mode(self) -> None:
+        self.drafting_mode = False
+
+    def _broadcast_screen_layer(self, message: dict) -> None:
+        bridge = self.screen_layer_bridge
+        if bridge is None or not hasattr(bridge, "broadcast"):
+            return
+        try:
+            asyncio.get_running_loop().create_task(bridge.broadcast(message))
+        except RuntimeError:
+            pass
+
+    def feed_draft_partial(
+        self,
+        text: str,
+        *,
+        actor: str | None = None,
+        segment_id: str | None = None,
+    ) -> dict | None:
+        """Forward an interim transcript to the active `SpokenDraftStream` preview mark."""
+        bridge = self.screen_layer_bridge
+        if not self.drafting_mode or bridge is None or not hasattr(bridge, "draft_feed_partial"):
+            return None
+        did = self.active_draft_id or self.enable_drafting_mode()
+        res = bridge.draft_feed_partial(
+            did,
+            text,
+            actor=str(actor or self.active_speaker_id),
+            segment_id=segment_id,
+            layer_path=self.active_draft_layer,
+        )
+        self._broadcast_screen_layer({"type": "state", "state": bridge.snapshot()})
+        self._broadcast_screen_layer({"type": "draft:partial", "draft_id": did, "event": res["event"]})
+        return res
+
+    def interrupt_active_draft(self, *, reason: str = "barge_in", actor: str | None = None) -> dict | None:
+        """Discard incomplete staging partial on mid-sentence barge-in without altering committed lines."""
+        bridge = self.screen_layer_bridge
+        if not self.drafting_mode or not self.active_draft_id or bridge is None or not hasattr(bridge, "draft_interrupt"):
+            return None
+        try:
+            res = bridge.draft_interrupt(
+                self.active_draft_id,
+                reason=reason,
+                actor=str(actor or self.active_speaker_id),
+            )
+        except KeyError:
+            return None
+        self._broadcast_screen_layer({"type": "state", "state": bridge.snapshot()})
+        self._broadcast_screen_layer({"type": "draft:interrupt", "draft_id": self.active_draft_id, "event": res["event"]})
+        return res
+
     def early_text_seen(self, text: str) -> None:
         """The early transcript of the line being said (audio/early.py), once it is ready. Only counted: nothing is
         started from it until the measured gate of voice plan V5.5 passes. The words are never logged.
         Shown, not kept: the same words go to the Mac's overlay as a partial live.transcript (final false), and the
         final transcript replaces them when the line ends (V16)."""
         log(f"early words: {len(text.split())} words at the quiet point")
+        if self.drafting_mode and text.strip():
+            self.feed_draft_partial(text)
         if self.ws is not None and text.strip():
             try:
                 asyncio.get_running_loop().create_task(
@@ -1839,11 +1923,95 @@ class Session:
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
+                if self.drafting_mode:
+                    self.interrupt_active_draft(reason="voice_barge_in")
                 self.live_desk.observe("person", "voice", text)
                 self.live_desk.close_conversation()
                 self.conversation.keep("person", None, text, audio=audio_identity(pcm))
                 await self.stop()
                 return
+            # Screen-layer voice wiring (Batch 3):
+            # 1) Speaker-attributed live room captions (`ledger:item:091`)
+            # 2) Speech-driven clutter budget focus (`ledger:item:095`)
+            # 3) Voice actor-scoped undo `"undo what <Name> did"` (`ledger:item:096`)
+            # 4) Active spoken drafting commit (`ledger:talk:001`, `ledger:use:008`)
+            _sl_bridge = self.screen_layer_bridge
+            if _sl_bridge is not None:
+                _spk_id = str(getattr(self, "active_speaker_id", None) or "actor:person")
+                _spk_name = str(getattr(self, "active_speaker_name", None) or _spk_id)
+                if self.room_captions_enabled and hasattr(_sl_bridge, "add_room_caption"):
+                    cap_item = _sl_bridge.add_room_caption(_spk_id, text, speaker_name=_spk_name)
+                    await _sl_bridge.broadcast({"type": "item:put", "item": cap_item})
+                    await _sl_bridge.broadcast({"type": "caption:added", "item": cap_item})
+                if hasattr(_sl_bridge, "update_speech_focus"):
+                    focus = _sl_bridge.update_speech_focus(text, actor=_spk_id)
+                    await _sl_bridge.broadcast(
+                        {
+                            "type": "speech:focus",
+                            "speech_focus": focus,
+                            "clutter_budget": getattr(_sl_bridge, "_clutter_budget", {}),
+                        }
+                    )
+                _undo_actors: list[dict] = []
+                _seen_undo_ids: set[str] = set()
+                try:
+                    for _it in _sl_bridge.board_store.list():
+                        _mb = str(_it.get("made_by") or "").strip()
+                        if _mb and _mb not in _seen_undo_ids:
+                            _seen_undo_ids.add(_mb)
+                            _undo_actors.append({"id": _mb, "name": _mb.split(":", 1)[-1]})
+                    for _mp in _sl_bridge.marks_store.materialize().get("paths", []):
+                        _mb = str(_mp.get("made_by") or "").strip()
+                        if _mb and _mb not in _seen_undo_ids:
+                            _seen_undo_ids.add(_mb)
+                            _undo_actors.append({"id": _mb, "name": _mb.split(":", 1)[-1]})
+                except Exception:
+                    pass
+                try:
+                    _actor_entries, _, _, _, _ = self._collect_route_actors()
+                    _undo_actors.extend(_actor_entries)
+                except Exception:
+                    pass
+                _undo_intent = turn_router.match_actor_undo_intent(text, actors=_undo_actors)
+                if _undo_intent is not None and hasattr(_sl_bridge, "undo_by_actor"):
+                    _undo_res = _sl_bridge.undo_by_actor(
+                        _undo_intent["actor_id"],
+                        count=int(_undo_intent.get("count") or 1),
+                        requested_by=_spk_id,
+                    )
+                    await _sl_bridge.broadcast({"type": "state", "state": _sl_bridge.snapshot()})
+                    await self.emit(
+                        "screen.undo_by_actor",
+                        actor_id=_undo_intent["actor_id"],
+                        spoken_name=_undo_intent["spoken_name"],
+                        undone_marks=len(_undo_res.get("undone_marks") or ()),
+                        undone_items=len(_undo_res.get("undone_items") or ()),
+                    )
+                    return
+                if self.drafting_mode and hasattr(_sl_bridge, "draft_commit"):
+                    _did = self.active_draft_id or self.enable_drafting_mode()
+                    _draft_res = _sl_bridge.draft_commit(
+                        _did,
+                        text=text,
+                        actor=_spk_id,
+                        layer_path=self.active_draft_layer,
+                    )
+                    await _sl_bridge.broadcast({"type": "item:put", "item": _draft_res["item"]})
+                    await _sl_bridge.broadcast(
+                        {
+                            "type": "draft:commit",
+                            "draft_id": _did,
+                            "event": _draft_res["event"],
+                            "item": _draft_res["item"],
+                        }
+                    )
+                    await self.emit(
+                        "screen.draft_committed",
+                        draft_id=_did,
+                        text=text,
+                        item_id=_draft_res["item"]["id"],
+                    )
+                    return
             # Words the person said before this, in a line they paused in, come first (audio/line_join.py).
             was_joined = self.line_join.due is not None
             text, pcm = self.line_join.join(text, pcm)

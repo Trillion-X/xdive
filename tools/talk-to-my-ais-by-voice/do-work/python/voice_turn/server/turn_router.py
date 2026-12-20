@@ -206,3 +206,67 @@ def route_turn(request: dict[str, Any], *, config: dict[str, Any] | None = None)
         return json.loads(ran.stdout.decode("utf-8"))
 
     raise RuntimeError(f"native Rust turn-router not built at {_RUST_DIR}; run cargo build --release")
+
+
+def match_actor_undo_intent(
+    text: str,
+    actors: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    *,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Match DATA-driven voice actor-scoped undo intent (`ledger:item:096`).
+
+    Matches phrases such as `"undo what Lisa did"` or `"revert Lisa's changes"`
+    using `intent_patterns.actor_undo` from `read-data/turn-routing.json` and
+    resolves `<Name>` against active actors (falling back to `actor:<name>`).
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    cfg = config if isinstance(config, dict) else load_routing_config()
+    intents = cfg.get("intent_patterns") if isinstance(cfg.get("intent_patterns"), dict) else {}
+    patterns = intents.get("actor_undo")
+    if not isinstance(patterns, list) or not patterns:
+        return None
+
+    for pat in patterns:
+        if not isinstance(pat, str) or not pat.strip():
+            continue
+        m = re.search(pat, raw, flags=re.IGNORECASE)
+        if not m:
+            continue
+        groups = m.groupdict()
+        spoken_name = str(groups.get("name") or "").strip()
+        if not spoken_name:
+            continue
+        count_raw = groups.get("count")
+        count = max(1, int(count_raw)) if count_raw and str(count_raw).isdigit() else 1
+
+        needle = spoken_name.casefold()
+        matched_actor: dict[str, Any] | None = None
+        resolved_actor_id = f"actor:{needle}"
+        for entry in actors or ():
+            if not isinstance(entry, dict):
+                continue
+            cand_id = str(entry.get("actor_id") or entry.get("id") or "").strip()
+            cand_names = [
+                str(entry.get("name") or "").strip(),
+                str(entry.get("display_name") or "").strip(),
+                cand_id,
+                cand_id.split(":", 1)[-1] if ":" in cand_id else cand_id,
+            ]
+            if any(c.casefold() == needle for c in cand_names if c):
+                matched_actor = dict(entry)
+                if cand_id:
+                    resolved_actor_id = cand_id
+                break
+
+        return {
+            "intent": "actor_undo",
+            "spoken_name": spoken_name,
+            "actor_id": resolved_actor_id,
+            "count": count,
+            "matched_actor": matched_actor,
+            "matched_text": m.group(0),
+        }
+    return None

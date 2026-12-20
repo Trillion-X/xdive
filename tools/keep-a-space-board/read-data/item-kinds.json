@@ -508,6 +508,20 @@
       "default_size": { "width": 420, "height": 280 },
       "mime_prefixes": ["application/vnd.trillion.tool-action+json"],
       "extensions": []
+    },
+    {
+      "kind": "video-compare",
+      "label": "Video Compare",
+      "renderer_owner": "screens",
+      "renderer": "a2ui-screen",
+      "a2ui_component": "VideoCompare",
+      "ledger_id": "ledger:use:001",
+      "interactive": true,
+      "resizable": true,
+      "supports_improve": true,
+      "default_size": { "width": 720, "height": 420 },
+      "mime_prefixes": ["application/vnd.trillion.video-compare+json"],
+      "extensions": []
     }
   ]
 }

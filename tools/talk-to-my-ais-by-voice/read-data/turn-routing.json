@@ -254,6 +254,11 @@
       "\\bwhat\\s+would\\s+you\\s+like\\s+to\\s+know\\??",
       "\\bi\\s+hear\\s+you,\\s*(?:man|friend|buddy)\\b",
       "\\bhow\\s+can\\s+i\\s+assist\\s+you\\s+today\\b"
+    ],
+    "actor_undo": [
+      "\\b(?:undo|revert|roll\\s*back|take\\s+back)\\s+(?:(?:what|everything|the\\s+(?:changes?|items?|edits?|marks?)\\s+(?:that\\s+)?)\\s+)?(?P<name>[A-Za-z][A-Za-z0-9_-]{1,31})\\s+(?:just\\s+)?(?:did|made|added|drew|placed|changed|put)\\b",
+      "\\b(?:undo|revert|roll\\s*back)\\s+(?P<name>[A-Za-z][A-Za-z0-9_-]{1,31})(?:'s|\\u2019s)\\s+(?:last\\s+)?(?:(?P<count>\\d+)\\s+)?(?:changes?|items?|edits?|marks?|work|drawings?|notes?)\\b",
+      "\\b(?:undo|revert|roll\\s*back)\\s+(?:the\\s+)?(?:last\\s+)?(?P<count>\\d+)\\s+(?:changes?|items?|edits?|marks?|drawings?)\\s+(?:by|from)\\s+(?P<name>[A-Za-z][A-Za-z0-9_-]{1,31})\\b"
     ]
   },
   "trigger_bindings": [

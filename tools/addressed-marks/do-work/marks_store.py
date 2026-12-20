@@ -565,11 +565,15 @@ class AddressedMarksStore:
         target_address: Optional[str] = None,
         layer_path: Optional[str] = None,
         made_by: Optional[str] = None,
+        only_actor: bool = False,
     ) -> Optional[Dict[str, Any]]:
         mat = self.materialize(target_address=target_address, layer_path=layer_path)
-        if not mat["paths"]:
+        paths = mat["paths"]
+        if only_actor and made_by:
+            paths = [p for p in paths if str(p.get("made_by") or "").strip() == str(made_by).strip()]
+        if not paths:
             return None
-        newest = mat["paths"][-1]
+        newest = paths[-1]
         return self.append_operation(
             {
                 "id": _new_id("mark:undo"),
@@ -583,6 +587,46 @@ class AddressedMarksStore:
                 },
             }
         )
+
+    def undo_by_actor(
+        self,
+        made_by: str,
+        *,
+        count: int = 1,
+        target_address: Optional[str] = None,
+        layer_path: Optional[str] = None,
+        requested_by: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Append-only actor-scoped mark undo (`ledger:item:096`).
+
+        Hides up to ``count`` of ``made_by``'s most recent visible marks without
+        touching any other actor's marks.
+        """
+        target_actor = str(made_by or "").strip()
+        if not target_actor or count <= 0:
+            return []
+        mat = self.materialize(target_address=target_address, layer_path=layer_path)
+        actor_paths = [p for p in mat["paths"] if str(p.get("made_by") or "").strip() == target_actor]
+        if not actor_paths:
+            return []
+        to_hide = list(reversed(actor_paths))[: int(count)]
+        ops: List[Dict[str, Any]] = []
+        for entry in to_hide:
+            op = self.append_operation(
+                {
+                    "id": _new_id("mark:undo"),
+                    "target": entry["target"],
+                    "tool_ref": "tool:erase",
+                    "made_by": requested_by or target_actor,
+                    "layer_path": entry.get("layer_path") or layer_path,
+                    "body": {
+                        "coordinate_sets": [],
+                        "effects": {"hide_refs": [entry["ref"]]},
+                    },
+                }
+            )
+            ops.append(op)
+        return ops
 
     def clear(
         self,

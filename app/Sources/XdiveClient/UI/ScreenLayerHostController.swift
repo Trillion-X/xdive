@@ -760,6 +760,40 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         return "window.xdiveLayerBridge?.setTheme(\(json));"
     }
 
+    /// Encode a live window/browser bounds + scroll update for window-anchored notes (`ledger:item:089`).
+    public static func scriptForWindowAnchorMove(
+        windowId: String,
+        frame: CGRect,
+        scrollDX: Double = 0,
+        scrollDY: Double = 0
+    ) -> String? {
+        guard let idJSON = encodeJSONString(windowId) else { return nil }
+        let frameObj: [String: Any] = [
+            "x": Double(frame.origin.x),
+            "y": Double(frame.origin.y),
+            "width": Double(frame.size.width),
+            "height": Double(frame.size.height),
+        ]
+        guard let frameJSON = encodeJSON(frameObj) else { return nil }
+        return "window.xdiveLayerBridge?.syncWindowBounds(\(idJSON),\(frameJSON),\(scrollDX),\(scrollDY));"
+    }
+
+    /// Broadcast a browser/app window move or scroll to every hosted Screen-Layer WebView (`ledger:item:089`).
+    public func notifyWindowBoundsChanged(
+        windowId: String,
+        frame: CGRect,
+        scrollDX: Double = 0,
+        scrollDY: Double = 0
+    ) {
+        guard let script = Self.scriptForWindowAnchorMove(
+            windowId: windowId,
+            frame: frame,
+            scrollDX: scrollDX,
+            scrollDY: scrollDY
+        ) else { return }
+        evaluateInAll(script)
+    }
+
     // MARK: - Window Hit Lookup (Preserved for ClientSession & Capture)
 
     /// The frontmost normal window under `p` that is not ours: its id, origin, and owning pid.

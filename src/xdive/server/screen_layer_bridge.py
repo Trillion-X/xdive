@@ -119,6 +119,107 @@ _room_ask_mod = load_tool_file(
     module_name="xdive_canonical_room_ask",
 )
 
+_spoken_draft_mod = load_tool_file(
+    "addressed-marks",
+    "do-work/spoken_draft.py",
+    module_name="xdive_canonical_spoken_draft",
+)
+SpokenDraftStream = _spoken_draft_mod.SpokenDraftStream
+
+_attention_regions_mod = load_tool_file(
+    "addressed-marks",
+    "do-work/attention_regions.py",
+    module_name="xdive_canonical_attention_regions",
+)
+_screen_elements_mod = load_tool_file(
+    "read-what-is-on-screen",
+    "do-work/elements.py",
+    module_name="xdive_canonical_screen_elements",
+)
+
+
+def parse_unified_diff(diff_text: str) -> list[dict[str, Any]]:
+    """Parse a unified git diff into per-file before/after text blocks and line numbers (`ledger:use:012`)."""
+    files: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    old_line = 0
+    new_line = 0
+
+    for raw_line in str(diff_text or "").splitlines():
+        if raw_line.startswith("diff --git "):
+            if current is not None:
+                files.append(current)
+            parts = raw_line.split()
+            fname = parts[-1][2:] if len(parts) >= 4 and parts[-1].startswith("b/") else parts[-1]
+            current = {"filename": fname, "before_lines": [], "after_lines": [], "hunks": [], "line_map": []}
+            continue
+        if raw_line.startswith("+++ "):
+            fname = raw_line[4:].strip()
+            if fname.startswith("b/"):
+                fname = fname[2:]
+            if current is None:
+                current = {"filename": fname, "before_lines": [], "after_lines": [], "hunks": [], "line_map": []}
+            else:
+                current["filename"] = fname
+            continue
+        if raw_line.startswith("--- ") or raw_line.startswith("index "):
+            continue
+        hunk_m = re.match(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$", raw_line)
+        if hunk_m:
+            if current is None:
+                current = {"filename": "diff.txt", "before_lines": [], "after_lines": [], "hunks": [], "line_map": []}
+            old_line = int(hunk_m.group(1))
+            new_line = int(hunk_m.group(2))
+            current["hunks"].append({"old_start": old_line, "new_start": new_line, "header": raw_line})
+            continue
+        if current is None:
+            continue
+        if raw_line.startswith("+"):
+            code = raw_line[1:]
+            current["after_lines"].append(code)
+            current["line_map"].append({"kind": "add", "new_line": new_line, "old_line": None, "text": code})
+            new_line += 1
+        elif raw_line.startswith("-"):
+            code = raw_line[1:]
+            current["before_lines"].append(code)
+            current["line_map"].append({"kind": "del", "new_line": None, "old_line": old_line, "text": code})
+            old_line += 1
+        else:
+            code = raw_line[1:] if raw_line.startswith(" ") else raw_line
+            current["before_lines"].append(code)
+            current["after_lines"].append(code)
+            current["line_map"].append({"kind": "ctx", "new_line": new_line, "old_line": old_line, "text": code})
+            old_line += 1
+            new_line += 1
+
+    if current is not None:
+        files.append(current)
+    for f in files:
+        f["before"] = "\n".join(f["before_lines"])
+        f["after"] = "\n".join(f["after_lines"])
+    return files
+
+
+def _load_clutter_budget_policy() -> dict[str, Any]:
+    policy_path = (
+        tool_dir("share-cursors-between-people-and-computers")
+        / "read-data"
+        / "space-layer-policy.json"
+    ).resolve()
+    try:
+        parsed = json.loads(policy_path.read_text(encoding="utf-8"))
+        budget = parsed.get("clutter_budget")
+        if isinstance(budget, dict):
+            return copy.deepcopy(budget)
+    except (OSError, ValueError):
+        pass
+    return {
+        "max_visible_items": 4,
+        "active_speech_focus_window_ms": 15000,
+        "auto_collapse_unrelated": True,
+        "min_keyword_length": 3,
+    }
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -327,6 +428,15 @@ class ScreenLayerBridge:
         self._active_layer_path: str = "/workspace/default"
         self._recipe_trees: dict[str, dict[str, Any]] = {}
         self._decisions: dict[str, dict[str, Any]] = {}
+        self._drafts: dict[str, Any] = {}
+        self._draft_line_items: dict[str, dict[str, str]] = {}
+        self._clutter_budget: dict[str, Any] = _load_clutter_budget_policy()
+        self._speech_focus: dict[str, Any] = {
+            "utterance": "",
+            "keywords": [],
+            "actor": None,
+            "updated_at_ms": 0,
+        }
         self._hydrate_recipes_from_board()
 
         self._ws_clients: set[WebSocket] = set()
@@ -1156,6 +1266,730 @@ class ScreenLayerBridge:
             "screen_recipes": copy.deepcopy(self._recipe_trees),
             "decisions": self.list_decisions(),
             "auto_approve_rules": self.list_auto_approve_rules(),
+            "clutter_budget": copy.deepcopy(self._clutter_budget),
+            "speech_focus": copy.deepcopy(self._speech_focus),
+        }
+
+    # ---------------------------------------------------------------- Spoken Drafting, Room Captions, Actor Undo & Clutter Budget (Batch 3)
+
+    def ensure_draft(
+        self,
+        draft_id: str,
+        *,
+        actor: str = "actor:person",
+        layer_path: str = "/workspace/draft",
+        anchor: tuple[float, float] | None = None,
+    ) -> Any:
+        did = str(draft_id or "").strip() or f"draft:{uuid.uuid4().hex[:8]}"
+        stream = self._drafts.get(did)
+        if stream is None:
+            self._ensure_layer(layer_path, made_by=actor, name=layer_path.rsplit("/", 1)[-1] or "Draft")
+            stream = SpokenDraftStream(
+                store=self.marks_store,
+                actor=actor,
+                layer_path=layer_path,
+                anchor=anchor,
+                draft_id=did,
+            )
+            self._drafts[did] = stream
+            self._draft_line_items.setdefault(did, {})
+        return stream
+
+    def draft_feed_partial(
+        self,
+        draft_id: str,
+        transcript: str,
+        *,
+        actor: str = "actor:person",
+        segment_id: str | None = None,
+        position: tuple[float, float] | None = None,
+        layer_path: str = "/workspace/draft",
+    ) -> dict[str, Any]:
+        stream = self.ensure_draft(draft_id, actor=actor, layer_path=layer_path)
+        ev = stream.feed_partial(
+            transcript,
+            segment_id=segment_id,
+            position=position,
+            actor=actor,
+        )
+        return {"ok": True, "event": ev, "draft": self.get_draft_state(stream.draft_id)}
+
+    def draft_commit(
+        self,
+        draft_id: str,
+        *,
+        text: str | None = None,
+        actor: str = "actor:person",
+        position: tuple[float, float] | None = None,
+        layer_path: str = "/workspace/draft",
+    ) -> dict[str, Any]:
+        stream = self.ensure_draft(draft_id, actor=actor, layer_path=layer_path)
+        ev = stream.commit(text=text, position=position, actor=actor)
+        line = ev["line"]
+        item_id = f"draft-line:{stream.draft_id}:{line['line_id']}"
+        item = self.board_store.put(
+            item_id=item_id,
+            kind="note",
+            title=f"Script Line {int(line['index']) + 1}",
+            x=float(line["x"]),
+            y=float(line["y"]),
+            width=460.0,
+            height=96.0,
+            layer_path=stream.layer_path,
+            made_by=str(line["actor"]),
+            data={
+                "text": line["text"],
+                "draft_id": stream.draft_id,
+                "line_id": line["line_id"],
+                "line_index": int(line["index"]),
+                "mark_ref": line["ref"],
+                "editable": True,
+                "role": "script-line",
+            },
+        )
+        self._draft_line_items.setdefault(stream.draft_id, {})[line["line_id"]] = item["id"]
+        return {"ok": True, "event": ev, "item": item, "draft": self.get_draft_state(stream.draft_id)}
+
+    def draft_interrupt(
+        self,
+        draft_id: str,
+        *,
+        reason: str = "speech_interrupted",
+        actor: str | None = None,
+    ) -> dict[str, Any]:
+        stream = self._drafts.get(str(draft_id))
+        if stream is None:
+            raise KeyError(f"unknown draft: {draft_id}")
+        ev = stream.interrupt(reason=reason, actor=actor)
+        return {"ok": True, "event": ev, "draft": self.get_draft_state(stream.draft_id)}
+
+    def draft_revise(
+        self,
+        draft_id: str,
+        line_selector: int | str,
+        new_text: str,
+        *,
+        actor: str | None = None,
+        reason: str = "touch_edit",
+    ) -> dict[str, Any]:
+        stream = self._drafts.get(str(draft_id))
+        if stream is None:
+            raise KeyError(f"unknown draft: {draft_id}")
+        ev = stream.revise(line_selector, new_text, actor=actor, reason=reason)
+        lines = stream.committed_lines()
+        updated_line = lines[ev["index"]]
+        item_id = self._draft_line_items.get(stream.draft_id, {}).get(updated_line["line_id"])
+        updated_item = None
+        if item_id and self.board_store.get(item_id) is not None:
+            updated_item = self.board_store.patch_data(
+                item_id,
+                {
+                    "text": updated_line["text"],
+                    "mark_ref": updated_line["ref"],
+                    "revision": ev["revision"],
+                    "revised_by": actor or updated_line["actor"],
+                },
+                made_by=actor or updated_line["actor"],
+            )
+        return {
+            "ok": True,
+            "event": ev,
+            "item": updated_item,
+            "draft": self.get_draft_state(stream.draft_id),
+        }
+
+    def get_draft_state(self, draft_id: str) -> dict[str, Any]:
+        stream = self._drafts.get(str(draft_id))
+        if stream is None:
+            raise KeyError(f"unknown draft: {draft_id}")
+        return {
+            "draft_id": stream.draft_id,
+            "actor": stream.actor,
+            "layer_path": stream.layer_path,
+            "committed_lines": stream.committed_lines(),
+            "committed_text": stream.committed_text(),
+            "pending_partial": stream.pending_partial(),
+            "item_ids": copy.deepcopy(self._draft_line_items.get(stream.draft_id, {})),
+        }
+
+    def add_room_caption(
+        self,
+        speaker_id: str,
+        text: str,
+        *,
+        speaker_name: str | None = None,
+        layer_path: str = "/workspace/captions",
+        timestamp: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+    ) -> dict[str, Any]:
+        """Place a speaker-attributed live room caption as a `voice-line` board item (`ledger:item:091`)."""
+        clean_text = str(text or "").strip()
+        if not clean_text:
+            raise ValueError("caption text must be non-empty")
+        sid = str(speaker_id or "actor:unknown").strip() or "actor:unknown"
+        display = str(speaker_name or sid).strip() or sid
+        ts = str(timestamp or _now_iso())
+        self._ensure_layer(layer_path, made_by=sid, name="Captions")
+        existing_captions = self.board_store.list(layer_path=layer_path, kind="voice-line")
+        px = float(x) if x is not None else 80.0
+        py = float(y) if y is not None else (80.0 + len(existing_captions) * 140.0)
+        duration_s = max(1, round(len(clean_text.split()) / 2.5))
+        item = self._put_board_item(
+            {
+                "kind": "voice-line",
+                "title": f"{display} caption",
+                "x": px,
+                "y": py,
+                "width": 440.0,
+                "height": 190.0,
+                "layer_path": layer_path,
+                "made_by": sid,
+                "data": {
+                    "speaker": display,
+                    "madeBy": sid,
+                    "text": clean_text,
+                    "transcript": clean_text,
+                    "timestamp": ts,
+                    "durationSeconds": duration_s,
+                    "segments": [{"start": 0, "end": duration_s, "text": clean_text}],
+                },
+            }
+        )
+        return item
+
+    def undo_by_actor(
+        self,
+        actor_id: str,
+        *,
+        count: int = 1,
+        requested_by: str = "actor:local",
+    ) -> dict[str, Any]:
+        """Revert ONLY `actor_id`'s marks & board items without touching any other actor (`ledger:item:096`)."""
+        target = str(actor_id or "").strip()
+        if not target:
+            raise ValueError("actor_id is required")
+        undone_marks = self.marks_store.undo_by_actor(
+            target,
+            count=count,
+            requested_by=requested_by,
+        )
+        undone_items = self.board_store.undo_by_actor(
+            target,
+            count=count,
+            actor=requested_by,
+        )
+        removed_ids = [ev["id"] for ev in undone_items if ev.get("op") == "remove" and ev.get("id")]
+        restored_ids = [ev["id"] for ev in undone_items if ev.get("op") != "remove" and ev.get("id")]
+        for iid in removed_ids:
+            self._recipe_trees.pop(iid, None)
+        return {
+            "ok": True,
+            "actor_id": target,
+            "count": int(count),
+            "undone_marks": undone_marks,
+            "undone_items": undone_items,
+            "removed_item_ids": removed_ids,
+            "restored_item_ids": restored_ids,
+        }
+
+    def update_speech_focus(
+        self,
+        utterance: str,
+        *,
+        actor: str = "actor:person",
+        keywords: list[str] | None = None,
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Update real-time speech focus for DATA-driven just-enough clutter budget (`ledger:item:095`)."""
+        raw = str(utterance or "").strip()
+        min_len = int(self._clutter_budget.get("min_keyword_length", 3))
+        if keywords is None:
+            tokens = re.findall(r"[A-Za-z0-9_-]+", raw.lower())
+            stop = {
+                "the", "and", "for", "that", "this", "with", "from", "have", "what",
+                "about", "just", "show", "look", "here", "there", "please", "now",
+            }
+            extracted = [t for t in tokens if len(t) >= min_len and t not in stop]
+            deduped = list(dict.fromkeys(extracted))
+        else:
+            deduped = [str(k).strip().lower() for k in keywords if str(k).strip()]
+        ts_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
+        self._speech_focus = {
+            "utterance": raw,
+            "keywords": deduped,
+            "actor": str(actor or "actor:person"),
+            "updated_at_ms": ts_ms,
+        }
+        return copy.deepcopy(self._speech_focus)
+
+    # ---------------------------------------------------------------- Batch 4 Vertical Flows
+
+    def anchor_note_to_window_element(
+        self,
+        *,
+        window_id: str,
+        window_frame: dict[str, Any],
+        element: dict[str, Any],
+        note_text: str,
+        title: str | None = None,
+        actor: str = "actor:ai-explainer",
+        layer_path: str = "/workspace/page-notes",
+        scroll_offset: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """Anchor an AI explanation note to a live web/app window element (`ledger:item:089`)."""
+        rect = element.get("rect") if isinstance(element.get("rect"), dict) else element
+        el_box = {
+            "x": float(rect.get("x", window_frame.get("x", 0.0))),
+            "y": float(rect.get("y", window_frame.get("y", 0.0))),
+            "width": float(rect.get("width", rect.get("w", 280.0))),
+            "height": float(rect.get("height", rect.get("h", 140.0))),
+        }
+        region = _attention_regions_mod.make_window_region(
+            el_box,
+            window_id=str(window_id),
+            window_frame=window_frame,
+        )
+        el_desc = _screen_elements_mod.element_describe(element)
+        note_title = title or f"Explains {el_desc}"
+        item = self._put_board_item(
+            {
+                "kind": "sticky-note",
+                "title": note_title,
+                "x": region["box"]["x"],
+                "y": region["box"]["y"],
+                "width": max(240.0, region["box"]["width"]),
+                "height": max(130.0, region["box"]["height"]),
+                "layer_path": layer_path,
+                "made_by": actor,
+                "data": {
+                    "title": note_title,
+                    "content": str(note_text),
+                    "text": str(note_text),
+                    "author": actor,
+                    "window_anchor": {
+                        "window_id": str(window_id),
+                        "element_id": element.get("id"),
+                        "element_description": el_desc,
+                        "region": region,
+                        "scroll_offset": copy.deepcopy(scroll_offset or {"dx": 0.0, "dy": 0.0}),
+                    },
+                },
+            }
+        )
+        return {"ok": True, "item": item, "region": region}
+
+    def update_window_frame(
+        self,
+        window_id: str,
+        new_window_frame: dict[str, Any],
+        *,
+        scroll_dx: float = 0.0,
+        scroll_dy: float = 0.0,
+        actor: str = "actor:system",
+    ) -> dict[str, Any]:
+        """Re-project all notes anchored to `window_id` on live window move/resize/scroll (`ledger:item:089`)."""
+        wid = str(window_id)
+        updated_items: list[dict[str, Any]] = []
+        for item in self.board_store.list():
+            data = item.get("data")
+            if not isinstance(data, dict):
+                continue
+            anchor = data.get("window_anchor")
+            if not isinstance(anchor, dict) or str(anchor.get("window_id") or "") != wid:
+                continue
+            region = anchor.get("region")
+            if not isinstance(region, dict):
+                continue
+            projected = _attention_regions_mod.follow_window_move(region, new_window_frame)
+            nx = round(float(projected["box"]["x"]) - float(scroll_dx), 2)
+            ny = round(float(projected["box"]["y"]) - float(scroll_dy), 2)
+            projected["box"]["x"] = nx
+            projected["box"]["y"] = ny
+            self.board_store.move(item["id"], nx, ny, made_by=actor)
+            new_anchor = copy.deepcopy(anchor)
+            new_anchor["region"] = projected
+            new_anchor["scroll_offset"] = {"dx": float(scroll_dx), "dy": float(scroll_dy)}
+            updated = self.board_store.patch_data(item["id"], {"window_anchor": new_anchor}, made_by=actor)
+            updated_items.append(updated)
+        return {
+            "ok": True,
+            "window_id": wid,
+            "window_frame": copy.deepcopy(new_window_frame),
+            "scroll_dx": float(scroll_dx),
+            "scroll_dy": float(scroll_dy),
+            "moved_count": len(updated_items),
+            "items": updated_items,
+        }
+
+    def circle_broken_pixel_debug_flow(
+        self,
+        *,
+        cx: float,
+        cy: float,
+        radius: float = 28.0,
+        defect_title: str = "Misaligned CTA button border",
+        defect_summary: str = "1px sub-pixel seam detected on primary button edge.",
+        fix_prompt: str = "Snap CTA button border-radius and padding to 4px token grid.",
+        surface_size: tuple[float, float] = (1440.0, 900.0),
+        actor: str = "actor:ai-debugger",
+        layer_path: str = "/workspace/debug",
+    ) -> dict[str, Any]:
+        """Compose circle mark + attention_regions bbox/crop + side_card_anchor + DecisionCard (`ledger:use:016`)."""
+        self._ensure_layer(layer_path, made_by=actor, name="UI Debug")
+        mark_input = {"kind": "circle", "cx": float(cx), "cy": float(cy), "r": float(radius)}
+        region = _attention_regions_mod.compute_mark_bbox(
+            mark_input,
+            kind="circle",
+            surface_size=surface_size,
+        )
+        # Emit closed circle polygon mark into addressed-marks store
+        import math
+
+        steps = 24
+        pts = [
+            {
+                "values": [
+                    round(float(cx) + float(radius) * math.cos(2 * math.pi * i / steps), 2),
+                    round(float(cy) + float(radius) * math.sin(2 * math.pi * i / steps), 2),
+                ]
+            }
+            for i in range(steps)
+        ]
+        op_id = f"mark:debug-circle:{uuid.uuid4().hex[:8]}"
+        circle_op = self.marks_store.append_operation(
+            {
+                "id": op_id,
+                "target": {"address": "screen:primary"},
+                "tool_ref": "tool:circle",
+                "style_ref": "style:primary-line",
+                "made_by": actor,
+                "layer_path": layer_path,
+                "body": {
+                    "coordinate_sets": [
+                        {
+                            "id": "circle:0",
+                            "refs": [f"{op_id}:set:0"],
+                            "closed": True,
+                            "points": pts,
+                        }
+                    ]
+                },
+            }
+        )
+        anchor = region["side_card_anchor"]
+        dec = self.put_decision_card(
+            decision_id=f"debug-fix:{uuid.uuid4().hex[:8]}",
+            title=defect_title,
+            summary=f"{defect_summary}\nProposed fix: {fix_prompt}",
+            made_by=actor,
+            layer_path=layer_path,
+            x=float(anchor["x"]),
+            y=float(anchor["y"]),
+            source_refs=[
+                {
+                    "kind": "crop_box",
+                    "mark_id": op_id,
+                    "bbox": region["bbox"],
+                    "crop_box": region["crop_box"],
+                }
+            ],
+            choices=[
+                {"id": "apply_fix", "label": "Apply CSS Fix", "kind": "approve", "variant": "primary"},
+                {"id": "dismiss", "label": "Ignore Defect", "kind": "dismiss", "variant": "danger"},
+            ],
+        )
+        return {
+            "ok": True,
+            "circle_op": circle_op,
+            "region": region,
+            "decision": dec["decision"],
+            "item": dec["item"],
+        }
+
+    def explain_pr_diff_flow(
+        self,
+        diff_text: str,
+        annotations: list[dict[str, Any]],
+        *,
+        title: str = "PR Diff Walkthrough",
+        actor: str = "actor:ai-reviewer",
+        layer_path: str = "/workspace/pr-review",
+    ) -> dict[str, Any]:
+        """Place DiffCard + attached explanation cards + line-anchored arrow marks (`ledger:use:012`)."""
+        self._ensure_layer(layer_path, made_by=actor, name="PR Review")
+        parsed = parse_unified_diff(diff_text)
+        primary = parsed[0] if parsed else {"filename": "diff.patch", "before": "", "after": "", "line_map": []}
+        diff_x, diff_y, diff_w, diff_h = 60.0, 60.0, 560.0, 380.0
+        diff_item = self._put_board_item(
+            {
+                "kind": "diff-card",
+                "title": f"{title}: {primary['filename']}",
+                "x": diff_x,
+                "y": diff_y,
+                "width": diff_w,
+                "height": diff_h,
+                "layer_path": layer_path,
+                "made_by": actor,
+                "data": {
+                    "title": f"{title}: {primary['filename']}",
+                    "filename": primary["filename"],
+                    "before": primary["before"],
+                    "after": primary["after"],
+                    "beforeLabel": "base",
+                    "afterLabel": "head",
+                    "viewMode": "unified",
+                },
+            }
+        )
+        note_items: list[dict[str, Any]] = []
+        arrow_ops: list[dict[str, Any]] = []
+        links: list[dict[str, Any]] = []
+        for idx, ann in enumerate(annotations or []):
+            line_num = int(ann.get("line", idx + 1))
+            note_text = str(ann.get("text") or ann.get("explanation") or f"Line {line_num} explanation")
+            note_x = diff_x + diff_w + 80.0
+            note_y = diff_y + idx * 145.0
+            target_y = diff_y + 72.0 + max(0, line_num - 1) * 20.0
+            note_item = self._put_board_item(
+                {
+                    "kind": "sticky-note",
+                    "title": f"Line {line_num}",
+                    "x": note_x,
+                    "y": note_y,
+                    "width": 280.0,
+                    "height": 120.0,
+                    "layer_path": layer_path,
+                    "made_by": actor,
+                    "data": {
+                        "title": f"Line {line_num}",
+                        "content": note_text,
+                        "text": note_text,
+                        "author": actor,
+                        "diff_item_id": diff_item["id"],
+                        "diff_line": line_num,
+                    },
+                }
+            )
+            note_items.append(note_item)
+            arrow_id = f"mark:diff-arrow:{uuid.uuid4().hex[:8]}"
+            arrow_op = self.marks_store.append_operation(
+                {
+                    "id": arrow_id,
+                    "target": {"address": "screen:primary"},
+                    "tool_ref": "tool:arrow",
+                    "style_ref": "style:primary-line",
+                    "made_by": actor,
+                    "layer_path": layer_path,
+                    "body": {
+                        "head": {"kind": "open-vee", "size": 12},
+                        "coordinate_sets": [
+                            {
+                                "id": "arrow:0",
+                                "refs": [f"{arrow_id}:set:0"],
+                                "closed": False,
+                                "points": [
+                                    {"values": [note_x, note_y + 40.0]},
+                                    {"values": [diff_x + diff_w - 8.0, target_y]},
+                                ],
+                            }
+                        ],
+                    },
+                }
+            )
+            arrow_ops.append(arrow_op)
+            links.append(
+                {
+                    "from_id": note_item["id"],
+                    "to_id": diff_item["id"],
+                    "line": line_num,
+                    "arrow_op_id": arrow_id,
+                }
+            )
+        return {
+            "ok": True,
+            "parsed_files": parsed,
+            "diff_item": diff_item,
+            "note_items": note_items,
+            "arrow_ops": arrow_ops,
+            "links": links,
+        }
+
+    def place_hook_options_flow(
+        self,
+        hooks: list[dict[str, Any]],
+        *,
+        video_title: str = "Launch Video Hooks",
+        actor: str = "actor:content-ai",
+        layer_path: str = "/workspace/hooks",
+    ) -> dict[str, Any]:
+        """Place 3 hook option cards + a voice-pickable DecisionCard (`ledger:use:002`)."""
+        self._ensure_layer(layer_path, made_by=actor, name="Hook Options")
+        cards: list[dict[str, Any]] = []
+        choices: list[dict[str, Any]] = []
+        for idx, hk in enumerate(hooks[:5]):
+            cid = str(hk.get("id") or f"hook-{idx + 1}")
+            label = str(hk.get("label") or f"Option {idx + 1}")
+            text = str(hk.get("text") or hk.get("hook") or "")
+            card = self._put_board_item(
+                {
+                    "kind": "sticky-note",
+                    "title": f"Hook {idx + 1}: {label}",
+                    "x": 40.0 + idx * 310.0,
+                    "y": 40.0,
+                    "width": 290.0,
+                    "height": 180.0,
+                    "layer_path": layer_path,
+                    "made_by": actor,
+                    "data": {
+                        "title": f"Hook {idx + 1}: {label}",
+                        "content": text,
+                        "text": text,
+                        "author": actor,
+                        "hook_option_id": cid,
+                        "hook_index": idx + 1,
+                    },
+                }
+            )
+            cards.append(card)
+            choices.append(
+                {
+                    "id": cid,
+                    "label": f"{idx + 1}. {label}",
+                    "kind": cid,
+                    "variant": "primary" if idx == 0 else "secondary",
+                }
+            )
+
+        dec = self.put_decision_card(
+            decision_id=f"hooks:{uuid.uuid4().hex[:8]}",
+            title=f"Pick Hook: {video_title}",
+            summary="Say 'pick option 1/2/3' or click your winning hook.",
+            made_by=actor,
+            layer_path=layer_path,
+            x=40.0,
+            y=250.0,
+            choices=choices,
+            source_refs=[{"kind": "hook_card", "item_id": c["id"], "option_id": c["data"]["hook_option_id"]} for c in cards],
+        )
+        return {"ok": True, "cards": cards, "decision": dec["decision"], "decision_item": dec["item"]}
+
+    def pick_hook_by_voice(
+        self,
+        decision_id: str,
+        spoken_text: str,
+        *,
+        actor: str = "actor:person",
+    ) -> dict[str, Any]:
+        """Resolve a spoken pick ('pick option 2', 'go with the second hook', etc.) into `decision_respond(modality='voice')`."""
+        dec = self._decisions.get(str(decision_id))
+        if dec is None:
+            raise KeyError(f"unknown decision: {decision_id}")
+        choices = dec.get("choices") or []
+        raw = str(spoken_text or "").strip().lower()
+        ordinals = {
+            "1": 0, "one": 0, "first": 0,
+            "2": 1, "two": 1, "second": 1,
+            "3": 2, "three": 2, "third": 2,
+            "4": 3, "four": 3, "fourth": 3,
+            "5": 4, "five": 4, "fifth": 4,
+        }
+        chosen = None
+        for token in re.findall(r"[a-z0-9_-]+", raw):
+            if token in ordinals and ordinals[token] < len(choices):
+                chosen = choices[ordinals[token]]
+                break
+        if chosen is None:
+            for c in choices:
+                cid = str(c.get("id") or "").lower()
+                lbl = str(c.get("label") or "").lower()
+                if (cid and cid in raw) or any(w in raw for w in re.findall(r"[a-z0-9]{4,}", lbl)):
+                    chosen = c
+                    break
+        if chosen is None:
+            raise ValueError(f"could not match spoken hook choice in {spoken_text!r}")
+        return self.decision_respond(
+            decision_id,
+            str(chosen["id"]),
+            modality="voice",
+            actor=actor,
+            metadata={"spoken_text": spoken_text},
+        )
+
+    def put_video_compare_flow(
+        self,
+        *,
+        left_clip: dict[str, Any],
+        right_clip: dict[str, Any],
+        title: str = "Forehand Contact Comparison",
+        left_box: dict[str, Any] | None = None,
+        right_box: dict[str, Any] | None = None,
+        fps: float = 60.0,
+        actor: str = "actor:coach",
+        layer_path: str = "/workspace/compare",
+    ) -> dict[str, Any]:
+        """Place contact-synced `video-compare` card with dual `make_video_frame_region` ink overlays (`ledger:use:001`)."""
+        self._ensure_layer(layer_path, made_by=actor, name="Video Compare")
+        pair_id = str(left_clip.get("pair_id") or f"pair:{uuid.uuid4().hex[:8]}")
+        left_contact = float(left_clip.get("contactSeconds", left_clip.get("start_s", 0.0)))
+        right_contact = float(right_clip.get("contactSeconds", right_clip.get("start_s", 0.0)))
+
+        left_region = _attention_regions_mod.make_video_frame_region(
+            left_box or {"x": 110, "y": 54, "width": 72, "height": 64},
+            media_id=str(left_clip.get("mediaId") or f"{pair_id}:left"),
+            time_ms=round(left_contact * 1000.0, 2),
+            fps=fps,
+        )
+        left_region["label"] = str(left_clip.get("annotationLabel") or "Racquet contact")
+        right_region = _attention_regions_mod.make_video_frame_region(
+            right_box or {"x": 118, "y": 58, "width": 72, "height": 64},
+            media_id=str(right_clip.get("mediaId") or f"{pair_id}:right"),
+            time_ms=round(right_contact * 1000.0, 2),
+            fps=fps,
+        )
+        right_region["label"] = str(right_clip.get("annotationLabel") or "Racquet contact")
+
+        item = self._put_board_item(
+            {
+                "kind": "video-compare",
+                "title": title,
+                "x": 60.0,
+                "y": 60.0,
+                "width": 760.0,
+                "height": 440.0,
+                "layer_path": layer_path,
+                "made_by": actor,
+                "data": {
+                    "title": title,
+                    "pairId": pair_id,
+                    "fps": float(fps),
+                    "durationSeconds": 2.0,
+                    "initialDeltaSeconds": 0.0,
+                    "left": {
+                        "label": str(left_clip.get("label") or "Federer"),
+                        "src": str(left_clip.get("src") or left_clip.get("video") or ""),
+                        "contactSeconds": left_contact,
+                        "mediaId": left_region["media_id"],
+                    },
+                    "right": {
+                        "label": str(right_clip.get("label") or "Player"),
+                        "src": str(right_clip.get("src") or right_clip.get("video") or ""),
+                        "contactSeconds": right_contact,
+                        "mediaId": right_region["media_id"],
+                    },
+                    "annotations": {
+                        "left": [left_region],
+                        "right": [right_region],
+                    },
+                },
+            }
+        )
+        return {
+            "ok": True,
+            "pair_id": pair_id,
+            "item": item,
+            "left_region": left_region,
+            "right_region": right_region,
         }
 
     # ---------------------------------------------------------------- WebSocket fan-out
@@ -1911,6 +2745,287 @@ class ScreenLayerBridge:
             await self.broadcast({"type": "item:put", "item": res["item"]})
             return JSONResponse({"ok": True, **res})
 
+        async def get_draft(req: Request) -> Response:
+            draft_id = str(req.path_params.get("draft_id") or "")
+            try:
+                return JSONResponse({"ok": True, "draft": self.get_draft_state(draft_id)})
+            except KeyError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+
+        async def post_draft_partial(req: Request) -> Response:
+            draft_id = str(req.path_params.get("draft_id") or "")
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "object payload required"}, status_code=400)
+            pos_raw = body.get("position")
+            pos = (float(pos_raw[0]), float(pos_raw[1])) if isinstance(pos_raw, (list, tuple)) and len(pos_raw) >= 2 else None
+            res = self.draft_feed_partial(
+                draft_id,
+                str(body.get("transcript") or body.get("text") or ""),
+                actor=str(body.get("actor") or "actor:person"),
+                segment_id=str(body["segment_id"]) if body.get("segment_id") else None,
+                position=pos,
+                layer_path=str(body.get("layer_path") or "/workspace/draft"),
+            )
+            await self.broadcast({"type": "state", "state": self.snapshot()})
+            await self.broadcast({"type": "draft:partial", "draft_id": draft_id, "event": res["event"]})
+            return JSONResponse(res)
+
+        async def post_draft_commit(req: Request) -> Response:
+            draft_id = str(req.path_params.get("draft_id") or "")
+            try:
+                body = await req.json()
+            except Exception:
+                body = {}
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "object payload required"}, status_code=400)
+            pos_raw = body.get("position")
+            pos = (float(pos_raw[0]), float(pos_raw[1])) if isinstance(pos_raw, (list, tuple)) and len(pos_raw) >= 2 else None
+            try:
+                res = self.draft_commit(
+                    draft_id,
+                    text=str(body["text"]) if body.get("text") is not None else None,
+                    actor=str(body.get("actor") or "actor:person"),
+                    position=pos,
+                    layer_path=str(body.get("layer_path") or "/workspace/draft"),
+                )
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            await self.broadcast({"type": "item:put", "item": res["item"]})
+            await self.broadcast({"type": "draft:commit", "draft_id": draft_id, "event": res["event"], "item": res["item"]})
+            return JSONResponse(res)
+
+        async def post_draft_interrupt(req: Request) -> Response:
+            draft_id = str(req.path_params.get("draft_id") or "")
+            try:
+                body = await req.json()
+            except Exception:
+                body = {}
+            try:
+                res = self.draft_interrupt(
+                    draft_id,
+                    reason=str((body or {}).get("reason") or "speech_interrupted"),
+                    actor=str(body["actor"]) if isinstance(body, dict) and body.get("actor") else None,
+                )
+            except KeyError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+            await self.broadcast({"type": "state", "state": self.snapshot()})
+            await self.broadcast({"type": "draft:interrupt", "draft_id": draft_id, "event": res["event"]})
+            return JSONResponse(res)
+
+        async def post_draft_revise(req: Request) -> Response:
+            draft_id = str(req.path_params.get("draft_id") or "")
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict) or body.get("text") is None:
+                return JSONResponse({"ok": False, "error": "text and line selector (index/line_id) are required"}, status_code=400)
+            selector = body.get("index") if body.get("index") is not None else body.get("line_id")
+            if selector is None:
+                selector = body.get("line_selector")
+            if selector is None:
+                return JSONResponse({"ok": False, "error": "index or line_id is required"}, status_code=400)
+            try:
+                res = self.draft_revise(
+                    draft_id,
+                    int(selector) if isinstance(selector, int) or (isinstance(selector, str) and selector.lstrip("-").isdigit()) else str(selector),
+                    str(body["text"]),
+                    actor=str(body["actor"]) if body.get("actor") else None,
+                    reason=str(body.get("reason") or "touch_edit"),
+                )
+            except (KeyError, IndexError, ValueError) as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            if res.get("item") is not None:
+                await self.broadcast({"type": "item:put", "item": res["item"]})
+            await self.broadcast({"type": "draft:revise", "draft_id": draft_id, "event": res["event"], "item": res.get("item")})
+            return JSONResponse(res)
+
+        async def post_captions(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict) or not str(body.get("text") or "").strip():
+                return JSONResponse({"ok": False, "error": "text is required"}, status_code=400)
+            item = self.add_room_caption(
+                str(body.get("speaker_id") or body.get("made_by") or "actor:unknown"),
+                str(body["text"]),
+                speaker_name=str(body["speaker"]) if body.get("speaker") else None,
+                layer_path=str(body.get("layer_path") or "/workspace/captions"),
+                timestamp=str(body["timestamp"]) if body.get("timestamp") else None,
+            )
+            await self.broadcast({"type": "item:put", "item": item})
+            await self.broadcast({"type": "caption:added", "item": item})
+            return JSONResponse({"ok": True, "item": item})
+
+        async def post_undo_by_actor(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict) or not str(body.get("actor_id") or body.get("made_by") or "").strip():
+                return JSONResponse({"ok": False, "error": "actor_id is required"}, status_code=400)
+            res = self.undo_by_actor(
+                str(body.get("actor_id") or body.get("made_by")),
+                count=max(1, int(body.get("count") or 1)),
+                requested_by=str(body.get("requested_by") or "actor:local"),
+            )
+            await self.broadcast({"type": "state", "state": self.snapshot()})
+            return JSONResponse(res)
+
+        async def post_speech_focus(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "object payload required"}, status_code=400)
+            focus = self.update_speech_focus(
+                str(body.get("utterance") or body.get("text") or ""),
+                actor=str(body.get("actor") or "actor:person"),
+                keywords=body.get("keywords") if isinstance(body.get("keywords"), list) else None,
+                now_ms=int(body["now_ms"]) if isinstance(body.get("now_ms"), (int, float)) else None,
+            )
+            await self.broadcast({"type": "speech:focus", "speech_focus": focus, "clutter_budget": self._clutter_budget})
+            return JSONResponse({"ok": True, "speech_focus": focus, "clutter_budget": copy.deepcopy(self._clutter_budget)})
+
+        async def post_window_anchor(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict) or not body.get("window_id") or not isinstance(body.get("window_frame"), dict):
+                return JSONResponse({"ok": False, "error": "window_id and window_frame are required"}, status_code=400)
+            res = self.anchor_note_to_window_element(
+                window_id=str(body["window_id"]),
+                window_frame=body["window_frame"],
+                element=body.get("element") if isinstance(body.get("element"), dict) else body["window_frame"],
+                note_text=str(body.get("text") or body.get("note") or ""),
+                title=str(body["title"]) if body.get("title") else None,
+                actor=str(body.get("actor") or "actor:ai-explainer"),
+                layer_path=str(body.get("layer_path") or "/workspace/page-notes"),
+            )
+            await self.broadcast({"type": "item:put", "item": res["item"]})
+            return JSONResponse(res)
+
+        async def post_window_anchor_move(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict) or not body.get("window_id") or not isinstance(body.get("window_frame"), dict):
+                return JSONResponse({"ok": False, "error": "window_id and window_frame are required"}, status_code=400)
+            res = self.update_window_frame(
+                str(body["window_id"]),
+                body["window_frame"],
+                scroll_dx=float(body.get("scroll_dx", 0.0)),
+                scroll_dy=float(body.get("scroll_dy", 0.0)),
+            )
+            await self.broadcast(
+                {
+                    "type": "window:moved",
+                    "window_id": res["window_id"],
+                    "window_frame": res["window_frame"],
+                    "scroll_dx": res["scroll_dx"],
+                    "scroll_dy": res["scroll_dy"],
+                }
+            )
+            return JSONResponse(res)
+
+        async def post_flow_debug_circle(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "object payload required"}, status_code=400)
+            res = self.circle_broken_pixel_debug_flow(
+                cx=float(body.get("cx", 420.0)),
+                cy=float(body.get("cy", 280.0)),
+                radius=float(body.get("radius", 28.0)),
+                defect_title=str(body.get("defect_title") or "Misaligned CTA button border"),
+                defect_summary=str(body.get("defect_summary") or "1px sub-pixel seam detected."),
+                fix_prompt=str(body.get("fix_prompt") or "Snap border to 4px token grid."),
+                actor=str(body.get("actor") or "actor:ai-debugger"),
+            )
+            await self.broadcast({"type": "mark:operation", "operation": res["circle_op"]})
+            await self.broadcast({"type": "item:put", "item": res["item"]})
+            return JSONResponse(res)
+
+        async def post_flow_pr_diff_explain(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict) or not body.get("diff"):
+                return JSONResponse({"ok": False, "error": "diff is required"}, status_code=400)
+            res = self.explain_pr_diff_flow(
+                str(body["diff"]),
+                body.get("annotations") if isinstance(body.get("annotations"), list) else [],
+                title=str(body.get("title") or "PR Diff Walkthrough"),
+                actor=str(body.get("actor") or "actor:ai-reviewer"),
+            )
+            await self.broadcast({"type": "state", "state": self.snapshot()})
+            return JSONResponse(res)
+
+        async def post_flow_hook_options(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict) or not isinstance(body.get("hooks"), list):
+                return JSONResponse({"ok": False, "error": "hooks list is required"}, status_code=400)
+            res = self.place_hook_options_flow(
+                body["hooks"],
+                video_title=str(body.get("video_title") or "Launch Video Hooks"),
+                actor=str(body.get("actor") or "actor:content-ai"),
+            )
+            await self.broadcast({"type": "state", "state": self.snapshot()})
+            return JSONResponse(res)
+
+        async def post_flow_hook_voice_pick(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict) or not body.get("decision_id") or not body.get("spoken_text"):
+                return JSONResponse({"ok": False, "error": "decision_id and spoken_text are required"}, status_code=400)
+            try:
+                res = self.pick_hook_by_voice(
+                    str(body["decision_id"]),
+                    str(body["spoken_text"]),
+                    actor=str(body.get("actor") or "actor:person"),
+                )
+            except (KeyError, ValueError) as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            if res.get("item") is not None:
+                await self.broadcast({"type": "item:put", "item": res["item"]})
+            await self.broadcast({"type": "decision:resolved", "decision_id": res["decision_id"], "choice_id": res["choice_id"], "modality": "voice"})
+            return JSONResponse(res)
+
+        async def post_flow_video_compare(req: Request) -> Response:
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
+            if not isinstance(body, dict) or not isinstance(body.get("left"), dict) or not isinstance(body.get("right"), dict):
+                return JSONResponse({"ok": False, "error": "left and right clip descriptors are required"}, status_code=400)
+            res = self.put_video_compare_flow(
+                left_clip=body["left"],
+                right_clip=body["right"],
+                title=str(body.get("title") or "Contact-Synced Video Comparison"),
+                left_box=body.get("left_box") if isinstance(body.get("left_box"), dict) else None,
+                right_box=body.get("right_box") if isinstance(body.get("right_box"), dict) else None,
+                fps=float(body.get("fps", 60.0)),
+                actor=str(body.get("actor") or "actor:coach"),
+            )
+            await self.broadcast({"type": "item:put", "item": res["item"]})
+            return JSONResponse(res)
+
         async def ws_endpoint(ws: WebSocket) -> None:
             await ws.accept()
             self._ws_clients.add(ws)
@@ -1998,6 +3113,21 @@ class ScreenLayerBridge:
                 Route("/api/layers", handle_layers, methods=["GET", "POST", "PATCH", "DELETE"]),
                 Route("/api/screens/patch", post_screens_patch, methods=["POST"]),
                 Route("/api/screens/revert", post_screens_revert, methods=["POST"]),
+                Route("/api/drafts/{draft_id}/partial", post_draft_partial, methods=["POST"]),
+                Route("/api/drafts/{draft_id}/commit", post_draft_commit, methods=["POST"]),
+                Route("/api/drafts/{draft_id}/interrupt", post_draft_interrupt, methods=["POST"]),
+                Route("/api/drafts/{draft_id}/revise", post_draft_revise, methods=["POST"]),
+                Route("/api/drafts/{draft_id}", get_draft, methods=["GET"]),
+                Route("/api/captions", post_captions, methods=["POST"]),
+                Route("/api/undo-by-actor", post_undo_by_actor, methods=["POST"]),
+                Route("/api/speech-focus", post_speech_focus, methods=["POST"]),
+                Route("/api/window-anchors", post_window_anchor, methods=["POST"]),
+                Route("/api/window-anchors/move", post_window_anchor_move, methods=["POST"]),
+                Route("/api/flows/debug-circle", post_flow_debug_circle, methods=["POST"]),
+                Route("/api/flows/pr-diff-explain", post_flow_pr_diff_explain, methods=["POST"]),
+                Route("/api/flows/hook-options", post_flow_hook_options, methods=["POST"]),
+                Route("/api/flows/hook-options/voice-pick", post_flow_hook_voice_pick, methods=["POST"]),
+                Route("/api/flows/video-compare", post_flow_video_compare, methods=["POST"]),
                 WebSocketRoute("/ws", ws_endpoint),
             ]
         )

@@ -46,5 +46,11 @@
     "exclusion"
   ],
   "select_modes": ["replace", "add", "toggle", "all", "none"],
-  "opacity_range": [0.0, 1.0]
+  "opacity_range": [0.0, 1.0],
+  "clutter_budget": {
+    "max_visible_items": 4,
+    "active_speech_focus_window_ms": 15000,
+    "auto_collapse_unrelated": true,
+    "min_keyword_length": 3
+  }
 }

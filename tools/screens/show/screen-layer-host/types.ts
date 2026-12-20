@@ -143,6 +143,30 @@ export interface ActorCursorRecord {
   label?: string;
 }
 
+export interface ClutterBudgetPolicy {
+  max_visible_items: number;
+  active_speech_focus_window_ms: number;
+  auto_collapse_unrelated: boolean;
+  min_keyword_length?: number;
+}
+
+export interface SpeechFocusState {
+  utterance: string;
+  keywords: string[];
+  actor: string | null;
+  updated_at_ms: number;
+}
+
+export interface ClutterMetrics {
+  totalItems: number;
+  expandedItems: number;
+  collapsedPills: number;
+  maxVisibleItems: number;
+  budgetRespected: boolean;
+  activeUtterance: string;
+  activeKeywords: string[];
+}
+
 export interface ScreenLayerState {
   target: MarkTarget;
   interactive: boolean;
@@ -178,6 +202,9 @@ export interface ScreenLayerState {
   replay: ReplayState;
   themeId: string;
   themeScheme: 'dark' | 'light';
+  clutterBudget: ClutterBudgetPolicy;
+  speechFocus: SpeechFocusState;
+  expandedItemIds: string[];
 }
 
 export interface BridgeEvent {
@@ -228,6 +255,15 @@ export interface XdiveLayerBridge {
   patchScreenItem(itemId: string, ops: unknown[], actor?: string, note?: string): RecipeVersionNode;
   revertScreenItem(itemId: string, targetVersionId: string, actor?: string): RecipeVersionNode;
   respondDecision(decisionId: string, choiceId: string, modality?: string, actor?: string): void;
+  reviseDraftLine(draftId: string, lineSelector: number | string, newText: string, actor?: string): void;
+  setSpeechFocus(utterance: string, keywords?: string[], nowMs?: number): ClutterMetrics;
+  getClutterMetrics(): ClutterMetrics;
+  syncWindowBounds(
+    windowId: string,
+    newFrame: { x: number; y: number; width: number; height: number },
+    scrollDX?: number,
+    scrollDY?: number,
+  ): number;
   setCamera(camera: Partial<CanvasCamera>): void;
   resetCamera(): void;
   getCamera(): CanvasCamera;

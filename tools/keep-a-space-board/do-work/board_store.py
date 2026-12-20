@@ -118,7 +118,9 @@ class SpaceBoardStore:
                     row["z_index"] = self._z_counter
         elif op == "patch_data" and item_id in self._items:
             existing = self._items[item_id].get("data")
-            if isinstance(existing, dict) and isinstance(event.get("data"), dict):
+            if event.get("replace"):
+                self._items[item_id]["data"] = copy.deepcopy(event.get("data"))
+            elif isinstance(existing, dict) and isinstance(event.get("data"), dict):
                 merged = copy.deepcopy(existing)
                 merged.update(copy.deepcopy(event["data"]))
                 self._items[item_id]["data"] = merged
@@ -382,6 +384,162 @@ class SpaceBoardStore:
         self._append_event(ev)
         self._apply_event(ev)
         return True
+
+    def undo_by_actor(
+        self,
+        made_by: str,
+        *,
+        count: int = 1,
+        actor: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Append-only actor-scoped undo (`ledger:item:096`).
+
+        Reverts up to ``count`` of ``made_by``'s most recent reversible board
+        operations (``put``, ``move``, ``resize``, ``patch_data``, ``remove``)
+        by appending inverse events without touching any other actor's work.
+        """
+        target_actor = str(made_by or "").strip()
+        if not target_actor or count <= 0:
+            return []
+
+        requested_by = str(actor or target_actor)
+        undone_indices: set[int] = {
+            int(ev["undo_of_event_index"])
+            for ev in self._events
+            if isinstance(ev, dict) and isinstance(ev.get("undo_of_event_index"), int)
+        }
+
+        # Replay historical states before each event so inverse ops restore exact prior values.
+        sim_items: Dict[str, Dict[str, Any]] = {}
+        pre_states: List[Optional[Dict[str, Any]]] = []
+        for ev in self._events:
+            iid = str(ev.get("id") or "")
+            pre_states.append(copy.deepcopy(sim_items.get(iid)) if iid else None)
+            op = ev.get("op")
+            if op == "put" and isinstance(ev.get("item"), dict):
+                sim_items[ev["item"]["id"]] = copy.deepcopy(ev["item"])
+            elif op == "move" and iid in sim_items:
+                sim_items[iid]["x"] = float(ev["x"])
+                sim_items[iid]["y"] = float(ev["y"])
+            elif op == "resize" and iid in sim_items:
+                sim_items[iid]["width"] = float(ev["width"])
+                sim_items[iid]["height"] = float(ev["height"])
+            elif op == "patch_data" and iid in sim_items:
+                if ev.get("replace"):
+                    sim_items[iid]["data"] = copy.deepcopy(ev.get("data"))
+                elif isinstance(sim_items[iid].get("data"), dict) and isinstance(ev.get("data"), dict):
+                    merged = copy.deepcopy(sim_items[iid]["data"])
+                    merged.update(copy.deepcopy(ev["data"]))
+                    sim_items[iid]["data"] = merged
+                else:
+                    sim_items[iid]["data"] = copy.deepcopy(ev.get("data"))
+            elif op == "remove" and iid in sim_items:
+                del sim_items[iid]
+
+        reversible = {"put", "move", "resize", "patch_data", "remove"}
+        emitted: List[Dict[str, Any]] = []
+
+        for idx in range(len(self._events) - 1, -1, -1):
+            if len(emitted) >= count:
+                break
+            if idx in undone_indices:
+                continue
+            ev = self._events[idx]
+            if ev.get("is_undo"):
+                continue
+            if ev.get("op") not in reversible:
+                continue
+            ev_actor = str(ev.get("made_by") or (ev.get("item") or {}).get("made_by") or "").strip()
+            if ev_actor != target_actor:
+                continue
+
+            iid = str(ev.get("id") or (ev.get("item") or {}).get("id") or "")
+            if not iid:
+                continue
+            prior = pre_states[idx]
+            now = _now_iso()
+            op = ev["op"]
+            inv: Optional[Dict[str, Any]] = None
+
+            if op == "put":
+                if prior is None:
+                    if iid not in self._items:
+                        continue
+                    inv = {
+                        "op": "remove",
+                        "id": iid,
+                        "at": now,
+                        "made_by": requested_by,
+                        "undo_target_actor": target_actor,
+                        "undo_of_event_index": idx,
+                        "is_undo": True,
+                    }
+                else:
+                    inv = {
+                        "op": "put",
+                        "id": iid,
+                        "at": now,
+                        "made_by": requested_by,
+                        "item": prior,
+                        "undo_target_actor": target_actor,
+                        "undo_of_event_index": idx,
+                        "is_undo": True,
+                    }
+            elif op == "remove" and prior is not None:
+                inv = {
+                    "op": "put",
+                    "id": iid,
+                    "at": now,
+                    "made_by": requested_by,
+                    "item": prior,
+                    "undo_target_actor": target_actor,
+                    "undo_of_event_index": idx,
+                    "is_undo": True,
+                }
+            elif op == "move" and prior is not None and iid in self._items:
+                inv = {
+                    "op": "move",
+                    "id": iid,
+                    "x": float(prior["x"]),
+                    "y": float(prior["y"]),
+                    "at": now,
+                    "made_by": requested_by,
+                    "undo_target_actor": target_actor,
+                    "undo_of_event_index": idx,
+                    "is_undo": True,
+                }
+            elif op == "resize" and prior is not None and iid in self._items:
+                inv = {
+                    "op": "resize",
+                    "id": iid,
+                    "width": float(prior["width"]),
+                    "height": float(prior["height"]),
+                    "at": now,
+                    "made_by": requested_by,
+                    "undo_target_actor": target_actor,
+                    "undo_of_event_index": idx,
+                    "is_undo": True,
+                }
+            elif op == "patch_data" and prior is not None and iid in self._items:
+                inv = {
+                    "op": "patch_data",
+                    "id": iid,
+                    "data": copy.deepcopy(prior.get("data")),
+                    "replace": True,
+                    "at": now,
+                    "made_by": requested_by,
+                    "undo_target_actor": target_actor,
+                    "undo_of_event_index": idx,
+                    "is_undo": True,
+                }
+
+            if inv is not None:
+                self._append_event(inv)
+                self._apply_event(inv)
+                undone_indices.add(idx)
+                emitted.append(copy.deepcopy(inv))
+
+        return emitted
 
     def get(self, item_id: str) -> Optional[Dict[str, Any]]:
         item = self._items.get(item_id)

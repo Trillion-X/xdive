@@ -13,6 +13,7 @@
 // ZERO artificial glow by default, ZERO left-click-deletes.
 
 import startingMarks from '../../../addressed-marks/starting-marks.json';
+import spaceLayerPolicy from '../../../share-cursors-between-people-and-computers/read-data/space-layer-policy.json';
 import {
   computeHeadSegments,
   mapPointsForTool,
@@ -65,6 +66,8 @@ import type {
   ActorCursorRecord,
   BridgeEvent,
   BridgeEventListener,
+  ClutterBudgetPolicy,
+  ClutterMetrics,
   ItemCommentRecord,
   ItemFadePolicy,
   ItemLinkRecord,
@@ -76,6 +79,7 @@ import type {
   ScreenLayerFilterState,
   ScreenLayerState,
   SessionSnapshotRecord,
+  SpeechFocusState,
   ToolbarDockEdge,
   ToolbarPosition,
   XdiveLayerBridge,
@@ -256,6 +260,19 @@ export class ScreenLayerHostApp {
       replay: emptyReplayState(),
       themeId: initialResolved.id,
       themeScheme: initialResolved.scheme,
+      clutterBudget: {
+        max_visible_items: Number(spaceLayerPolicy.clutter_budget?.max_visible_items ?? 4),
+        active_speech_focus_window_ms: Number(spaceLayerPolicy.clutter_budget?.active_speech_focus_window_ms ?? 15000),
+        auto_collapse_unrelated: Boolean(spaceLayerPolicy.clutter_budget?.auto_collapse_unrelated ?? true),
+        min_keyword_length: Number(spaceLayerPolicy.clutter_budget?.min_keyword_length ?? 3),
+      },
+      speechFocus: {
+        utterance: '',
+        keywords: [],
+        actor: null,
+        updated_at_ms: 0,
+      },
+      expandedItemIds: [],
     };
 
     // Follow OS prefers-color-scheme changes automatically unless explicitly overridden.
@@ -1677,7 +1694,20 @@ export class ScreenLayerHostApp {
       data: raw.data ? structuredClone(raw.data) : {},
       ...(raw.version_tree ? { version_tree: structuredClone(raw.version_tree) } : {}),
     };
-    if (descriptor.supports_improve && Number(item.data.level ?? 2) === 2 && !(typeof item.data.tool === 'string' && typeof item.data.address === 'string') && typeof item.data.custom_path !== 'string' && typeof item.data.level3_url !== 'string') {
+    const hasA2uiShorthand =
+      typeof (descriptor as { a2ui_component?: string }).a2ui_component === 'string' &&
+      Boolean((descriptor as { a2ui_component?: string }).a2ui_component) &&
+      !Array.isArray(item.data.messages) &&
+      !item.data.recipe &&
+      !item.data.spec;
+    if (
+      !hasA2uiShorthand &&
+      descriptor.supports_improve &&
+      Number(item.data.level ?? 2) === 2 &&
+      !(typeof item.data.tool === 'string' && typeof item.data.address === 'string') &&
+      typeof item.data.custom_path !== 'string' &&
+      typeof item.data.level3_url !== 'string'
+    ) {
       ensureItemVersionTree(item);
     }
     this.ensureLayerExists(item.layer_path, item.made_by);
@@ -2128,6 +2158,237 @@ export class ScreenLayerHostApp {
     });
   }
 
+  private extractSpeechKeywords(utterance: string): string[] {
+    const minLen = Math.max(2, Number(this.state.clutterBudget.min_keyword_length ?? 3));
+    const stop = new Set([
+      'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'what',
+      'about', 'just', 'show', 'look', 'here', 'there', 'please', 'now',
+    ]);
+    const tokens = utterance.toLowerCase().match(/[a-z0-9_-]+/g) ?? [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const tok of tokens) {
+      if (tok.length >= minLen && !stop.has(tok) && !seen.has(tok)) {
+        seen.add(tok);
+        out.push(tok);
+      }
+    }
+    return out;
+  }
+
+  private isSpeechFocusActive(nowMs = Date.now()): boolean {
+    const sf = this.state.speechFocus;
+    const budget = this.state.clutterBudget;
+    if (!budget.auto_collapse_unrelated) return false;
+    if (!sf.utterance.trim() && sf.keywords.length === 0) return false;
+    if (!sf.updated_at_ms) return true;
+    return nowMs - sf.updated_at_ms <= Math.max(1000, budget.active_speech_focus_window_ms);
+  }
+
+  private itemRelevanceScore(item: PlacedItemRecord, keywords: readonly string[]): number {
+    if (keywords.length === 0) return 0;
+    const haystack = [
+      item.id,
+      item.kind,
+      item.title ?? '',
+      item.made_by,
+      typeof item.data?.text === 'string' ? item.data.text : '',
+      typeof item.data?.transcript === 'string' ? item.data.transcript : '',
+      typeof item.data?.summary === 'string' ? item.data.summary : '',
+      Array.isArray(item.data?.tags) ? item.data.tags.join(' ') : '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    let score = 0;
+    for (const kw of keywords) {
+      if (haystack.includes(kw)) score += 1;
+    }
+    return score;
+  }
+
+  private computeCollapsedItemIds(visibleItems: readonly PlacedItemRecord[], nowMs = Date.now()): Set<string> {
+    const collapsed = new Set<string>();
+    if (!this.isSpeechFocusActive(nowMs)) return collapsed;
+    const maxVisible = Math.max(1, Number(this.state.clutterBudget.max_visible_items ?? 4));
+    const keywords = this.state.speechFocus.keywords;
+    const pinned = new Set(this.state.expandedItemIds);
+    const scored = visibleItems.map((item, idx) => ({
+      item,
+      idx,
+      score: this.itemRelevanceScore(item, keywords),
+      pinned: pinned.has(item.id) || item.id === this.state.selectedItemId,
+    }));
+    const matching = scored.filter((s) => s.score > 0 || s.pinned);
+    matching.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.score - a.score || b.idx - a.idx);
+    const keepExpanded = new Set<string>();
+    for (const entry of matching) {
+      if (keepExpanded.size < maxVisible || entry.pinned) {
+        keepExpanded.add(entry.item.id);
+      }
+    }
+    if (keepExpanded.size === 0) {
+      for (const entry of scored.slice(-maxVisible)) {
+        keepExpanded.add(entry.item.id);
+      }
+    }
+    for (const item of visibleItems) {
+      if (!keepExpanded.has(item.id)) {
+        collapsed.add(item.id);
+      }
+    }
+    return collapsed;
+  }
+
+  private setSpeechFocus(utterance: string, keywords?: string[], nowMs?: number): ClutterMetrics {
+    const clean = String(utterance ?? '').trim();
+    const resolvedKeywords = Array.isArray(keywords)
+      ? keywords.map((k) => String(k).trim().toLowerCase()).filter(Boolean)
+      : this.extractSpeechKeywords(clean);
+    this.state.speechFocus = {
+      utterance: clean,
+      keywords: resolvedKeywords,
+      actor: this.state.actor,
+      updated_at_ms: typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now(),
+    };
+    this.renderItems();
+    const metrics = this.getClutterMetrics();
+    this.emit('speech:focus', { speech_focus: this.state.speechFocus, metrics });
+    return metrics;
+  }
+
+  private getClutterMetrics(nowMs = Date.now()): ClutterMetrics {
+    const visibleItems = this.activeItemsForRender().filter((item) => this.isLayerVisible(item.layer_path));
+    const collapsed = this.computeCollapsedItemIds(visibleItems, nowMs);
+    const expanded = visibleItems.length - collapsed.size;
+    const maxVisible = Math.max(1, Number(this.state.clutterBudget.max_visible_items ?? 4));
+    const active = this.isSpeechFocusActive(nowMs);
+    return {
+      totalItems: visibleItems.length,
+      expandedItems: expanded,
+      collapsedPills: collapsed.size,
+      maxVisibleItems: maxVisible,
+      budgetRespected: !active || expanded <= maxVisible + this.state.expandedItemIds.length,
+      activeUtterance: this.state.speechFocus.utterance,
+      activeKeywords: [...this.state.speechFocus.keywords],
+    };
+  }
+
+  private reviseDraftLine(
+    draftId: string,
+    lineSelector: number | string,
+    newText: string,
+    actor = this.state.actor,
+  ): void {
+    const trimmed = String(newText ?? '').trim();
+    if (!trimmed) return;
+    this.state.items = this.state.items.map((it) => {
+      if (String(it.data?.draft_id ?? '') !== draftId) return it;
+      const matchIndex = typeof lineSelector === 'number' && Number(it.data?.line_index) === lineSelector;
+      const matchId = typeof lineSelector === 'string' && String(it.data?.line_id ?? '') === lineSelector;
+      if (!matchIndex && !matchId) return it;
+      return {
+        ...it,
+        data: {
+          ...it.data,
+          text: trimmed,
+          revised_by: actor,
+        },
+      };
+    });
+    const payload =
+      typeof lineSelector === 'number'
+        ? { index: lineSelector, text: trimmed, actor, reason: 'touch_edit' }
+        : { line_id: lineSelector, text: trimmed, actor, reason: 'touch_edit' };
+    this.transport.postRest(`/api/drafts/${encodeURIComponent(draftId)}/revise`, payload);
+    this.emit('draft:revise', { draft_id: draftId, line_selector: lineSelector, text: trimmed, actor });
+    this.renderItems();
+  }
+
+  private syncWindowBounds(
+    windowId: string,
+    newFrame: { x: number; y: number; width: number; height: number },
+    scrollDX = 0,
+    scrollDY = 0,
+    fromServer = false,
+  ): number {
+    let movedCount = 0;
+    const nw = Math.max(1, Number(newFrame.width));
+    const nh = Math.max(1, Number(newFrame.height));
+    const nx = Number(newFrame.x);
+    const ny = Number(newFrame.y);
+    const sdx = Number(scrollDX || 0);
+    const sdy = Number(scrollDY || 0);
+
+    this.state.items = this.state.items.map((item) => {
+      const anchor = item.data?.window_anchor as
+        | {
+            window_id?: string;
+            region?: {
+              rel_box?: { rx: number; ry: number; rw: number; rh: number };
+              box?: { x: number; y: number; width: number; height: number };
+              window_frame?: { x: number; y: number; width: number; height: number };
+            };
+          }
+        | undefined;
+      if (!anchor || String(anchor.window_id ?? '') !== windowId) return item;
+      const rel = anchor.region?.rel_box;
+      let nextX = item.x;
+      let nextY = item.y;
+      if (rel) {
+        nextX = Math.round((nx + rel.rx * nw - sdx) * 100) / 100;
+        nextY = Math.round((ny + rel.ry * nh - sdy) * 100) / 100;
+      } else if (anchor.region?.window_frame) {
+        const old = anchor.region.window_frame;
+        nextX = Math.round((item.x + (nx - old.x) - sdx) * 100) / 100;
+        nextY = Math.round((item.y + (ny - old.y) - sdy) * 100) / 100;
+      }
+      movedCount += 1;
+      const nextRegion = {
+        ...(anchor.region ?? {}),
+        window_frame: { x: nx, y: ny, width: nw, height: nh },
+        box: {
+          x: nextX,
+          y: nextY,
+          width: anchor.region?.box?.width ?? item.width,
+          height: anchor.region?.box?.height ?? item.height,
+        },
+      };
+      return {
+        ...item,
+        x: nextX,
+        y: nextY,
+        data: {
+          ...item.data,
+          window_anchor: {
+            ...anchor,
+            region: nextRegion,
+            scroll_offset: { dx: sdx, dy: sdy },
+          },
+        },
+      };
+    });
+
+    if (movedCount > 0) {
+      this.renderItems();
+      this.emit('window:moved', {
+        window_id: windowId,
+        window_frame: { x: nx, y: ny, width: nw, height: nh },
+        scroll_dx: sdx,
+        scroll_dy: sdy,
+        moved_count: movedCount,
+      });
+      if (!fromServer) {
+        this.transport.postRest('/api/window-anchors/move', {
+          window_id: windowId,
+          window_frame: { x: nx, y: ny, width: nw, height: nh },
+          scroll_dx: sdx,
+          scroll_dy: sdy,
+        });
+      }
+    }
+    return movedCount;
+  }
+
   private renderItems(): void {
     for (const cleanup of this.itemCleanups) {
       try {
@@ -2140,27 +2401,48 @@ export class ScreenLayerHostApp {
     this.itemsLayerEl.innerHTML = '';
     const nowMs = Date.now();
     const visibleItems = this.visibleItemsForRender();
+    const collapsedIds = this.computeCollapsedItemIds(visibleItems, nowMs);
 
     for (const item of visibleItems) {
       const layer = this.layerByPath(item.layer_path);
       const layerAlpha = this.layerOpacity(item.layer_path);
       const fadeAlpha = this.itemFadeOpacity(item, nowMs);
       const effectiveAlpha = Math.max(0, Math.min(1, layerAlpha * fadeAlpha));
+      const isCollapsed = collapsedIds.has(item.id);
 
       const card = document.createElement('div');
-      card.className = `sl-item-card${this.state.selectedItemId === item.id ? ' is-selected' : ''}`;
+      card.className = `sl-item-card${this.state.selectedItemId === item.id ? ' is-selected' : ''}${isCollapsed ? ' is-collapsed-pill' : ''}`;
       card.dataset.itemId = item.id;
       card.dataset.itemKind = item.kind;
       card.dataset.layerPath = item.layer_path;
       card.dataset.layerOpacity = String(effectiveAlpha);
       card.dataset.fadeOpacity = String(fadeAlpha);
+      card.dataset.collapsed = isCollapsed ? 'true' : 'false';
       card.style.left = `${item.x}px`;
       card.style.top = `${item.y}px`;
-      card.style.width = `${item.width}px`;
-      card.style.height = `${item.height}px`;
+      card.style.width = isCollapsed ? 'auto' : `${item.width}px`;
+      card.style.height = isCollapsed ? 'auto' : `${item.height}px`;
       card.style.opacity = String(effectiveAlpha);
       if (item.z_index) card.style.zIndex = String(item.z_index);
       applyLayerLookToElement(card, layer);
+
+      if (isCollapsed) {
+        const pillBtn = document.createElement('button');
+        pillBtn.type = 'button';
+        pillBtn.className = 'sl-clutter-pill-btn';
+        pillBtn.dataset.testid = 'collapsed-item-pill';
+        pillBtn.textContent = `${item.title || item.kind} · ${item.made_by}`;
+        pillBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (!this.state.expandedItemIds.includes(item.id)) {
+            this.state.expandedItemIds = [...this.state.expandedItemIds, item.id];
+          }
+          this.renderItems();
+        });
+        card.appendChild(pillBtn);
+        this.itemsLayerEl.appendChild(card);
+        continue;
+      }
 
       card.addEventListener('pointerdown', () => {
         if (!this.state.interactive) return;
@@ -2297,29 +2579,61 @@ export class ScreenLayerHostApp {
 
       const body = document.createElement('div');
       body.className = 'sl-item-body';
-      const { rendererOwner, cleanup } = renderPlacedItemContent(body, item, {
-        actor: this.state.actor,
-        onPatchScreen: (id, ops, actor, note) => this.patchScreenItem(id, ops, actor, note),
-        onRevertScreen: (id, targetId, actor) => this.revertScreenItem(id, targetId, actor),
-        onImproveRequested: (id, prompt, headId) => {
-          this.emit('screen:improve', { item_id: id, prompt, head_version_id: headId });
-          this.transport.sendWs({ type: 'screen:improve', item_id: id, prompt, head_version_id: headId });
-        },
-        onScreenAction: (id, action, detail) => {
-          this.emit('screen:action', { item_id: id, action, detail });
-          this.transport.sendWs({ type: 'screen:action', item_id: id, action, detail });
-          if (action === 'decision:respond' && typeof detail.decision_id === 'string' && typeof detail.choice_id === 'string') {
-            this.respondDecision(
-              detail.decision_id,
-              detail.choice_id,
-              typeof detail.modality === 'string' ? detail.modality : 'click',
-              this.state.actor,
-            );
+      if (typeof item.data?.draft_id === 'string' && item.data.draft_id && item.data?.editable === true) {
+        const draftId = item.data.draft_id;
+        const lineIndex = typeof item.data.line_index === 'number' ? item.data.line_index : 0;
+        const lineId = typeof item.data.line_id === 'string' ? item.data.line_id : undefined;
+        const editor = document.createElement('textarea');
+        editor.className = 'sl-draft-line-editor';
+        editor.value = String(item.data.text ?? '');
+        editor.rows = 2;
+        editor.dataset.noDrag = 'true';
+        editor.dataset.draftEditable = 'true';
+        editor.dataset.draftId = draftId;
+        editor.dataset.lineIndex = String(lineIndex);
+        if (lineId) editor.dataset.lineId = lineId;
+        editor.setAttribute('aria-label', `Edit script line ${lineIndex + 1}`);
+        const commitTouchEdit = () => {
+          const next = editor.value.trim();
+          if (next && next !== String(item.data.text ?? '').trim()) {
+            this.reviseDraftLine(draftId, lineId ?? lineIndex, next, this.state.actor);
           }
-        },
-      });
-      if (cleanup) this.itemCleanups.push(cleanup);
-      card.dataset.rendererOwner = rendererOwner;
+        };
+        editor.addEventListener('blur', commitTouchEdit);
+        editor.addEventListener('keydown', (ev) => {
+          ev.stopPropagation();
+          if (ev.key === 'Enter' && !ev.shiftKey) {
+            ev.preventDefault();
+            editor.blur();
+          }
+        });
+        body.appendChild(editor);
+        card.dataset.rendererOwner = 'addressed-marks';
+      } else {
+        const { rendererOwner, cleanup } = renderPlacedItemContent(body, item, {
+          actor: this.state.actor,
+          onPatchScreen: (id, ops, actor, note) => this.patchScreenItem(id, ops, actor, note),
+          onRevertScreen: (id, targetId, actor) => this.revertScreenItem(id, targetId, actor),
+          onImproveRequested: (id, prompt, headId) => {
+            this.emit('screen:improve', { item_id: id, prompt, head_version_id: headId });
+            this.transport.sendWs({ type: 'screen:improve', item_id: id, prompt, head_version_id: headId });
+          },
+          onScreenAction: (id, action, detail) => {
+            this.emit('screen:action', { item_id: id, action, detail });
+            this.transport.sendWs({ type: 'screen:action', item_id: id, action, detail });
+            if (action === 'decision:respond' && typeof detail.decision_id === 'string' && typeof detail.choice_id === 'string') {
+              this.respondDecision(
+                detail.decision_id,
+                detail.choice_id,
+                typeof detail.modality === 'string' ? detail.modality : 'click',
+                this.state.actor,
+              );
+            }
+          },
+        });
+        if (cleanup) this.itemCleanups.push(cleanup);
+        card.dataset.rendererOwner = rendererOwner;
+      }
 
       // Bottom-right resize handle with pointer capture
       const resizeHandle = document.createElement('div');
@@ -2615,6 +2929,28 @@ export class ScreenLayerHostApp {
         }
       }
     }
+    if (snap.clutter_budget && typeof snap.clutter_budget === 'object') {
+      const cb = snap.clutter_budget as Partial<ClutterBudgetPolicy>;
+      this.state.clutterBudget = {
+        max_visible_items: Number(cb.max_visible_items ?? this.state.clutterBudget.max_visible_items),
+        active_speech_focus_window_ms: Number(
+          cb.active_speech_focus_window_ms ?? this.state.clutterBudget.active_speech_focus_window_ms,
+        ),
+        auto_collapse_unrelated: Boolean(
+          cb.auto_collapse_unrelated ?? this.state.clutterBudget.auto_collapse_unrelated,
+        ),
+        min_keyword_length: Number(cb.min_keyword_length ?? this.state.clutterBudget.min_keyword_length ?? 3),
+      };
+    }
+    if (snap.speech_focus && typeof snap.speech_focus === 'object') {
+      const sf = snap.speech_focus as Partial<SpeechFocusState>;
+      this.state.speechFocus = {
+        utterance: String(sf.utterance ?? ''),
+        keywords: Array.isArray(sf.keywords) ? sf.keywords.map(String) : [],
+        actor: sf.actor ? String(sf.actor) : null,
+        updated_at_ms: Number(sf.updated_at_ms ?? 0),
+      };
+    }
     if (snap.camera && typeof snap.camera === 'object') {
       const cam = snap.camera as Partial<{ pan_x: number; pan_y: number; zoom: number }>;
       this.state.camera = {
@@ -2694,6 +3030,31 @@ export class ScreenLayerHostApp {
           updated_at: Date.now() / 1000,
         });
       }
+    } else if (type === 'speech:focus' && msg.speech_focus && typeof msg.speech_focus === 'object') {
+      const sf = msg.speech_focus as Partial<SpeechFocusState>;
+      if (msg.clutter_budget && typeof msg.clutter_budget === 'object') {
+        const cb = msg.clutter_budget as Partial<ClutterBudgetPolicy>;
+        this.state.clutterBudget = {
+          ...this.state.clutterBudget,
+          ...cb,
+        };
+      }
+      this.state.speechFocus = {
+        utterance: String(sf.utterance ?? ''),
+        keywords: Array.isArray(sf.keywords) ? sf.keywords.map(String) : [],
+        actor: sf.actor ? String(sf.actor) : null,
+        updated_at_ms: Number(sf.updated_at_ms ?? Date.now()),
+      };
+      this.renderItems();
+    } else if (type === 'window:moved' && typeof msg.window_id === 'string' && msg.window_frame && typeof msg.window_frame === 'object') {
+      const wf = msg.window_frame as { x: number; y: number; width: number; height: number };
+      this.syncWindowBounds(
+        msg.window_id,
+        wf,
+        Number(msg.scroll_dx ?? 0),
+        Number(msg.scroll_dy ?? 0),
+        true,
+      );
     }
   }
 
@@ -2795,6 +3156,11 @@ export class ScreenLayerHostApp {
       patchScreenItem: (itemId, ops, actor, note) => this.patchScreenItem(itemId, ops, actor, note),
       revertScreenItem: (itemId, targetVersionId, actor) => this.revertScreenItem(itemId, targetVersionId, actor),
       respondDecision: (decisionId, choiceId, modality, actor) => this.respondDecision(decisionId, choiceId, modality, actor),
+      reviseDraftLine: (draftId, lineSelector, newText, actor) => this.reviseDraftLine(draftId, lineSelector, newText, actor),
+      setSpeechFocus: (utterance, keywords, nowMs) => this.setSpeechFocus(utterance, keywords, nowMs),
+      getClutterMetrics: () => this.getClutterMetrics(),
+      syncWindowBounds: (windowId, newFrame, scrollDX, scrollDY) =>
+        this.syncWindowBounds(windowId, newFrame, scrollDX ?? 0, scrollDY ?? 0, false),
       setCamera: (cam) => {
         this.state.camera = {
           pan_x: cam.pan_x ?? this.state.camera.pan_x,
