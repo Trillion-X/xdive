@@ -21,9 +21,11 @@
   position: relative; display: block; width: 100%; aspect-ratio: 16 / 10; overflow: hidden;
   border-radius: 0.5rem; border: 1px solid var(--border-primary);
   background: var(--glass-bg-subtle);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color var(--motion-hover-out, 200ms) ease;
 }
-.arrangement-thumbnail-press:hover .arrangement-thumbnail-picture { border-color: var(--border-secondary, var(--text-muted)); }
+@media (hover: hover) {
+  .arrangement-thumbnail-press:hover .arrangement-thumbnail-picture { border-color: var(--border-secondary, var(--text-muted)); transition-duration: var(--motion-hover-in, 120ms); }
+}
 .arrangement-thumbnail[data-selected] .arrangement-thumbnail-picture {
   border-color: var(--accent-primary);
   box-shadow: 0 0 0 1px var(--accent-primary);

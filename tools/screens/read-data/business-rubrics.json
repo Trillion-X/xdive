@@ -1,0 +1,91 @@
+{
+  "about": "Open DATA rubrics and clause risk patterns for Screen Layer Business, Marketing, Legal, Hiring & Bookkeeping flows (ledger:use:062, 064, 068, 070).",
+  "marketplace_rubric": {
+    "criteria": [
+      { "id": "clarity", "label": "Title & Value Clarity", "weight": 25 },
+      { "id": "proof", "label": "Evidence & Social Proof", "weight": 25 },
+      { "id": "pricing_transparency", "label": "Pricing Transparency", "weight": 20 },
+      { "id": "visual_polish", "label": "Preview & Media Quality", "weight": 15 },
+      { "id": "cta_strength", "label": "Action / Install CTA", "weight": 15 }
+    ],
+    "grades": [
+      { "min_score": 90, "grade": "A", "recommendation": "approve" },
+      { "min_score": 78, "grade": "B", "recommendation": "approve" },
+      { "min_score": 65, "grade": "C", "recommendation": "revise" },
+      { "min_score": 0, "grade": "D", "recommendation": "reject" }
+    ]
+  },
+  "ad_draft_rubric": {
+    "criteria": [
+      { "id": "hook_strength", "label": "Opening Hook Strength", "weight": 30 },
+      { "id": "specificity", "label": "Concrete Specificity", "weight": 25 },
+      { "id": "proof_density", "label": "Verifiable Proof", "weight": 20 },
+      { "id": "cta_clarity", "label": "Single Clear CTA", "weight": 15 },
+      { "id": "compliance_safety", "label": "Anti-Slop & Policy Safety", "weight": 10 }
+    ],
+    "banned_slop_phrases": [
+      "game changer",
+      "revolutionary ai",
+      "unlock your potential",
+      "guaranteed results",
+      "10x overnight",
+      "synergy",
+      "best-in-class"
+    ]
+  },
+  "contract_risk_patterns": [
+    {
+      "id": "unlimited-liability",
+      "label": "Unlimited Liability",
+      "severity": "high",
+      "keywords": ["unlimited liability", "without limitation", "all consequential damages", "uncapped liability"],
+      "explanation": "Exposes the signer to uncapped financial damages beyond fees paid under the agreement.",
+      "suggested_redline": "Cap aggregate liability at fees actually paid in the preceding 12 months and exclude indirect/consequential damages."
+    },
+    {
+      "id": "auto-renewal-lockin",
+      "label": "Automatic Renewal Lock-In",
+      "severity": "medium",
+      "keywords": ["automatically renew", "auto-renew", "auto renew", "90 days prior written notice", "60 days prior written notice"],
+      "explanation": "Silently locks the party into another full term unless cancelled well ahead of renewal.",
+      "suggested_redline": "Require affirmative written renewal consent or allow cancellation up to 15 days prior with monthly opt-out."
+    },
+    {
+      "id": "unilateral-termination",
+      "label": "Unilateral / Asymmetric Termination",
+      "severity": "medium",
+      "keywords": ["terminate at any time without cause", "sole discretion", "without notice", "immediately suspend without refund"],
+      "explanation": "Lets one party terminate or suspend immediately without cure period or pro-rata refund.",
+      "suggested_redline": "Make termination for convenience mutual with 30 days written notice and pro-rata refund of prepaid unused fees."
+    },
+    {
+      "id": "broad-ip-assignment",
+      "label": "Overbroad IP Assignment",
+      "severity": "high",
+      "keywords": ["assigns all right, title, and interest", "pre-existing intellectual property", "all inventions conceived", "perpetual irrevocable license to all"],
+      "explanation": "Risks transferring pre-existing tools, background IP, or unrelated work outside the paid deliverables.",
+      "suggested_redline": "Carve out all Background IP and general-purpose tools; assign only custom paid deliverables upon full payment."
+    },
+    {
+      "id": "non-compete-overreach",
+      "label": "Broad Non-Compete / Exclusivity",
+      "severity": "high",
+      "keywords": ["non-compete", "shall not compete", "exclusive basis", "worldwide restriction", "24 months following termination"],
+      "explanation": "Restricts future clients or products across broad categories long after the engagement ends.",
+      "suggested_redline": "Remove post-term non-compete; rely on standard confidentiality and narrow non-solicitation of directly assigned personnel."
+    },
+    {
+      "id": "uncapped-indemnity",
+      "label": "One-Sided / Uncapped Indemnity",
+      "severity": "high",
+      "keywords": ["indemnify and hold harmless", "any and all claims", "defend at its sole expense"],
+      "explanation": "Requires defending broad claims without fault limitation, notice, or control of defense.",
+      "suggested_redline": "Limit indemnity to third-party claims directly caused by gross negligence or IP infringement, subject to the liability cap."
+    }
+  ],
+  "bookkeeping_defaults": {
+    "date_tolerance_days": 3,
+    "amount_tolerance": 0.02,
+    "merchant_stopwords": ["inc", "llc", "corp", "co", "ltd", "pos", "purchase", "debit", "card", "sq", "tst", "www", "com"]
+  }
+}

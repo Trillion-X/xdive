@@ -1,31 +1,15 @@
-"""Thin glue calling existing canonical tool-registry tools/guided-tours.
-
-Zero tour-engine, cursor, or condition-evaluation logic lives here: every step,
-advance check, and trigger lookup delegates to tools/guided-tours/do-work/tours.mjs
-with pure DATA tours from src/xdive/tours.json.
-"""
+"""Thin L101 glue delegating guided-tours stepping, advance checks, trigger lookup, and DATA loading to Rust `xdive-daemon`."""
 
 from __future__ import annotations
 
-import json
 import os
-import shutil
-import subprocess
 from importlib.resources import files
 from pathlib import Path
 
 from .. import tools_root
+from .._budag import rust_daemon_op
 
 _REL = Path("guided-tours/do-work/tours.mjs")
-_SEARCH_PATHS = ("/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.nvm/versions/node/v25.3.0/bin"))
-
-
-def _node() -> str:
-    path = os.pathsep.join([os.environ.get("PATH", ""), *_SEARCH_PATHS])
-    found = shutil.which("node", path=path)
-    if not found:
-        raise RuntimeError("node not found on PATH for canonical guided-tours")
-    return found
 
 
 def script_path() -> Path:
@@ -41,70 +25,28 @@ def script_path() -> Path:
 
 def load_tours() -> list[dict]:
     override = os.environ.get("XDIVE_TOURS_FILE")
-    raw = Path(override).read_text(encoding="utf-8") if override else files("xdive").joinpath("tours.json").read_text(encoding="utf-8")
-    data = json.loads(raw)
-    tours = data.get("tours") if isinstance(data, dict) else data
-    if not isinstance(tours, list):
-        raise ValueError("tours.json must contain a list of walkthrough-definition records")
-    return tours
+    path = Path(override) if override else Path(str(files("xdive").joinpath("tours.json")))
+    return list(rust_daemon_op("tours_load_file", path=str(path))["tours"])
 
 
 def get_tour(tour_id: str | None = None) -> dict:
-    tours = load_tours()
-    if not tours:
-        raise ValueError("no tours defined in tours.json")
-    if not tour_id:
-        return tours[0]
-    for tour in tours:
-        if tour.get("id") == tour_id:
-            return tour
-    raise ValueError(f"unknown tour: {tour_id}")
+    return dict(rust_daemon_op("tours_get", tours=load_tours(), tour_id=tour_id)["tour"])
 
 
 def matches_voice_phrase(text: str) -> str | None:
     """Return a tour id if spoken text asks to open/replay a tour."""
-    norm = " ".join((text or "").strip().lower().split())
-    if not norm:
-        return None
-    for tour in load_tours():
-        for phrase in tour.get("voice_phrases") or []:
-            if phrase.lower() in norm:
-                return str(tour["id"])
-    return None
-
-
-def _run(verb: str, payload: dict) -> dict:
-    res = subprocess.run(
-        [_node(), str(script_path()), verb],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    line = (res.stdout or "").strip().splitlines()[-1] if (res.stdout or "").strip() else ""
-    if not line:
-        raise ValueError((res.stderr or f"guided-tours {verb} failed").strip()[:300])
-    parsed = json.loads(line)
-    if res.returncode != 0 or "error" in parsed:
-        raise ValueError(parsed.get("error") or f"guided-tours {verb} refused")
-    return parsed["result"]
+    return rust_daemon_op("tours_match_voice_phrase", tours=load_tours(), text=text or "").get("tour_id")
 
 
 def step_tour(tour: dict, action: str, cursor: dict | None = None, *, answer=None, step_id: str | None = None) -> dict:
-    req: dict = {"tour": tour, "action": action}
-    if cursor is not None:
-        req["cursor"] = cursor
-    if answer is not None:
-        req["answer"] = answer
-    if step_id is not None:
-        req["step_id"] = step_id
-    return _run("step", req)
+    return dict(
+        rust_daemon_op("tours_step", tour=tour, action=action, cursor=cursor, answer=answer, step_id=step_id)["result"]
+    )
 
 
 def may_advance(condition: dict, signals: dict) -> bool:
-    out = _run("may-advance", {"condition": condition, "signals": signals})
-    return bool(out.get("may_advance"))
+    return bool(rust_daemon_op("tours_may_advance", condition=condition, signals=signals)["may_advance"])
 
 
 def find_tour(event: dict, consumed_keys: list[str] | None = None) -> dict:
-    return _run("find", {"tours": load_tours(), "event": event, "consumed_keys": consumed_keys or []})
+    return dict(rust_daemon_op("tours_find", tours=load_tours(), event=event, consumed_keys=consumed_keys or [])["result"])

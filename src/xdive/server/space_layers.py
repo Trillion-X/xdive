@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import tools_root
+from .._budag import rust_daemon_op
 
 _TOOL_NAME = "share-cursors-between-people-and-computers"
 _SPACE_LAYER_REL = Path("do-work") / "space_layer.py"
@@ -104,56 +105,25 @@ def load_gesture_bindings(path: str | Path | None = None) -> Any:
 
 def space_layer_grant(store: Any, req: dict[str, Any]) -> dict[str, Any]:
     """Configure optional space join rules and install/update a canonical `LayerGrant`."""
-    if req.get("join_rows") is not None or req.get("space_owner") is not None or req.get("title") is not None:
-        store.configure_space(
-            req["space_id"],
-            owner=req.get("space_owner"),
-            join_rows=req.get("join_rows"),
-            title=req.get("title"),
-        )
-    grant_payload = {
-        k: v
-        for k, v in req.items()
-        if k
-        in (
-            "space_id",
-            "actor_id",
-            "role",
-            "actor_kind",
-            "state",
-            "invited",
-            "held_access",
-            "revoked_at",
-            "expires_at",
-            "granted_by",
-            "updated_at",
-        )
-    }
-    granted = store.grant(grant_payload, now=req.get("now"))
+    prep = rust_daemon_op("space_layer_grant_prepare", req=req)["prepared"]
+    if isinstance(prep.get("configure"), dict):
+        cfg = prep["configure"]
+        store.configure_space(cfg["space_id"], owner=cfg.get("owner"), join_rows=cfg.get("join_rows"), title=cfg.get("title"))
+    granted = store.grant(prep["grant_payload"], now=prep.get("now"))
     return {"grant": granted.to_dict()}
 
 
 def space_layer_revoke(store: Any, req: dict[str, Any]) -> dict[str, Any]:
     """Revoke an actor's grant immediately in canonical `SpaceLayer`."""
-    space_id = req["space_id"]
-    actor_id = req["actor_id"]
-    revoked = store.revoke(
-        space_id,
-        actor_id,
-        state=req.get("state", "revoked"),
-        now=req.get("now"),
-    )
+    space_id, actor_id = req["space_id"], req["actor_id"]
+    revoked = store.revoke(space_id, actor_id, state=req.get("state", "revoked"), now=req.get("now"))
     return {"revoked": bool(revoked), "space_id": space_id, "actor_id": actor_id}
 
 
 def space_layer_publish(store: Any, req: dict[str, Any]) -> dict[str, Any]:
     """Publish a cursor or placed screen item onto an actor's layer via canonical `SpaceLayer.publish`."""
-    item_data = dict(req.get("item") or {k: v for k, v in req.items() if k not in ("op", "requester_actor_id", "now")})
-    published = store.publish(
-        item_data,
-        requester_actor_id=req.get("requester_actor_id"),
-        now=req.get("now"),
-    )
+    prep = rust_daemon_op("space_layer_publish_prepare", req=req)["prepared"]
+    published = store.publish(prep["item"], requester_actor_id=prep.get("requester_actor_id"), now=prep.get("now"))
     return {"item": published.to_dict()}
 
 
@@ -161,10 +131,7 @@ def space_layer_sync(store: Any, req: dict[str, Any]) -> dict[str, Any]:
     """Export or merge a BLAKE3 content-addressed snapshot via canonical `space_layer`."""
     mod = space_layer_module()
     requester = req["requester_actor_id"]
-    mode = req.get("mode")
-    if mode is None:
-        mode = "merge" if ("snapshot" in req or "source" in req) else "export"
-
+    mode = str(rust_daemon_op("space_layer_sync_mode", req=req)["mode"])
     if mode == "export":
         snap = mod.export_space_layer_snapshot(
             store,
@@ -175,131 +142,57 @@ def space_layer_sync(store: Any, req: dict[str, Any]) -> dict[str, Any]:
             now=req.get("now"),
         )
         return {"mode": "export", "snapshot": snap}
-
-    if mode == "merge":
-        snapshot = req.get("snapshot")
-        if snapshot is None and req.get("source") and req.get("name"):
-            snapshot = mod.take_space_layer_snapshot(req["source"], req["name"])
-            if snapshot is None:
-                raise ValueError(f"snapshot {req['name']!r} not found in source")
-        res = mod.merge_space_layer_snapshot(
-            store,
-            snapshot,
-            requester_actor_id=requester,
-            expected_identity=req.get("expected_identity"),
-            now=req.get("now"),
-        )
-        return {"mode": "merge", **res}
-
-    raise ValueError(f"unknown space_layer_sync mode: {mode!r}")
+    snapshot = req.get("snapshot")
+    if snapshot is None and req.get("source") and req.get("name"):
+        snapshot = mod.take_space_layer_snapshot(req["source"], req["name"])
+        if snapshot is None:
+            raise ValueError(f"snapshot {req['name']!r} not found in source")
+    res = mod.merge_space_layer_snapshot(
+        store,
+        snapshot,
+        requester_actor_id=requester,
+        expected_identity=req.get("expected_identity"),
+        now=req.get("now"),
+    )
+    return {"mode": "merge", **res}
 
 
 def space_layer_filter(store: Any, req: dict[str, Any]) -> dict[str, Any]:
     """Read & filter visible actor space layers via canonical `SpaceLayer` / `filter_layers`."""
+    kw = dict(
+        actor_ids=req.get("actor_ids"),
+        layer_ids=req.get("layer_ids"),
+        kinds=req.get("kinds"),
+        include_hidden=bool(req.get("include_hidden", False)),
+        include_expired=bool(req.get("include_expired", False)),
+        created_after=req.get("created_after"),
+        created_before=req.get("created_before"),
+        now=req.get("now"),
+    )
     if store is None or req.get("items") is not None:
-        mod = space_layer_module()
-        kept = mod.filter_layers(
-            req.get("items") or [],
-            actor_ids=req.get("actor_ids"),
-            space_ids=req.get("space_ids"),
-            include_hidden=bool(req.get("include_hidden", False)),
-            layer_ids=req.get("layer_ids"),
-            kinds=req.get("kinds"),
-            include_expired=bool(req.get("include_expired", False)),
-            created_after=req.get("created_after"),
-            created_before=req.get("created_before"),
-            now=req.get("now"),
-        )
-        serialized = [it.to_dict() if hasattr(it, "to_dict") else it for it in kept]
-        return {"items": serialized, "count": len(serialized)}
-
-    requester = req["requester_actor_id"]
-    space_ids = req.get("space_ids")
-    if space_ids is not None:
-        kept = store.read_spaces(
-            space_ids,
-            requester_actor_id=requester,
-            actor_ids=req.get("actor_ids"),
-            layer_ids=req.get("layer_ids"),
-            kinds=req.get("kinds"),
-            include_hidden=bool(req.get("include_hidden", False)),
-            include_expired=bool(req.get("include_expired", False)),
-            created_after=req.get("created_after"),
-            created_before=req.get("created_before"),
-            now=req.get("now"),
-        )
+        kept = space_layer_module().filter_layers(req.get("items") or [], space_ids=req.get("space_ids"), **kw)
+    elif req.get("space_ids") is not None:
+        kept = store.read_spaces(req["space_ids"], requester_actor_id=req["requester_actor_id"], **kw)
     else:
-        kept = store.read_space(
-            req["space_id"],
-            requester_actor_id=requester,
-            actor_ids=req.get("actor_ids"),
-            layer_ids=req.get("layer_ids"),
-            kinds=req.get("kinds"),
-            include_hidden=bool(req.get("include_hidden", False)),
-            include_expired=bool(req.get("include_expired", False)),
-            created_after=req.get("created_after"),
-            created_before=req.get("created_before"),
-            now=req.get("now"),
-        )
-    serialized = [it.to_dict() for it in kept]
+        kept = store.read_space(req["space_id"], requester_actor_id=req["requester_actor_id"], **kw)
+    serialized = [it.to_dict() if hasattr(it, "to_dict") else it for it in kept]
     return {"items": serialized, "count": len(serialized)}
 
 
 def gesture_bindings_resolve(bindings: Any, req: dict[str, Any]) -> dict[str, Any]:
     """Resolve (and optionally register per-profile overrides for) canonical gesture bindings."""
-    profile_id = req.get("profile_id")
-    overrides = req.get("overrides")
+    prep = rust_daemon_op("gesture_bindings_prepare", req=req)["prepared"]
+    profile_id, overrides, gesture = prep.get("profile_id"), prep.get("overrides"), prep.get("gesture")
     if overrides is not None:
-        if not profile_id:
-            raise ValueError("profile_id is required when registering gesture overrides")
         bindings.register_profile(profile_id, overrides)
-
-    gesture = req.get("gesture")
     if gesture is not None:
-        resolved = bindings.resolve(gesture, profile_id=profile_id)
-        return {"gesture": gesture, "profile_id": profile_id, "binding": resolved}
-
+        return {"gesture": gesture, "profile_id": profile_id, "binding": bindings.resolve(gesture, profile_id=profile_id)}
     return {"profile_id": profile_id, "bindings": bindings.list_bindings(profile_id=profile_id)}
 
 
 def normalize_lead_mode(req: dict[str, Any], *, current: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Compute canonical Lead Mode state (`enabled`, `leader_actor_id`, `active_focus_target`)."""
-    import time
-
-    prev = dict(current or {})
-    enabled = bool(req.get("enabled", prev.get("enabled", False)))
-    raw_leader = req.get("leader_actor_id")
-    if raw_leader is None:
-        raw_leader = req.get("actor_id") or prev.get("leader_actor_id")
-    leader_actor_id = str(raw_leader).strip() if raw_leader else None
-    if not enabled:
-        return {
-            "enabled": False,
-            "leader_actor_id": leader_actor_id,
-            "active_focus_target": None,
-        }
-    if not leader_actor_id:
-        raise ValueError("lead_mode with enabled=true requires leader_actor_id")
-
-    cursor = req.get("cursor") if isinstance(req.get("cursor"), dict) else None
-    x_raw = cursor.get("x") if cursor is not None else req.get("x")
-    y_raw = cursor.get("y") if cursor is not None else req.get("y")
-    focus = prev.get("active_focus_target") if isinstance(prev.get("active_focus_target"), dict) else None
-    if x_raw is not None and y_raw is not None:
-        focus = {
-            "actor_id": leader_actor_id,
-            "x": float(x_raw),
-            "y": float(y_raw),
-            "space_id": str(req.get("space_id") or (cursor.get("space_id") if cursor else None) or "xdive-screen-layer"),
-            "updated_at": float(req.get("now") or time.time()),
-        }
-    elif focus is not None and focus.get("actor_id") != leader_actor_id:
-        focus = None
-    return {
-        "enabled": True,
-        "leader_actor_id": leader_actor_id,
-        "active_focus_target": focus,
-    }
+    """Compute canonical Lead Mode state via native Rust `xdive-daemon`."""
+    return rust_daemon_op("normalize_lead_mode", req=req, current=current)["state"]
 
 
 __all__ = [

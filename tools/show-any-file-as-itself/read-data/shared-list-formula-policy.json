@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "canonical_engine_id": "shared-lists-formula-engine-v1",
+  "allow_separate_copy_engine": false,
+  "allow_custom_view_narrowing": false,
+  "supported_views": [
+    "media",
+    "files"
+  ],
+  "indexed_facet_fields": [
+    "file_type",
+    "mime_group",
+    "recorded_day",
+    "owner_id",
+    "has_thumbnail"
+  ],
+  "canonical_fields": {
+    "id": "string",
+    "name": "string",
+    "file_type": "string",
+    "mime_group": "string",
+    "size_bytes": "number",
+    "recorded_day": "string",
+    "owner_id": "string",
+    "has_thumbnail": "boolean"
+  },
+  "allowed_operators": [
+    "eq",
+    "neq",
+    "in",
+    "gte",
+    "lte",
+    "contains"
+  ],
+  "allowed_formulas": [
+    "count",
+    "sum",
+    "distinct_count",
+    "ratio"
+  ],
+  "reason_codes": {
+    "separate_engine_copy_blocked": "Media and Files must share the one canonical lists and formula engine, not a separate small copy",
+    "custom_narrowing_blocked": "Per-view side narrowing is blocked; all narrowing must run through the shared formula engine",
+    "unknown_view": "Requested view is not registered in the shared lists and formula policy",
+    "unknown_field": "Filter, sort, or formula references an undeclared field",
+    "unknown_operator": "Filter operator is not registered in the shared formula policy",
+    "unknown_formula": "Formula aggregate is not registered in policy",
+    "invalid_record": "Record is missing required canonical fields"
+  }
+}

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import tools_root
-from .._budag import ensure_voice_turn
+from .._budag import ensure_voice_turn, rust_daemon_op
 
 ensure_voice_turn()
 from voice_turn import _rust_bridge  # noqa: E402
@@ -84,17 +84,15 @@ def default_board_path() -> Path:
 
 def save_board_file(path: Path, items: list[dict], meta: dict | None = None) -> dict:
     board = export_board(prune_ephemeral_and_tour_items(items), meta or {"board_id": "xdive-screen-board", "made_by": "xdive"})
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(board, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    rust_daemon_op("placed_items_save_board_file", path=str(path), board=board)
     return board
 
 
 def load_board_file(path: Path) -> list[dict]:
-    if not path.exists():
+    raw = rust_daemon_op("placed_items_load_board_raw", path=str(path))
+    if not raw["exists"]:
         return []
-    restored = restore_board(json.loads(path.read_text(encoding="utf-8")))
+    restored = restore_board(raw["record"])
     cleaned = prune_ephemeral_and_tour_items(restored)
     if len(cleaned) != len(restored):
         try:

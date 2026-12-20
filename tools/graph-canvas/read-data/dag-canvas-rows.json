@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "what_this_is": "Open BUDAG DATA for V72-5a MCP DAG canvas rows and entity locks in the live edit room. Treats every actor (human, AI, script) identically.",
+  "node_kinds": [
+    "clip",
+    "prompt",
+    "step",
+    "comment",
+    "asset",
+    "check",
+    "output"
+  ],
+  "edge_kinds": [
+    "feeds",
+    "depends_on",
+    "annotates",
+    "replaces"
+  ],
+  "lock_modes": ["exclusive", "shared"],
+  "default_lock_ttl_s": 30.0,
+  "max_lock_ttl_s": 300.0,
+  "forbid_cycles": true,
+  "speed_budget_ms": 1.0,
+  "refusals": {
+    "cycle_detected": "Edge refused: adding this edge would create a cycle in the DAG canvas.",
+    "lock_conflict": "Entity is locked by another actor; wait for release or lease expiry.",
+    "unknown_node_kind": "Node kind is not listed in read-data/dag-canvas-rows.json.",
+    "unknown_edge_kind": "Edge kind is not listed in read-data/dag-canvas-rows.json.",
+    "unknown_lock_mode": "Lock mode must be one of the declared lock_modes."
+  }
+}

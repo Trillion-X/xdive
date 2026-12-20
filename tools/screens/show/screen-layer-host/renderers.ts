@@ -5,6 +5,7 @@
 // switches! Unknown kinds fall back cleanly to `link-card`.
 
 import { resolveItemKind } from '../../../keep-a-space-board/read-data/resolve-item-kind.mjs';
+import SCREEN_LAYER_KINDS_DATA from '../../read-data/screen-layer-kinds.json';
 import {
   DEFAULT_CAMERA,
   cameraTransformCss,
@@ -379,7 +380,18 @@ const RENDERER_TABLE: Record<string, RendererFn> = {
       (typeof data.tool === 'string' && typeof data.address === 'string');
 
     const isRealRecipe = (candidate: unknown): boolean => {
-      if (Array.isArray(candidate) && candidate.length > 0) return true;
+      if (Array.isArray(candidate) && candidate.length > 0) {
+        return candidate.some(
+          (entry) =>
+            entry &&
+            typeof entry === 'object' &&
+            ('createSurface' in (entry as Record<string, unknown>) ||
+              'updateComponents' in (entry as Record<string, unknown>) ||
+              'updateDataModel' in (entry as Record<string, unknown>) ||
+              'deleteSurface' in (entry as Record<string, unknown>) ||
+              (entry as Record<string, unknown>).version === 'v0.9'),
+        );
+      }
       if (candidate && typeof candidate === 'object') {
         const rec = candidate as Record<string, unknown>;
         if (rec.elements && typeof rec.elements === 'object') return true;
@@ -451,10 +463,60 @@ const RENDERER_TABLE: Record<string, RendererFn> = {
       onAction: ctx.onScreenAction,
     });
   },
+
+  'slide-frame': (body, item) => {
+    const data = item.data ?? {};
+    const sourceLayer = String(data.source_layer_path ?? item.layer_path ?? '/');
+    const itemsSnap = Array.isArray(data.items_snapshot) ? (data.items_snapshot as PlacedItemRecord[]) : [];
+    const bounds = (data.bounds && typeof data.bounds === 'object'
+      ? data.bounds
+      : { x: 0, y: 0, width: 960, height: 540 }) as { x: number; y: number; width: number; height: number };
+
+    const wrap = document.createElement('div');
+    wrap.className = 'sl-slide-frame';
+    wrap.dataset.testid = 'slide-frame-body';
+    wrap.dataset.sourceLayer = sourceLayer;
+
+    const meta = document.createElement('div');
+    meta.className = 'sl-slide-meta';
+    meta.textContent = `${sourceLayer} · ${Number(data.item_count ?? itemsSnap.length)} items · ${Number(data.mark_count ?? 0)} marks`;
+    wrap.appendChild(meta);
+
+    const stage = document.createElement('div');
+    stage.className = 'sl-slide-stage';
+    const bw = Math.max(1, Number(bounds.width || 960));
+    const bh = Math.max(1, Number(bounds.height || 540));
+    for (const child of itemsSnap) {
+      const thumb = document.createElement('div');
+      thumb.className = 'sl-slide-thumb';
+      thumb.style.left = `${Math.max(0, Math.min(92, ((Number(child.x) - Number(bounds.x || 0)) / bw) * 100))}%`;
+      thumb.style.top = `${Math.max(0, Math.min(90, ((Number(child.y) - Number(bounds.y || 0)) / bh) * 100))}%`;
+      thumb.style.width = `${Math.max(6, Math.min(100, (Number(child.width || 120) / bw) * 100))}%`;
+      thumb.style.height = `${Math.max(8, Math.min(100, (Number(child.height || 80) / bh) * 100))}%`;
+      thumb.textContent = String(child.title || child.kind);
+      stage.appendChild(thumb);
+    }
+    wrap.appendChild(stage);
+    body.appendChild(wrap);
+  },
 };
+
+const SCREEN_LAYER_KIND_MAP: Record<string, ResolvedKindDescriptor> = Object.fromEntries(
+  ((SCREEN_LAYER_KINDS_DATA as { kinds?: ResolvedKindDescriptor[] }).kinds ?? []).map((entry) => [
+    entry.kind,
+    entry,
+  ]),
+);
+
+function resolveScreenOrBoardKind(kind: string): ResolvedKindDescriptor {
+  const local = SCREEN_LAYER_KIND_MAP[kind];
+  if (local) return local;
+  return resolveItemKind(kind) as ResolvedKindDescriptor;
+}
 
 /**
  * Render one placed item strictly by looking up its DATA descriptor via
+ * `tools/screens/read-data/screen-layer-kinds.json` and
  * `keep-a-space-board/read-data/resolve-item-kind.mjs`.
  */
 export function renderPlacedItemContent(
@@ -462,7 +524,7 @@ export function renderPlacedItemContent(
   item: PlacedItemRecord,
   ctx: ItemRendererContext,
 ): { rendererOwner: string; renderer: string; cleanup?: () => void } {
-  const descriptor = resolveItemKind(item.kind) as ResolvedKindDescriptor;
+  const descriptor = resolveScreenOrBoardKind(item.kind);
   const rendererFn = RENDERER_TABLE[descriptor.renderer] ?? RENDERER_TABLE['link-card']!;
   body.innerHTML = '';
   const cleanup = rendererFn(body, item, ctx, descriptor);

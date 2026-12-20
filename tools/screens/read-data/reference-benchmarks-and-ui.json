@@ -1,0 +1,78 @@
+{
+  "about": "Open DATA records for ledger:reference:001 (exponential.at / Niach/exponential genUI vs tools/screens/show/a2ui.ts measurement) and mobbin-21st-references (Mobbin + 21st.dev reference loop for overlay controls, layer panel, and item picker). Zero raw hex/rgba values.",
+  "exponential_benchmark": {
+    "ledger_id": "ledger:reference:001",
+    "subject": "exponential.at genUI (Niach/exponential, Apache-2.0)",
+    "baseline": "tools/screens/show/a2ui.ts + @a2ui/web_core/v0_9 + tools/screens/show/screen-layer-host/a2ui-catalog.tsx",
+    "measured_date": "2026-12-20",
+    "license": "Apache-2.0",
+    "comparison_dimensions": [
+      {
+        "dimension": "Protocol & Wire Format",
+        "exponential_genui": "Metadata-driven UI command stream (A2UI-aligned structural nodes + data bindings across @exponential_app/engine)",
+        "our_a2ui_ts": "Strict @a2ui/web_core/v0_9 MessageProcessor with createSurface/updateComponents/updateDataModel JSON messages (59 LOC host wrapper)",
+        "verdict": "Parity on UI-as-data; our A2UI v0.9 messages are already standard and portable"
+      },
+      {
+        "dimension": "Multi-Renderer Native Painting",
+        "exponential_genui": "Single UI tree painted by multiple renderers (Web/Solid, Rust GPUI desktop, SwiftUI iOS, Kotlin Compose Android, etc.)",
+        "our_a2ui_ts": "Web React A2uiSurface renderer backed by 1,156+ canonical tools/ui parts + WKWebView ScreenLayerHost + multi-device row projection",
+        "verdict": "Valuable architecture proof for future SwiftUI/GPUI native renderers consuming the same A2UI v0.9 message tree"
+      },
+      {
+        "dimension": "Theming & Design-System Ownership",
+        "exponential_genui": "Packages coupled to @exponential_app/eui-solid and Exponential issue-tracker design tokens",
+        "our_a2ui_ts": "Zero vendor lock-in: wearHostScreenLook() dynamically applies canonical tools/screen-look tokens with 0 raw hex/rgba",
+        "verdict": "Keep tools/screens/show/a2ui.ts as canonical host; do NOT import @exponential_app packages"
+      },
+      {
+        "dimension": "Adoption Decision",
+        "exponential_genui": "Apache-2.0 reference architecture for native multi-target renderer adapters",
+        "our_a2ui_ts": "Canonical production host (59 LOC, Zod-validated catalog, append-only RFC 6902 recipe versioning)",
+        "verdict": "DO NOT replace show/a2ui.ts; preserve A2UI v0.9 JSON tree so future native SwiftUI/Rust renderers can paint the exact same tree"
+      }
+    ],
+    "adoption_decision": "keep-a2ui-v09-reference-only",
+    "dependency_added": false
+  },
+  "ui_surface_references": {
+    "task_id": "record:calendar-task:screen-layer:mobbin-21st-references",
+    "measured_date": "2026-12-20",
+    "sources": ["21st.dev component patterns", "Mobbin spatial canvas & command-palette benchmarks", "tools/screen-look canonical tokens"],
+    "surfaces": [
+      {
+        "surface_id": "overlay_controls",
+        "title": "Overlay Controls (Floating Mark Toolbar)",
+        "implementation_file": "tools/screens/show/screen-layer-host/toolbar.ts",
+        "pulled_patterns": [
+          "Dockable frosted pill bar with edge cycling (top/bottom/left/right) and 8px viewport margin",
+          "Compact segmented icon triggers with single active accent ring and tooltip shortcuts",
+          "Zero visual clutter when collapsed; 4px/8px concentric radii strictly via --radius-control and --radius-panel"
+        ],
+        "token_bindings": ["--surface-panel", "--border-subtle", "--accent-primary", "--radius-panel", "--radius-control"]
+      },
+      {
+        "surface_id": "layer_panel",
+        "title": "Layer Panel (Stacked Layers Algebra & Replay HUD)",
+        "implementation_file": "tools/screens/show/screen-layer-host/layers-hud.ts",
+        "pulled_patterns": [
+          "Floating top-right translucent card with zoom pill, 1:1 reset, and interactive lock toggle",
+          "Per-layer visibility eye toggle, solo isolation, live 0-100% opacity slider, and multi-select merge bar",
+          "Inline session snapshot & timeline replay drawer without modal blocking"
+        ],
+        "token_bindings": ["--surface-elevated", "--surface-subtle", "--border-strong", "--text-primary", "--text-muted"]
+      },
+      {
+        "surface_id": "item_picker",
+        "title": "Item Picker (Cmd+K Command & Placed-Item Palette)",
+        "implementation_file": "tools/screens/show/screen-layer-host/a2ui-catalog.tsx",
+        "pulled_patterns": [
+          "Instant keyboard-navigable searchable palette grouped by item kind category with keyboard shortcut hints",
+          "DATA-driven kind list populated from screen-layer-kinds.json with live preview badges and zero hardcoded switch statements",
+          "Escape closes cleanly with zero global OS keyboard hook"
+        ],
+        "token_bindings": ["--surface-panel", "--surface-subtle", "--accent-soft", "--accent-border", "--font-mono"]
+      }
+    ]
+  }
+}

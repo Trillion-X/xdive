@@ -6,6 +6,7 @@
 // strictly with `screen-look` CSS tokens.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { z } from 'zod';
 import { CommonSchemas } from '@a2ui/web_core/v0_9';
 import { createCatalog } from '../a2ui.ts';
@@ -1454,6 +1455,1480 @@ const xdiveBuiltinCatalogDefinitions = {
         .optional(),
     }),
   },
+
+  Model3DViewer: {
+    description: 'Interactive rotatable 3D model viewer for glTF/USDZ assets and custom meshes (ledger:item:018).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      src: CommonSchemas.DynamicString.optional(),
+      format: z.string().optional(),
+      yawDeg: z.number().optional(),
+      pitchDeg: z.number().optional(),
+      zoom: z.number().optional(),
+      wireframe: z.boolean().optional(),
+      vertices: z.array(z.array(z.number())).optional(),
+      faces: z.array(z.array(z.number())).optional(),
+    }),
+  },
+
+  IsometricScene: {
+    description: 'Interactive 2:1 isometric tile and block scene renderer (ledger:item:019).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      gridSize: z.number().optional(),
+      rotationQuarter: z.number().optional(),
+      tiles: z
+        .array(
+          z.object({
+            id: z.string().optional(),
+            x: z.number(),
+            y: z.number(),
+            z: z.number().optional(),
+            height: z.number().optional(),
+            label: z.string().optional(),
+          }),
+        )
+        .optional(),
+    }),
+  },
+
+  AnimatedMediaCard: {
+    description: 'GIF and native Lottie JSON animation player with frame controls (ledger:item:021).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      mediaType: z.string().optional(),
+      src: CommonSchemas.DynamicString.optional(),
+      autoplay: z.boolean().optional(),
+      loop: z.boolean().optional(),
+      lottie: z.record(z.unknown()).optional(),
+    }),
+  },
+
+  ActorCharacter: {
+    description: 'Expressive actor-agnostic character that walks, points, and reacts on the layer (ledger:item:022).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      actorId: z.string().optional(),
+      name: CommonSchemas.DynamicString.optional(),
+      state: z.string().optional(),
+      facing: z.string().optional(),
+      expression: z.string().optional(),
+      speech: CommonSchemas.DynamicString.optional(),
+      pointTarget: z.record(z.unknown()).optional(),
+    }),
+  },
+
+  PoseSkeletonOverlay: {
+    description: 'Video player with synchronized pose skeleton and joint angle overlays (ledger:item:032).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      src: CommonSchemas.DynamicString.optional(),
+      currentTimeSec: z.number().optional(),
+      showSkeleton: z.boolean().optional(),
+      showAngles: z.boolean().optional(),
+      keyframes: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  MusicBedCard: {
+    description: 'Generated music bed (ACE-Step) item with BPM, key, stem toggles, and synth preview (ledger:item:033).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      prompt: CommonSchemas.DynamicString.optional(),
+      bpm: z.number().optional(),
+      musicalKey: z.string().optional(),
+      durationSec: z.number().optional(),
+      src: CommonSchemas.DynamicString.optional(),
+      stems: z.array(z.string()).optional(),
+      waveform: z.array(z.number()).optional(),
+    }),
+  },
+
+  ReactionBurst: {
+    description: 'Interactive emoji and reaction burst emitter card (ledger:item:037).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      emoji: z.string().optional(),
+      count: z.number().optional(),
+      palette: z.array(z.string()).optional(),
+      bursts: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  LiveCameraCard: {
+    description: 'Live camera view (face or room) as a placed layer item with mirror and snapshot (ledger:item:040).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      source: z.string().optional(),
+      mirrored: z.boolean().optional(),
+      active: z.boolean().optional(),
+      poster: CommonSchemas.DynamicString.optional(),
+    }),
+  },
+
+  ActionPreviewCard: {
+    description: 'Pre-action click/act target preview showing exact coordinates, actor, verb, and confirm/cancel controls before execution (ledger:use:081).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      previewId: z.string().optional(),
+      actorId: z.string().optional(),
+      actionVerb: z.string().optional(),
+      targetX: z.number().optional(),
+      targetY: z.number().optional(),
+      targetLabel: CommonSchemas.DynamicString.optional(),
+      status: z.string().optional(),
+      reason: CommonSchemas.DynamicString.optional(),
+      countdownMs: z.number().optional(),
+    }),
+  },
+
+  SafetyRefusalCard: {
+    description: 'Displays a safety-refused action with its exact verbatim refusal words and policy rule id (ledger:use:083).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      refusalWords: CommonSchemas.DynamicString.optional(),
+      attemptedAction: CommonSchemas.DynamicString.optional(),
+      ruleId: z.string().optional(),
+      actorId: z.string().optional(),
+      refusedAt: z.string().optional(),
+    }),
+  },
+
+  KillSwitchCard: {
+    description: 'Large interactive emergency stop kill switch item placed on the layer (ledger:use:084).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      engaged: z.boolean().optional(),
+      engagedBy: z.string().nullable().optional(),
+      engagedAt: z.string().nullable().optional(),
+      reason: CommonSchemas.DynamicString.optional(),
+      haltedCount: z.number().optional(),
+      label: CommonSchemas.DynamicString.optional(),
+    }),
+  },
+
+  PrivacyMaskRect: {
+    description: 'Private screen region mask that redacts underlying items on AI layer views (ledger:use:089).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      label: CommonSchemas.DynamicString.optional(),
+      active: z.boolean().optional(),
+      maskedForRoles: z.array(z.string()).optional(),
+      madeBy: z.string().optional(),
+    }),
+  },
+
+  BoardGameCard: {
+    description: 'Playable Tic-Tac-Toe or Chess match against an AI directly on the layer (ledger:use:097).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      gameType: z.string().optional(),
+      board: z.array(z.unknown()).optional(),
+      turn: z.string().optional(),
+      status: z.string().optional(),
+      winner: z.string().nullable().optional(),
+      humanActor: z.string().optional(),
+      aiActor: z.string().optional(),
+      moves: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  BrollOrderCard: {
+    description: 'Ordered B-roll sequence rail with slot reordering, duration summary, and cut list sync (ledger:use:003).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sequenceId: z.string().optional(),
+      clips: z.array(z.record(z.unknown())).optional(),
+      totalDurationS: z.number().optional(),
+    }),
+  },
+
+  CutFixCard: {
+    description: 'Circled video frame defect fix proposal with timestamp, crop bbox, edit op, and apply action (ledger:use:004).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      fixId: z.string().optional(),
+      clipItemId: z.string().optional(),
+      timeS: z.number().optional(),
+      bbox: z.record(z.unknown()).optional(),
+      operation: z.string().optional(),
+      instruction: CommonSchemas.DynamicString.optional(),
+      summary: CommonSchemas.DynamicString.optional(),
+      status: z.string().optional(),
+    }),
+  },
+
+  FormatReferenceCard: {
+    description: 'Saved social/Instagram format template pinned beside a draft with beats and guardrails (ledger:use:005).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      formatId: z.string().optional(),
+      name: CommonSchemas.DynamicString.optional(),
+      surface: z.string().optional(),
+      aspectRatio: z.string().optional(),
+      beats: z.array(z.string()).optional(),
+      rules: z.array(z.string()).optional(),
+      draftItemId: z.string().nullable().optional(),
+    }),
+  },
+
+  ThumbnailVariantCard: {
+    description: 'Live interactive thumbnail layout variant with editable headline, focal preview, and winner pick (ledger:use:007).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      variantId: z.string().optional(),
+      headline: CommonSchemas.DynamicString.optional(),
+      subline: CommonSchemas.DynamicString.optional(),
+      badge: CommonSchemas.DynamicString.optional(),
+      layout: z.string().optional(),
+      imageUrl: z.string().optional(),
+      ctrScore: z.number().optional(),
+      selected: z.boolean().optional(),
+    }),
+  },
+
+  TimedCaptionsClipCard: {
+    description: 'Video clip player/scrubber with live synced caption overlay and clickable timed cue list (ledger:use:009).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      clipSrc: z.string().optional(),
+      durationS: z.number().optional(),
+      currentTimeS: z.number().optional(),
+      cues: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  BuilderTaskLaneCard: {
+    description: 'Live task swimlane grouped by builder (human or AI) with status counts and task rows (ledger:use:015).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      boardId: z.string().optional(),
+      builder: z.string().optional(),
+      tasks: z.array(z.record(z.unknown())).optional(),
+      doneCount: z.number().optional(),
+      totalCount: z.number().optional(),
+    }),
+  },
+
+  MarketplaceListingCard: {
+    description: 'Marketplace listing preview with rubric breakdown, grade, and publish/revise verdict controls (ledger:use:062).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      listingId: z.string().optional(),
+      seller: z.string().optional(),
+      category: z.string().optional(),
+      priceLabel: z.string().optional(),
+      summary: CommonSchemas.DynamicString.optional(),
+      ctaLabel: z.string().optional(),
+      score: z.number().optional(),
+      grade: z.string().optional(),
+      verdict: z.string().optional(),
+      breakdown: z.array(z.record(z.unknown())).optional(),
+      findings: z.array(z.string()).optional(),
+    }),
+  },
+
+  PricingVariantCard: {
+    description: 'Pricing page A/B variant showing tiers, conversion/ARPU metrics, and winner selection (ledger:use:063).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      variantKey: z.string().optional(),
+      headline: CommonSchemas.DynamicString.optional(),
+      tiers: z.array(z.record(z.unknown())).optional(),
+      conversionRatePct: z.number().optional(),
+      arpuUsd: z.number().optional(),
+      isLeader: z.boolean().optional(),
+    }),
+  },
+
+  AdDraftCard: {
+    description: 'Ad creative draft scored by a model against copy/hook rubrics with flags and CTA preview (ledger:use:064).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      draftId: z.string().optional(),
+      channel: z.string().optional(),
+      headline: CommonSchemas.DynamicString.optional(),
+      primaryText: CommonSchemas.DynamicString.optional(),
+      cta: CommonSchemas.DynamicString.optional(),
+      score: z.number().optional(),
+      scorerModel: z.string().optional(),
+      subscores: z.record(z.unknown()).optional(),
+      flags: z.array(z.string()).optional(),
+    }),
+  },
+
+  ContentCalendarBoardCard: {
+    description: 'Draggable content calendar board organized into day columns with scheduled posts (ledger:use:065).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      calendarId: z.string().optional(),
+      dates: z.array(z.string()).optional(),
+      columns: z.record(z.array(z.record(z.unknown()))).optional(),
+    }),
+  },
+
+  LeadCard: {
+    description: 'CRM lead card pinned with stage, deal value, and latest inbound/outbound message (ledger:use:067).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      leadId: z.string().optional(),
+      name: CommonSchemas.DynamicString.optional(),
+      company: CommonSchemas.DynamicString.optional(),
+      stage: z.string().optional(),
+      dealValueUsd: z.number().optional(),
+      channel: z.string().optional(),
+      latestMessage: z.record(z.unknown()).optional(),
+      messages: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  ContractReviewCard: {
+    description: 'Contract clause viewer with AI-highlighted risky clauses, severity badges, and suggested redlines (ledger:use:068).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      contractId: z.string().optional(),
+      riskScore: z.number().optional(),
+      highRiskCount: z.number().optional(),
+      clauses: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  CandidateCard: {
+    description: 'Hiring candidate scorecard with stage controls and timestamped interview clips (ledger:use:069).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      candidateId: z.string().optional(),
+      name: CommonSchemas.DynamicString.optional(),
+      role: CommonSchemas.DynamicString.optional(),
+      stage: z.string().optional(),
+      score: z.number().optional(),
+      summary: CommonSchemas.DynamicString.optional(),
+      clips: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  BookkeepingMatchCard: {
+    description: 'Receipt-to-bank-row reconciliation card showing matched/unmatched status and confirm action (ledger:use:070).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      reconciliationId: z.string().optional(),
+      matchedCount: z.number().optional(),
+      unmatchedCount: z.number().optional(),
+      totalMatchedUsd: z.number().optional(),
+      matches: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  ArticleAnnotatorCard: {
+    description: 'Live article reader with inline highlights and margin annotations per paragraph (ledger:use:021).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      articleId: z.string().optional(),
+      url: z.string().optional(),
+      paragraphs: z.array(z.string()).optional(),
+      annotations: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  LanguageStudyCard: {
+    description: 'Dual-language live captions and interactive vocabulary word cards (ledger:use:022).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      targetLanguage: z.string().optional(),
+      nativeLanguage: z.string().optional(),
+      captions: z.array(z.record(z.unknown())).optional(),
+      words: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  MathStepBoardCard: {
+    description: 'Voice-driven step-by-step math equation derivation board with rule labels (ledger:use:023).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      problemSpoken: CommonSchemas.DynamicString.optional(),
+      problemEquation: CommonSchemas.DynamicString.optional(),
+      steps: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  LectureKeypointsCard: {
+    description: 'Paused video lecture key-points stack with clickable timestamps and concept tags (ledger:use:024).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      lectureId: z.string().optional(),
+      videoItemId: z.string().optional(),
+      pausedAtS: z.number().optional(),
+      keyPoints: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  BookCompanionCard: {
+    description: 'Book page companion displaying chapter excerpt, pinned characters, and margin notes (ledger:use:025).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      bookId: z.string().optional(),
+      chapter: z.string().optional(),
+      pageNumber: z.number().optional(),
+      excerpt: CommonSchemas.DynamicString.optional(),
+      characters: z.array(z.record(z.unknown())).optional(),
+      notes: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  CodeArrowExplainerCard: {
+    description: 'Line-numbered code walkthrough with visual arrow callouts to each explained line (ledger:use:026).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      explainerId: z.string().optional(),
+      filename: z.string().optional(),
+      language: z.string().optional(),
+      lines: z.array(z.string()).optional(),
+      arrows: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  SwingPoseCard: {
+    description: 'Tennis swing pose skeleton SVG overlay with measured joint angles and coaching cues (ledger:use:027).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      swingId: z.string().optional(),
+      stroke: z.string().optional(),
+      phase: z.string().optional(),
+      videoUrl: z.string().optional(),
+      joints: z.record(z.record(z.number())).optional(),
+      bones: z.array(z.array(z.string())).optional(),
+      angles: z.array(z.record(z.unknown())).optional(),
+      cues: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  HistoryTimelineCard: {
+    description: 'Chronological historical timeline with placed images and geographic coordinates (ledger:use:028).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      timelineId: z.string().optional(),
+      events: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  FlashcardDeckCard: {
+    description: 'Interactive flip-card study deck generated from user notes with spaced-repetition rating buttons (ledger:use:029).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      deckId: z.string().optional(),
+      cards: z.array(z.record(z.unknown())).optional(),
+      activeIndex: z.number().optional(),
+    }),
+  },
+
+  HomeworkHintCard: {
+    description: 'Socratic homework coach with drawn diagram hints that strictly withholds the final answer (ledger:use:030).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      subject: z.string().optional(),
+      problem: CommonSchemas.DynamicString.optional(),
+      answerWithheld: z.boolean().optional(),
+      revealedLevel: z.number().optional(),
+      hints: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  TripPlannerCard: {
+    description: 'Unified trip board combining route stops, flight choices, hotel picks, and total cost (ledger:use:031).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      tripId: z.string().optional(),
+      destination: z.string().optional(),
+      dates: z.string().optional(),
+      stops: z.array(z.record(z.unknown())).optional(),
+      flights: z.array(z.record(z.unknown())).optional(),
+      hotels: z.array(z.record(z.unknown())).optional(),
+      estimatedTotalUsd: z.number().optional(),
+    }),
+  },
+
+  ProductCompareCard: {
+    description: 'Side-by-side 3-product shopping comparison grid with spec matrix and best-value badges (ledger:use:032).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      compareId: z.string().optional(),
+      products: z.array(z.record(z.unknown())).optional(),
+      specKeys: z.array(z.string()).optional(),
+      bestValueId: z.string().nullable().optional(),
+      topRatedId: z.string().nullable().optional(),
+    }),
+  },
+
+  RecipeStepsCard: {
+    description: 'Interactive cooking recipe checklist with per-step countdown timer badges (ledger:use:033).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      recipeId: z.string().optional(),
+      servings: z.number().optional(),
+      steps: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  BudgetAccountsCard: {
+    description: 'Live personal account counters, net worth summary, and category budget progress bars (ledger:use:034).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      netWorthUsd: z.number().optional(),
+      totalSpentUsd: z.number().optional(),
+      totalLimitUsd: z.number().optional(),
+      accounts: z.array(z.record(z.unknown())).optional(),
+      budgets: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  MeetingScheduleCard: {
+    description: 'Draggable day calendar schedule showing snapped meeting slots and overlap conflicts (ledger:use:035).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      scheduleId: z.string().optional(),
+      date: z.string().optional(),
+      meetings: z.array(z.record(z.unknown())).optional(),
+      conflicts: z.array(z.array(z.string())).optional(),
+    }),
+  },
+
+  PhotoMomentCard: {
+    description: 'AI-found photo moment card with match score, metadata tags, and runner-up picks (ledger:use:036).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      query: z.string().optional(),
+      photoId: z.string().optional(),
+      src: z.string().optional(),
+      date: z.string().optional(),
+      location: z.string().optional(),
+      caption: CommonSchemas.DynamicString.optional(),
+      people: z.array(z.string()).optional(),
+      tags: z.array(z.string()).optional(),
+      matchScore: z.number().optional(),
+      matchedTerms: z.array(z.string()).optional(),
+      runnersUp: z.array(z.record(z.unknown())).optional(),
+    }),
+  },
+
+  RoomLayoutCard: {
+    description: 'Scaled SVG floorplan canvas with placed furniture footprints and overlap warnings (ledger:use:037).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      layoutId: z.string().optional(),
+      roomName: z.string().optional(),
+      widthFt: z.number().optional(),
+      depthFt: z.number().optional(),
+      furniture: z.array(z.record(z.unknown())).optional(),
+      overlaps: z.array(z.record(z.unknown())).optional(),
+      outOfBounds: z.array(z.string()).optional(),
+      coveragePct: z.number().optional(),
+    }),
+  },
+
+  HealthMetricsCard: {
+    description: 'Sleep duration and training load SVG charts with rolling averages and readiness score (ledger:use:038).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      healthId: z.string().optional(),
+      days: z.array(z.record(z.unknown())).optional(),
+      avgSleepHours: z.number().optional(),
+      sleepGoalHours: z.number().optional(),
+      totalTrainingMin: z.number().optional(),
+      trainingGoalMin: z.number().optional(),
+      readinessScore: z.number().optional(),
+    }),
+  },
+
+  MessageReplyApprovalCard: {
+    description: 'Incoming message paired with an editable AI draft reply gated by explicit human approval (ledger:use:039).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      draftId: z.string().optional(),
+      sender: z.string().optional(),
+      channel: z.string().optional(),
+      incomingText: CommonSchemas.DynamicString.optional(),
+      draftReply: CommonSchemas.DynamicString.optional(),
+      status: z.string().optional(),
+      sent: z.boolean().optional(),
+    }),
+  },
+
+  ContextualReminderCard: {
+    description: 'Context-triggered sticky reminder card showing why it surfaced now with done/snooze controls (ledger:use:040).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      reminderId: z.string().optional(),
+      text: CommonSchemas.DynamicString.optional(),
+      triggerKind: z.string().optional(),
+      triggerValue: z.string().optional(),
+      triggeredReason: z.string().optional(),
+      status: z.string().optional(),
+    }),
+  },
+
+  MeetingNotesBoardCard: {
+    description: 'Shared meeting notes on one layer tagged by author with per-author filter pills (ledger:use:041).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      meetingId: z.string().optional(),
+      authors: z.array(z.string()).optional(),
+      notes: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  RemoteCoachingCard: {
+    description: 'Remote screen coaching session card showing coach/client details and addressed callout cues (ledger:use:042).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      coachName: z.string().optional(),
+      clientName: z.string().optional(),
+      clientLayerPath: z.string().optional(),
+      cues: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  ClassroomBroadcastCard: {
+    description: 'Teacher drawing canvas fanned out simultaneously across student screen layers with live SVG preview (ledger:use:043).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      classroomId: z.string().optional(),
+      teacher: z.string().optional(),
+      studentCount: z.number().optional(),
+      students: z.array(z.string()).optional(),
+      strokes: z.array(z.record(z.string(), z.unknown())).optional(),
+      lastFanoutCount: z.number().optional(),
+    }),
+  },
+
+  SupportSpotlightCard: {
+    description: 'Customer support spotlight guide pointing at the exact target button without remote clicking (ledger:use:044).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      ticketId: z.string().optional(),
+      agentName: z.string().optional(),
+      customerName: z.string().optional(),
+      allowRemoteClick: z.boolean().optional(),
+      currentStepIndex: z.number().optional(),
+      steps: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  RemotePhoneHelperCard: {
+    description: 'Large-print remote phone walkthrough helper with numbered tap beacons for parents (ledger:use:045).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      parentName: z.string().optional(),
+      helperName: z.string().optional(),
+      goal: z.string().optional(),
+      largePrint: z.boolean().optional(),
+      activeStep: z.number().optional(),
+      steps: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  TeamBrainstormCard: {
+    description: 'Shared team brainstorm where people and AIs add ideas and vote live on a sorted leaderboard (ledger:use:046).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      boardId: z.string().optional(),
+      prompt: z.string().optional(),
+      ideas: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  SalesDemoDeckCard: {
+    description: 'Interactive sales pitch deck paired with live pinned KPI telemetry counters (ledger:use:047).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      demoId: z.string().optional(),
+      activeSlide: z.number().optional(),
+      slides: z.array(z.record(z.string(), z.unknown())).optional(),
+      metrics: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  InterviewTimelineCard: {
+    description: 'Interview live notes and chronological Q&A answer timeline with signal tags (ledger:use:048).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      interviewId: z.string().optional(),
+      candidateName: z.string().optional(),
+      role: z.string().optional(),
+      entries: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  CoeditDocumentCard: {
+    description: 'Shared document editor displaying unified visible cursors from both people and AIs (ledger:use:049).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      docId: z.string().optional(),
+      revision: z.number().optional(),
+      lines: z.array(z.string()).optional(),
+      cursors: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  SharedLayerShowcaseCard: {
+    description: 'Show-and-tell share card for publishing one layer by link with scope, counts and view counter (ledger:use:050).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      token: z.string().optional(),
+      shareUrl: z.string().optional(),
+      sourceLayerPath: z.string().optional(),
+      scope: z.string().optional(),
+      itemCount: z.number().optional(),
+      markCount: z.number().optional(),
+      views: z.number().optional(),
+      previewTitles: z.array(z.string()).optional(),
+    }),
+  },
+
+  ApiDocsExplainerCard: {
+    description: 'Inline API endpoint explainer overlay with parameter annotations, curl snippet and try-it preview (ledger:use:018).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      docId: z.string().optional(),
+      method: z.string().optional(),
+      endpoint: z.string().optional(),
+      docsUrl: z.string().optional(),
+      summary: z.string().optional(),
+      params: z.array(z.record(z.string(), z.unknown())).optional(),
+      sampleRequest: z.record(z.string(), z.unknown()).optional(),
+      sampleResponse: z.record(z.string(), z.unknown()).optional(),
+      curlSnippet: z.string().optional(),
+      tryCount: z.number().optional(),
+      lastStatus: z.number().optional(),
+    }),
+  },
+
+  DesignReviewPinsCard: {
+    description: 'Figma frame design review card with numbered spatial comment pins and resolution controls (ledger:use:019).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      reviewId: z.string().optional(),
+      frameName: z.string().optional(),
+      figmaUrl: z.string().optional(),
+      openCount: z.number().optional(),
+      comments: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  PairCodeEditorCard: {
+    description: 'Pair programming code buffer with two or more live actor cursors and edited-line highlights (ledger:use:020).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      filename: z.string().optional(),
+      language: z.string().optional(),
+      revision: z.number().optional(),
+      lines: z.array(z.string()).optional(),
+      cursors: z.array(z.record(z.string(), z.unknown())).optional(),
+      editedLines: z.array(z.number()).optional(),
+    }),
+  },
+
+  VoicePointerAssistCard: {
+    description: 'Motor-accessibility voice plus finger-pointer control card replacing mouse input (ledger:use:072).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      pointer: z.record(z.string(), z.unknown()).optional(),
+      dwellMs: z.number().optional(),
+      lastAction: z.string().optional(),
+      commands: z.array(z.record(z.string(), z.unknown())).optional(),
+      history: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  GuidedTapBeaconCard: {
+    description: 'High-clarity one-step-at-a-time AI tap guide designed for older users (ledger:use:075).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      guideId: z.string().optional(),
+      oneStepAtATime: z.boolean().optional(),
+      largeTargetPx: z.number().optional(),
+      currentIndex: z.number().optional(),
+      steps: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  KidsCharacterGuideCard: {
+    description: 'Friendly character-led step-by-step quest guide with star rewards for kids (ledger:use:077).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      guideId: z.string().optional(),
+      characterId: z.string().optional(),
+      characterName: z.string().optional(),
+      characterBadge: z.string().optional(),
+      cheerMessage: z.string().optional(),
+      starsEarned: z.number().optional(),
+      currentIndex: z.number().optional(),
+      steps: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  LiveTranslatedSubtitlesCard: {
+    description: 'Live translated subtitle overlay attached to any video item on the layer (ledger:use:078).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      subId: z.string().optional(),
+      videoItemId: z.string().optional(),
+      sourceLang: z.string().optional(),
+      targetLang: z.string().optional(),
+      availableLanguages: z.array(z.record(z.string(), z.unknown())).optional(),
+      cues: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  SignLanguageOverlayCard: {
+    description: 'Camera item paired with recognised sign-language glosses, confidence badges and live transcript (ledger:use:079).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      overlayId: z.string().optional(),
+      cameraLabel: z.string().optional(),
+      signerName: z.string().optional(),
+      recognisedSigns: z.array(z.record(z.string(), z.unknown())).optional(),
+      transcript: z.string().optional(),
+      latestSign: z.record(z.string(), z.unknown()).nullable().optional(),
+    }),
+  },
+
+  WatchBuilderStreamCard: {
+    description: 'Public "Watch Lisa Build It" live build stream page card with viewer count and live step feed (ledger:use:094).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      streamId: z.string().optional(),
+      builderName: z.string().optional(),
+      projectTitle: z.string().optional(),
+      public: z.boolean().optional(),
+      publicUrl: z.string().optional(),
+      status: z.string().optional(),
+      viewers: z.number().optional(),
+      events: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  ViralTweetRebuilderCard: {
+    description: 'One-click live demo mode rebuilding a viral tweet stage by stage on screen with zero global input (ledger:use:096).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      demoId: z.string().optional(),
+      tweetAuthor: z.string().optional(),
+      tweetText: z.string().optional(),
+      tweetUrl: z.string().optional(),
+      globalInput: z.boolean().optional(),
+      currentStage: z.number().optional(),
+      stages: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  PhoneToMacRelayCard: {
+    description: 'Point on the phone and relay the mapped coordinate and action onto the Mac layer (ledger:use:051).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      relayId: z.string().optional(),
+      phoneName: z.string().optional(),
+      macName: z.string().optional(),
+      macLayerPath: z.string().optional(),
+      viewportWidth: z.number().optional(),
+      viewportHeight: z.number().optional(),
+      events: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  MacToPhoneMirrorCard: {
+    description: 'Point on the Mac inside an iPhone Mirroring frame to trigger mapped phone actions (ledger:use:052).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      mirrorId: z.string().optional(),
+      phoneName: z.string().optional(),
+      transport: z.string().optional(),
+      globalInput: z.boolean().optional(),
+      taps: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  WatchAiGlanceCard: {
+    description: 'Glanceable Apple Watch status roster showing what every AI and human actor is doing right now (ledger:use:053).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      glanceId: z.string().optional(),
+      watchName: z.string().optional(),
+      actors: z.array(z.record(z.string(), z.unknown())).optional(),
+      pendingApprovals: z.number().optional(),
+    }),
+  },
+
+  RemoteMacMirrorCard: {
+    description: 'Live scaled Screen Sharing mirror of another Mac steered directly from this layer (ledger:use:054).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      remoteId: z.string().optional(),
+      remoteMacName: z.string().optional(),
+      scale: z.number().optional(),
+      steerMode: z.string().optional(),
+      commands: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  CameraPhotoDropCard: {
+    description: 'Camera photo dropped straight onto the layer with hash identity and callout pins (ledger:use:055).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      photoId: z.string().optional(),
+      sourceDevice: z.string().optional(),
+      caption: z.string().optional(),
+      contentHash: z.string().optional(),
+      widthPx: z.number().optional(),
+      heightPx: z.number().optional(),
+      annotations: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  WalkingVoiceLayerCard: {
+    description: 'Speak while walking and materialize the organized layer automatically on sit-down (ledger:use:056).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      speaker: z.string().optional(),
+      status: z.string().optional(),
+      targetLayerPath: z.string().optional(),
+      utterances: z.array(z.record(z.string(), z.unknown())).optional(),
+      materializedCount: z.number().optional(),
+    }),
+  },
+
+  IpadSurfaceHandoffCard: {
+    description: 'Move a Mac layer onto an iPad Apple Pencil drawing surface and sync strokes back (ledger:use:057).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      handoffId: z.string().optional(),
+      sourceLayerPath: z.string().optional(),
+      ipadName: z.string().optional(),
+      syncedBack: z.boolean().optional(),
+      carriedItemCount: z.number().optional(),
+      strokes: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  ProjectorWallCanvasCard: {
+    description: 'High-contrast wall-scale projector canvas with pinned presentation zones (ledger:use:058).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      wallId: z.string().optional(),
+      projectorName: z.string().optional(),
+      aspectRatio: z.string().optional(),
+      fontScale: z.number().optional(),
+      highContrast: z.boolean().optional(),
+      pinnedItems: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  CarAudioBriefCard: {
+    description: 'Distraction-free car audio-only item queue read aloud with hands-free controls (ledger:use:059).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      briefId: z.string().optional(),
+      vehicleName: z.string().optional(),
+      audioOnly: z.boolean().optional(),
+      wpm: z.number().optional(),
+      currentIndex: z.number().optional(),
+      paused: z.boolean().optional(),
+      queue: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  SilentHeadphoneCommandCard: {
+    description: 'Headphones silent mouthed-command detector placing items onto the active layer (ledger:use:060).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      headphoneModel: z.string().optional(),
+      audibleVoiceRequired: z.boolean().optional(),
+      dispatched: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  LiveSourceFinderCard: {
+    description: 'Streams matching sources and tweets live while the person speaks (ledger:talk:002).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      finderId: z.string().optional(),
+      topic: z.string().optional(),
+      transcriptChunks: z.array(z.string()).optional(),
+      sources: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  DraftSourceShelfCard: {
+    description: 'Places found sources and tweets beside the active draft, each as its own linked item (ledger:talk:003).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      shelfId: z.string().optional(),
+      draftItemId: z.string().optional(),
+      layerPath: z.string().optional(),
+      placedSources: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  InPlaceDraftEditorCard: {
+    description: 'Draft stored as a real screen-kind row edited in place by the AI with version history (ledger:talk:004).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      draftId: z.string().optional(),
+      version: z.number().optional(),
+      body: z.string().optional(),
+      lastEditor: z.string().optional(),
+      revisions: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  VoiceCopyCritiqueCard: {
+    description: 'On-demand critique checking draft copy against the person voice and copy rules (ledger:talk:005).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      critiqueId: z.string().optional(),
+      draftId: z.string().optional(),
+      score: z.number().optional(),
+      passed: z.boolean().optional(),
+      findings: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  ContentWorkflowDraftCard: {
+    description: 'Binds draft words directly to workflow:make-one-piece-of-content-from-audience-to-publish (ledger:talk:006).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      bindingId: z.string().optional(),
+      workflowId: z.string().optional(),
+      runId: z.string().optional(),
+      audience: z.string().optional(),
+      hook: z.string().optional(),
+      scriptPreview: z.string().optional(),
+      packagingTitle: z.string().optional(),
+    }),
+  },
+
+  SingleLayerEditorialDeskCard: {
+    description: 'Unified single-layer editorial desk keeping draft, sources and critique together with zero context switching (ledger:talk:007).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      deskId: z.string().optional(),
+      layerPath: z.string().optional(),
+      contextSwitches: z.number().optional(),
+      draftItemId: z.string().optional(),
+      sourceItemIds: z.array(z.string()).optional(),
+      critiqueItemId: z.string().optional(),
+    }),
+  },
+
+  MissingSourceNoticeCard: {
+    description: 'Refuses to invent missing citations and explicitly flags unverified claims in the draft (ledger:talk:010).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      checkId: z.string().optional(),
+      fabricatedCount: z.number().optional(),
+      neverInvent: z.boolean().optional(),
+      verifiedClaims: z.array(z.record(z.string(), z.unknown())).optional(),
+      missingClaims: z.array(z.record(z.string(), z.unknown())).optional(),
+      annotatedDraft: z.string().optional(),
+    }),
+  },
+
+  TalkEditorDemoRunnerCard: {
+    description: 'One-click talk-to-your-editor demo script with zero global keyboard or mouse input (ledger:talk:011).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      demoId: z.string().optional(),
+      oneClick: z.boolean().optional(),
+      globalInput: z.boolean().optional(),
+      currentStage: z.number().optional(),
+      stages: z.array(z.record(z.string(), z.unknown())).optional(),
+      layerPath: z.string().optional(),
+    }),
+  },
+
+  ClonedVoiceExplainerCard: {
+    description: 'Character explainer driven by an owner-consented cloned voice profile walking through the product (ledger:use:095).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      explainerId: z.string().optional(),
+      characterName: z.string().optional(),
+      voiceProfile: z.string().optional(),
+      consentVerified: z.boolean().optional(),
+      activeChapterIndex: z.number().optional(),
+      chapters: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  OpenSourcePointSpeakDemoCard: {
+    description: 'Flagship open-source demo: point and speak and the screen fills with live items (ledger:use:100).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      demoId: z.string().optional(),
+      openSource: z.boolean().optional(),
+      globalInput: z.boolean().optional(),
+      placedCount: z.number().optional(),
+      events: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  AttentionRegionCaptureCard: {
+    description: 'Captures pixels strictly under an addressed mark region for circle-to-explain (ledger:attention:006).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      captureId: z.string().optional(),
+      markId: z.string().optional(),
+      captureOwner: z.string().optional(),
+      pixelDigest: z.string().optional(),
+      bounds: z.record(z.string(), z.unknown()).optional(),
+      globalInput: z.boolean().optional(),
+    }),
+  },
+
+  AttentionRegionAnswerCard: {
+    description: 'Model answer routed through route-model-calls for a captured mark region and question (ledger:attention:007).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      answerId: z.string().optional(),
+      captureId: z.string().optional(),
+      routeOwner: z.string().optional(),
+      modelRoute: z.string().optional(),
+      question: CommonSchemas.DynamicString.optional(),
+      answerText: CommonSchemas.DynamicString.optional(),
+      pixelDigest: z.string().optional(),
+      latencyMs: z.number().optional(),
+    }),
+  },
+
+  AttentionAnswerCard: {
+    description: 'Answer card placed beside the addressed mark on the same layer (ledger:attention:008).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      cardId: z.string().optional(),
+      markId: z.string().optional(),
+      question: CommonSchemas.DynamicString.optional(),
+      answerText: CommonSchemas.DynamicString.optional(),
+      layerPath: z.string().optional(),
+      besideMark: z.boolean().optional(),
+      linkKind: z.string().optional(),
+    }),
+  },
+
+  CircleToExplainDemoCard: {
+    description: 'One-click, zero-global-input demo script for circle-to-explain (ledger:attention:015).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      demoId: z.string().optional(),
+      oneClick: z.boolean().optional(),
+      globalInput: z.boolean().optional(),
+      currentStage: z.number().optional(),
+      stages: z.array(z.record(z.string(), z.unknown())).optional(),
+      answerItemId: z.string().optional(),
+    }),
+  },
+
+  CameraHandWatchCard: {
+    description: 'Live camera watching hand or plate pose over a bounded frame ring buffer (ledger:game:001).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      watchId: z.string().optional(),
+      targetKind: z.string().optional(),
+      ownerTool: z.string().optional(),
+      frameCount: z.number().optional(),
+      latestAngleDeg: z.number().optional(),
+      latestConfidence: z.number().optional(),
+      globalInput: z.boolean().optional(),
+    }),
+  },
+
+  CameraFrameCalibrationCard: {
+    description: 'Mandatory camera frame calibration gate enforced before any steering control fires (ledger:game:002).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      calibrationId: z.string().optional(),
+      ownerTool: z.string().optional(),
+      calibrated: z.boolean().optional(),
+      cornerCount: z.number().optional(),
+      reprojectionErrorPx: z.number().optional(),
+      deadzoneDeg: z.number().optional(),
+    }),
+  },
+
+  GameSteeringDispatchCard: {
+    description: 'Calibration-gated, target-window-scoped steering input dispatch (ledger:game:005).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      steerId: z.string().optional(),
+      ownerTool: z.string().optional(),
+      targetWindowId: z.string().optional(),
+      targetApp: z.string().optional(),
+      calibrated: z.boolean().optional(),
+      globalInput: z.boolean().optional(),
+      latestSteer: z.number().optional(),
+      dispatchCount: z.number().optional(),
+    }),
+  },
+
+  AiOpponentGameCard: {
+    description: 'Play a game against an AI opponent reusing the exact same steering control loop (ledger:game:008).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      matchId: z.string().optional(),
+      mode: z.string().optional(),
+      reusesSteeringLoop: z.boolean().optional(),
+      actorParity: z.boolean().optional(),
+      ticks: z.number().optional(),
+      humanScore: z.number().optional(),
+      aiScore: z.number().optional(),
+      humanSteer: z.number().optional(),
+      aiSteer: z.number().optional(),
+    }),
+  },
+
+  GameWindowFollowGuardCard: {
+    description: 'Target game window movement guard keeping steering inputs strictly inside the moved window (ledger:game:010).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      guardId: z.string().optional(),
+      targetWindowId: z.string().optional(),
+      bounds: z.record(z.string(), z.unknown()).optional(),
+      moveCount: z.number().optional(),
+      deliveredCount: z.number().optional(),
+      leakedCount: z.number().optional(),
+      globalInput: z.boolean().optional(),
+    }),
+  },
+
+  CameraGameDemoCard: {
+    description: 'One-click, fixture-target-only, zero-global-input demo script for camera game control (ledger:game:012).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      demoId: z.string().optional(),
+      oneClick: z.boolean().optional(),
+      fixtureTargetOnly: z.boolean().optional(),
+      globalInput: z.boolean().optional(),
+      currentStage: z.number().optional(),
+      stages: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  ImproveOfferUpstreamCard: {
+    description: 'Packages any screen recipe edit into an offer-changes fork envelope preserving provenance (ledger:improve:004).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      offerId: z.string().optional(),
+      offerTool: z.string().optional(),
+      sourceItemId: z.string().optional(),
+      forkId: z.string().optional(),
+      everyUserAFork: z.boolean().optional(),
+      status: z.string().optional(),
+      patchCount: z.number().optional(),
+      summary: CommonSchemas.DynamicString.optional(),
+    }),
+  },
+
+  ImproveBoxDemoCard: {
+    description: 'One-click, zero-global-input demo script for the Improve Box edit/revert/offer flow (ledger:improve:008).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      demoId: z.string().optional(),
+      oneClick: z.boolean().optional(),
+      globalInput: z.boolean().optional(),
+      currentStage: z.number().optional(),
+      stages: z.array(z.record(z.string(), z.unknown())).optional(),
+      offerId: z.string().optional(),
+    }),
+  },
+
+  MacWindowMirrorCard: {
+    description: 'Live, scaled, freely placed mirror of any window on the Mac (ledger:item:006).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      mirrorId: z.string().optional(),
+      appName: z.string().optional(),
+      windowId: z.string().optional(),
+      scale: z.number().optional(),
+      frameSeq: z.number().optional(),
+      fps: z.number().optional(),
+      freePlacement: z.boolean().optional(),
+    }),
+  },
+
+  IphoneMirrorItemCard: {
+    description: 'Live iPhone Mirroring screen placed as a first-class item on the layer (ledger:item:007).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      mirrorId: z.string().optional(),
+      deviceName: z.string().optional(),
+      transport: z.string().optional(),
+      orientation: z.string().optional(),
+      scale: z.number().optional(),
+      frameSeq: z.number().optional(),
+      globalInput: z.boolean().optional(),
+    }),
+  },
+
+  OtherMacMirrorItemCard: {
+    description: 'Live Screen Sharing mirror of another Mac placed as an item on the layer (ledger:item:008).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      mirrorId: z.string().optional(),
+      hostName: z.string().optional(),
+      protocol: z.string().optional(),
+      displayIndex: z.number().optional(),
+      scale: z.number().optional(),
+      frameSeq: z.number().optional(),
+    }),
+  },
+
+  RemoteMacLayerPlaceCard: {
+    description: 'Places a layer onto another Mac screen from this Mac preserving canonical rows (ledger:item:076).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      placementId: z.string().optional(),
+      sourceHost: z.string().optional(),
+      targetHost: z.string().optional(),
+      layerPath: z.string().optional(),
+      itemCount: z.number().optional(),
+      revision: z.number().optional(),
+      ackState: z.string().optional(),
+    }),
+  },
+
+  WallProjectorLayerCard: {
+    description: 'Projects a layer onto a wall projector with keystone calibration and high-contrast scale (ledger:item:077).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      projectionId: z.string().optional(),
+      projectorDisplayId: z.string().optional(),
+      aspectRatio: z.string().optional(),
+      keystoneDeg: z.number().optional(),
+      fontScale: z.number().optional(),
+      projectedItemCount: z.number().optional(),
+      mode: z.string().optional(),
+    }),
+  },
+
+  MultiDeviceLayerSyncCard: {
+    description: 'Sends the exact same layer as canonical rows to Mac, phone, and Watch with live delta convergence (ledger:item:072).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      syncId: z.string().optional(),
+      layerPath: z.string().optional(),
+      transportMode: z.string().optional(),
+      revision: z.number().optional(),
+      surfaces: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  WatchHapticAlertCard: {
+    description: 'AI-needs-you Watch haptic tap dispatch matching trillion-apps WatchFeel.swift feel-moments (ledger:item:084).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      alertId: z.string().optional(),
+      aiActor: z.string().optional(),
+      momentId: z.string().optional(),
+      feelName: z.string().optional(),
+      urgency: z.string().optional(),
+      repeatGapMs: z.number().optional(),
+      throttledCount: z.number().optional(),
+      acknowledged: z.boolean().optional(),
+      hardwareGate: z.string().optional(),
+    }),
+  },
+
+  SwingCoachingCuesCard: {
+    description: 'Playing swing timeline with time-synced visual cues and voiced cue bank drawn on the layer (ledger:use:010).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      sessionId: z.string().optional(),
+      clipTitle: z.string().optional(),
+      playing: z.boolean().optional(),
+      currentTimeMs: z.number().optional(),
+      durationMs: z.number().optional(),
+      playbackRate: z.number().optional(),
+      activeCues: z.array(z.record(z.string(), z.unknown())).optional(),
+      totalCues: z.number().optional(),
+    }),
+  },
+
+  ItemKindRegistryCard: {
+    description: 'Canonical open-DATA placed-item kind rows and live A2UI renderer coverage audit (item-kind-data-rows).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      totalKinds: z.number().optional(),
+      a2uiBackedCount: z.number().optional(),
+      duplicateCount: z.number().optional(),
+      misownedCount: z.number().optional(),
+      sampleKinds: z.array(z.string()).optional(),
+    }),
+  },
+
+  GauntletCaseDrawCard: {
+    description: 'Formula-engine 810 numeric draw + 7 non-numeric axes draw + live screen-layer code cases (gauntlet-case-draw).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      runId: z.string().optional(),
+      numericCasesTotal: z.number().optional(),
+      nonNumericAxesCount: z.number().optional(),
+      nonNumericCasesCount: z.number().optional(),
+      codeCasesPassed: z.number().optional(),
+      codeCasesTotal: z.number().optional(),
+      results: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  ReferenceBenchmarkCard: {
+    description: 'Measured side-by-side comparison of exponential.at genUI vs tools/screens/show/a2ui.ts (ledger:reference:001).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      subject: z.string().optional(),
+      baseline: z.string().optional(),
+      adoptionDecision: z.string().optional(),
+      dependencyAdded: z.boolean().optional(),
+      dimensions: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  UiSurfaceReferencesCard: {
+    description: 'Mobbin and 21st.dev reference loop recorded for overlay controls, layer panel, and item picker (mobbin-21st-references).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      surfaceCount: z.number().optional(),
+      surfaces: z.array(z.record(z.string(), z.unknown())).optional(),
+    }),
+  },
+
+  CanvasCameraAuditCard: {
+    description: 'Single graph-canvas camera architecture audit & explicit confirmation prompt for Jibran (graph-canvas-camera-question).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      cameraModule: z.string().optional(),
+      singleCameraVerified: z.boolean().optional(),
+      awaitingHumanConfirmation: z.boolean().optional(),
+      question: CommonSchemas.DynamicString.optional(),
+      consumers: z.array(z.string()).optional(),
+    }),
+  },
+
+  HybridSyncEmbedCard: {
+    description: 'Local-compute + Tailscale P2P / optional cloud relay sync and @trillion/xdive-embed SDK bridge surface (v80-19).',
+    props: z.object({
+      title: CommonSchemas.DynamicString.optional(),
+      embedPackage: z.string().optional(),
+      activeTransport: z.string().optional(),
+      heavyComputeLocalOnly: z.boolean().optional(),
+      cloudGuardStatusCode: z.number().optional(),
+      waitingOn: z.string().optional(),
+    }),
+  },
 };
 
 const BUILTIN_COMPONENT_NAMES = new Set<string>(Object.keys(xdiveBuiltinCatalogDefinitions));
@@ -1744,6 +3219,38 @@ const xdiveBuiltinCatalogRenderers = {
       const choices = Array.isArray(props.choices) ? props.choices : [];
       const sourceRefs = Array.isArray(props.sourceRefs) ? props.sourceRefs : [];
 
+      const rawMaker = toText(props.madeBy || props.workerId || '').trim();
+      const friendlyMaker = (() => {
+        if (!rawMaker) return '';
+        if (/\s/.test(rawMaker) && !/^(?:present:|actor:|worker[:_-]|t3-|cli:|mcp[:_-])/i.test(rawMaker)) {
+          return rawMaker;
+        }
+        const machine = /^(?:present:|actor:|worker[:_-]|t3-|cli:|mcp[:_-])/i.test(rawMaker)
+          || /[-_:][0-9a-f]{6,}$/i.test(rawMaker)
+          || /^[a-z0-9]+(?:[-_:][a-z0-9]+)+$/i.test(rawMaker);
+        if (!machine) return rawMaker;
+        let cleaned = rawMaker
+          .replace(/^(?:present:|actor:|worker[:_-]|t3-|cli:|mcp[:_-]|agent[:_-]|subagent[:_-])+/i, '')
+          .replace(/[-_:][0-9a-f]{6,}$/i, '');
+        if (cleaned.includes(':')) {
+          const parts = cleaned.split(':').filter(Boolean);
+          cleaned = parts[parts.length - 1] ?? cleaned;
+        }
+        cleaned = cleaned.replace(/[-_]+/g, ' ').trim();
+        return cleaned ? cleaned.replace(/\b[a-z]/g, (ch) => ch.toUpperCase()) : rawMaker;
+      })();
+
+      const statusLabel = isResolved
+        ? status.replace(/[-_]+/g, ' ').replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
+        : 'Needs you';
+
+      const subtitleParts: string[] = [];
+      if (friendlyMaker) subtitleParts.push(friendlyMaker);
+      subtitleParts.push(statusLabel);
+      if (typeof props.confidence === 'number') {
+        subtitleParts.push(`${Math.round(props.confidence * 100)}%`);
+      }
+
       return (
         <div
           className={`sl-a2ui-decision${isResolved ? ' is-resolved' : ''}`}
@@ -1754,15 +3261,9 @@ const xdiveBuiltinCatalogRenderers = {
         >
           <div className="sl-a2ui-decision-head">
             <div className="sl-a2ui-card-title">{toText(props.title ?? 'Decision Required')}</div>
-            <div className="sl-a2ui-row">
-              {props.madeBy ? <span className="sl-a2ui-badge">{toText(props.madeBy)}</span> : null}
-              {props.workerId ? <span className="sl-a2ui-badge is-tone-info">{props.workerId}</span> : null}
-              {typeof props.confidence === 'number' ? (
-                <span className="sl-a2ui-badge">{Math.round(props.confidence * 100)}%</span>
-              ) : null}
-              <span className={`sl-a2ui-badge is-tone-${isResolved ? 'success' : 'warning'}`}>
-                {status}
-              </span>
+            <div className={`sl-a2ui-decision-subtitle${isResolved ? ' is-resolved' : ''}`}>
+              <span className="sl-a2ui-decision-dot" aria-hidden="true" />
+              <span>{subtitleParts.join(' · ')}</span>
             </div>
           </div>
 
@@ -4496,6 +5997,3708 @@ const xdiveBuiltinCatalogRenderers = {
         </div>
       );
     },
+
+  Model3DViewer: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [yaw, setYaw] = React.useState<number>(Number(props.yawDeg ?? 35));
+    const [pitch, setPitch] = React.useState<number>(Number(props.pitchDeg ?? 22));
+    const [zoom, setZoom] = React.useState<number>(Number(props.zoom ?? 1));
+    const [wireframe, setWireframe] = React.useState<boolean>(Boolean(props.wireframe ?? false));
+    const dragRef = React.useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
+
+    const vertices: [number, number, number][] = Array.isArray(props.vertices) && props.vertices.length >= 3
+      ? (props.vertices as number[][]).map((v) => [Number(v[0] ?? 0), Number(v[1] ?? 0), Number(v[2] ?? 0)])
+      : [
+          [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+          [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
+        ];
+    const faces: number[][] = Array.isArray(props.faces) && props.faces.length > 0
+      ? (props.faces as number[][])
+      : [
+          [0, 1, 2, 3], [4, 5, 6, 7],
+          [0, 1, 5, 4], [2, 3, 7, 6],
+          [0, 3, 7, 4], [1, 2, 6, 5],
+        ];
+
+    const radY = (yaw * Math.PI) / 180;
+    const radX = (pitch * Math.PI) / 180;
+    const cosY = Math.cos(radY), sinY = Math.sin(radY);
+    const cosX = Math.cos(radX), sinX = Math.sin(radX);
+    const projected = vertices.map(([x, y, z]) => {
+      const rx = x * cosY - z * sinY;
+      const rz = x * sinY + z * cosY;
+      const ry = y * cosX - rz * sinX;
+      const rz2 = y * sinX + rz * cosX;
+      const persp = (130 * zoom) / (4.2 - rz2 * 0.55);
+      return { x: 160 + rx * persp, y: 100 - ry * persp, z: rz2 };
+    });
+
+    const sortedFaces = faces
+      .map((idxs, fi) => {
+        const pts = idxs.map((i) => projected[i]).filter(Boolean);
+        const avgZ = pts.reduce((acc, p) => acc + p.z, 0) / Math.max(1, pts.length);
+        return { fi, pts, avgZ };
+      })
+      .sort((a, b) => a.avgZ - b.avgZ);
+
+    const fmt = String(props.format || (String(props.src ?? '').toLowerCase().endsWith('.usdz') ? 'USDZ' : 'glTF'));
+
+    return (
+      <div className="sl-a2ui-col" data-testid="model-3d-viewer" data-yaw={Math.round(yaw)} data-pitch={Math.round(pitch)} data-wireframe={wireframe ? 'true' : 'false'}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? '3D Model')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{fmt}</span>
+        </div>
+        <div className="sl-a2ui-stage-box">
+          <svg
+            viewBox="0 0 320 200"
+            className="sl-a2ui-stage-svg"
+            data-no-drag="true"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              dragRef.current = { x: e.clientX, y: e.clientY, yaw, pitch };
+            }}
+            onPointerMove={(e) => {
+              if (!dragRef.current) return;
+              e.stopPropagation();
+              setYaw(dragRef.current.yaw + (e.clientX - dragRef.current.x) * 0.8);
+              setPitch(Math.max(-85, Math.min(85, dragRef.current.pitch + (e.clientY - dragRef.current.y) * 0.6)));
+            }}
+            onPointerUp={() => { dragRef.current = null; }}
+          >
+            {sortedFaces.map(({ fi, pts }) => (
+              <polygon
+                key={fi}
+                className={`sl-a2ui-3d-face${wireframe ? ' is-wireframe' : ''}`}
+                points={pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
+              />
+            ))}
+          </svg>
+        </div>
+        <div className="sl-a2ui-row">
+          <button type="button" className="sl-a2ui-btn" data-testid="model-3d-rotate-btn" onClick={() => { const next = (yaw + 45) % 360; flushSync(() => setYaw(next)); dispatch?.({ event: { name: 'model3d:rotate', context: { yawDeg: next, pitchDeg: pitch } } }); }}>Rotate +45°</button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => { setYaw(0); setPitch(0); }}>Front</button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => { setYaw(35); setPitch(25); }}>Iso</button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => setWireframe((w) => !w)}>{wireframe ? 'Solid' : 'Wireframe'}</button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => setZoom((z0) => Math.min(1.8, Number((z0 + 0.15).toFixed(2))))}>+</button>
+        </div>
+      </div>
+    );
+  },
+
+  IsometricScene: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [rot, setRot] = React.useState<number>(Number(props.rotationQuarter ?? 0) % 4);
+    const [selectedIdx, setSelectedIdx] = React.useState<number | null>(null);
+    const gridSize = Math.max(2, Math.min(8, Number(props.gridSize ?? 4)));
+    const tiles = (Array.isArray(props.tiles) && props.tiles.length > 0
+      ? props.tiles
+      : [
+          { id: 't0', x: 0, y: 0, z: 0, height: 1, label: 'Hub' },
+          { id: 't1', x: 1, y: 0, z: 0, height: 2, label: 'API' },
+          { id: 't2', x: 0, y: 1, z: 0, height: 1.5, label: 'DB' },
+          { id: 't3', x: 1, y: 1, z: 0, height: 0.6, label: 'Edge' },
+        ]) as Array<{ id?: string; x: number; y: number; z?: number; height?: number; label?: string }>;
+
+    const tw = 46;
+    const th = 23;
+    const rotateCoord = (gx: number, gy: number): [number, number] => {
+      const m = gridSize - 1;
+      if (rot === 1) return [m - gy, gx];
+      if (rot === 2) return [m - gx, m - gy];
+      if (rot === 3) return [gy, m - gx];
+      return [gx, gy];
+    };
+
+    const rendered = tiles
+      .map((tile, idx) => {
+        const [rx, ry] = rotateCoord(Number(tile.x ?? 0), Number(tile.y ?? 0));
+        const z = Number(tile.z ?? 0);
+        const h = Math.max(0.2, Number(tile.height ?? 1)) * 18;
+        const sx = 160 + (rx - ry) * (tw / 2);
+        const sy = 88 + (rx + ry) * (th / 2) - z * 18;
+        return { tile, idx, rx, ry, sx, sy, h };
+      })
+      .sort((a, b) => (a.rx + a.ry) - (b.rx + b.ry));
+
+    return (
+      <div className="sl-a2ui-col" data-testid="isometric-scene" data-rotation={rot} data-tile-count={rendered.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Isometric Scene')}</div>
+          <button type="button" className="sl-a2ui-btn" data-testid="iso-rotate-btn" onClick={() => flushSync(() => setRot((r) => (r + 1) % 4))}>
+            Rotate 90°
+          </button>
+        </div>
+        <div className="sl-a2ui-stage-box">
+          <svg viewBox="0 0 320 200" className="sl-a2ui-stage-svg" data-no-drag="true">
+            {rendered.map(({ tile, idx, sx, sy, h }) => {
+              const topPts = `${sx},${sy - h - th / 2} ${sx + tw / 2},${sy - h} ${sx},${sy - h + th / 2} ${sx - tw / 2},${sy - h}`;
+              const leftPts = `${sx - tw / 2},${sy - h} ${sx},${sy - h + th / 2} ${sx},${sy + th / 2} ${sx - tw / 2},${sy}`;
+              const rightPts = `${sx + tw / 2},${sy - h} ${sx},${sy - h + th / 2} ${sx},${sy + th / 2} ${sx + tw / 2},${sy}`;
+              return (
+                <g
+                  key={tile.id ?? idx}
+                  className={`sl-a2ui-iso-tile${selectedIdx === idx ? ' is-selected' : ''}`}
+                  data-tile-id={tile.id ?? String(idx)}
+                  onClick={() => {
+                    setSelectedIdx(idx);
+                    dispatch?.({ event: { name: 'isometric:select', context: { tile } } });
+                  }}
+                >
+                  <polygon className="sl-a2ui-iso-left" points={leftPts} />
+                  <polygon className="sl-a2ui-iso-right" points={rightPts} />
+                  <polygon className="sl-a2ui-iso-top" points={topPts} />
+                  {tile.label ? (
+                    <text className="sl-a2ui-iso-label" x={sx} y={sy - h + 3}>{tile.label}</text>
+                  ) : null}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </div>
+    );
+  },
+
+  AnimatedMediaCard: ({ props }: { props: Record<string, unknown> }) => {
+    const lottie = (props.lottie && typeof props.lottie === 'object' ? props.lottie : null) as Record<string, unknown> | null;
+    const isLottie = Boolean(lottie) || String(props.mediaType ?? '').toLowerCase() === 'lottie';
+    const ip = Number(lottie?.ip ?? 0);
+    const op = Math.max(ip + 1, Number(lottie?.op ?? 60));
+    const fr = Math.max(1, Number(lottie?.fr ?? 30));
+    const [playing, setPlaying] = React.useState<boolean>(Boolean(props.autoplay ?? true));
+    const [frame, setFrame] = React.useState<number>(ip);
+    const loop = Boolean(props.loop ?? true);
+
+    React.useEffect(() => {
+      if (!isLottie || !playing) return;
+      const timer = window.setInterval(() => {
+        setFrame((f) => {
+          const next = f + 1;
+          if (next >= op) return loop ? ip : op;
+          return next;
+        });
+      }, Math.max(16, Math.round(1000 / fr)));
+      return () => window.clearInterval(timer);
+    }, [isLottie, playing, ip, op, fr, loop]);
+
+    const progress = (frame - ip) / Math.max(1, op - ip);
+    const layers = Array.isArray(lottie?.layers) ? (lottie?.layers as Array<Record<string, unknown>>) : [];
+
+    return (
+      <div className="sl-a2ui-col" data-testid="animated-media-card" data-media-type={isLottie ? 'lottie' : 'gif'} data-playing={playing ? 'true' : 'false'}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? (isLottie ? 'Lottie Animation' : 'GIF Animation'))}</div>
+          <span className="sl-a2ui-badge is-tone-info">{isLottie ? `Lottie · f${Math.round(frame)}/${Math.round(op)}` : 'GIF'}</span>
+        </div>
+        <div className="sl-a2ui-stage-box">
+          {isLottie ? (
+            <svg viewBox={`0 0 ${Number(lottie?.w ?? 240)} ${Number(lottie?.h ?? 160)}`} className="sl-a2ui-stage-svg">
+              {(layers.length > 0 ? layers : [{ nm: 'pulse', ty: 4 }]).map((layer, idx) => {
+                const w = Number(lottie?.w ?? 240);
+                const h = Number(lottie?.h ?? 160);
+                const cx = w * 0.2 + w * 0.6 * ((progress + idx * 0.25) % 1);
+                const cy = h * 0.5 + Math.sin((progress + idx * 0.3) * Math.PI * 2) * (h * 0.22);
+                const r = 14 + Math.abs(Math.cos(progress * Math.PI * 2)) * 10;
+                return (
+                  <circle
+                    key={String(layer.nm ?? idx)}
+                    className="sl-a2ui-lottie-shape"
+                    cx={cx.toFixed(1)}
+                    cy={cy.toFixed(1)}
+                    r={r.toFixed(1)}
+                  />
+                );
+              })}
+            </svg>
+          ) : (
+            <img className="sl-media-image" src={String(props.src ?? '')} alt={toText(props.title ?? 'GIF')} />
+          )}
+        </div>
+        <div className="sl-a2ui-row">
+          <button type="button" className="sl-a2ui-btn" data-testid="anim-toggle-btn" onClick={() => setPlaying((p) => !p)}>
+            {playing ? 'Pause' : 'Play'}
+          </button>
+          {isLottie ? (
+            <input
+              type="range"
+              min={ip}
+              max={op}
+              value={Math.round(frame)}
+              onChange={(e) => setFrame(Number(e.target.value))}
+            />
+          ) : null}
+        </div>
+      </div>
+    );
+  },
+
+  ActorCharacter: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [charState, setCharState] = React.useState<string>(String(props.state ?? 'idle'));
+    const [expression, setExpression] = React.useState<string>(String(props.expression ?? 'focused'));
+    const actorName = toText(props.name ?? props.title ?? props.actorId ?? 'Actor');
+    const facing = String(props.facing ?? 'right');
+    const pt = props.pointTarget && typeof props.pointTarget === 'object' ? (props.pointTarget as Record<string, unknown>) : null;
+    const angleRad = ((Number(pt?.angleDeg ?? (facing === 'left' ? 180 : 0)) * Math.PI) / 180);
+    const px2 = 80 + Math.cos(angleRad) * 44;
+    const py2 = 52 + Math.sin(angleRad) * 32;
+
+    const triggerAct = (action: string, expr?: string) => {
+      setCharState(action);
+      if (expr) setExpression(expr);
+      dispatch?.({ event: { name: 'character:action', context: { action, expression: expr ?? expression, actorId: props.actorId ?? null } } });
+    };
+
+    return (
+      <div className="sl-a2ui-col" data-testid="actor-character" data-character-state={charState} data-facing={facing} data-expression={expression}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{actorName}</div>
+          <span className="sl-a2ui-badge is-tone-info">{charState}</span>
+        </div>
+        <div className="sl-a2ui-char-stage">
+          {props.speech ? <div className="sl-a2ui-char-bubble">{toText(props.speech)}</div> : null}
+          <svg viewBox="0 0 160 96" width="160" height="96">
+            <rect className="sl-a2ui-char-body" x="56" y="22" width="48" height="48" rx="14" />
+            <circle className="sl-a2ui-char-eye" cx={facing === 'left' ? 68 : 74} cy="42" r="4" />
+            <circle className="sl-a2ui-char-eye" cx={facing === 'left' ? 84 : 90} cy="42" r="4" />
+            {charState === 'point' ? (
+              <line className="sl-a2ui-char-pointer" x1="80" y1="52" x2={px2.toFixed(1)} y2={py2.toFixed(1)} />
+            ) : null}
+          </svg>
+          <div className="sl-a2ui-muted">{expression}</div>
+        </div>
+        <div className="sl-a2ui-row">
+          <button type="button" className="sl-a2ui-btn" onClick={() => triggerAct('walk')}>Walk</button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => triggerAct('point')}>Point</button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => triggerAct('react', 'excited')}>React</button>
+        </div>
+      </div>
+    );
+  },
+
+  PoseSkeletonOverlay: ({ props }: { props: Record<string, unknown> }) => {
+    const keyframes = (Array.isArray(props.keyframes) ? props.keyframes : []) as Array<{
+      timeSec?: number;
+      joints?: Array<{ name: string; x: number; y: number; confidence?: number }>;
+      bones?: Array<[string, string]>;
+      angles?: Array<{ label: string; deg: number; x: number; y: number }>;
+    }>;
+    const [showSkeleton, setShowSkeleton] = React.useState<boolean>(Boolean(props.showSkeleton ?? true));
+    const [showAngles, setShowAngles] = React.useState<boolean>(Boolean(props.showAngles ?? true));
+    const [timeSec, setTimeSec] = React.useState<number>(Number(props.currentTimeSec ?? 0));
+
+    const activeFrame = React.useMemo(() => {
+      if (keyframes.length === 0) return null;
+      return keyframes.reduce((best, cur) =>
+        Math.abs(Number(cur.timeSec ?? 0) - timeSec) < Math.abs(Number(best.timeSec ?? 0) - timeSec) ? cur : best,
+      );
+    }, [keyframes, timeSec]);
+
+    const jointsByName = new Map<string, { name: string; x: number; y: number }>();
+    for (const j of activeFrame?.joints ?? []) {
+      jointsByName.set(j.name, j);
+    }
+    const maxSec = Math.max(1, ...keyframes.map((k) => Number(k.timeSec ?? 0)));
+
+    return (
+      <div className="sl-a2ui-col" data-testid="pose-skeleton-overlay" data-skeleton={showSkeleton ? 'on' : 'off'} data-joint-count={(activeFrame?.joints ?? []).length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Pose Skeleton')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{timeSec.toFixed(2)}s</span>
+        </div>
+        <div className="sl-a2ui-pose-wrap">
+          {props.src ? (
+            <video
+              className="sl-a2ui-pose-video"
+              src={String(props.src)}
+              controls
+              playsInline
+              onTimeUpdate={(e) => setTimeSec(e.currentTarget.currentTime)}
+            />
+          ) : null}
+          {showSkeleton && activeFrame ? (
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="sl-a2ui-pose-svg">
+              {(activeFrame.bones ?? []).map(([a, b], idx) => {
+                const ja = jointsByName.get(a);
+                const jb = jointsByName.get(b);
+                if (!ja || !jb) return null;
+                return <line key={idx} className="sl-a2ui-pose-bone" x1={ja.x * 100} y1={ja.y * 100} x2={jb.x * 100} y2={jb.y * 100} />;
+              })}
+              {(activeFrame.joints ?? []).map((j) => (
+                <circle key={j.name} className="sl-a2ui-pose-joint" cx={j.x * 100} cy={j.y * 100} r="2.2" />
+              ))}
+              {showAngles
+                ? (activeFrame.angles ?? []).map((ang, idx) => (
+                    <text key={idx} className="sl-a2ui-pose-angle" x={ang.x * 100} y={ang.y * 100}>
+                      {ang.label} {Math.round(ang.deg)}°
+                    </text>
+                  ))
+                : null}
+            </svg>
+          ) : null}
+        </div>
+        <div className="sl-a2ui-row">
+          <button type="button" className="sl-a2ui-btn" onClick={() => setShowSkeleton((s) => !s)}>{showSkeleton ? 'Hide Skeleton' : 'Show Skeleton'}</button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => setShowAngles((s) => !s)}>{showAngles ? 'Hide Angles' : 'Show Angles'}</button>
+          <input type="range" min={0} max={maxSec} step={0.05} value={timeSec} onChange={(e) => setTimeSec(Number(e.target.value))} />
+        </div>
+      </div>
+    );
+  },
+
+  MusicBedCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const stems = Array.isArray(props.stems) && props.stems.length > 0 ? (props.stems as string[]) : ['drums', 'bass', 'pad', 'lead'];
+    const [mutedStems, setMutedStems] = React.useState<Record<string, boolean>>({});
+    const [playing, setPlaying] = React.useState<boolean>(false);
+    const bars = Array.isArray(props.waveform) && props.waveform.length > 0
+      ? (props.waveform as number[])
+      : [0.25, 0.55, 0.8, 0.45, 0.9, 0.65, 0.4, 0.75, 0.95, 0.5, 0.7, 0.35];
+
+    const toggleStem = (stem: string) => {
+      setMutedStems((cur) => ({ ...cur, [stem]: !cur[stem] }));
+    };
+
+    return (
+      <div className="sl-a2ui-col" data-testid="music-bed-card" data-playing={playing ? 'true' : 'false'}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'ACE-Step Music Bed')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{Number(props.bpm ?? 112)} BPM · {String(props.musicalKey ?? 'A minor')}</span>
+        </div>
+        {props.prompt ? <div className="sl-a2ui-muted">{toText(props.prompt)}</div> : null}
+        <div className="sl-a2ui-music-bars">
+          {bars.map((val, idx) => (
+            <div key={idx} className="sl-a2ui-music-bar" style={{ height: `${Math.max(12, Math.min(100, Math.round(Number(val) * 100)))}%` }} />
+          ))}
+        </div>
+        {props.src ? <audio className="sl-media-audio" src={String(props.src)} controls /> : null}
+        <div className="sl-a2ui-stems-row">
+          <button
+            type="button"
+            className="sl-a2ui-btn"
+            data-testid="music-bed-play-btn"
+            onClick={() => {
+              const next = !playing;
+              setPlaying(next);
+              dispatch?.({ event: { name: 'music-bed:toggle', context: { playing: next, mutedStems } } });
+            }}
+          >
+            {playing ? 'Stop Bed' : 'Play Bed'}
+          </button>
+          {stems.map((stem) => (
+            <button
+              key={stem}
+              type="button"
+              className="sl-a2ui-btn"
+              data-stem={stem}
+              data-muted={mutedStems[stem] ? 'true' : 'false'}
+              onClick={() => toggleStem(stem)}
+            >
+              {mutedStems[stem] ? `Muted: ${stem}` : stem}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  ReactionBurst: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const palette = Array.isArray(props.palette) && props.palette.length > 0 ? (props.palette as string[]) : ['🎉', '🔥', '👏', '⚡'];
+    const [lastEmoji, setLastEmoji] = React.useState<string>(String(props.emoji ?? palette[0] ?? '🎉'));
+    const [burstCount, setBurstCount] = React.useState<number>(Array.isArray(props.bursts) ? props.bursts.length : 0);
+
+    const fire = (emoji: string) => {
+      setLastEmoji(emoji);
+      setBurstCount((c) => c + 1);
+      if (typeof window !== 'undefined' && window.xdiveLayerBridge?.triggerReactionBurst) {
+        window.xdiveLayerBridge.triggerReactionBurst({ emoji, count: Number(props.count ?? 12) });
+      }
+      dispatch?.({ event: { name: 'reaction:burst', context: { emoji } } });
+    };
+
+    return (
+      <div className="sl-a2ui-col" data-testid="reaction-burst-card" data-last-emoji={lastEmoji} data-burst-count={burstCount}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Reaction Burst')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{lastEmoji} × {burstCount}</span>
+        </div>
+        <div className="sl-a2ui-row">
+          {palette.map((em) => (
+            <button key={em} type="button" className="sl-a2ui-btn" data-burst-emoji={em} onClick={() => fire(em)}>
+              {em} Burst
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  LiveCameraCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [source, setSource] = React.useState<string>(String(props.source ?? 'face'));
+    const [mirrored, setMirrored] = React.useState<boolean>(Boolean(props.mirrored ?? true));
+    const [active, setActive] = React.useState<boolean>(Boolean(props.active ?? true));
+    const [streamReady, setStreamReady] = React.useState<boolean>(false);
+    const videoRef = React.useRef<HTMLVideoElement | null>(null);
+
+    React.useEffect(() => {
+      if (!active || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setStreamReady(false);
+        return;
+      }
+      let cancelled = false;
+      let stream: MediaStream | null = null;
+      navigator.mediaDevices
+        .getUserMedia({ video: { facingMode: source === 'room' ? 'environment' : 'user' }, audio: false })
+        .then((s) => {
+          if (cancelled) {
+            s.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          stream = s;
+          if (videoRef.current) {
+            videoRef.current.srcObject = s;
+          }
+          setStreamReady(true);
+        })
+        .catch(() => {
+          if (!cancelled) setStreamReady(false);
+        });
+      return () => {
+        cancelled = true;
+        stream?.getTracks().forEach((t) => t.stop());
+      };
+    }, [active, source]);
+
+    return (
+      <div className="sl-a2ui-col" data-testid="live-camera-card" data-source={source} data-mirrored={mirrored ? 'true' : 'false'} data-active={active ? 'true' : 'false'}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? `Live Camera (${source})`)}</div>
+          <span className={`sl-a2ui-badge is-tone-${active ? 'success' : 'warning'}`}>{active ? (streamReady ? 'Live' : 'Standby') : 'Paused'}</span>
+        </div>
+        <div className="sl-a2ui-cam-wrap">
+          {streamReady ? (
+            <video ref={videoRef} autoPlay playsInline muted className={`sl-a2ui-cam-video${mirrored ? ' is-mirrored' : ''}`} />
+          ) : (
+            <div className="sl-a2ui-cam-fallback">
+              <div>Camera source: {source}</div>
+              <div className="sl-a2ui-muted">{active ? 'Waiting for browser camera stream' : 'Camera paused'}</div>
+            </div>
+          )}
+        </div>
+        <div className="sl-a2ui-row">
+          <button type="button" className="sl-a2ui-btn" onClick={() => setSource((s) => (s === 'face' ? 'room' : 'face'))}>
+            Source: {source}
+          </button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => setMirrored((m) => !m)}>
+            {mirrored ? 'Unmirror' : 'Mirror'}
+          </button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => setActive((a) => !a)}>
+            {active ? 'Pause' : 'Resume'}
+          </button>
+          <button type="button" className="sl-a2ui-btn" onClick={() => dispatch?.({ event: { name: 'camera:snapshot', context: { source, mirrored } } })}>
+            Snapshot
+          </button>
+        </div>
+      </div>
+    );
+  },
+
+  ActionPreviewCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [status, setStatus] = React.useState<string>(String(props.status ?? 'pending'));
+    React.useEffect(() => {
+      if (typeof props.status === 'string') setStatus(props.status);
+    }, [props.status]);
+    const verb = String(props.actionVerb ?? 'click');
+    const label = toText(props.targetLabel ?? props.title ?? 'Target');
+    const actorId = String(props.actorId ?? props.madeBy ?? 'actor:ai');
+    const tx = Number(props.targetX ?? 0);
+    const ty = Number(props.targetY ?? 0);
+
+    const resolve = (dec: 'confirmed' | 'cancelled') => {
+      setStatus(dec);
+      dispatch?.({ event: { name: 'safety:action-preview:resolve', context: { previewId: props.previewId, decision: dec } } });
+    };
+
+    return (
+      <div className="sl-a2ui-col sl-a2ui-action-preview" data-testid="action-preview-card" data-status={status} data-action-verb={verb}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">About to {verb}: {label}</div>
+          <span className={`sl-a2ui-badge is-tone-${status === 'pending' ? 'warning' : status === 'confirmed' ? 'success' : 'error'}`}>{status}</span>
+        </div>
+        <div className="sl-a2ui-reticle-row">
+          <span className="sl-a2ui-reticle-dot" aria-hidden="true" />
+          <span className="sl-a2ui-muted">{actorId} → ({Math.round(tx)}, {Math.round(ty)})</span>
+        </div>
+        {props.reason ? <div className="sl-a2ui-muted">{toText(props.reason)}</div> : null}
+        <div className="sl-a2ui-row">
+          <button type="button" className="sl-a2ui-btn" data-testid="action-preview-confirm" disabled={status !== 'pending'} onClick={() => resolve('confirmed')}>
+            Allow {verb}
+          </button>
+          <button type="button" className="sl-a2ui-btn" data-testid="action-preview-cancel" disabled={status !== 'pending'} onClick={() => resolve('cancelled')}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  },
+
+  SafetyRefusalCard: ({ props }: { props: Record<string, unknown> }) => {
+    const words = toText(props.refusalWords ?? '');
+    const attempted = toText(props.attemptedAction ?? 'Blocked action');
+    const ruleId = String(props.ruleId ?? 'safety:policy');
+    const actorId = String(props.actorId ?? props.madeBy ?? 'actor:ai');
+    return (
+      <div className="sl-a2ui-col sl-a2ui-safety-refusal" data-testid="safety-refusal-card" data-rule-id={ruleId}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">Safety Refused</div>
+          <span className="sl-a2ui-badge is-tone-error">{ruleId}</span>
+        </div>
+        <div className="sl-a2ui-muted">Blocked: {attempted} ({actorId})</div>
+        <blockquote className="sl-a2ui-refusal-quote" data-testid="safety-refusal-words">{words}</blockquote>
+      </div>
+    );
+  },
+
+  KillSwitchCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [engaged, setEngaged] = React.useState<boolean>(Boolean(props.engaged ?? false));
+    React.useEffect(() => {
+      if (typeof props.engaged === 'boolean') setEngaged(props.engaged);
+    }, [props.engaged]);
+
+    const toggle = () => {
+      const nextAction = engaged ? 'reset' : 'engage';
+      setEngaged(!engaged);
+      if (typeof fetch === 'function') {
+        void fetch('/api/safety/kill-switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: nextAction, reason: engaged ? '' : 'Kill switch hit in UI' }),
+        }).catch(() => {});
+      }
+      dispatch?.({ event: { name: 'safety:kill-switch', context: { action: nextAction } } });
+    };
+
+    return (
+      <div className={`sl-a2ui-col sl-a2ui-kill-switch${engaged ? ' is-engaged' : ''}`} data-testid="kill-switch-card" data-engaged={engaged ? 'true' : 'false'}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Kill Switch')}</div>
+          <span className={`sl-a2ui-badge is-tone-${engaged ? 'error' : 'success'}`}>{engaged ? 'ENGAGED' : 'ARMED'}</span>
+        </div>
+        <button
+          type="button"
+          className={`sl-a2ui-kill-btn${engaged ? ' is-engaged' : ''}`}
+          data-testid="kill-switch-btn"
+          onClick={toggle}
+        >
+          {engaged ? 'STOPPED — TAP TO RESET' : 'STOP ALL AIS'}
+        </button>
+        {props.reason ? <div className="sl-a2ui-muted">{toText(props.reason)}</div> : null}
+      </div>
+    );
+  },
+
+  PrivacyMaskRect: ({ props }: { props: Record<string, unknown> }) => {
+    const active = props.active !== false;
+    const label = toText(props.label ?? props.title ?? 'Private Area');
+    const roles = Array.isArray(props.maskedForRoles) ? (props.maskedForRoles as string[]).join(', ') : 'ai';
+    return (
+      <div className={`sl-a2ui-privacy-mask${active ? ' is-active' : ''}`} data-testid="privacy-mask-rect" data-active={active ? 'true' : 'false'}>
+        <div className="sl-a2ui-privacy-scrim">
+          <span className="sl-a2ui-badge is-tone-warning">Masked for {roles}</span>
+          <div className="sl-a2ui-card-title">{label}</div>
+          <div className="sl-a2ui-muted">Hidden from AI layer snapshots</div>
+        </div>
+      </div>
+    );
+  },
+
+  BoardGameCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const gameType = String(props.gameType ?? 'tic-tac-toe').toLowerCase();
+    const status = String(props.status ?? 'playing');
+    const turn = String(props.turn ?? (gameType === 'chess' ? 'white' : 'X'));
+    const winner = props.winner ? String(props.winner) : null;
+    const [selectedSq, setSelectedSq] = React.useState<string | null>(null);
+
+    if (gameType === 'chess') {
+      const board = Array.isArray(props.board) ? (props.board as string[][]) : [];
+      const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+      return (
+        <div className="sl-a2ui-col" data-testid="board-game-card" data-game-type="chess" data-status={status} data-turn={turn}>
+          <div className="sl-a2ui-widget-head">
+            <div className="sl-a2ui-card-title">{toText(props.title ?? 'Chess vs AI')}</div>
+            <span className="sl-a2ui-badge is-tone-info">{winner ? `Winner: ${winner}` : `${status} · ${turn}`}</span>
+          </div>
+          <div className="sl-a2ui-chess-grid" data-testid="chess-board-grid">
+            {board.map((row, rIdx) =>
+              (Array.isArray(row) ? row : []).map((cell, cIdx) => {
+                const sq = `${files[cIdx] ?? 'a'}${8 - rIdx}`;
+                const dark = (rIdx + cIdx) % 2 === 1;
+                const isSel = selectedSq === sq;
+                return (
+                  <button
+                    key={sq}
+                    type="button"
+                    className={`sl-a2ui-chess-cell${dark ? ' is-dark' : ''}${isSel ? ' is-selected' : ''}`}
+                    data-square={sq}
+                    onClick={() => {
+                      if (!selectedSq) {
+                        if (cell) setSelectedSq(sq);
+                      } else if (selectedSq === sq) {
+                        setSelectedSq(null);
+                      } else {
+                        dispatch?.({ event: { name: 'board-game:move', context: { from: selectedSq, to: sq } } });
+                        setSelectedSq(null);
+                      }
+                    }}
+                  >
+                    {cell || ''}
+                  </button>
+                );
+              }),
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    const cells = Array.isArray(props.board) ? (props.board as string[]) : ['', '', '', '', '', '', '', '', ''];
+    return (
+      <div className="sl-a2ui-col" data-testid="board-game-card" data-game-type="tic-tac-toe" data-status={status} data-turn={turn}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Tic-Tac-Toe vs AI')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{winner ? `Winner: ${winner}` : `${status} · ${turn}`}</span>
+        </div>
+        <div className="sl-a2ui-ttt-grid" data-testid="ttt-board-grid">
+          {cells.map((val, idx) => (
+            <button
+              key={idx}
+              type="button"
+              className="sl-a2ui-ttt-cell"
+              data-cell-index={idx}
+              disabled={Boolean(val) || status !== 'playing'}
+              onClick={() => dispatch?.({ event: { name: 'board-game:move', context: { cell: idx } } })}
+            >
+              {val || ''}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  BrollOrderCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const initialClips = Array.isArray(props.clips) ? (props.clips as Array<Record<string, unknown>>) : [];
+    const [clips, setClips] = React.useState<Array<Record<string, unknown>>>(initialClips);
+    React.useEffect(() => {
+      if (Array.isArray(props.clips)) setClips(props.clips as Array<Record<string, unknown>>);
+    }, [props.clips]);
+
+    const moveClip = (idx: number, delta: number) => {
+      const target = idx + delta;
+      if (target < 0 || target >= clips.length) return;
+      const next = [...clips];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved!);
+      setClips(next);
+      const order = next.map((c) => String(c.item_id ?? c.id ?? ''));
+      if (typeof fetch === 'function' && props.sequenceId) {
+        void fetch('/api/flows/broll-order/reorder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sequence_id: props.sequenceId, order }),
+        }).catch(() => {});
+      }
+      dispatch?.({ event: { name: 'broll:reorder', context: { sequenceId: props.sequenceId, order } } });
+    };
+
+    const totalS = clips.reduce((acc, c) => acc + Number(c.duration_s ?? 0), 0);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-broll-card" data-testid="broll-order-card" data-clip-count={clips.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'B-Roll Sequence')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{clips.length} clips · {totalS.toFixed(1)}s</span>
+        </div>
+        <div className="sl-a2ui-broll-strip" data-testid="broll-strip">
+          {clips.map((clip, idx) => (
+            <div key={String(clip.item_id ?? clip.id ?? idx)} className="sl-a2ui-broll-slot" data-testid="broll-slot" data-order={idx + 1}>
+              <div className="sl-a2ui-broll-slot-head">
+                <span className="sl-a2ui-badge is-tone-success">#{idx + 1}</span>
+                <span className="sl-a2ui-mono">{Number(clip.duration_s ?? 0).toFixed(1)}s</span>
+              </div>
+              <div className="sl-a2ui-broll-label">{toText(clip.title ?? clip.label ?? `Clip ${idx + 1}`)}</div>
+              <div className="sl-a2ui-row">
+                <button type="button" className="sl-a2ui-btn" disabled={idx === 0} onClick={() => moveClip(idx, -1)}>←</button>
+                <button type="button" className="sl-a2ui-btn" disabled={idx === clips.length - 1} onClick={() => moveClip(idx, 1)}>→</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  CutFixCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [status, setStatus] = React.useState<string>(String(props.status ?? 'proposed'));
+    React.useEffect(() => {
+      if (typeof props.status === 'string') setStatus(props.status);
+    }, [props.status]);
+    const fixId = String(props.fixId ?? '');
+    const timeS = Number(props.timeS ?? 0);
+    const op = String(props.operation ?? 'reframe_box');
+    const apply = () => {
+      setStatus('applied');
+      if (typeof fetch === 'function' && fixId) {
+        void fetch(`/api/flows/cut-review/${encodeURIComponent(fixId)}/apply`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ actor: 'actor:ui' }),
+        }).catch(() => {});
+      }
+      dispatch?.({ event: { name: 'cut-fix:apply', context: { fixId, operation: op } } });
+    };
+    return (
+      <div className="sl-a2ui-col sl-a2ui-cut-fix" data-testid="cut-fix-card" data-status={status} data-operation={op}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Circled Frame Fix')}</div>
+          <span className={`sl-a2ui-badge is-tone-${status === 'applied' ? 'success' : 'warning'}`}>@{timeS.toFixed(2)}s · {status}</span>
+        </div>
+        <div className="sl-a2ui-muted">Op: <span className="sl-a2ui-inline-code">{op}</span></div>
+        <div className="sl-a2ui-text">{toText(props.instruction ?? props.summary ?? '')}</div>
+        {props.summary ? <div className="sl-a2ui-muted">{toText(props.summary)}</div> : null}
+        <div className="sl-a2ui-row">
+          <button type="button" className="sl-a2ui-btn" data-testid="cut-fix-apply-btn" disabled={status === 'applied'} onClick={apply}>
+            {status === 'applied' ? 'Fix Applied' : 'Apply Frame Fix'}
+          </button>
+        </div>
+      </div>
+    );
+  },
+
+  FormatReferenceCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const beats = Array.isArray(props.beats) ? (props.beats as string[]) : [];
+    const rules = Array.isArray(props.rules) ? (props.rules as string[]) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-format-ref" data-testid="format-reference-card" data-format-id={String(props.formatId ?? '')}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.name ?? props.title ?? 'Saved Format')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.surface ?? 'post')} · {String(props.aspectRatio ?? '4:5')}</span>
+        </div>
+        <ol className="sl-a2ui-format-beats">
+          {beats.map((b, i) => (
+            <li key={i}>{b}</li>
+          ))}
+        </ol>
+        {rules.length > 0 ? (
+          <div className="sl-a2ui-format-rules">
+            {rules.map((r, i) => (
+              <span key={i} className="sl-a2ui-badge">{r}</span>
+            ))}
+          </div>
+        ) : null}
+        <div className="sl-a2ui-row">
+          <button type="button" className="sl-a2ui-btn" onClick={() => dispatch?.({ event: { name: 'format:apply', context: { formatId: props.formatId, draftItemId: props.draftItemId } } })}>
+            Pin Beats to Draft
+          </button>
+        </div>
+      </div>
+    );
+  },
+
+  ThumbnailVariantCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [headline, setHeadline] = React.useState<string>(toText(props.headline ?? props.title ?? 'THUMBNAIL'));
+    const [selected, setSelected] = React.useState<boolean>(Boolean(props.selected ?? false));
+    React.useEffect(() => {
+      if (props.headline !== undefined) setHeadline(toText(props.headline));
+    }, [props.headline]);
+    React.useEffect(() => {
+      if (typeof props.selected === 'boolean') setSelected(props.selected);
+    }, [props.selected]);
+
+    const ctr = Number(props.ctrScore ?? 0);
+    return (
+      <div
+        className={`sl-a2ui-col sl-a2ui-thumb-card${selected ? ' is-selected' : ''}`}
+        data-testid="thumbnail-variant-card"
+        data-variant-id={String(props.variantId ?? '')}
+        data-selected={selected ? 'true' : 'false'}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Variant')}</div>
+          <span className={`sl-a2ui-badge is-tone-${selected ? 'success' : 'info'}`}>
+            {selected ? 'Winner' : String(props.layout ?? '16:9')}{ctr > 0 ? ` · CTR ${ctr.toFixed(1)}%` : ''}
+          </span>
+        </div>
+        <div className="sl-a2ui-thumb-canvas">
+          {props.badge ? <span className="sl-a2ui-badge is-tone-warning sl-a2ui-thumb-pill">{toText(props.badge)}</span> : null}
+          <div className="sl-a2ui-thumb-headline" data-testid="thumbnail-headline">{headline}</div>
+          {props.subline ? <div className="sl-a2ui-muted">{toText(props.subline)}</div> : null}
+        </div>
+        <div className="sl-a2ui-row">
+          <input
+            type="text"
+            className="sl-a2ui-input sl-a2ui-flex-1"
+            value={headline}
+            aria-label="Thumbnail headline"
+            onChange={(e) => setHeadline(e.target.value)}
+          />
+          <button
+            type="button"
+            className="sl-a2ui-btn"
+            data-testid="thumbnail-select-btn"
+            onClick={() => {
+              setSelected(true);
+              dispatch?.({ event: { name: 'thumbnail:select', context: { variantId: props.variantId, headline } } });
+            }}
+          >
+            {selected ? 'Selected' : 'Pick'}
+          </button>
+        </div>
+      </div>
+    );
+  },
+
+  TimedCaptionsClipCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const cues = Array.isArray(props.cues) ? (props.cues as Array<Record<string, unknown>>) : [];
+    const durationS = Math.max(1, Number(props.durationS ?? 30));
+    const [timeS, setTimeS] = React.useState<number>(Number(props.currentTimeS ?? 0));
+    React.useEffect(() => {
+      if (typeof props.currentTimeS === 'number') setTimeS(props.currentTimeS);
+    }, [props.currentTimeS]);
+
+    const activeIdx = cues.findIndex((c) => timeS >= Number(c.start_s ?? 0) && timeS <= Number(c.end_s ?? 0));
+    const activeCue = activeIdx >= 0 ? cues[activeIdx] : cues[0] ?? null;
+
+    const seek = (nextT: number) => {
+      setTimeS(nextT);
+      dispatch?.({ event: { name: 'captions:seek', context: { timeS: nextT } } });
+    };
+
+    return (
+      <div className="sl-a2ui-col sl-a2ui-timed-captions" data-testid="timed-captions-clip-card" data-current-time={timeS.toFixed(2)}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Timed Clip Captions')}</div>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">{timeS.toFixed(1)}s / {durationS.toFixed(1)}s</span>
+        </div>
+        <div className="sl-a2ui-caption-stage" data-testid="active-caption-overlay">
+          <div className="sl-a2ui-caption-live-text">{activeCue ? toText(activeCue.text) : 'No caption at playhead'}</div>
+        </div>
+        <input
+          type="range"
+          className="sl-a2ui-slider"
+          min={0}
+          max={durationS}
+          step={0.1}
+          value={timeS}
+          aria-label="Clip playhead"
+          onChange={(e) => seek(Number(e.target.value))}
+        />
+        <div className="sl-a2ui-cue-list" data-testid="timed-cue-list">
+          {cues.map((cue, idx) => {
+            const isActive = idx === activeIdx;
+            return (
+              <button
+                key={idx}
+                type="button"
+                className={`sl-a2ui-cue-row${isActive ? ' is-active' : ''}`}
+                data-testid="timed-cue-row"
+                data-active={isActive ? 'true' : 'false'}
+                onClick={() => seek(Number(cue.start_s ?? 0))}
+              >
+                <span className="sl-a2ui-mono">{Number(cue.start_s ?? 0).toFixed(1)}s–{Number(cue.end_s ?? 0).toFixed(1)}s</span>
+                <span className="sl-a2ui-flex-1">{toText(cue.text)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  BuilderTaskLaneCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const tasks = Array.isArray(props.tasks) ? (props.tasks as Array<Record<string, unknown>>) : [];
+    const builder = String(props.builder ?? 'unassigned');
+    const doneCount = Number(props.doneCount ?? tasks.filter((t) => String(t.status ?? '').toLowerCase() === 'done').length);
+    const totalCount = Number(props.totalCount ?? tasks.length);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-builder-lane" data-testid="builder-task-lane-card" data-builder={builder} data-task-count={totalCount}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? builder)}</div>
+          <span className="sl-a2ui-badge is-tone-info">{doneCount}/{totalCount} Done</span>
+        </div>
+        <div className="sl-a2ui-lane-rows">
+          {tasks.map((task, idx) => {
+            const st = String(task.status ?? 'To do');
+            const tone = st.toLowerCase() === 'done' ? 'success' : st.toLowerCase().includes('progress') ? 'warning' : 'info';
+            return (
+              <div key={String(task.id ?? idx)} className="sl-a2ui-lane-task" data-testid="builder-task-row" data-status={st}>
+                <div className="sl-a2ui-lane-task-title">{toText(task.title ?? task.id)}</div>
+                <div className="sl-a2ui-widget-head">
+                  <span className={`sl-a2ui-badge is-tone-${tone}`}>{st}</span>
+                  <button
+                    type="button"
+                    className="sl-a2ui-btn"
+                    onClick={() => dispatch?.({ event: { name: 'builder-task:advance', context: { boardId: props.boardId, taskId: task.id, builder } } })}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  MarketplaceListingCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [verdict, setVerdict] = React.useState<string>(String(props.verdict ?? 'pending'));
+    React.useEffect(() => {
+      if (typeof props.verdict === 'string') setVerdict(props.verdict);
+    }, [props.verdict]);
+    const score = Number(props.score ?? 0);
+    const grade = String(props.grade ?? 'B');
+    const breakdown = Array.isArray(props.breakdown) ? (props.breakdown as Array<Record<string, unknown>>) : [];
+    const tone = verdict === 'approved' ? 'success' : verdict === 'rejected' ? 'error' : 'warning';
+
+    return (
+      <div className="sl-a2ui-col sl-a2ui-listing-card" data-testid="marketplace-listing-card" data-grade={grade} data-verdict={verdict}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Marketplace Listing')}</div>
+          <span className={`sl-a2ui-badge is-tone-${tone}`}>{grade} · {Math.round(score)}/100 · {verdict}</span>
+        </div>
+        <div className="sl-a2ui-widget-head">
+          <span className="sl-a2ui-muted">{String(props.seller ?? 'maker')} · {String(props.category ?? 'Tool')}</span>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.priceLabel ?? 'Free')}</span>
+        </div>
+        {props.summary ? <div className="sl-a2ui-text">{toText(props.summary)}</div> : null}
+        <div className="sl-a2ui-rubric-list">
+          {breakdown.map((row, idx) => (
+            <div key={idx} className="sl-a2ui-rubric-row">
+              <span>{toText(row.label ?? row.id)}</span>
+              <span className="sl-a2ui-mono">{Number(row.earned ?? 0)}/{Number(row.weight ?? 0)}</span>
+            </div>
+          ))}
+        </div>
+        <div className="sl-a2ui-row">
+          <button
+            type="button"
+            className="sl-a2ui-btn"
+            data-testid="listing-approve-btn"
+            onClick={() => {
+              setVerdict('approved');
+              dispatch?.({ event: { name: 'marketplace:judge', context: { listingId: props.listingId, verdict: 'approved' } } });
+            }}
+          >
+            Approve
+          </button>
+          <button
+            type="button"
+            className="sl-a2ui-btn"
+            data-testid="listing-revise-btn"
+            onClick={() => {
+              setVerdict('revise');
+              dispatch?.({ event: { name: 'marketplace:judge', context: { listingId: props.listingId, verdict: 'revise' } } });
+            }}
+          >
+            Request Changes
+          </button>
+        </div>
+      </div>
+    );
+  },
+
+  PricingVariantCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const tiers = Array.isArray(props.tiers) ? (props.tiers as Array<Record<string, unknown>>) : [];
+    const variantKey = String(props.variantKey ?? 'A');
+    const isLeader = Boolean(props.isLeader ?? false);
+    return (
+      <div className={`sl-a2ui-col sl-a2ui-pricing-card${isLeader ? ' is-leader' : ''}`} data-testid="pricing-variant-card" data-variant={variantKey} data-leader={isLeader ? 'true' : 'false'}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? `Variant ${variantKey}`)}</div>
+          <span className={`sl-a2ui-badge is-tone-${isLeader ? 'success' : 'info'}`}>
+            {isLeader ? 'Leader' : `Variant ${variantKey}`} · {Number(props.conversionRatePct ?? 0).toFixed(1)}% CVR · ${Number(props.arpuUsd ?? 0).toFixed(0)} ARPU
+          </span>
+        </div>
+        {props.headline ? <div className="sl-a2ui-muted">{toText(props.headline)}</div> : null}
+        <div className="sl-a2ui-tier-grid">
+          {tiers.map((tier, idx) => (
+            <div key={idx} className={`sl-a2ui-tier-box${tier.highlighted ? ' is-highlighted' : ''}`} data-testid="pricing-tier-box">
+              <div className="sl-a2ui-card-title">{toText(tier.name ?? `Tier ${idx + 1}`)}</div>
+              <div className="sl-a2ui-tier-price">{toText(tier.price ?? '$0')}<span className="sl-a2ui-muted">{toText(tier.cadence ?? '/mo')}</span></div>
+              <ul className="sl-a2ui-tier-features">
+                {(Array.isArray(tier.features) ? (tier.features as string[]) : []).map((f, j) => (
+                  <li key={j}>{f}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+        <button type="button" className="sl-a2ui-btn" onClick={() => dispatch?.({ event: { name: 'pricing:promote', context: { variantKey } } })}>
+          Ship Variant {variantKey}
+        </button>
+      </div>
+    );
+  },
+
+  AdDraftCard: ({ props }: { props: Record<string, unknown> }) => {
+    const score = Number(props.score ?? 0);
+    const flags = Array.isArray(props.flags) ? (props.flags as string[]) : [];
+    const subscores = props.subscores && typeof props.subscores === 'object' ? (props.subscores as Record<string, unknown>) : {};
+    const tone = score >= 80 ? 'success' : score >= 60 ? 'warning' : 'error';
+    return (
+      <div className="sl-a2ui-col sl-a2ui-ad-draft" data-testid="ad-draft-card" data-score={Math.round(score)}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.headline ?? props.title ?? 'Ad Draft')}</div>
+          <span className={`sl-a2ui-badge is-tone-${tone}`}>{Math.round(score)}/100</span>
+        </div>
+        <div className="sl-a2ui-muted">{String(props.channel ?? 'meta')} · scored by {String(props.scorerModel ?? 'rubric-v1')}</div>
+        <div className="sl-a2ui-text">{toText(props.primaryText ?? '')}</div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-info">CTA: {toText(props.cta ?? 'Learn More')}</span>
+        </div>
+        <div className="sl-a2ui-rubric-list">
+          {Object.entries(subscores).map(([k, v]) => (
+            <div key={k} className="sl-a2ui-rubric-row">
+              <span>{k}</span>
+              <span className="sl-a2ui-mono">{String(v)}</span>
+            </div>
+          ))}
+        </div>
+        {flags.length > 0 ? (
+          <div className="sl-a2ui-alert is-tone-warning">
+            <div className="sl-a2ui-alert-title">Rubric Flags</div>
+            <div>{flags.join(' · ')}</div>
+          </div>
+        ) : null}
+      </div>
+    );
+  },
+
+  ContentCalendarBoardCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const dates = Array.isArray(props.dates) ? (props.dates as string[]) : [];
+    const columns = props.columns && typeof props.columns === 'object' ? (props.columns as Record<string, Array<Record<string, unknown>>>) : {};
+    return (
+      <div className="sl-a2ui-col sl-a2ui-cal-board" data-testid="content-calendar-board-card" data-column-count={dates.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Content Calendar')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{dates.length} days</span>
+        </div>
+        <div className="sl-a2ui-cal-cols">
+          {dates.map((dt) => {
+            const entries = Array.isArray(columns[dt]) ? columns[dt]! : [];
+            return (
+              <div key={dt} className="sl-a2ui-cal-col" data-testid="calendar-day-col" data-date={dt}>
+                <div className="sl-a2ui-cal-col-head">
+                  <span className="sl-a2ui-mono">{dt}</span>
+                  <span className="sl-a2ui-badge">{entries.length}</span>
+                </div>
+                {entries.map((entry, idx) => (
+                  <div key={String(entry.item_id ?? idx)} className="sl-a2ui-cal-entry" data-testid="calendar-post-entry">
+                    <div className="sl-a2ui-lane-task-title">{toText(entry.title ?? 'Post')}</div>
+                    <div className="sl-a2ui-muted">{String(entry.channel ?? 'social')} · {String(entry.status ?? 'scheduled')}</div>
+                    {dates.length > 1 ? (
+                      <button
+                        type="button"
+                        className="sl-a2ui-btn"
+                        onClick={() => {
+                          const nextDate = dates[(dates.indexOf(dt) + 1) % dates.length];
+                          dispatch?.({ event: { name: 'calendar:reschedule', context: { calendarId: props.calendarId, itemId: entry.item_id, targetDate: nextDate } } });
+                        }}
+                      >
+                        Move Day →
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  LeadCard: ({ props }: { props: Record<string, unknown> }) => {
+    const latest = props.latestMessage && typeof props.latestMessage === 'object' ? (props.latestMessage as Record<string, unknown>) : null;
+    const msgs = Array.isArray(props.messages) ? (props.messages as Array<Record<string, unknown>>) : [];
+    const val = Number(props.dealValueUsd ?? 0);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-lead-card" data-testid="lead-card" data-stage={String(props.stage ?? 'new')} data-message-count={msgs.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.name ?? props.title ?? 'Lead')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.stage ?? 'qualified')}</span>
+        </div>
+        <div className="sl-a2ui-widget-head">
+          <span className="sl-a2ui-muted">{toText(props.company ?? '')} · {String(props.channel ?? 'dm')}</span>
+          {val > 0 ? <span className="sl-a2ui-badge is-tone-success">${val.toLocaleString('en-US')}</span> : null}
+        </div>
+        {latest ? (
+          <div className="sl-a2ui-lead-msg" data-testid="lead-latest-message">
+            <div className="sl-a2ui-muted">{String(latest.direction ?? 'inbound')} · {String(latest.sender ?? 'lead')} · {String(latest.timestamp ?? '')}</div>
+            <div className="sl-a2ui-text">{toText(latest.text ?? '')}</div>
+          </div>
+        ) : (
+          <div className="sl-a2ui-muted">No messages yet</div>
+        )}
+      </div>
+    );
+  },
+
+  ContractReviewCard: ({ props }: { props: Record<string, unknown> }) => {
+    const clauses = Array.isArray(props.clauses) ? (props.clauses as Array<Record<string, unknown>>) : [];
+    const highCount = Number(props.highRiskCount ?? 0);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-contract-card" data-testid="contract-review-card" data-high-risk-count={highCount}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Contract Review')}</div>
+          <span className={`sl-a2ui-badge is-tone-${highCount > 0 ? 'error' : 'success'}`}>
+            {highCount} high risk · Score {Number(props.riskScore ?? 0)}
+          </span>
+        </div>
+        <div className="sl-a2ui-clause-list">
+          {clauses.map((cl, idx) => {
+            const sev = String(cl.severity ?? 'none');
+            const isRisky = sev !== 'none' && sev !== 'safe';
+            return (
+              <div
+                key={String(cl.id ?? idx)}
+                className={`sl-a2ui-clause-box${isRisky ? ` is-risk-${sev}` : ''}`}
+                data-testid={isRisky ? 'risky-clause' : 'safe-clause'}
+                data-severity={sev}
+              >
+                <div className="sl-a2ui-widget-head">
+                  <span className="sl-a2ui-card-title">{toText(cl.heading ?? `Clause ${idx + 1}`)}</span>
+                  {isRisky ? <span className={`sl-a2ui-badge is-tone-${sev === 'high' ? 'error' : 'warning'}`}>{sev.toUpperCase()} · {String(cl.risk_label ?? cl.risk_id ?? 'Risk')}</span> : <span className="sl-a2ui-badge is-tone-success">OK</span>}
+                </div>
+                <div className="sl-a2ui-text">{toText(cl.text ?? '')}</div>
+                {isRisky && cl.explanation ? <div className="sl-a2ui-muted">Why: {toText(cl.explanation)}</div> : null}
+                {isRisky && cl.suggested_redline ? <div className="sl-a2ui-redline">Redline: {toText(cl.suggested_redline)}</div> : null}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  CandidateCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [stage, setStage] = React.useState<string>(String(props.stage ?? 'screening'));
+    React.useEffect(() => {
+      if (typeof props.stage === 'string') setStage(props.stage);
+    }, [props.stage]);
+    const clips = Array.isArray(props.clips) ? (props.clips as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-candidate-card" data-testid="candidate-card" data-stage={stage} data-clip-count={clips.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.name ?? props.title ?? 'Candidate')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{stage}{props.score ? ` · ${Number(props.score).toFixed(1)}/5` : ''}</span>
+        </div>
+        <div className="sl-a2ui-muted">{toText(props.role ?? 'Role')}</div>
+        {props.summary ? <div className="sl-a2ui-text">{toText(props.summary)}</div> : null}
+        <div className="sl-a2ui-clip-list">
+          {clips.map((clip, idx) => (
+            <div key={String(clip.id ?? idx)} className="sl-a2ui-interview-clip" data-testid="candidate-interview-clip">
+              <div className="sl-a2ui-widget-head">
+                <span className="sl-a2ui-lane-task-title">{toText(clip.title ?? `Clip ${idx + 1}`)}</span>
+                <span className="sl-a2ui-mono">{String(clip.timestamp ?? '00:00')}</span>
+              </div>
+              {clip.quote ? <div className="sl-a2ui-muted">“{toText(clip.quote)}”</div> : null}
+            </div>
+          ))}
+        </div>
+        <div className="sl-a2ui-row">
+          <button
+            type="button"
+            className="sl-a2ui-btn"
+            onClick={() => {
+              setStage('onsite');
+              dispatch?.({ event: { name: 'candidate:stage', context: { candidateId: props.candidateId, stage: 'onsite' } } });
+            }}
+          >
+            Advance
+          </button>
+          <button
+            type="button"
+            className="sl-a2ui-btn"
+            onClick={() => {
+              setStage('offer');
+              dispatch?.({ event: { name: 'candidate:stage', context: { candidateId: props.candidateId, stage: 'offer' } } });
+            }}
+          >
+            Offer
+          </button>
+        </div>
+      </div>
+    );
+  },
+
+  BookkeepingMatchCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const matches = Array.isArray(props.matches) ? (props.matches as Array<Record<string, unknown>>) : [];
+    const matchedCount = Number(props.matchedCount ?? 0);
+    const unmatchedCount = Number(props.unmatchedCount ?? 0);
+    const totalUsd = Number(props.totalMatchedUsd ?? 0);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-bookkeeping-card" data-testid="bookkeeping-match-card" data-matched-count={matchedCount} data-unmatched-count={unmatchedCount}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Receipt ↔ Bank Reconciliation')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{matchedCount} matched · ${totalUsd.toFixed(2)}</span>
+        </div>
+        <div className="sl-a2ui-match-list">
+          {matches.map((m, idx) => {
+            const st = String(m.status ?? 'unmatched');
+            const tone = st === 'confirmed' || st === 'matched' ? 'success' : 'warning';
+            return (
+              <div key={String(m.receipt_id ?? idx)} className="sl-a2ui-match-row" data-testid="bookkeeping-match-row" data-status={st}>
+                <div className="sl-a2ui-widget-head">
+                  <span className="sl-a2ui-lane-task-title">{toText(m.merchant ?? 'Receipt')} (${Number(m.receipt_amount ?? 0).toFixed(2)})</span>
+                  <span className={`sl-a2ui-badge is-tone-${tone}`}>{st}{m.confidence ? ` · ${Math.round(Number(m.confidence) * 100)}%` : ''}</span>
+                </div>
+                <div className="sl-a2ui-muted">
+                  {m.bank_row_id ? `Bank: ${toText(m.bank_description ?? m.bank_row_id)} ($${Number(m.bank_amount ?? 0).toFixed(2)})` : 'No matching bank row'}
+                </div>
+                {st === 'matched' ? (
+                  <button
+                    type="button"
+                    className="sl-a2ui-btn"
+                    onClick={() => dispatch?.({ event: { name: 'bookkeeping:confirm', context: { reconciliationId: props.reconciliationId, receiptId: m.receipt_id } } })}
+                  >
+                    Confirm Match
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  ArticleAnnotatorCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const paragraphs = Array.isArray(props.paragraphs) ? (props.paragraphs as string[]) : [];
+    const annotations = Array.isArray(props.annotations) ? (props.annotations as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-article-card" data-testid="article-annotator-card" data-annotation-count={annotations.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Annotated Article')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{annotations.length} notes</span>
+        </div>
+        <div className="sl-a2ui-article-body">
+          {paragraphs.map((para, idx) => {
+            const pNotes = annotations.filter((a) => Number(a.paragraph_index ?? -1) === idx);
+            return (
+              <div key={idx} className={`sl-a2ui-article-para${pNotes.length ? ' is-annotated' : ''}`} data-testid="article-paragraph">
+                <div className="sl-a2ui-text">{para}</div>
+                {pNotes.map((ann, j) => (
+                  <div key={String(ann.id ?? j)} className="sl-a2ui-margin-note" data-testid="article-margin-note">
+                    <span className="sl-a2ui-badge is-tone-warning">{String(ann.tag ?? 'insight')}</span>
+                    <span className="sl-a2ui-muted">{toText(ann.note ?? '')}</span>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="sl-a2ui-btn"
+                  onClick={() => dispatch?.({ event: { name: 'article:highlight', context: { articleId: props.articleId, paragraphIndex: idx } } })}
+                >
+                  Annotate ¶{idx + 1}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  LanguageStudyCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const captions = Array.isArray(props.captions) ? (props.captions as Array<Record<string, unknown>>) : [];
+    const words = Array.isArray(props.words) ? (props.words as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-lang-card" data-testid="language-study-card" data-word-count={words.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Language Study')}</div>
+          <span className="sl-a2ui-badge is-tone-info">
+            {String(props.targetLanguage ?? 'Target')} → {String(props.nativeLanguage ?? 'Native')}
+          </span>
+        </div>
+        <div className="sl-a2ui-lang-captions">
+          {captions.map((cap, idx) => (
+            <div key={String(cap.id ?? idx)} className="sl-a2ui-lang-cap-row" data-testid="language-caption-row">
+              <div className="sl-a2ui-lane-task-title">{toText(cap.target_text ?? '')}</div>
+              {cap.phonetic ? <div className="sl-a2ui-mono sl-a2ui-muted">{toText(cap.phonetic)}</div> : null}
+              <div className="sl-a2ui-text">{toText(cap.native_text ?? '')}</div>
+            </div>
+          ))}
+        </div>
+        <div className="sl-a2ui-word-grid">
+          {words.map((w, idx) => (
+            <button
+              key={String(w.id ?? idx)}
+              type="button"
+              className="sl-a2ui-word-chip"
+              data-testid="language-word-card"
+              onClick={() => dispatch?.({ event: { name: 'language:word-select', context: { sessionId: props.sessionId, word: w.word } } })}
+            >
+              <strong>{toText(w.word ?? '')}</strong>
+              <span className="sl-a2ui-muted">{toText(w.meaning ?? '')}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  MathStepBoardCard: ({ props }: { props: Record<string, unknown> }) => {
+    const steps = Array.isArray(props.steps) ? (props.steps as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-math-card" data-testid="math-step-board-card" data-step-count={steps.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Voice Math')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{steps.length} steps</span>
+        </div>
+        {props.problemSpoken ? <div className="sl-a2ui-muted">Spoken: “{toText(props.problemSpoken)}”</div> : null}
+        <div className="sl-a2ui-math-steps">
+          {steps.map((st, idx) => (
+            <div key={idx} className="sl-a2ui-math-step" data-testid="math-step-row">
+              <span className="sl-a2ui-badge is-tone-info">Step {String(st.index ?? idx + 1)}</span>
+              <span className="sl-a2ui-math-eq">{toText(st.equation ?? '')}</span>
+              <span className="sl-a2ui-muted">{toText(st.rule ?? '')}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  LectureKeypointsCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const points = Array.isArray(props.keyPoints) ? (props.keyPoints as Array<Record<string, unknown>>) : [];
+    const pausedAtS = Number(props.pausedAtS ?? 0);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-lecture-card" data-testid="lecture-keypoints-card" data-point-count={points.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Lecture Key Points')}</div>
+          <span className="sl-a2ui-badge is-tone-warning sl-a2ui-mono">Paused @ {pausedAtS.toFixed(0)}s</span>
+        </div>
+        <div className="sl-a2ui-lane-rows">
+          {points.map((pt, idx) => (
+            <button
+              key={String(pt.id ?? idx)}
+              type="button"
+              className="sl-a2ui-cue-row"
+              data-testid="lecture-keypoint-row"
+              onClick={() => dispatch?.({ event: { name: 'lecture:jump', context: { lectureId: props.lectureId, timeS: pt.time_s } } })}
+            >
+              <span className="sl-a2ui-mono">{String(pt.timestamp ?? '00:00')}</span>
+              <span className="sl-a2ui-flex-1">
+                <strong>{toText(pt.heading ?? '')}</strong> — {toText(pt.summary ?? '')}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  BookCompanionCard: ({ props }: { props: Record<string, unknown> }) => {
+    const characters = Array.isArray(props.characters) ? (props.characters as Array<Record<string, unknown>>) : [];
+    const notes = Array.isArray(props.notes) ? (props.notes as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-book-card" data-testid="book-companion-card" data-page={String(props.pageNumber ?? 1)}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Book Companion')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.chapter ?? 'Ch. 1')} · p.{String(props.pageNumber ?? 1)}</span>
+        </div>
+        {props.excerpt ? <div className="sl-a2ui-book-excerpt">“{toText(props.excerpt)}”</div> : null}
+        <div className="sl-a2ui-format-rules">
+          {characters.map((c, idx) => (
+            <span key={String(c.id ?? idx)} className="sl-a2ui-badge is-tone-success" data-testid="book-character-chip">
+              {toText(c.name ?? '')} ({String(c.role ?? 'Role')})
+            </span>
+          ))}
+        </div>
+        <div className="sl-a2ui-lane-rows">
+          {notes.map((n, idx) => (
+            <div key={String(n.id ?? idx)} className="sl-a2ui-lane-task" data-testid="book-margin-note">
+              <div className="sl-a2ui-muted">p.{String(n.page ?? props.pageNumber ?? 1)}{n.quote ? ` · “${toText(n.quote)}”` : ''}</div>
+              <div className="sl-a2ui-text">{toText(n.note ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  CodeArrowExplainerCard: ({ props }: { props: Record<string, unknown> }) => {
+    const lines = Array.isArray(props.lines) ? (props.lines as string[]) : [];
+    const arrows = Array.isArray(props.arrows) ? (props.arrows as Array<Record<string, unknown>>) : [];
+    const byLine = new Map<number, Record<string, unknown>>();
+    for (const ar of arrows) byLine.set(Number(ar.line ?? 0), ar);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-code-arrow-card" data-testid="code-arrow-explainer-card" data-arrow-count={arrows.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.filename ?? props.title ?? 'Code Walkthrough')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.language ?? 'code')} · {arrows.length} arrows</span>
+        </div>
+        <div className="sl-a2ui-code-arrow-rows">
+          {lines.map((ln, idx) => {
+            const lineNo = idx + 1;
+            const callout = byLine.get(lineNo);
+            return (
+              <div key={lineNo} className={`sl-a2ui-code-arrow-line${callout ? ' has-arrow' : ''}`} data-testid="code-arrow-row">
+                <span className="sl-a2ui-line-no">{lineNo}</span>
+                <code className="sl-a2ui-code-arrow-src">{ln || ' '}</code>
+                {callout ? (
+                  <span className="sl-a2ui-code-arrow-callout" data-testid="code-line-callout">
+                    ← {toText(callout.explanation ?? callout.label ?? '')}
+                  </span>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  SwingPoseCard: ({ props }: { props: Record<string, unknown> }) => {
+    const joints = (props.joints && typeof props.joints === 'object' ? props.joints : {}) as Record<string, { x: number; y: number }>;
+    const bones = Array.isArray(props.bones) ? (props.bones as string[][]) : [];
+    const angles = Array.isArray(props.angles) ? (props.angles as Array<Record<string, unknown>>) : [];
+    const cues = Array.isArray(props.cues) ? (props.cues as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-swing-card" data-testid="swing-pose-card" data-stroke={String(props.stroke ?? 'forehand')}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Tennis Swing Pose')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.stroke ?? 'forehand')} · {String(props.phase ?? 'contact')}</span>
+        </div>
+        <div className="sl-a2ui-pose-stage">
+          <svg viewBox="0 0 100 100" className="sl-a2ui-pose-svg" data-testid="swing-pose-svg">
+            {bones.map(([a, b], idx) => {
+              const pa = joints[a];
+              const pb = joints[b];
+              if (!pa || !pb) return null;
+              return <line key={idx} x1={pa.x} y1={pa.y} x2={pb.x} y2={pb.y} className="sl-a2ui-pose-bone" />;
+            })}
+            {Object.entries(joints).map(([name, pt]) => (
+              <circle key={name} cx={pt.x} cy={pt.y} r="2.2" className="sl-a2ui-pose-joint" />
+            ))}
+          </svg>
+        </div>
+        <div className="sl-a2ui-rubric-list">
+          {angles.map((ang, idx) => (
+            <div key={idx} className="sl-a2ui-rubric-row" data-testid="swing-angle-row">
+              <span>{toText(ang.label ?? ang.metric ?? '')}</span>
+              <span className={`sl-a2ui-badge is-tone-${ang.status === 'optimal' ? 'success' : 'warning'} sl-a2ui-mono`}>
+                {Number(ang.value ?? 0).toFixed(1)}° ({String(ang.status ?? 'ok')})
+              </span>
+            </div>
+          ))}
+        </div>
+        {cues.map((c, idx) => (
+          <div key={idx} className="sl-a2ui-alert is-tone-warning" data-testid="swing-coaching-cue">
+            <strong>{toText(c.label ?? 'Cue')}:</strong> {toText(c.cue ?? '')}
+          </div>
+        ))}
+      </div>
+    );
+  },
+
+  HistoryTimelineCard: ({ props }: { props: Record<string, unknown> }) => {
+    const events = Array.isArray(props.events) ? (props.events as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-history-card" data-testid="history-timeline-card" data-event-count={events.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'History Timeline')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{events.length} events</span>
+        </div>
+        <div className="sl-a2ui-broll-strip">
+          {events.map((ev, idx) => (
+            <div key={String(ev.id ?? idx)} className="sl-a2ui-broll-slot" data-testid="history-event-node">
+              <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">{String(ev.date_label ?? ev.year ?? '')}</span>
+              <div className="sl-a2ui-lane-task-title">{toText(ev.title ?? '')}</div>
+              {ev.place ? <div className="sl-a2ui-muted">{toText(ev.place)}</div> : null}
+              {ev.summary ? <div className="sl-a2ui-text">{toText(ev.summary)}</div> : null}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  FlashcardDeckCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const cards = Array.isArray(props.cards) ? (props.cards as Array<Record<string, unknown>>) : [];
+    const [idx, setIdx] = React.useState<number>(Number(props.activeIndex ?? 0));
+    const [flipped, setFlipped] = React.useState<boolean>(false);
+    const active = cards[idx] ?? cards[0] ?? null;
+    const rate = (rating: string) => {
+      if (!active) return;
+      dispatch?.({ event: { name: 'flashcard:review', context: { deckId: props.deckId, cardId: active.id, rating } } });
+      setFlipped(false);
+      if (cards.length > 1) setIdx((idx + 1) % cards.length);
+    };
+    return (
+      <div className="sl-a2ui-col sl-a2ui-flashcard-deck" data-testid="flashcard-deck-card" data-card-count={cards.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Flashcards')}</div>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">{cards.length ? `${idx + 1}/${cards.length}` : '0/0'}</span>
+        </div>
+        {active ? (
+          <>
+            <button
+              type="button"
+              className="sl-a2ui-flashcard-face"
+              data-testid="flashcard-active-face"
+              onClick={() => setFlipped(!flipped)}
+            >
+              <div className="sl-a2ui-muted">{flipped ? 'Back (tap to flip)' : 'Front (tap to flip)'}</div>
+              <div className="sl-a2ui-flashcard-text">{toText(flipped ? active.back : active.front)}</div>
+            </button>
+            <div className="sl-a2ui-row">
+              {(['again', 'hard', 'good', 'easy'] as const).map((r) => (
+                <button key={r} type="button" className="sl-a2ui-btn" onClick={() => rate(r)}>
+                  {r}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="sl-a2ui-muted">No flashcards extracted yet.</div>
+        )}
+      </div>
+    );
+  },
+
+  HomeworkHintCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const hints = Array.isArray(props.hints) ? (props.hints as Array<Record<string, unknown>>) : [];
+    const revealed = hints.filter((h) => Boolean(h.revealed));
+    return (
+      <div className="sl-a2ui-col sl-a2ui-homework-card" data-testid="homework-hint-card" data-answer-withheld={String(Boolean(props.answerWithheld ?? true))}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Homework Hints')}</div>
+          <span className="sl-a2ui-badge is-tone-success">Answer Withheld</span>
+        </div>
+        <div className="sl-a2ui-lane-task">
+          <div className="sl-a2ui-muted">Problem ({String(props.subject ?? 'study')})</div>
+          <div className="sl-a2ui-lane-task-title">{toText(props.problem ?? '')}</div>
+        </div>
+        <div className="sl-a2ui-lane-rows">
+          {revealed.map((h, idx) => (
+            <div key={idx} className="sl-a2ui-hint-step" data-testid="homework-hint-step">
+              <span className="sl-a2ui-badge is-tone-info">Hint {String(h.level ?? idx + 1)} · {String(h.diagram ?? 'guide')}</span>
+              <div className="sl-a2ui-text">{toText(h.prompt ?? '')}</div>
+            </div>
+          ))}
+        </div>
+        {revealed.length < hints.length ? (
+          <button
+            type="button"
+            className="sl-a2ui-btn"
+            data-testid="homework-next-hint-btn"
+            onClick={() => dispatch?.({ event: { name: 'homework:next-hint', context: { sessionId: props.sessionId } } })}
+          >
+            Draw Next Hint ({revealed.length}/{hints.length})
+          </button>
+        ) : null}
+      </div>
+    );
+  },
+
+  TripPlannerCard: ({ props }: { props: Record<string, unknown> }) => {
+    const flights = Array.isArray(props.flights) ? (props.flights as Array<Record<string, unknown>>) : [];
+    const hotels = Array.isArray(props.hotels) ? (props.hotels as Array<Record<string, unknown>>) : [];
+    const total = Number(props.estimatedTotalUsd ?? 0);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-trip-card" data-testid="trip-planner-card" data-total-usd={total}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Trip Planner')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">Est. ${total.toLocaleString('en-US')}</span>
+        </div>
+        {props.dates ? <div className="sl-a2ui-muted">{String(props.destination ?? '')} · {String(props.dates)}</div> : null}
+        <div className="sl-a2ui-split-pane">
+          <div className="sl-a2ui-split-col">
+            <div className="sl-a2ui-pane-label">Flights ({flights.length})</div>
+            {flights.map((f, idx) => (
+              <div key={String(f.id ?? idx)} className="sl-a2ui-lane-task" data-testid="trip-flight-row">
+                <div className="sl-a2ui-lane-task-title">{toText(f.carrier ?? '')} · {toText(f.route ?? '')}</div>
+                <div className="sl-a2ui-muted">{String(f.depart ?? '')} → {String(f.arrive ?? '')} · ${Number(f.price_usd ?? 0).toFixed(0)}</div>
+              </div>
+            ))}
+          </div>
+          <div className="sl-a2ui-split-col">
+            <div className="sl-a2ui-pane-label">Hotels ({hotels.length})</div>
+            {hotels.map((h, idx) => (
+              <div key={String(h.id ?? idx)} className="sl-a2ui-lane-task" data-testid="trip-hotel-row">
+                <div className="sl-a2ui-lane-task-title">{toText(h.name ?? '')} (★{String(h.rating ?? 4.5)})</div>
+                <div className="sl-a2ui-muted">{String(h.nights ?? 1)} nights · ${Number(h.total_usd ?? 0).toFixed(0)} total</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  },
+
+  ProductCompareCard: ({ props }: { props: Record<string, unknown> }) => {
+    const products = Array.isArray(props.products) ? (props.products as Array<Record<string, unknown>>) : [];
+    const specKeys = Array.isArray(props.specKeys) ? (props.specKeys as string[]) : [];
+    const bestValueId = String(props.bestValueId ?? '');
+    const topRatedId = String(props.topRatedId ?? '');
+    return (
+      <div className="sl-a2ui-col sl-a2ui-shop-card" data-testid="product-compare-card" data-product-count={products.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Product Comparison')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{products.length} side-by-side</span>
+        </div>
+        <div className="sl-a2ui-tier-grid">
+          {products.map((p, idx) => {
+            const pid = String(p.id ?? idx);
+            const isBest = pid === bestValueId;
+            const isTop = pid === topRatedId;
+            const specs = (p.specs && typeof p.specs === 'object' ? p.specs : {}) as Record<string, unknown>;
+            return (
+              <div key={pid} className={`sl-a2ui-tier-box${isBest ? ' is-highlighted' : ''}`} data-testid="product-compare-col">
+                <div className="sl-a2ui-widget-head">
+                  <span className="sl-a2ui-card-title">{toText(p.name ?? '')}</span>
+                  {isBest ? <span className="sl-a2ui-badge is-tone-success">Best Value</span> : isTop ? <span className="sl-a2ui-badge is-tone-info">Top Rated</span> : null}
+                </div>
+                <div className="sl-a2ui-tier-price">${Number(p.price_usd ?? 0).toFixed(2)}</div>
+                <div className="sl-a2ui-muted">★ {Number(p.rating ?? 0).toFixed(1)}</div>
+                {specKeys.map((k) => (
+                  <div key={k} className="sl-a2ui-rubric-row">
+                    <span>{k}</span>
+                    <span className="sl-a2ui-mono">{String(specs[k] ?? '—')}</span>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  RecipeStepsCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const steps = Array.isArray(props.steps) ? (props.steps as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-recipe-card" data-testid="recipe-steps-card" data-step-count={steps.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Recipe')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.servings ?? 2)} servings</span>
+        </div>
+        <div className="sl-a2ui-lane-rows">
+          {steps.map((st, idx) => {
+            const done = Boolean(st.done);
+            const durS = Number(st.duration_s ?? 0);
+            return (
+              <div key={idx} className="sl-a2ui-lane-task" data-testid="recipe-step-row" data-done={done ? 'true' : 'false'}>
+                <div className="sl-a2ui-widget-head">
+                  <button
+                    type="button"
+                    className={`sl-a2ui-check-btn${done ? ' is-checked' : ''}`}
+                    onClick={() => dispatch?.({ event: { name: 'recipe:toggle-step', context: { recipeId: props.recipeId, stepIndex: st.index } } })}
+                  >
+                    <span className="sl-a2ui-check-box">{done ? '✓' : ''}</span>
+                    <span className={done ? 'sl-a2ui-done-text' : ''}>{toText(st.instruction ?? '')}</span>
+                  </button>
+                  {durS > 0 ? <span className="sl-a2ui-badge is-tone-warning sl-a2ui-mono">{Math.round(durS / 60)}m ({durS}s)</span> : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  BudgetAccountsCard: ({ props }: { props: Record<string, unknown> }) => {
+    const accounts = Array.isArray(props.accounts) ? (props.accounts as Array<Record<string, unknown>>) : [];
+    const budgets = Array.isArray(props.budgets) ? (props.budgets as Array<Record<string, unknown>>) : [];
+    const netWorth = Number(props.netWorthUsd ?? 0);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-budget-card" data-testid="budget-accounts-card" data-net-worth={netWorth}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Live Budgets')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">Net ${netWorth.toLocaleString('en-US')}</span>
+        </div>
+        <div className="sl-a2ui-tier-grid">
+          {accounts.map((a, idx) => (
+            <div key={String(a.id ?? idx)} className="sl-a2ui-lane-task" data-testid="budget-account-counter">
+              <span className="sl-a2ui-muted">{toText(a.name ?? '')} ({String(a.kind ?? '')})</span>
+              <span className="sl-a2ui-tier-price">${Number(a.balance_usd ?? 0).toLocaleString('en-US')}</span>
+            </div>
+          ))}
+        </div>
+        <div className="sl-a2ui-lane-rows">
+          {budgets.map((b, idx) => {
+            const pct = Math.min(100, Math.max(0, Number(b.pct_used ?? 0)));
+            const st = String(b.status ?? 'ok');
+            return (
+              <div key={idx} className="sl-a2ui-lane-task" data-testid="budget-category-row" data-status={st}>
+                <div className="sl-a2ui-widget-head">
+                  <span>{toText(b.category ?? '')}</span>
+                  <span className="sl-a2ui-mono">${Number(b.spent_usd ?? 0).toFixed(0)} / ${Number(b.limit_usd ?? 0).toFixed(0)} ({pct.toFixed(0)}%)</span>
+                </div>
+                <div className="sl-a2ui-range-track">
+                  <div className={`sl-a2ui-budget-fill is-status-${st}`} style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+
+  MeetingScheduleCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const meetings = Array.isArray(props.meetings) ? (props.meetings as Array<Record<string, unknown>>) : [];
+    const conflicts = Array.isArray(props.conflicts) ? (props.conflicts as string[][]) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-meeting-card" data-testid="meeting-schedule-card" data-conflict-count={conflicts.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Day Schedule')}</div>
+          <span className={`sl-a2ui-badge is-tone-${conflicts.length ? 'error' : 'success'}`}>
+            {conflicts.length ? `${conflicts.length} conflict(s)` : `${meetings.length} meetings`}
+          </span>
+        </div>
+        <div className="sl-a2ui-lane-rows">
+          {meetings.map((m, idx) => (
+            <div key={String(m.id ?? idx)} className="sl-a2ui-lane-task" data-testid="meeting-slot-row" data-start={String(m.start_time ?? '')}>
+              <div className="sl-a2ui-widget-head">
+                <span className="sl-a2ui-mono">{String(m.start_time ?? '')}–{String(m.end_time ?? '')}</span>
+                <span className="sl-a2ui-lane-task-title">{toText(m.title ?? '')}</span>
+                <button
+                  type="button"
+                  className="sl-a2ui-btn"
+                  onClick={() => dispatch?.({ event: { name: 'calendar:move-meeting', context: { scheduleId: props.scheduleId, meetingId: m.id } } })}
+                >
+                  Move +30m
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  PhotoMomentCard: ({ props }: { props: Record<string, unknown> }) => {
+    const terms = Array.isArray(props.matchedTerms) ? (props.matchedTerms as string[]) : [];
+    const runners = Array.isArray(props.runnersUp) ? (props.runnersUp as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col sl-a2ui-photo-moment" data-testid="photo-moment-card" data-photo-id={String(props.photoId ?? '')}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Photo Moment')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">{Math.round(Number(props.matchScore ?? 0) * 100)}% match</span>
+        </div>
+        <div className="sl-a2ui-muted">{String(props.date ?? '')} · {String(props.location ?? '')}</div>
+        {props.caption ? <div className="sl-a2ui-text">{toText(props.caption)}</div> : null}
+        <div className="sl-a2ui-format-rules">
+          {terms.map((t) => (
+            <span key={t} className="sl-a2ui-badge is-tone-info">#{t}</span>
+          ))}
+        </div>
+        {runners.length > 0 ? <div className="sl-a2ui-muted">Also matched: {runners.map((r) => String(r.title ?? '')).join(', ')}</div> : null}
+      </div>
+    );
+  },
+
+  RoomLayoutCard: ({ props }: { props: Record<string, unknown> }) => {
+    const w = Math.max(1, Number(props.widthFt ?? 14));
+    const d = Math.max(1, Number(props.depthFt ?? 12));
+    const furniture = Array.isArray(props.furniture) ? (props.furniture as Array<Record<string, unknown>>) : [];
+    const overlaps = Array.isArray(props.overlaps) ? (props.overlaps as Array<Record<string, unknown>>) : [];
+    const cov = Number(props.coveragePct ?? 0);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-room-card" data-testid="room-layout-card" data-overlap-count={overlaps.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Room Layout')}</div>
+          <span className={`sl-a2ui-badge is-tone-${overlaps.length ? 'error' : 'success'} sl-a2ui-mono`}>
+            {w}×{d}ft · {cov.toFixed(0)}% filled
+          </span>
+        </div>
+        <div className="sl-a2ui-room-stage">
+          <svg viewBox={`0 0 ${w} ${d}`} className="sl-a2ui-room-svg" data-testid="room-layout-svg">
+            <rect x="0" y="0" width={w} height={d} className="sl-a2ui-room-floor" />
+            {furniture.map((f, idx) => (
+              <g key={String(f.id ?? idx)} data-testid="room-furniture-item">
+                <rect
+                  x={Number(f.x_ft ?? 0)}
+                  y={Number(f.y_ft ?? 0)}
+                  width={Number(f.width_ft ?? 2)}
+                  height={Number(f.depth_ft ?? 2)}
+                  rx="0.2"
+                  className="sl-a2ui-room-furn"
+                />
+                <text
+                  x={Number(f.x_ft ?? 0) + Number(f.width_ft ?? 2) / 2}
+                  y={Number(f.y_ft ?? 0) + Number(f.depth_ft ?? 2) / 2}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  className="sl-a2ui-room-furn-label"
+                >
+                  {String(f.label ?? '')}
+                </text>
+              </g>
+            ))}
+          </svg>
+        </div>
+        {overlaps.length > 0 ? (
+          <div className="sl-a2ui-alert is-tone-warning" data-testid="room-overlap-alert">
+            {overlaps.map((o) => String(o.label ?? '')).join(' · ')}
+          </div>
+        ) : null}
+      </div>
+    );
+  },
+
+  HealthMetricsCard: ({ props }: { props: Record<string, unknown> }) => {
+    const days = Array.isArray(props.days) ? (props.days as Array<Record<string, unknown>>) : [];
+    const avgSleep = Number(props.avgSleepHours ?? 0);
+    const totalTrain = Number(props.totalTrainingMin ?? 0);
+    const readiness = Number(props.readinessScore ?? 0);
+    const maxSleep = Math.max(10, ...days.map((d) => Number(d.sleep_hours ?? 0)));
+    return (
+      <div className="sl-a2ui-col sl-a2ui-health-card" data-testid="health-metrics-card" data-readiness={Math.round(readiness)}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Sleep & Training')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">Readiness {Math.round(readiness)}/100</span>
+        </div>
+        <div className="sl-a2ui-muted">Avg Sleep: {avgSleep.toFixed(1)}h · Training: {totalTrain} min</div>
+        <svg viewBox="0 0 280 96" className="sl-a2ui-chart-svg" data-testid="health-sleep-svg">
+          {days.map((d, idx) => {
+            const barW = Math.max(12, Math.floor(240 / Math.max(1, days.length)) - 6);
+            const x = 16 + idx * (barW + 6);
+            const h = Math.max(6, (Number(d.sleep_hours ?? 0) / maxSleep) * 70);
+            return <rect key={idx} x={x} y={84 - h} width={barW} height={h} rx="3" className="sl-a2ui-chart-bar" />;
+          })}
+        </svg>
+      </div>
+    );
+  },
+
+  MessageReplyApprovalCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [status, setStatus] = React.useState<string>(String(props.status ?? 'pending'));
+    const [reply, setReply] = React.useState<string>(String(props.draftReply ?? ''));
+    React.useEffect(() => {
+      if (typeof props.status === 'string') setStatus(props.status);
+      if (typeof props.draftReply === 'string') setReply(props.draftReply);
+    }, [props.status, props.draftReply]);
+    const tone = status === 'approved' ? 'success' : status === 'dismissed' ? 'error' : 'warning';
+    return (
+      <div className="sl-a2ui-col sl-a2ui-reply-approval" data-testid="message-reply-approval-card" data-status={status}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Draft Reply')}</div>
+          <span className={`sl-a2ui-badge is-tone-${tone}`}>{status}</span>
+        </div>
+        <div className="sl-a2ui-lead-msg">
+          <div className="sl-a2ui-muted">{String(props.sender ?? 'Contact')} · {String(props.channel ?? 'Message')}</div>
+          <div className="sl-a2ui-text">{toText(props.incomingText ?? '')}</div>
+        </div>
+        <textarea
+          className="sl-a2ui-input sl-a2ui-reply-editor"
+          value={reply}
+          aria-label="Draft reply"
+          onChange={(e) => setReply(e.target.value)}
+        />
+        <div className="sl-a2ui-row">
+          <button
+            type="button"
+            className="sl-a2ui-btn"
+            data-testid="reply-approve-btn"
+            onClick={() => {
+              setStatus('approved');
+              dispatch?.({ event: { name: 'message-reply:decide', context: { draftId: props.draftId, decision: 'approve', editedReply: reply } } });
+            }}
+          >
+            Approve & Send
+          </button>
+          <button
+            type="button"
+            className="sl-a2ui-btn"
+            data-testid="reply-dismiss-btn"
+            onClick={() => {
+              setStatus('dismissed');
+              dispatch?.({ event: { name: 'message-reply:decide', context: { draftId: props.draftId, decision: 'dismiss' } } });
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      </div>
+    );
+  },
+
+  ContextualReminderCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const [status, setStatus] = React.useState<string>(String(props.status ?? 'triggered'));
+    return (
+      <div className="sl-a2ui-col sl-a2ui-sticky is-tone-warning" data-testid="contextual-reminder-card" data-status={status}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Reminder')}</div>
+          <span className="sl-a2ui-badge is-tone-warning">{String(props.triggerKind ?? 'context')}</span>
+        </div>
+        <div className="sl-a2ui-text">{toText(props.text ?? '')}</div>
+        {props.triggeredReason ? <div className="sl-a2ui-muted" data-testid="reminder-trigger-reason">Why now: {toText(props.triggeredReason)}</div> : null}
+        <button
+          type="button"
+          className="sl-a2ui-btn"
+          onClick={() => {
+            setStatus('done');
+            dispatch?.({ event: { name: 'reminder:done', context: { reminderId: props.reminderId } } });
+          }}
+        >
+          Mark Done
+        </button>
+      </div>
+    );
+  },
+
+  MeetingNotesBoardCard: ({ props }: { props: Record<string, unknown> }) => {
+    const notes = Array.isArray(props.notes) ? (props.notes as Array<Record<string, unknown>>) : [];
+    const authors = Array.isArray(props.authors) ? (props.authors as string[]) : [];
+    const [filterAuthor, setFilterAuthor] = React.useState<string>('all');
+    const visible = filterAuthor === 'all' ? notes : notes.filter((n) => String(n.author ?? '') === filterAuthor);
+    return (
+      <div className="sl-a2ui-col" data-testid="meeting-notes-board-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Meeting Notes')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{notes.length} notes · {authors.length} authors</span>
+        </div>
+        <div className="sl-a2ui-author-pills">
+          <button
+            type="button"
+            className={`sl-a2ui-author-pill ${filterAuthor === 'all' ? 'is-active' : ''}`}
+            onClick={() => setFilterAuthor('all')}
+          >
+            All
+          </button>
+          {authors.map((a) => (
+            <button
+              key={a}
+              type="button"
+              className={`sl-a2ui-author-pill ${filterAuthor === a ? 'is-active' : ''}`}
+              data-testid="meeting-author-pill"
+              onClick={() => setFilterAuthor(a)}
+            >
+              {a}
+            </button>
+          ))}
+        </div>
+        <div className="sl-a2ui-col">
+          {visible.map((n, idx) => (
+            <div key={String(n.id ?? idx)} className="sl-a2ui-lead-msg" data-testid="meeting-note-row">
+              <div className="sl-a2ui-row">
+                <span className={`sl-a2ui-badge is-tone-${String(n.tone ?? 'info')}`}>{String(n.author ?? 'actor')}</span>
+                <span className="sl-a2ui-muted">{String(n.tag ?? 'note')}</span>
+              </div>
+              <div className="sl-a2ui-text">{toText(n.text ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  RemoteCoachingCard: ({ props }: { props: Record<string, unknown> }) => {
+    const cues = Array.isArray(props.cues) ? (props.cues as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="remote-coaching-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Remote Coaching')}</div>
+          <span className="sl-a2ui-badge is-tone-success">Live · {String(props.clientLayerPath ?? '/client/screen')}</span>
+        </div>
+        <div className="sl-a2ui-muted">
+          Coach: {String(props.coachName ?? 'Coach')} → Client: {String(props.clientName ?? 'Client')}
+        </div>
+        <div className="sl-a2ui-col">
+          {cues.map((c, idx) => (
+            <div key={String(c.id ?? idx)} className="sl-a2ui-hint-step" data-testid="coaching-cue-row">
+              <div className="sl-a2ui-row">
+                <span className="sl-a2ui-badge is-tone-info">{String(c.kind ?? 'arrow')}</span>
+                <span className="sl-a2ui-text">{toText(c.label ?? '')}</span>
+                <span className="sl-a2ui-muted sl-a2ui-mono">({Math.round(Number(c.target_x ?? 0))}, {Math.round(Number(c.target_y ?? 0))})</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  ClassroomBroadcastCard: ({ props }: { props: Record<string, unknown> }) => {
+    const strokes = Array.isArray(props.strokes) ? (props.strokes as Array<Record<string, unknown>>) : [];
+    const studentCount = Number(props.studentCount ?? 0);
+    const lastFanout = Number(props.lastFanoutCount ?? 0);
+    return (
+      <div className="sl-a2ui-col" data-testid="classroom-broadcast-card" data-students={studentCount}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Classroom Broadcast')}</div>
+          <span className="sl-a2ui-badge is-tone-success" data-testid="classroom-fanout-badge">
+            {studentCount} screens · {lastFanout} synced
+          </span>
+        </div>
+        <div className="sl-a2ui-broadcast-stage">
+          <svg viewBox="0 0 320 140" className="sl-a2ui-broadcast-svg" data-testid="classroom-broadcast-svg">
+            {strokes.map((st, idx) => {
+              const pts = Array.isArray(st.points) ? (st.points as Array<Record<string, unknown>>) : [];
+              const d = pts
+                .map((p, i) => `${i === 0 ? 'M' : 'L'} ${Number(p.x ?? 0)} ${Number(p.y ?? 0)}`)
+                .join(' ');
+              return <path key={String(st.id ?? idx)} d={d} className="sl-a2ui-broadcast-stroke" />;
+            })}
+          </svg>
+        </div>
+        <div className="sl-a2ui-muted">Teacher: {String(props.teacher ?? 'actor:teacher')} · Strokes broadcast: {strokes.length}</div>
+      </div>
+    );
+  },
+
+  SupportSpotlightCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const steps = Array.isArray(props.steps) ? (props.steps as Array<Record<string, unknown>>) : [];
+    const curIdx = Number(props.currentStepIndex ?? 0);
+    const active = steps[curIdx];
+    return (
+      <div className="sl-a2ui-col" data-testid="support-spotlight-card" data-remote-click={String(Boolean(props.allowRemoteClick))}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Support Spotlight')}</div>
+          <span className="sl-a2ui-badge is-tone-warning">Pointer Only · No Remote Click</span>
+        </div>
+        {active ? (
+          <div className="sl-a2ui-large-step" data-testid="support-active-step">
+            <div className="sl-a2ui-large-step-title">Tap: {toText(active.button_label ?? '')}</div>
+            <div className="sl-a2ui-text">{toText(active.instruction ?? '')}</div>
+            <button
+              type="button"
+              className="sl-a2ui-btn"
+              onClick={() => dispatch?.({ event: { name: 'support-spotlight:confirm', context: { ticketId: props.ticketId } } })}
+            >
+              I Tapped This Button
+            </button>
+          </div>
+        ) : (
+          <div className="sl-a2ui-alert is-tone-success">All support steps confirmed.</div>
+        )}
+      </div>
+    );
+  },
+
+  RemotePhoneHelperCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const steps = Array.isArray(props.steps) ? (props.steps as Array<Record<string, unknown>>) : [];
+    const activeIdx = Number(props.activeStep ?? 0);
+    const active = steps[activeIdx];
+    return (
+      <div className="sl-a2ui-col" data-testid="remote-phone-helper-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Phone Helper')}</div>
+          <span className="sl-a2ui-badge is-tone-info">Large Print</span>
+        </div>
+        <div className="sl-a2ui-muted">Goal: {toText(props.goal ?? '')} · Helper: {String(props.helperName ?? 'Helper')}</div>
+        <div className="sl-a2ui-phone-stage">
+          <div className="sl-a2ui-phone-frame">
+            {steps.map((s, idx) => (
+              <span
+                key={idx}
+                className={`sl-a2ui-pin-dot ${s.done ? 'is-resolved' : ''}`}
+                style={{ left: `${Number(s.x_pct ?? 50)}%`, top: `${Number(s.y_pct ?? 50)}%` }}
+                data-testid="phone-step-pin"
+              >
+                {String(s.number ?? idx + 1)}
+              </span>
+            ))}
+          </div>
+        </div>
+        {active ? (
+          <div className="sl-a2ui-large-step">
+            <div className="sl-a2ui-large-step-title">Step {String(active.number)}: {toText(active.label ?? '')}</div>
+            <div className="sl-a2ui-text">{toText(active.hint ?? '')}</div>
+            <button
+              type="button"
+              className="sl-a2ui-btn sl-a2ui-large-btn"
+              onClick={() => dispatch?.({ event: { name: 'phone-help:step', context: { sessionId: props.sessionId } } })}
+            >
+              Done — Next Step
+            </button>
+          </div>
+        ) : (
+          <div className="sl-a2ui-alert is-tone-success">All done! Great work!</div>
+        )}
+      </div>
+    );
+  },
+
+  TeamBrainstormCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const ideas = Array.isArray(props.ideas) ? (props.ideas as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="team-brainstorm-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Team Brainstorm')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{ideas.length} ideas</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {ideas.map((idea, idx) => (
+            <div key={String(idea.id ?? idx)} className="sl-a2ui-lead-msg" data-testid="brainstorm-idea-row">
+              <div className="sl-a2ui-widget-head">
+                <span className="sl-a2ui-badge is-tone-info">{String(idea.made_by ?? 'actor')}</span>
+                <button
+                  type="button"
+                  className="sl-a2ui-btn"
+                  data-testid="brainstorm-vote-btn"
+                  onClick={() =>
+                    dispatch?.({ event: { name: 'brainstorm:vote', context: { boardId: props.boardId, ideaId: idea.id, delta: 1 } } })
+                  }
+                >
+                  ▲ {Number(idea.score ?? 0)}
+                </button>
+              </div>
+              <div className="sl-a2ui-text">{toText(idea.text ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  SalesDemoDeckCard: ({ props }: { props: Record<string, unknown> }) => {
+    const slides = Array.isArray(props.slides) ? (props.slides as Array<Record<string, unknown>>) : [];
+    const metrics = Array.isArray(props.metrics) ? (props.metrics as Array<Record<string, unknown>>) : [];
+    const [slideIdx, setSlideIdx] = React.useState<number>(Number(props.activeSlide ?? 0));
+    const current = slides[Math.max(0, Math.min(slides.length - 1, slideIdx))];
+    return (
+      <div className="sl-a2ui-col" data-testid="sales-demo-deck-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Sales Demo')}</div>
+          <span className="sl-a2ui-badge is-tone-success">Live Telemetry</span>
+        </div>
+        {current ? (
+          <div className="sl-a2ui-large-step" data-testid="sales-demo-slide">
+            <div className="sl-a2ui-card-title">{toText(current.headline ?? '')}</div>
+            {(Array.isArray(current.bullets) ? current.bullets : []).map((b, i) => (
+              <div key={i} className="sl-a2ui-text">• {toText(b)}</div>
+            ))}
+          </div>
+        ) : null}
+        <div className="sl-a2ui-author-pills">
+          {metrics.map((m, idx) => (
+            <span key={String(m.id ?? idx)} className="sl-a2ui-badge is-tone-info sl-a2ui-mono" data-testid="sales-live-kpi">
+              {String(m.label ?? 'KPI')}: {String(m.prefix ?? '')}{String(m.value ?? 0)}{String(m.unit ?? '')}
+            </span>
+          ))}
+        </div>
+        {slides.length > 1 ? (
+          <div className="sl-a2ui-row">
+            <button type="button" className="sl-a2ui-btn" onClick={() => setSlideIdx((s) => Math.max(0, s - 1))}>Prev</button>
+            <span className="sl-a2ui-muted">{slideIdx + 1} / {slides.length}</span>
+            <button type="button" className="sl-a2ui-btn" onClick={() => setSlideIdx((s) => Math.min(slides.length - 1, s + 1))}>Next</button>
+          </div>
+        ) : null}
+      </div>
+    );
+  },
+
+  InterviewTimelineCard: ({ props }: { props: Record<string, unknown> }) => {
+    const entries = Array.isArray(props.entries) ? (props.entries as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="interview-timeline-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Interview Timeline')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.role ?? 'Role')} · {entries.length} Q&As</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {entries.map((e, idx) => (
+            <div key={String(e.id ?? idx)} className="sl-a2ui-lead-msg" data-testid="interview-entry-row">
+              <div className="sl-a2ui-row">
+                <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">{Number(e.timestamp_s ?? 0)}s</span>
+                <span className="sl-a2ui-badge is-tone-success">{String(e.signal ?? 'insight')}</span>
+              </div>
+              <div className="sl-a2ui-text"><strong>Q:</strong> {toText(e.question ?? '')}</div>
+              <div className="sl-a2ui-text"><strong>A:</strong> {toText(e.answer_summary ?? '')}</div>
+              {e.note ? <div className="sl-a2ui-muted">Note: {toText(e.note)}</div> : null}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  CoeditDocumentCard: ({ props }: { props: Record<string, unknown> }) => {
+    const lines = Array.isArray(props.lines) ? (props.lines as string[]) : [];
+    const cursors = Array.isArray(props.cursors) ? (props.cursors as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="coedit-document-card" data-revision={Number(props.revision ?? 1)}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Shared Document')}</div>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">rev {Number(props.revision ?? 1)}</span>
+        </div>
+        <div className="sl-a2ui-cursor-bar">
+          {cursors.map((c, idx) => (
+            <span key={String(c.actor ?? idx)} className={`sl-a2ui-badge is-tone-${String(c.tone ?? 'info')}`} data-testid="coedit-cursor-badge">
+              {String(c.label ?? c.actor ?? 'actor')} @ L{Number(c.line ?? 1)}:{Number(c.col ?? 0)}
+            </span>
+          ))}
+        </div>
+        <div className="sl-a2ui-doc-lines">
+          {lines.map((ln, idx) => (
+            <div key={idx} className="sl-a2ui-doc-line" data-testid="coedit-doc-line">
+              <span className="sl-a2ui-doc-lineno">{idx + 1}</span>
+              <span className="sl-a2ui-text">{ln}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  SharedLayerShowcaseCard: ({ props }: { props: Record<string, unknown> }) => {
+    const previews = Array.isArray(props.previewTitles) ? (props.previewTitles as string[]) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="shared-layer-showcase-card" data-token={String(props.token ?? '')}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Shared Layer')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{String(props.scope ?? 'view')} · {Number(props.views ?? 0)} views</span>
+        </div>
+        <div className="sl-a2ui-code-arrow-callout sl-a2ui-mono" data-testid="shared-layer-url">
+          {String(props.shareUrl ?? '')}
+        </div>
+        <div className="sl-a2ui-muted">
+          Source: {String(props.sourceLayerPath ?? '/')} · {Number(props.itemCount ?? 0)} items · {Number(props.markCount ?? 0)} marks
+        </div>
+        {previews.length > 0 ? (
+          <div className="sl-a2ui-author-pills">
+            {previews.map((t, i) => (
+              <span key={i} className="sl-a2ui-badge is-tone-info">{t}</span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  },
+
+  ApiDocsExplainerCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const params = Array.isArray(props.params) ? (props.params as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="api-docs-explainer-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title sl-a2ui-mono">{String(props.method ?? 'POST')} {String(props.endpoint ?? '')}</div>
+          <span className="sl-a2ui-badge is-tone-info">Runs: {Number(props.tryCount ?? 0)}</span>
+        </div>
+        {props.summary ? <div className="sl-a2ui-text">{toText(props.summary)}</div> : null}
+        <div className="sl-a2ui-col">
+          {params.map((p, idx) => (
+            <div key={idx} className="sl-a2ui-hint-step" data-testid="api-doc-param">
+              <div className="sl-a2ui-row">
+                <span className="sl-a2ui-mono"><strong>{String(p.name ?? '')}</strong></span>
+                <span className="sl-a2ui-badge is-tone-info">{String(p.type ?? 'string')}</span>
+                {p.required ? <span className="sl-a2ui-badge is-tone-warning">required</span> : null}
+              </div>
+              <div className="sl-a2ui-muted">{toText(p.explanation ?? '')}</div>
+            </div>
+          ))}
+        </div>
+        {props.curlSnippet ? <pre className="sl-a2ui-doc-lines">{String(props.curlSnippet)}</pre> : null}
+        <button
+          type="button"
+          className="sl-a2ui-btn"
+          onClick={() => dispatch?.({ event: { name: 'api-docs:try', context: { docId: props.docId } } })}
+        >
+          Try Live Example
+        </button>
+      </div>
+    );
+  },
+
+  DesignReviewPinsCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const comments = Array.isArray(props.comments) ? (props.comments as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="design-review-pins-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Design Review')}</div>
+          <span className="sl-a2ui-badge is-tone-warning">{Number(props.openCount ?? 0)} open</span>
+        </div>
+        <div className="sl-a2ui-figma-stage">
+          <div className="sl-a2ui-phone-frame">
+            {comments.map((c, idx) => (
+              <span
+                key={String(c.id ?? idx)}
+                className={`sl-a2ui-pin-dot ${c.status === 'resolved' ? 'is-resolved' : ''}`}
+                style={{ left: `${Number(c.x_pct ?? 50)}%`, top: `${Number(c.y_pct ?? 50)}%` }}
+                data-testid="figma-comment-pin"
+              >
+                {String(c.number ?? idx + 1)}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="sl-a2ui-col">
+          {comments.map((c, idx) => (
+            <div key={String(c.id ?? idx)} className="sl-a2ui-lead-msg" data-testid="figma-comment-row">
+              <div className="sl-a2ui-widget-head">
+                <span className="sl-a2ui-badge is-tone-info">#{String(c.number ?? idx + 1)} · {String(c.author ?? '')}</span>
+                <button
+                  type="button"
+                  className="sl-a2ui-btn"
+                  onClick={() =>
+                    dispatch?.({ event: { name: 'design-review:resolve', context: { reviewId: props.reviewId, commentId: c.id } } })
+                  }
+                >
+                  {c.status === 'resolved' ? 'Resolved' : 'Resolve'}
+                </button>
+              </div>
+              <div className="sl-a2ui-text">{toText(c.text ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  PairCodeEditorCard: ({ props }: { props: Record<string, unknown> }) => {
+    const lines = Array.isArray(props.lines) ? (props.lines as string[]) : [];
+    const cursors = Array.isArray(props.cursors) ? (props.cursors as Array<Record<string, unknown>>) : [];
+    const edited = new Set(Array.isArray(props.editedLines) ? (props.editedLines as number[]) : []);
+    return (
+      <div className="sl-a2ui-col" data-testid="pair-code-editor-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title sl-a2ui-mono">{String(props.filename ?? 'file.ts')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{cursors.length} live cursors</span>
+        </div>
+        <div className="sl-a2ui-cursor-bar">
+          {cursors.map((c, idx) => (
+            <span key={String(c.actor ?? idx)} className={`sl-a2ui-badge is-tone-${String(c.tone ?? 'info')}`} data-testid="pair-cursor-badge">
+              {String(c.label ?? c.actor ?? 'dev')} · L{Number(c.line ?? 1)}:{Number(c.col ?? 0)}
+            </span>
+          ))}
+        </div>
+        <div className="sl-a2ui-doc-lines">
+          {lines.map((ln, idx) => (
+            <div key={idx} className={`sl-a2ui-doc-line ${edited.has(idx + 1) ? 'is-edited' : ''}`} data-testid="pair-code-line">
+              <span className="sl-a2ui-doc-lineno">{idx + 1}</span>
+              <span>{ln}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  VoicePointerAssistCard: ({ props }: { props: Record<string, unknown> }) => {
+    const pointer = (props.pointer && typeof props.pointer === 'object' ? props.pointer : { x: 0, y: 0 }) as Record<string, unknown>;
+    const history = Array.isArray(props.history) ? (props.history as Array<Record<string, unknown>>) : [];
+    const commands = Array.isArray(props.commands) ? (props.commands as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="voice-pointer-assist-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Voice + Finger Pointer')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono" data-testid="voice-pointer-coords">
+            ({Math.round(Number(pointer.x ?? 0))}, {Math.round(Number(pointer.y ?? 0))})
+          </span>
+        </div>
+        <div className="sl-a2ui-author-pills">
+          {commands.slice(0, 6).map((c, idx) => (
+            <span key={idx} className="sl-a2ui-badge is-tone-info">"{String(c.phrase ?? '')}"</span>
+          ))}
+        </div>
+        <div className="sl-a2ui-col">
+          {history.map((h, idx) => (
+            <div key={String(h.id ?? idx)} className="sl-a2ui-hint-step" data-testid="voice-pointer-history-row">
+              <div className="sl-a2ui-text">"{toText(h.utterance ?? '')}" → <strong>{String(h.action ?? '')}</strong></div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  GuidedTapBeaconCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const steps = Array.isArray(props.steps) ? (props.steps as Array<Record<string, unknown>>) : [];
+    const curIdx = Number(props.currentIndex ?? 0);
+    const active = steps[curIdx];
+    return (
+      <div className="sl-a2ui-col" data-testid="guided-tap-beacon-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Step-by-Step Guide')}</div>
+          <span className="sl-a2ui-badge is-tone-info">Step {Math.min(curIdx + 1, Math.max(1, steps.length))} of {steps.length}</span>
+        </div>
+        {active ? (
+          <div className="sl-a2ui-large-step" data-testid="guided-tap-current">
+            <div className="sl-a2ui-large-step-title">Tap "{toText(active.button_name ?? '')}"</div>
+            <div className="sl-a2ui-text">{toText(active.plain_instruction ?? '')}</div>
+            <button
+              type="button"
+              className="sl-a2ui-btn sl-a2ui-large-btn"
+              onClick={() => dispatch?.({ event: { name: 'guided-tap:confirm', context: { guideId: props.guideId } } })}
+            >
+              I Tapped It — Next
+            </button>
+          </div>
+        ) : (
+          <div className="sl-a2ui-alert is-tone-success">You finished every step!</div>
+        )}
+      </div>
+    );
+  },
+
+  KidsCharacterGuideCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const steps = Array.isArray(props.steps) ? (props.steps as Array<Record<string, unknown>>) : [];
+    const curIdx = Number(props.currentIndex ?? 0);
+    const stars = Number(props.starsEarned ?? 0);
+    const active = steps[curIdx];
+    return (
+      <div className="sl-a2ui-col" data-testid="kids-character-guide-card" data-stars={stars}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{String(props.characterName ?? 'Guide')} · {toText(props.title ?? 'Quest')}</div>
+          <span className="sl-a2ui-badge is-tone-warning" data-testid="kids-stars-badge">★ {stars} / {steps.length}</span>
+        </div>
+        {active ? (
+          <div className="sl-a2ui-large-step">
+            <div className="sl-a2ui-large-step-title">Quest Step {String(active.index)}: {toText(active.prompt ?? '')}</div>
+            <div className="sl-a2ui-muted">Hint: {toText(active.hint ?? '')}</div>
+            <button
+              type="button"
+              className="sl-a2ui-btn sl-a2ui-large-btn"
+              onClick={() => dispatch?.({ event: { name: 'kids-guide:complete', context: { guideId: props.guideId } } })}
+            >
+              I Did It! Earn ★
+            </button>
+          </div>
+        ) : (
+          <div className="sl-a2ui-alert is-tone-success">{toText(props.cheerMessage ?? 'Quest Complete!')}</div>
+        )}
+      </div>
+    );
+  },
+
+  LiveTranslatedSubtitlesCard: ({ props }: { props: Record<string, unknown> }) => {
+    const cues = Array.isArray(props.cues) ? (props.cues as Array<Record<string, unknown>>) : [];
+    const latest = cues[cues.length - 1];
+    return (
+      <div className="sl-a2ui-col" data-testid="live-translated-subtitles-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Live Subtitles')}</div>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">
+            {String(props.sourceLang ?? 'ja')} → {String(props.targetLang ?? 'en')}
+          </span>
+        </div>
+        {latest ? (
+          <div className="sl-a2ui-subtitle-bar" data-testid="live-subtitle-latest">
+            <div className="sl-a2ui-subtitle-target">{toText(latest.translated_text ?? '')}</div>
+            <div className="sl-a2ui-muted">{toText(latest.source_text ?? '')}</div>
+          </div>
+        ) : null}
+        <div className="sl-a2ui-muted">Total translated cues: {cues.length}</div>
+      </div>
+    );
+  },
+
+  SignLanguageOverlayCard: ({ props }: { props: Record<string, unknown> }) => {
+    const signs = Array.isArray(props.recognisedSigns) ? (props.recognisedSigns as Array<Record<string, unknown>>) : [];
+    const latest = (props.latestSign && typeof props.latestSign === 'object' ? props.latestSign : null) as Record<string, unknown> | null;
+    return (
+      <div className="sl-a2ui-col" data-testid="sign-language-overlay-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Sign Language Overlay')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{String(props.cameraLabel ?? 'Camera')}</span>
+        </div>
+        {latest ? (
+          <div className="sl-a2ui-subtitle-bar" data-testid="sign-latest-gloss">
+            <div className="sl-a2ui-sign-gloss">{String(latest.gloss ?? '')} → {toText(latest.english ?? '')}</div>
+            <div className="sl-a2ui-muted">Confidence: {Math.round(Number(latest.confidence ?? 0) * 100)}%</div>
+          </div>
+        ) : null}
+        <div className="sl-a2ui-text" data-testid="sign-transcript">{toText(props.transcript ?? '')}</div>
+        <div className="sl-a2ui-muted">Recognised signs: {signs.length}</div>
+      </div>
+    );
+  },
+
+  WatchBuilderStreamCard: ({ props }: { props: Record<string, unknown> }) => {
+    const events = Array.isArray(props.events) ? (props.events as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="watch-builder-stream-card">
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Watch Build Stream')}</div>
+          <span className="sl-a2ui-badge is-tone-success" data-testid="watch-stream-viewers">
+            LIVE · {Number(props.viewers ?? 1)} watching
+          </span>
+        </div>
+        <div className="sl-a2ui-code-arrow-callout sl-a2ui-mono">{String(props.publicUrl ?? '')}</div>
+        <div className="sl-a2ui-col">
+          {events.map((ev, idx) => (
+            <div key={String(ev.id ?? idx)} className="sl-a2ui-hint-step" data-testid="watch-stream-event-row">
+              <div className="sl-a2ui-row">
+                <span className="sl-a2ui-badge is-tone-info">{String(ev.kind ?? 'code')}</span>
+                <span className="sl-a2ui-text">{toText(ev.summary ?? '')}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  ViralTweetRebuilderCard: ({ props, dispatch }: { props: Record<string, unknown>; dispatch?: (a: unknown) => void }) => {
+    const stages = Array.isArray(props.stages) ? (props.stages as Array<Record<string, unknown>>) : [];
+    const curStage = Number(props.currentStage ?? 0);
+    return (
+      <div className="sl-a2ui-col" data-testid="viral-tweet-rebuilder-card" data-global-input={String(Boolean(props.globalInput))}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Viral Tweet Live Rebuild')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{curStage}/{stages.length} stages</span>
+        </div>
+        <div className="sl-a2ui-tweet-quote">
+          <div className="sl-a2ui-muted">{String(props.tweetAuthor ?? '@builder')}</div>
+          <div className="sl-a2ui-text">{toText(props.tweetText ?? '')}</div>
+        </div>
+        <div className="sl-a2ui-col">
+          {stages.map((st, idx) => (
+            <div key={idx} className="sl-a2ui-row" data-testid="viral-tweet-stage-row">
+              <span className={`sl-a2ui-badge is-tone-${st.done ? 'success' : 'info'}`}>{st.done ? '✓' : '…'}</span>
+              <span className="sl-a2ui-text">{toText(st.label ?? '')}</span>
+            </div>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="sl-a2ui-btn"
+          onClick={() => dispatch?.({ event: { name: 'viral-tweet:advance', context: { demoId: props.demoId } } })}
+        >
+          Advance Live Demo Stage
+        </button>
+      </div>
+    );
+  },
+
+  PhoneToMacRelayCard: ({ props }: { props: Record<string, unknown> }) => {
+    const events = Array.isArray(props.events) ? (props.events as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="phone-to-mac-relay-card" data-events={events.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Phone → Mac Relay')}</div>
+          <span className="sl-a2ui-badge is-tone-info">
+            {String(props.phoneName ?? 'iPhone')} → {String(props.macName ?? 'Mac')}
+          </span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">
+          Target layer: {String(props.macLayerPath ?? '/')} · {Number(props.viewportWidth ?? 1440)}×{Number(props.viewportHeight ?? 900)}
+        </div>
+        <div className="sl-a2ui-col">
+          {events.map((ev, idx) => (
+            <div key={String(ev.id ?? idx)} className="sl-a2ui-hint-step" data-testid="phone-mac-relay-event">
+              <div className="sl-a2ui-row">
+                <span className="sl-a2ui-badge is-tone-success">{String(ev.action ?? 'click')}</span>
+                <span className="sl-a2ui-mono">
+                  ({Math.round(Number(ev.mac_x ?? 0))}, {Math.round(Number(ev.mac_y ?? 0))})
+                </span>
+                <span className="sl-a2ui-text">{toText(ev.label ?? '')}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  MacToPhoneMirrorCard: ({ props }: { props: Record<string, unknown> }) => {
+    const taps = Array.isArray(props.taps) ? (props.taps as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="mac-to-phone-mirror-card"
+        data-global-input={String(Boolean(props.globalInput))}
+        data-taps={taps.length}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'iPhone Mirroring')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.transport ?? 'iphone-mirroring')}</span>
+        </div>
+        <div className="sl-a2ui-phone-frame" data-testid="mac-phone-mirror-stage">
+          {taps.map((tap, idx) => (
+            <span
+              key={String(tap.id ?? idx)}
+              className="sl-a2ui-pin-dot"
+              data-testid="mac-phone-mirror-tap"
+              style={{ left: `${Number(tap.x_pct ?? 50)}%`, top: `${Number(tap.y_pct ?? 50)}%` }}
+              title={toText(tap.label ?? 'Tap')}
+            >
+              {idx + 1}
+            </span>
+          ))}
+        </div>
+        <div className="sl-a2ui-muted">
+          Device: {String(props.phoneName ?? 'iPhone')} · Mirrored taps: {taps.length}
+        </div>
+      </div>
+    );
+  },
+
+  WatchAiGlanceCard: ({ props }: { props: Record<string, unknown> }) => {
+    const actors = Array.isArray(props.actors) ? (props.actors as Array<Record<string, unknown>>) : [];
+    const pending = Number(props.pendingApprovals ?? 0);
+    return (
+      <div className="sl-a2ui-col sl-a2ui-watch-bezel" data-testid="watch-ai-glance-card" data-actors={actors.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Watch Glance')}</div>
+          <span className={`sl-a2ui-badge is-tone-${pending > 0 ? 'warning' : 'success'}`}>
+            {pending > 0 ? `${pending} need tap` : 'All clear'}
+          </span>
+        </div>
+        <div className="sl-a2ui-col">
+          {actors.map((act, idx) => (
+            <div key={String(act.actor ?? idx)} className="sl-a2ui-row sl-a2ui-watch-row" data-testid="watch-actor-row">
+              <span className="sl-a2ui-badge is-tone-info">{String(act.name ?? act.actor ?? 'AI')}</span>
+              <span className="sl-a2ui-text">{toText(act.task ?? 'Idle')}</span>
+              <span className="sl-a2ui-muted sl-a2ui-mono">{String(act.status ?? 'working')}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  RemoteMacMirrorCard: ({ props }: { props: Record<string, unknown> }) => {
+    const cmds = Array.isArray(props.commands) ? (props.commands as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="remote-mac-mirror-card" data-commands={cmds.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Remote Mac Screen')}</div>
+          <span className="sl-a2ui-badge is-tone-info">
+            {String(props.remoteMacName ?? 'Other Mac')} · {Math.round(Number(props.scale ?? 0.75) * 100)}%
+          </span>
+        </div>
+        <div className="sl-a2ui-remote-screen" data-testid="remote-mac-stage">
+          {cmds.map((c, idx) => (
+            <div key={String(c.id ?? idx)} className="sl-a2ui-row" data-testid="remote-mac-command-row">
+              <span className="sl-a2ui-badge is-tone-success">{String(c.mode ?? 'pointer')}</span>
+              <span className="sl-a2ui-text">{toText(c.summary ?? '')}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  CameraPhotoDropCard: ({ props }: { props: Record<string, unknown> }) => {
+    const anns = Array.isArray(props.annotations) ? (props.annotations as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="camera-photo-drop-card" data-annotations={anns.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Camera Photo')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.sourceDevice ?? 'iphone-camera')}</span>
+        </div>
+        <div className="sl-a2ui-photo-frame" data-testid="camera-photo-frame">
+          <div className="sl-a2ui-text">{toText(props.caption ?? 'Captured photo on layer')}</div>
+          <div className="sl-a2ui-muted sl-a2ui-mono">
+            {Number(props.widthPx ?? 1200)}×{Number(props.heightPx ?? 900)} · hash {String(props.contentHash ?? '').slice(0, 12)}
+          </div>
+          {anns.map((ann, idx) => (
+            <span
+              key={String(ann.id ?? idx)}
+              className="sl-a2ui-pin-dot"
+              data-testid="camera-photo-pin"
+              style={{ left: `${Number(ann.x_pct ?? 50)}%`, top: `${Number(ann.y_pct ?? 50)}%` }}
+              title={toText(ann.note ?? '')}
+            >
+              {idx + 1}
+            </span>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  WalkingVoiceLayerCard: ({ props }: { props: Record<string, unknown> }) => {
+    const utterances = Array.isArray(props.utterances) ? (props.utterances as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="walking-voice-layer-card"
+        data-status={String(props.status ?? 'walking')}
+        data-materialized={Number(props.materializedCount ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Walking Voice Capture')}</div>
+          <span className={`sl-a2ui-badge is-tone-${props.status === 'materialized' ? 'success' : 'info'}`}>
+            {String(props.status ?? 'walking')} · {Number(props.materializedCount ?? 0)} placed
+          </span>
+        </div>
+        <div className="sl-a2ui-col">
+          {utterances.map((u, idx) => (
+            <div key={String(u.id ?? idx)} className="sl-a2ui-hint-step" data-testid="walking-utterance-row">
+              <div className="sl-a2ui-row">
+                <span className="sl-a2ui-badge is-tone-info">{String(u.kind ?? 'sticky-note')}</span>
+                <span className="sl-a2ui-text">{toText(u.text ?? '')}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  IpadSurfaceHandoffCard: ({ props }: { props: Record<string, unknown> }) => {
+    const strokes = Array.isArray(props.strokes) ? (props.strokes as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="ipad-surface-handoff-card"
+        data-synced-back={String(Boolean(props.syncedBack))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'iPad Drawing Surface')}</div>
+          <span className={`sl-a2ui-badge is-tone-${props.syncedBack ? 'success' : 'info'}`}>
+            {String(props.ipadName ?? 'iPad Pro')} · {props.syncedBack ? 'Synced to Mac' : 'Drawing Live'}
+          </span>
+        </div>
+        <svg className="sl-a2ui-broadcast-svg" viewBox="0 0 320 120" data-testid="ipad-pencil-svg">
+          {strokes.map((st, idx) => {
+            const pts = Array.isArray(st.points)
+              ? (st.points as Array<Record<string, unknown>>)
+                  .map((p) => `${Number(p.x ?? 0)},${Number(p.y ?? 0)}`)
+                  .join(' ')
+              : '';
+            return pts ? <polyline key={String(st.id ?? idx)} points={pts} className="sl-a2ui-broadcast-stroke" /> : null;
+          })}
+        </svg>
+        <div className="sl-a2ui-muted">
+          Carried items: {Number(props.carriedItemCount ?? 0)} · Pencil strokes: {strokes.length}
+        </div>
+      </div>
+    );
+  },
+
+  ProjectorWallCanvasCard: ({ props }: { props: Record<string, unknown> }) => {
+    const pinned = Array.isArray(props.pinnedItems) ? (props.pinnedItems as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col sl-a2ui-wall-canvas"
+        data-testid="projector-wall-canvas-card"
+        data-high-contrast={String(Boolean(props.highContrast))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Projector Wall Canvas')}</div>
+          <span className="sl-a2ui-badge is-tone-info">
+            {String(props.aspectRatio ?? '16:9')} · {Number(props.fontScale ?? 1.5)}× scale
+          </span>
+        </div>
+        <div className="sl-a2ui-wall-grid">
+          {pinned.map((item, idx) => (
+            <div key={String(item.id ?? idx)} className="sl-a2ui-large-step" data-testid="projector-wall-zone">
+              <div className="sl-a2ui-muted">{String(item.zone ?? `Zone ${idx + 1}`)}</div>
+              <div className="sl-a2ui-large-step-title">{toText(item.title ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  CarAudioBriefCard: ({ props }: { props: Record<string, unknown> }) => {
+    const queue = Array.isArray(props.queue) ? (props.queue as Array<Record<string, unknown>>) : [];
+    const curIdx = Number(props.currentIndex ?? 0);
+    const active = queue[curIdx];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="car-audio-brief-card"
+        data-audio-only={String(Boolean(props.audioOnly))}
+        data-queue-len={queue.length}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Car Audio Brief')}</div>
+          <span className="sl-a2ui-badge is-tone-success">
+            {props.paused ? 'Paused' : 'Reading Aloud'} · {Number(props.wpm ?? 165)} WPM
+          </span>
+        </div>
+        {active ? (
+          <div className="sl-a2ui-large-step" data-testid="car-audio-now-playing">
+            <div className="sl-a2ui-muted">Item {curIdx + 1} of {queue.length}</div>
+            <div className="sl-a2ui-large-step-title">{toText(active.title ?? '')}</div>
+            <div className="sl-a2ui-text">{toText(active.spoken_text ?? '')}</div>
+          </div>
+        ) : null}
+      </div>
+    );
+  },
+
+  SilentHeadphoneCommandCard: ({ props }: { props: Record<string, unknown> }) => {
+    const dispatched = Array.isArray(props.dispatched) ? (props.dispatched as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="silent-headphone-command-card"
+        data-audible-required={String(Boolean(props.audibleVoiceRequired))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Silent Mouthed Commands')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.headphoneModel ?? 'AirPods IMU')}</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {dispatched.map((cmd, idx) => (
+            <div key={String(cmd.id ?? idx)} className="sl-a2ui-hint-step" data-testid="silent-command-row">
+              <div className="sl-a2ui-row">
+                <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">{String(cmd.token ?? '')}</span>
+                <span className="sl-a2ui-text">{toText(cmd.label ?? '')}</span>
+                <span className="sl-a2ui-muted">{Math.round(Number(cmd.confidence ?? 0.95) * 100)}%</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  LiveSourceFinderCard: ({ props }: { props: Record<string, unknown> }) => {
+    const sources = Array.isArray(props.sources) ? (props.sources as Array<Record<string, unknown>>) : [];
+    const chunks = Array.isArray(props.transcriptChunks) ? (props.transcriptChunks as string[]) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="talk-live-sources-card" data-sources={sources.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Live Sources While Speaking')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{sources.length} matched</span>
+        </div>
+        {chunks.length > 0 ? (
+          <div className="sl-a2ui-tweet-quote" data-testid="talk-live-transcript">
+            <div className="sl-a2ui-text">{chunks[chunks.length - 1]}</div>
+          </div>
+        ) : null}
+        <div className="sl-a2ui-col">
+          {sources.map((src, idx) => (
+            <div key={String(src.id ?? idx)} className="sl-a2ui-hint-step" data-testid="talk-live-source-row">
+              <div className="sl-a2ui-row">
+                <span className="sl-a2ui-badge is-tone-success">{String(src.kind ?? 'tweet')}</span>
+                <span className="sl-a2ui-text">{toText(src.title ?? '')}</span>
+              </div>
+              <div className="sl-a2ui-muted">{toText(src.snippet ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  DraftSourceShelfCard: ({ props }: { props: Record<string, unknown> }) => {
+    const placed = Array.isArray(props.placedSources) ? (props.placedSources as Array<Record<string, unknown>>) : [];
+    return (
+      <div className="sl-a2ui-col" data-testid="talk-source-shelf-card" data-placed-count={placed.length}>
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Sources Beside Draft')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{placed.length} placed items</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {placed.map((src, idx) => (
+            <div key={String(src.item_id ?? idx)} className="sl-a2ui-row" data-testid="talk-placed-source-row">
+              <span className="sl-a2ui-badge is-tone-info">{String(src.kind ?? 'source')}</span>
+              <span className="sl-a2ui-text">{toText(src.title ?? '')}</span>
+              <span className="sl-a2ui-muted sl-a2ui-mono">{String(src.item_id ?? '')}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  InPlaceDraftEditorCard: ({ props }: { props: Record<string, unknown> }) => {
+    const revisions = Array.isArray(props.revisions) ? (props.revisions as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="talk-draft-row-card"
+        data-version={Number(props.version ?? 1)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Live Draft Row')}</div>
+          <span className="sl-a2ui-badge is-tone-info">
+            v{Number(props.version ?? 1)} · {String(props.lastEditor ?? 'actor:person')}
+          </span>
+        </div>
+        <div className="sl-a2ui-doc-lines" data-testid="talk-draft-body">
+          {String(props.body ?? '')
+            .split('\n')
+            .map((line, idx) => (
+              <div key={idx} className="sl-a2ui-doc-line">
+                <span className="sl-a2ui-doc-lineno">{idx + 1}</span>
+                <span>{line}</span>
+              </div>
+            ))}
+        </div>
+        <div className="sl-a2ui-muted">In-place revisions: {revisions.length}</div>
+      </div>
+    );
+  },
+
+  VoiceCopyCritiqueCard: ({ props }: { props: Record<string, unknown> }) => {
+    const findings = Array.isArray(props.findings) ? (props.findings as Array<Record<string, unknown>>) : [];
+    const passed = Boolean(props.passed);
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="talk-voice-critique-card"
+        data-passed={String(passed)}
+        data-score={Number(props.score ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Voice & Copy Critique')}</div>
+          <span className={`sl-a2ui-badge is-tone-${passed ? 'success' : 'warning'}`}>
+            Score {Number(props.score ?? 0)}/100
+          </span>
+        </div>
+        <div className="sl-a2ui-col">
+          {findings.map((f, idx) => (
+            <div key={String(f.rule_id ?? idx)} className="sl-a2ui-hint-step" data-testid="talk-critique-finding">
+              <div className="sl-a2ui-row">
+                <span className={`sl-a2ui-badge is-tone-${f.ok ? 'success' : 'warning'}`}>
+                  {f.ok ? 'PASS' : 'FIX'}
+                </span>
+                <span className="sl-a2ui-text">{toText(f.label ?? '')}</span>
+              </div>
+              {f.detail ? <div className="sl-a2ui-muted">{toText(f.detail)}</div> : null}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  ContentWorkflowDraftCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="talk-content-workflow-card"
+        data-workflow-id={String(props.workflowId ?? '')}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Content Workflow Provenance')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">{String(props.runId ?? 'run')}</span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">{String(props.workflowId ?? '')}</div>
+        <div className="sl-a2ui-tweet-quote">
+          <div className="sl-a2ui-muted">Hook · Audience: {toText(props.audience ?? '')}</div>
+          <div className="sl-a2ui-text" data-testid="talk-workflow-hook">{toText(props.hook ?? '')}</div>
+        </div>
+        <div className="sl-a2ui-text">{toText(props.scriptPreview ?? '')}</div>
+      </div>
+    );
+  },
+
+  SingleLayerEditorialDeskCard: ({ props }: { props: Record<string, unknown> }) => {
+    const srcIds = Array.isArray(props.sourceItemIds) ? (props.sourceItemIds as string[]) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="talk-unified-layer-card"
+        data-context-switches={Number(props.contextSwitches ?? 0)}
+        data-layer-path={String(props.layerPath ?? '')}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Single-Layer Editorial Desk')}</div>
+          <span className="sl-a2ui-badge is-tone-success">0 context switches</span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">Layer: {String(props.layerPath ?? '/')}</div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-info">Draft: {String(props.draftItemId ?? '')}</span>
+          <span className="sl-a2ui-badge is-tone-info">Sources: {srcIds.length}</span>
+          <span className="sl-a2ui-badge is-tone-success">Critique: {String(props.critiqueItemId ?? '')}</span>
+        </div>
+      </div>
+    );
+  },
+
+  MissingSourceNoticeCard: ({ props }: { props: Record<string, unknown> }) => {
+    const missing = Array.isArray(props.missingClaims) ? (props.missingClaims as Array<Record<string, unknown>>) : [];
+    const verified = Array.isArray(props.verifiedClaims) ? (props.verifiedClaims as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="talk-missing-source-card"
+        data-fabricated={Number(props.fabricatedCount ?? 0)}
+        data-missing={missing.length}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Source Grounding Guard')}</div>
+          <span className="sl-a2ui-badge is-tone-warning">
+            {missing.length} not found · {Number(props.fabricatedCount ?? 0)} invented
+          </span>
+        </div>
+        <div className="sl-a2ui-col">
+          {missing.map((m, idx) => (
+            <div key={idx} className="sl-a2ui-alert is-tone-warning" data-testid="missing-source-row">
+              Not found: {toText(m.claim ?? '')} — {toText(m.notice ?? '[SOURCE NOT FOUND — UNVERIFIED]')}
+            </div>
+          ))}
+        </div>
+        <div className="sl-a2ui-muted">Verified citations: {verified.length}</div>
+      </div>
+    );
+  },
+
+  TalkEditorDemoRunnerCard: ({ props }: { props: Record<string, unknown> }) => {
+    const stages = Array.isArray(props.stages) ? (props.stages as Array<Record<string, unknown>>) : [];
+    const cur = Number(props.currentStage ?? 0);
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="talk-editor-demo-card"
+        data-one-click={String(Boolean(props.oneClick))}
+        data-global-input={String(Boolean(props.globalInput))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Talk-to-Your-Editor Demo')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{cur}/{stages.length} stages</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {stages.map((st, idx) => (
+            <div key={idx} className="sl-a2ui-row" data-testid="talk-demo-stage-row">
+              <span className={`sl-a2ui-badge is-tone-${st.done ? 'success' : 'info'}`}>{st.done ? '✓' : '…'}</span>
+              <span className="sl-a2ui-text">{toText(st.label ?? '')}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  ClonedVoiceExplainerCard: ({ props }: { props: Record<string, unknown> }) => {
+    const chapters = Array.isArray(props.chapters) ? (props.chapters as Array<Record<string, unknown>>) : [];
+    const curIdx = Number(props.activeChapterIndex ?? 0);
+    const active = chapters[curIdx];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="cloned-voice-explainer-card"
+        data-consent-verified={String(Boolean(props.consentVerified))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Product Voice Explainer')}</div>
+          <span className="sl-a2ui-badge is-tone-success">
+            {String(props.characterName ?? 'Founder Guide')} · {String(props.voiceProfile ?? 'owner-cloned-v1')}
+          </span>
+        </div>
+        {active ? (
+          <div className="sl-a2ui-subtitle-bar" data-testid="cloned-voice-active-cue">
+            <div className="sl-a2ui-subtitle-target">{toText(active.title ?? '')}</div>
+            <div className="sl-a2ui-text">{toText(active.spoken_line ?? '')}</div>
+          </div>
+        ) : null}
+        <div className="sl-a2ui-muted">Chapters: {chapters.length} · Owner voice consent verified</div>
+      </div>
+    );
+  },
+
+  OpenSourcePointSpeakDemoCard: ({ props }: { props: Record<string, unknown> }) => {
+    const events = Array.isArray(props.events) ? (props.events as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="open-source-demo-card"
+        data-open-source={String(Boolean(props.openSource))}
+        data-global-input={String(Boolean(props.globalInput))}
+        data-placed={Number(props.placedCount ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Open-Source Point & Speak Demo')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{Number(props.placedCount ?? 0)} items filled</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {events.map((ev, idx) => (
+            <div key={String(ev.id ?? idx)} className="sl-a2ui-hint-step" data-testid="open-source-demo-event">
+              <div className="sl-a2ui-row">
+                <span className="sl-a2ui-badge is-tone-info">{String(ev.item_kind ?? 'item')}</span>
+                <span className="sl-a2ui-text">“{toText(ev.phrase ?? '')}”</span>
+                <span className="sl-a2ui-muted sl-a2ui-mono">
+                  ({Math.round(Number(ev.x ?? 0))}, {Math.round(Number(ev.y ?? 0))})
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  AttentionRegionCaptureCard: ({ props }: { props: Record<string, unknown> }) => {
+    const b = (props.bounds && typeof props.bounds === 'object' ? props.bounds : {}) as Record<string, unknown>;
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="attention-region-capture-card"
+        data-capture-owner={String(props.captureOwner ?? 'capture-the-screen')}
+        data-global-input={String(Boolean(props.globalInput))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Marked Region Capture')}</div>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">{String(props.captureOwner ?? 'capture-the-screen')}</span>
+        </div>
+        <div className="sl-a2ui-remote-screen">
+          <div className="sl-a2ui-muted sl-a2ui-mono">
+            Mark: {String(props.markId ?? '')} · Bounds: ({Math.round(Number(b.x ?? 0))}, {Math.round(Number(b.y ?? 0))}) {Math.round(Number(b.width ?? 0))}×{Math.round(Number(b.height ?? 0))}
+          </div>
+          <div className="sl-a2ui-muted sl-a2ui-mono" data-testid="attention-pixel-digest">
+            SHA-256: {String(props.pixelDigest ?? '').slice(0, 16)}
+          </div>
+        </div>
+      </div>
+    );
+  },
+
+  AttentionRegionAnswerCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="attention-region-answer-card"
+        data-route-owner={String(props.routeOwner ?? 'route-model-calls')}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Region Model Answer')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">{String(props.modelRoute ?? 'vision-fast-grounded')}</span>
+        </div>
+        <div className="sl-a2ui-muted">Q: {toText(props.question ?? '')}</div>
+        <div className="sl-a2ui-tweet-quote" data-testid="attention-routed-answer">{toText(props.answerText ?? '')}</div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">
+          Capture: {String(props.captureId ?? '')} · {Number(props.latencyMs ?? 0)} ms
+        </div>
+      </div>
+    );
+  },
+
+  AttentionAnswerCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="attention-answer-card"
+        data-beside-mark={String(Boolean(props.besideMark))}
+        data-layer-path={String(props.layerPath ?? '')}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Answer Beside Mark')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{String(props.linkKind ?? 'explains-mark')}</span>
+        </div>
+        <div className="sl-a2ui-muted">{toText(props.question ?? '')}</div>
+        <div className="sl-a2ui-text" data-testid="attention-answer-body">{toText(props.answerText ?? '')}</div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">Mark: {String(props.markId ?? '')} · Layer: {String(props.layerPath ?? '/')}</div>
+      </div>
+    );
+  },
+
+  CircleToExplainDemoCard: ({ props }: { props: Record<string, unknown> }) => {
+    const stages = Array.isArray(props.stages) ? (props.stages as Array<Record<string, unknown>>) : [];
+    const cur = Number(props.currentStage ?? 0);
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="circle-to-explain-demo-card"
+        data-one-click={String(Boolean(props.oneClick))}
+        data-global-input={String(Boolean(props.globalInput))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Circle-to-Explain Demo')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{cur}/{stages.length} stages</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {stages.map((st, idx) => (
+            <div key={idx} className="sl-a2ui-row" data-testid="circle-demo-stage">
+              <span className={`sl-a2ui-badge is-tone-${st.done ? 'success' : 'info'}`}>{st.done ? '✓' : '…'}</span>
+              <span className="sl-a2ui-text">{toText(st.label ?? '')}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  CameraHandWatchCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="camera-hand-watch-card"
+        data-target-kind={String(props.targetKind ?? 'hand')}
+        data-frames={Number(props.frameCount ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Live Camera Watch')}</div>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">{String(props.targetKind ?? 'hand')}</span>
+        </div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">Angle: {Number(props.latestAngleDeg ?? 0).toFixed(1)}°</span>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">Frames: {Number(props.frameCount ?? 0)}</span>
+          <span className="sl-a2ui-muted sl-a2ui-mono">Conf: {Math.round(Number(props.latestConfidence ?? 0) * 100)}%</span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">Owner: {String(props.ownerTool ?? 'watch-and-keep-a-live-camera')}</div>
+      </div>
+    );
+  },
+
+  CameraFrameCalibrationCard: ({ props }: { props: Record<string, unknown> }) => {
+    const calibrated = Boolean(props.calibrated);
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="camera-frame-calibration-card"
+        data-calibrated={String(calibrated)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Camera Frame Calibration')}</div>
+          <span className={`sl-a2ui-badge is-tone-${calibrated ? 'success' : 'warning'}`}>
+            {calibrated ? 'Calibrated' : 'Calibration Required'}
+          </span>
+        </div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">Corners: {Number(props.cornerCount ?? 0)}</span>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">Err: {Number(props.reprojectionErrorPx ?? 0).toFixed(2)} px</span>
+          <span className="sl-a2ui-muted sl-a2ui-mono">Deadzone: ±{Number(props.deadzoneDeg ?? 4).toFixed(1)}°</span>
+        </div>
+      </div>
+    );
+  },
+
+  GameSteeringDispatchCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="game-steering-dispatch-card"
+        data-calibrated={String(Boolean(props.calibrated))}
+        data-global-input={String(Boolean(props.globalInput))}
+        data-dispatches={Number(props.dispatchCount ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Target-Scoped Game Steering')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">{String(props.targetApp ?? 'FixtureGame')}</span>
+        </div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">Steer: {Number(props.latestSteer ?? 0).toFixed(2)}</span>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">Dispatches: {Number(props.dispatchCount ?? 0)}</span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">Window: {String(props.targetWindowId ?? '')} · Global input: off</div>
+      </div>
+    );
+  },
+
+  AiOpponentGameCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="ai-opponent-game-card"
+        data-reuses-loop={String(Boolean(props.reusesSteeringLoop))}
+        data-actor-parity={String(Boolean(props.actorParity))}
+        data-ticks={Number(props.ticks ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Play vs AI Opponent')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{String(props.mode ?? 'rally-pong')}</span>
+        </div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">Person: {Number(props.humanScore ?? 0)} (steer {Number(props.humanSteer ?? 0).toFixed(2)})</span>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">AI: {Number(props.aiScore ?? 0)} (steer {Number(props.aiSteer ?? 0).toFixed(2)})</span>
+        </div>
+        <div className="sl-a2ui-muted">Shared steering control loop · Ticks: {Number(props.ticks ?? 0)}</div>
+      </div>
+    );
+  },
+
+  GameWindowFollowGuardCard: ({ props }: { props: Record<string, unknown> }) => {
+    const b = (props.bounds && typeof props.bounds === 'object' ? props.bounds : {}) as Record<string, unknown>;
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="game-window-follow-guard-card"
+        data-moves={Number(props.moveCount ?? 0)}
+        data-leaked={Number(props.leakedCount ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Moved-Window Input Guard')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{Number(props.leakedCount ?? 0)} leaked</span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">
+          Window {String(props.targetWindowId ?? '')} @ ({Math.round(Number(b.x ?? 0))}, {Math.round(Number(b.y ?? 0))}) {Math.round(Number(b.width ?? 0))}×{Math.round(Number(b.height ?? 0))}
+        </div>
+        <div className="sl-a2ui-muted">Moves tracked: {Number(props.moveCount ?? 0)} · Scoped inputs delivered: {Number(props.deliveredCount ?? 0)}</div>
+      </div>
+    );
+  },
+
+  CameraGameDemoCard: ({ props }: { props: Record<string, unknown> }) => {
+    const stages = Array.isArray(props.stages) ? (props.stages as Array<Record<string, unknown>>) : [];
+    const cur = Number(props.currentStage ?? 0);
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="camera-game-demo-card"
+        data-one-click={String(Boolean(props.oneClick))}
+        data-fixture-only={String(Boolean(props.fixtureTargetOnly))}
+        data-global-input={String(Boolean(props.globalInput))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Camera Game Control Demo')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{cur}/{stages.length} stages</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {stages.map((st, idx) => (
+            <div key={idx} className="sl-a2ui-row" data-testid="camera-game-demo-stage">
+              <span className={`sl-a2ui-badge is-tone-${st.done ? 'success' : 'info'}`}>{st.done ? '✓' : '…'}</span>
+              <span className="sl-a2ui-text">{toText(st.label ?? '')}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  ImproveOfferUpstreamCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="improve-offer-upstream-card"
+        data-every-user-fork={String(Boolean(props.everyUserAFork))}
+        data-status={String(props.status ?? 'offered')}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Offer Recipe Change Upstream')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{String(props.status ?? 'offered')}</span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">{String(props.offerTool ?? 'tool:offer-changes-between-a-copied-tool-and-its-source')}</div>
+        <div className="sl-a2ui-text">{toText(props.summary ?? '')}</div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">Fork: {String(props.forkId ?? '')} · RFC 6902 ops: {Number(props.patchCount ?? 0)}</div>
+      </div>
+    );
+  },
+
+  ImproveBoxDemoCard: ({ props }: { props: Record<string, unknown> }) => {
+    const stages = Array.isArray(props.stages) ? (props.stages as Array<Record<string, unknown>>) : [];
+    const cur = Number(props.currentStage ?? 0);
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="improve-box-demo-card"
+        data-one-click={String(Boolean(props.oneClick))}
+        data-global-input={String(Boolean(props.globalInput))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Improve Box Demo')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{cur}/{stages.length} stages</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {stages.map((st, idx) => (
+            <div key={idx} className="sl-a2ui-row" data-testid="improve-demo-stage">
+              <span className={`sl-a2ui-badge is-tone-${st.done ? 'success' : 'info'}`}>{st.done ? '✓' : '…'}</span>
+              <span className="sl-a2ui-text">{toText(st.label ?? '')}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  MacWindowMirrorCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="mac-window-mirror-card"
+        data-scale={Number(props.scale ?? 0.6)}
+        data-frame-seq={Number(props.frameSeq ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Mac Window Mirror')}</div>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">{Math.round(Number(props.scale ?? 0.6) * 100)}%</span>
+        </div>
+        <div className="sl-a2ui-remote-screen">
+          <div className="sl-a2ui-text">{String(props.appName ?? 'Window')} · {String(props.windowId ?? '')}</div>
+          <div className="sl-a2ui-muted sl-a2ui-mono">Frame #{Number(props.frameSeq ?? 0)} · {Number(props.fps ?? 30)} fps</div>
+        </div>
+      </div>
+    );
+  },
+
+  IphoneMirrorItemCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="iphone-mirror-item-card"
+        data-transport={String(props.transport ?? 'iphone-mirroring')}
+        data-orientation={String(props.orientation ?? 'portrait')}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'iPhone Mirroring')}</div>
+          <span className="sl-a2ui-badge is-tone-info">{String(props.orientation ?? 'portrait')}</span>
+        </div>
+        <div className="sl-a2ui-remote-screen">
+          <div className="sl-a2ui-text">{String(props.deviceName ?? 'iPhone')}</div>
+          <div className="sl-a2ui-muted sl-a2ui-mono">Scale {Math.round(Number(props.scale ?? 0.5) * 100)}% · Frame #{Number(props.frameSeq ?? 0)}</div>
+        </div>
+      </div>
+    );
+  },
+
+  OtherMacMirrorItemCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="other-mac-mirror-item-card"
+        data-protocol={String(props.protocol ?? 'screen-sharing-vnc')}
+        data-frame-seq={Number(props.frameSeq ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Other Mac Screen Sharing')}</div>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">Display {Number(props.displayIndex ?? 0)}</span>
+        </div>
+        <div className="sl-a2ui-remote-screen">
+          <div className="sl-a2ui-text">{String(props.hostName ?? 'Remote Mac')}</div>
+          <div className="sl-a2ui-muted sl-a2ui-mono">{String(props.protocol ?? 'screen-sharing-vnc')} · Frame #{Number(props.frameSeq ?? 0)}</div>
+        </div>
+      </div>
+    );
+  },
+
+  RemoteMacLayerPlaceCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="remote-mac-layer-place-card"
+        data-ack-state={String(props.ackState ?? 'placed')}
+        data-revision={Number(props.revision ?? 1)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Remote Mac Layer Placement')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{String(props.ackState ?? 'placed')}</span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">
+          {String(props.sourceHost ?? 'local-mac')} → {String(props.targetHost ?? 'other-mac')} ({String(props.layerPath ?? '/')})
+        </div>
+        <div className="sl-a2ui-muted">Rows synced: {Number(props.itemCount ?? 0)} · Rev {Number(props.revision ?? 1)}</div>
+      </div>
+    );
+  },
+
+  WallProjectorLayerCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col sl-a2ui-wall-canvas"
+        data-testid="wall-projector-layer-card"
+        data-font-scale={Number(props.fontScale ?? 1.5)}
+        data-keystone={Number(props.keystoneDeg ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Wall Projector Layer')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">{String(props.aspectRatio ?? '16:9')}</span>
+        </div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">Keystone: {Number(props.keystoneDeg ?? 0).toFixed(1)}°</span>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">Font: {Number(props.fontScale ?? 1.5).toFixed(2)}×</span>
+          <span className="sl-a2ui-muted">Items: {Number(props.projectedItemCount ?? 0)}</span>
+        </div>
+      </div>
+    );
+  },
+
+  MultiDeviceLayerSyncCard: ({ props }: { props: Record<string, unknown> }) => {
+    const surfaces = Array.isArray(props.surfaces) ? (props.surfaces as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="multi-device-layer-sync-card"
+        data-transport-mode={String(props.transportMode ?? 'canonical-layer-rows')}
+        data-revision={Number(props.revision ?? 1)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Same Layer on Mac, Phone & Watch')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">Rev {Number(props.revision ?? 1)}</span>
+        </div>
+        <div className="sl-a2ui-wall-grid">
+          {surfaces.map((s, idx) => (
+            <div key={String(s.surface ?? idx)} className="sl-a2ui-watch-bezel" data-testid="synced-device-surface">
+              <div className="sl-a2ui-card-title">{String(s.surface ?? '')}</div>
+              <div className="sl-a2ui-muted sl-a2ui-mono">{Number(s.row_count ?? 0)} rows · {String(s.layout ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  WatchHapticAlertCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col sl-a2ui-watch-bezel"
+        data-testid="watch-haptic-alert-card"
+        data-feel={String(props.feelName ?? 'notice-arrived')}
+        data-throttled={Number(props.throttledCount ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Watch Haptic Alert')}</div>
+          <span className={`sl-a2ui-badge is-tone-${props.acknowledged ? 'success' : 'warning'}`}>
+            {props.acknowledged ? 'Acked' : String(props.feelName ?? 'notice-arrived')}
+          </span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">
+          Actor: {String(props.aiActor ?? '')} · Moment: {String(props.momentId ?? '')} · Gap: {Number(props.repeatGapMs ?? 1500)} ms
+        </div>
+        <div className="sl-a2ui-muted">{toText(props.hardwareGate ?? 'WatchFeel.swift payload ready; paired watchOS hardware check pending')}</div>
+      </div>
+    );
+  },
+
+  SwingCoachingCuesCard: ({ props }: { props: Record<string, unknown> }) => {
+    const active = Array.isArray(props.activeCues) ? (props.activeCues as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="swing-coaching-cues-card"
+        data-playing={String(Boolean(props.playing))}
+        data-time-ms={Number(props.currentTimeMs ?? 0)}
+        data-active-cues={active.length}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Playing Swing Coaching Cues')}</div>
+          <span className="sl-a2ui-badge is-tone-success sl-a2ui-mono">
+            {Number(props.currentTimeMs ?? 0)} / {Number(props.durationMs ?? 2800)} ms ({Number(props.playbackRate ?? 1)}×)
+          </span>
+        </div>
+        <div className="sl-a2ui-col">
+          {active.map((c, idx) => (
+            <div key={String(c.id ?? idx)} className="sl-a2ui-subtitle-bar" data-testid="swing-active-cue">
+              <div className="sl-a2ui-subtitle-target">{toText(c.cue_label ?? '')} ({String(c.phase ?? '')})</div>
+              <div className="sl-a2ui-text">{toText(c.voiced_cue ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  ItemKindRegistryCard: ({ props }: { props: Record<string, unknown> }) => {
+    const samples = Array.isArray(props.sampleKinds) ? (props.sampleKinds as string[]) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="item-kind-registry-card"
+        data-total-kinds={Number(props.totalKinds ?? 0)}
+        data-duplicates={Number(props.duplicateCount ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Placed-Item Kind Registry')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{Number(props.totalKinds ?? 0)} DATA kinds</span>
+        </div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-info">A2UI-backed: {Number(props.a2uiBackedCount ?? 0)}</span>
+          <span className="sl-a2ui-badge is-tone-success">Duplicates: {Number(props.duplicateCount ?? 0)}</span>
+          <span className="sl-a2ui-badge is-tone-success">Mis-owned: {Number(props.misownedCount ?? 0)}</span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">{samples.slice(0, 6).join(' · ')}</div>
+      </div>
+    );
+  },
+
+  GauntletCaseDrawCard: ({ props }: { props: Record<string, unknown> }) => {
+    const results = Array.isArray(props.results) ? (props.results as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="gauntlet-case-draw-card"
+        data-numeric-cases={Number(props.numericCasesTotal ?? 810)}
+        data-non-numeric-axes={Number(props.nonNumericAxesCount ?? 7)}
+        data-code-passed={Number(props.codeCasesPassed ?? 0)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Gauntlet Case Draw')}</div>
+          <span className="sl-a2ui-badge is-tone-success">
+            {Number(props.codeCasesPassed ?? 0)}/{Number(props.codeCasesTotal ?? 0)} code cases
+          </span>
+        </div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-info">Numeric: {Number(props.numericCasesTotal ?? 810)}</span>
+          <span className="sl-a2ui-badge is-tone-info">7 Non-Numeric Axes: {Number(props.nonNumericCasesCount ?? 0)} cases</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {results.map((r, idx) => (
+            <div key={String(r.id ?? idx)} className="sl-a2ui-row" data-testid="gauntlet-code-case-row">
+              <span className={`sl-a2ui-badge is-tone-${r.passed ? 'success' : 'warning'}`}>{r.passed ? 'PASS' : 'FAIL'}</span>
+              <span className="sl-a2ui-text">{toText(r.label ?? r.id ?? '')}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  ReferenceBenchmarkCard: ({ props }: { props: Record<string, unknown> }) => {
+    const dims = Array.isArray(props.dimensions) ? (props.dimensions as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="reference-benchmark-card"
+        data-decision={String(props.adoptionDecision ?? '')}
+        data-dependency-added={String(Boolean(props.dependencyAdded))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'exponential.at genUI vs a2ui.ts')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{String(props.adoptionDecision ?? '')}</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {dims.map((d, idx) => (
+            <div key={idx} className="sl-a2ui-tweet-quote" data-testid="benchmark-dimension-row">
+              <div className="sl-a2ui-card-title">{toText(d.dimension ?? '')}</div>
+              <div className="sl-a2ui-muted">{toText(d.verdict ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  UiSurfaceReferencesCard: ({ props }: { props: Record<string, unknown> }) => {
+    const surfaces = Array.isArray(props.surfaces) ? (props.surfaces as Array<Record<string, unknown>>) : [];
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="ui-surface-references-card"
+        data-surface-count={Number(props.surfaceCount ?? surfaces.length)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Mobbin & 21st.dev Surface References')}</div>
+          <span className="sl-a2ui-badge is-tone-success">{surfaces.length} surfaces</span>
+        </div>
+        <div className="sl-a2ui-col">
+          {surfaces.map((s, idx) => (
+            <div key={String(s.surface_id ?? idx)} className="sl-a2ui-tweet-quote" data-testid="ui-reference-surface-row">
+              <div className="sl-a2ui-card-title">{toText(s.title ?? '')}</div>
+              <div className="sl-a2ui-muted sl-a2ui-mono">{String(s.implementation_file ?? '')}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  },
+
+  CanvasCameraAuditCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="graph-canvas-camera-audit-card"
+        data-single-camera={String(Boolean(props.singleCameraVerified))}
+        data-awaiting-human={String(Boolean(props.awaitingHumanConfirmation))}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Graph-Canvas Single Camera Audit')}</div>
+          <span className="sl-a2ui-badge is-tone-warning">Awaiting Jibran Answer</span>
+        </div>
+        <div className="sl-a2ui-muted sl-a2ui-mono">{String(props.cameraModule ?? 'tools/graph-canvas/show/camera-math.ts')}</div>
+        <div className="sl-a2ui-text">{toText(props.question ?? '')}</div>
+      </div>
+    );
+  },
+
+  HybridSyncEmbedCard: ({ props }: { props: Record<string, unknown> }) => {
+    return (
+      <div
+        className="sl-a2ui-col"
+        data-testid="hybrid-sync-embed-card"
+        data-local-heavy={String(Boolean(props.heavyComputeLocalOnly))}
+        data-guard-code={Number(props.cloudGuardStatusCode ?? 422)}
+      >
+        <div className="sl-a2ui-widget-head">
+          <div className="sl-a2ui-card-title">{toText(props.title ?? 'Hybrid P2P/Cloud Sync & B2B Embed')}</div>
+          <span className="sl-a2ui-badge is-tone-info sl-a2ui-mono">{String(props.embedPackage ?? '@trillion/xdive-embed')}</span>
+        </div>
+        <div className="sl-a2ui-row">
+          <span className="sl-a2ui-badge is-tone-success">Transport: {String(props.activeTransport ?? 'tailscale-p2p')}</span>
+          <span className="sl-a2ui-badge is-tone-warning">Cloud Heavy Guard: HTTP {Number(props.cloudGuardStatusCode ?? 422)}</span>
+        </div>
+        <div className="sl-a2ui-muted">{toText(props.waitingOn ?? '')}</div>
+      </div>
+    );
+  },
 };
 
 export const xdiveA2UICatalog = createCatalog(

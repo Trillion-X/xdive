@@ -1,0 +1,116 @@
+{
+  "about": "Open DATA matrix for Screen Layer Final Batch Cluster 5: Gauntlet Case Draw (all 7 non-numeric axes + 810 formula-engine numeric summary + executable code cases), Coaching Swing Voiced Cue Bank (ledger:use:010), and Single Graph-Canvas Camera Audit. Zero raw hex/rgba values.",
+  "formula_engine_numeric_summary": {
+    "table": "gauntlet_cases_screen_layer",
+    "total_numeric_cases": 810,
+    "finite_axes_cases": 81,
+    "numeric_axes_cases": 729,
+    "exact_matches": 810,
+    "refused": 0,
+    "largest_product_digits": 88,
+    "source_commits": ["trillion-x:c8871c78a0", "tool-registry:9f99975500"]
+  },
+  "non_numeric_axes_draw": [
+    {
+      "axis_id": "devices",
+      "domain": "device kinds",
+      "drawn_cases": ["mac-desktop", "iphone-touch", "apple-watch-compact", "ipad-pencil", "wall-projector", "pi-kiosk", "ar-vr-spatial", "unseen-2100-device"]
+    },
+    {
+      "axis_id": "item_kinds",
+      "domain": "renderer kinds (DATA rows)",
+      "drawn_cases": ["empty-0-kinds", "canonical-known-kind", "unknown-kind-fallback-link-card", "malformed-payload", "hostile-script-payload"]
+    },
+    {
+      "axis_id": "layer_depth",
+      "domain": "nesting depth",
+      "drawn_cases": ["depth-0-root", "depth-1-child", "depth-deep-branch", "self-reference-rejected", "cycle-attempt-rejected"]
+    },
+    {
+      "axis_id": "network",
+      "domain": "network state",
+      "drawn_cases": ["online-loopback", "tailscale-p2p-lan", "offline-local-reload", "gone-for-years-resync", "network-hop-hourly"]
+    },
+    {
+      "axis_id": "callers",
+      "domain": "caller kind",
+      "drawn_cases": ["zero-config-person", "authenticated-teammate", "ai-actor-same-grants", "stranger-no-computer-refused", "hostile-attacker-refused"]
+    },
+    {
+      "axis_id": "actors",
+      "domain": "actors per item",
+      "drawn_cases": ["single-person", "person-plus-ai", "multi-ai-isolated-undo", "unbounded-actor-swarm"]
+    },
+    {
+      "axis_id": "shape_of_use",
+      "domain": "use shapes",
+      "drawn_cases": ["single-item", "nested-layers", "fork-recipe", "merge-layers", "delete-then-resurrect", "duplicate-and-cross-reference"]
+    }
+  ],
+  "executable_code_cases": [
+    { "id": "code:unknown-kind-fallback", "axis": "item_kinds", "label": "Unknown item kind degrades safely without crash" },
+    { "id": "code:hostile-payload-sanitized", "axis": "callers", "label": "Hostile script hrefs/markup rejected or escaped cleanly" },
+    { "id": "code:layer-cycle-rejected", "axis": "layer_depth", "label": "Self-reference or cyclic layer parent path rejected" },
+    { "id": "code:actor-undo-isolation", "axis": "actors", "label": "Actor A undo never erases Actor B items" },
+    { "id": "code:offline-reload-recovery", "axis": "network", "label": "Board state survives full bridge restart offline" },
+    { "id": "code:trigger-workflow-event-hook", "axis": "shape_of_use", "label": "Recipe fork & layer mutation emit structured trigger/workflow envelopes" }
+  ],
+  "swing_coaching_cue_bank": [
+    {
+      "id": "cue-unit-turn",
+      "phase": "unit-turn",
+      "start_ms": 0,
+      "end_ms": 700,
+      "x_pct": 44,
+      "y_pct": 36,
+      "glyph": "shoulder-arc",
+      "cue_label": "Early Unit Turn",
+      "voiced_cue": "Turn your shoulders together before the bounce — keep the non-dominant hand on the throat."
+    },
+    {
+      "id": "cue-racquet-drop",
+      "phase": "lag-slot",
+      "start_ms": 701,
+      "end_ms": 1350,
+      "x_pct": 32,
+      "y_pct": 58,
+      "glyph": "wrist-lag",
+      "cue_label": "Relaxed Racquet Drop",
+      "voiced_cue": "Let the racquet head drop below the ball with a relaxed wrist so gravity loads the whip."
+    },
+    {
+      "id": "cue-contact-zone",
+      "phase": "contact",
+      "start_ms": 1351,
+      "end_ms": 1950,
+      "x_pct": 64,
+      "y_pct": 46,
+      "glyph": "contact-ring",
+      "cue_label": "Out-In-Front Contact",
+      "voiced_cue": "Meet the ball cleanly out in front of your lead hip while keeping your eyes quiet on contact."
+    },
+    {
+      "id": "cue-follow-through",
+      "phase": "finish",
+      "start_ms": 1951,
+      "end_ms": 2800,
+      "x_pct": 74,
+      "y_pct": 24,
+      "glyph": "finish-path",
+      "cue_label": "High Catch Finish",
+      "voiced_cue": "Accelerate up and across to catch the frame high over your opposite shoulder."
+    }
+  ],
+  "graph_canvas_camera_audit": {
+    "camera_module": "tools/graph-canvas/show/camera-math.ts",
+    "consumers": [
+      "tools/screens/show/screen-layer-host/index.ts",
+      "tools/screens/show/screen-layer-host/layers-hud.ts",
+      "tools/screens/show/screen-layer-host/renderers.ts",
+      "tools/screens/show/screen-layer-host/types.ts"
+    ],
+    "single_camera_verified_in_code": true,
+    "question_for_jibran": "Is graph-canvas CanvasCamera (tools/graph-canvas/show/camera-math.ts) the single canonical canvas camera every layer uses across desktop, mobile, and embedded boards?",
+    "awaiting_human_confirmation": true
+  }
+}

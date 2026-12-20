@@ -1,0 +1,28 @@
+{
+  "_what": "Open BUDAG DATA policy for V73 1c/2f: 3D model as a screen-layer item kind integrated with keep-a-space-board item-kinds.json (model-3d) and show-an-ai-as-a-living-face stage defaults.",
+  "schema_version": "1.0.0",
+  "item_kind": "model-3d",
+  "actor_symmetry": true,
+  "supported_formats": {
+    ".glb": { "mime": "model/gltf-binary", "magic_hex": "676c5446", "stage_renderer": "gltf-stage" },
+    ".gltf": { "mime": "model/gltf+json", "magic_hex": null, "stage_renderer": "gltf-stage" },
+    ".usdz": { "mime": "model/vnd.usdz+zip", "magic_hex": "504b0304", "stage_renderer": "quicklook-stage" },
+    ".vrm": { "mime": "model/gltf-binary", "magic_hex": "676c5446", "stage_renderer": "show-an-ai-as-a-living-face/vrm-stage" }
+  },
+  "lod_budgets": {
+    "overlay_card": { "max_triangles": 50000, "max_file_bytes": 15728640, "max_texture_px": 2048 },
+    "room_spatial": { "max_triangles": 150000, "max_file_bytes": 52428800, "max_texture_px": 4096 },
+    "thumbnail_glance": { "max_triangles": 15000, "max_file_bytes": 5242880, "max_texture_px": 1024 }
+  },
+  "default_camera": {
+    "fov_deg": 38.0,
+    "distance_m": 2.4,
+    "near_m": 0.05,
+    "far_m": 100.0
+  },
+  "default_transform": {
+    "position": [0.0, 0.0, 0.0],
+    "rotation_deg": [0.0, 0.0, 0.0],
+    "scale": [1.0, 1.0, 1.0]
+  }
+}

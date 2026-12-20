@@ -1,0 +1,73 @@
+{
+  "about": "Open DATA saved Instagram formats pinned beside drafts on the Screen Layer (ledger:use:005).",
+  "formats": [
+    {
+      "id": "ig-carousel-5-slide-hook",
+      "name": "5-Slide Proof Carousel",
+      "surface": "carousel",
+      "aspect_ratio": "4:5",
+      "slide_count": 5,
+      "beats": [
+        "Slide 1: Concrete outcome hook in <= 7 words + real screenshot proof",
+        "Slide 2: The exact mistake/bottleneck people hit today",
+        "Slide 3: Step-by-step visual breakdown (1 idea per slide)",
+        "Slide 4: Real before/after metric with date and source",
+        "Slide 5: Single clear save/comment CTA"
+      ],
+      "rules": [
+        "Keep safe margins >= 80px top/bottom",
+        "Max 28 words per slide",
+        "Lead with verified proof, never generic claims"
+      ]
+    },
+    {
+      "id": "ig-reel-9x16-split-proof",
+      "name": "9:16 Split-Screen Proof Reel",
+      "surface": "reel",
+      "aspect_ratio": "9:16",
+      "duration_target_s": 32,
+      "beats": [
+        "0-2s: Visual hook showing the finished result on screen immediately",
+        "2-10s: Fast problem setup over B-roll (cut every 2-3s)",
+        "10-25s: Top half talking head, bottom half live screen demo",
+        "25-32s: Crisp takeaway + pinned comment keyword CTA"
+      ],
+      "rules": [
+        "Keep captions above bottom 22% UI chrome zone",
+        "First frame must read silently without audio"
+      ]
+    },
+    {
+      "id": "ig-editorial-4x5-framework",
+      "name": "Editorial 4:5 Diagram Post",
+      "surface": "single",
+      "aspect_ratio": "4:5",
+      "slide_count": 1,
+      "beats": [
+        "Headline: 1 sharp thesis statement",
+        "Center: High-contrast 3-node diagram or comparison table",
+        "Caption: Story + numbered breakdown + open question"
+      ],
+      "rules": [
+        "High contrast hierarchy, <= 3 typographic levels",
+        "Zero decorative filler badges"
+      ]
+    },
+    {
+      "id": "ig-story-3-frame-poll",
+      "name": "3-Frame Interactive Story",
+      "surface": "story",
+      "aspect_ratio": "9:16",
+      "slide_count": 3,
+      "beats": [
+        "Frame 1: Behind-the-scenes snap + binary poll sticker",
+        "Frame 2: Reveal what actually worked with raw numbers",
+        "Frame 3: Direct DM reply prompt or link sticker"
+      ],
+      "rules": [
+        "Keep stickers inside center 60% thumb zone",
+        "One question per frame"
+      ]
+    }
+  ]
+}

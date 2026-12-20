@@ -9,22 +9,19 @@ user profile's ACLs, and every request must carry that token.
 import asyncio
 import base64
 import functools
-import hashlib
-import hmac
 import itertools
 import json
 import logging
 import os
-import re
-import secrets
 import struct
 import sys
-import tempfile
 from contextlib import suppress
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
+
+from .._budag import rust_daemon_op
 
 from .dispatch import DryRunOnly, MissingKey
 from . import (
@@ -59,20 +56,11 @@ def socket_path(port):
     from ..migrate import migrate_home_dirs
 
     migrate_home_dirs()
-    directory = Path.home() / ".xdive"
-    if sys.platform == "win32":
-        directory.mkdir(parents=True, exist_ok=True)
-        return directory / f"control-{port}.json"
-    directory.mkdir(mode=0o700, exist_ok=True)
-    info = directory.stat()
-    if info.st_uid == os.getuid() and info.st_mode & 0o077 and not info.st_mode & 0o022:
-        # Made earlier under the default umask: others could read it but never
-        # write to it, so nothing can have been planted and tightening is safe.
-        directory.chmod(0o700)
-        info = directory.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise PermissionError("~/.xdive must be private (0700)")
-    return directory / f"control-{port}.sock"
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    try:
+        return Path(rust_daemon_op("hub_socket_path", home=str(Path.home()), port=int(port), is_win32=(sys.platform == "win32"), uid=uid)["path"])
+    except ValueError as exc:
+        raise PermissionError(str(exc)) from None
 
 
 # The app that starts this brain puts a fresh random token here (public
@@ -94,27 +82,23 @@ def take_owner_token() -> str | None:
 
 
 def owner_proof(token: str, role: bytes, nonce: str) -> str:
-    return hmac.new(token.encode(), role + nonce.encode(), hashlib.sha256).hexdigest()
+    return str(rust_daemon_op("hub_owner_proof", token=token, role=role.decode(), nonce=nonce)["proof"])
 
 
 def _valid_nonce(nonce) -> bool:
-    return isinstance(nonce, str) and 32 <= len(nonce) <= 128 and nonce.isascii() and nonce.isalnum()
+    return bool(isinstance(nonce, str) and rust_daemon_op("hub_valid_nonce", nonce=nonce)["valid"])
 
 
-# Task ids stay numeric and fit a JSON safe integer, but each brain process
-# starts in its own block: a random 35-bit prefix times the block size. A
-# reconnect keeps counting from the same Hub, while an id from before a brain
-# restart never names a newer task (public #1159). Hubs in one process get
-# successive blocks so their ids cannot collide either.
-_TASK_ID_BLOCK = 100_000
-_TASK_ID_PREFIX_BITS = 35  # max id ~3.4e15, below 2**53
-_PROCESS_TASK_BASE = secrets.randbelow(1 << _TASK_ID_PREFIX_BITS) * _TASK_ID_BLOCK
-_HUB_TASK_BLOCKS = itertools.count()
+# Task ids stay numeric and fit a JSON safe integer; Rust `hub_control.rs` allocates
+# process-unique 100k blocks < 2**53 (public #1159). Optional test overrides preserved.
+_PROCESS_TASK_BASE: int | None = None
+_HUB_TASK_BLOCKS: object | None = None
 
 
 def _task_id_start() -> int:
-    # +1: never 0, even when the random prefix is 0 (code reads a task id 0 as no task).
-    return _PROCESS_TASK_BASE + next(_HUB_TASK_BLOCKS) * _TASK_ID_BLOCK + 1
+    if _PROCESS_TASK_BASE is not None and _HUB_TASK_BLOCKS is not None:
+        return _PROCESS_TASK_BASE + next(_HUB_TASK_BLOCKS) * 100_000 + 1
+    return int(rust_daemon_op("hub_next_task_id_block")["start"])
 
 
 _CONTROL_MAX_LINE_BYTES = 8 << 20  # 8 MiB: accommodates base64 WAV samples for voice enrollment
@@ -252,18 +236,17 @@ class Hub:
         # Unified Two-Way Live Actor Space (V80-18): ONE actor registry combining
         # socket-present actors, Antigravity subagents/sessions, T3 threads, and active CLI harnesses.
         # Canonical implementation lives in tools/actor-rows-from-ai-sessions/do-work/local_actors.py.
-        _agy_env = os.environ.get("XDIVE_ANTIGRAVITY_ROOTS")
-        _t3_env = os.environ.get("XDIVE_T3_THREADS_ROOTS")
+        _home = str(Path.home())
+        _agy_roots = rust_daemon_op("hub_split_env_paths", raw=os.environ.get("XDIVE_ANTIGRAVITY_ROOTS"), pathsep=os.pathsep, home=_home)["paths"]
+        _t3_roots = rust_daemon_op("hub_split_env_paths", raw=os.environ.get("XDIVE_T3_THREADS_ROOTS"), pathsep=os.pathsep, home=_home)["paths"]
         self.live_actors: LiveActorRegistry = (
             live_actor_registry
             if live_actor_registry is not None
             else LiveActorRegistry(
                 hearing=self.hearing,
                 active_wakes=self._active_wakes,
-                antigravity_roots=(
-                    [Path(p).expanduser() for p in _agy_env.split(os.pathsep) if p.strip()] if _agy_env else None
-                ),
-                t3_roots=[Path(p).expanduser() for p in _t3_env.split(os.pathsep) if p.strip()] if _t3_env else None,
+                antigravity_roots=[Path(p) for p in _agy_roots] if _agy_roots is not None else None,
+                t3_roots=[Path(p) for p in _t3_roots] if _t3_roots is not None else None,
                 harness_loader=harnesses_and_byo.list_harnesses,
                 is_busy=wake.is_busy,
                 extra_ignored_executables=("xdive",),
@@ -292,16 +275,7 @@ class Hub:
     def register_default_bridge_hooks(self, *, overwrite: bool = False) -> list[str]:
         """Register canonical wake/dispatch bridge hooks on `self.live_actors` for ALL DATA-cataloged harnesses."""
         existing = getattr(self.live_actors, "_bridge_hooks", {})
-        keys: list[str] = []
-        for row in wake.load_harness_catalog():
-            for cand in (row.get("id"), row.get("provider"), *(row.get("aliases") or ())):
-                if isinstance(cand, str) and cand.strip():
-                    norm = cand.strip().lower()
-                    if norm not in keys:
-                        keys.append(norm)
-        if "*" not in keys:
-            keys.append("*")
-
+        keys = list(rust_daemon_op("hub_bridge_hook_keys", catalog=wake.load_harness_catalog())["keys"])
         registered: list[str] = []
         for key in keys:
             if not overwrite and key in existing:
@@ -336,32 +310,32 @@ class Hub:
         argv = wake.command(where) if where else None
         steer_argv = wake.steer_command(where) if where else None
         route = wake.route_for(where) if where else None
-        chat_key = str(getattr(actor, "client_id", None) or getattr(actor, "id", None) or getattr(actor, "name", "worker"))
+        actor_meta = {k: getattr(actor, k, None) for k in ("client_id", "id", "name", "harness_id", "provider")}
+        pre = rust_daemon_op(
+            "hub_bridge_dispatch_receipt",
+            actor=actor_meta,
+            route=route if isinstance(route, dict) else None,
+            busy_now=False,
+            has_wake_cmd=argv is not None,
+            has_steer_cmd=steer_argv is not None,
+            has_spawn_cmd=False,
+        )
+        chat_key, harness = str(pre["chat"]), pre.get("harness")
         busy_now = chat_key in self._active_wakes or wake.is_busy(chat_key)
-        harness = (
-            (route.get("harness_id") if isinstance(route, dict) else None)
-            or getattr(actor, "harness_id", None)
-            or getattr(actor, "provider", None)
+        has_spawn = not busy_now and argv is None and bool(wake.spawn_command(project=getattr(actor, "cwd", None), harness=harness))
+        scheduled = self._schedule_coro(self._dispatch_non_socket_actor(actor, envelope, where, argv, steer_argv, route, chat_key))
+        out = rust_daemon_op(
+            "hub_bridge_dispatch_receipt",
+            actor=actor_meta,
+            route=route if isinstance(route, dict) else None,
+            busy_now=busy_now,
+            has_wake_cmd=argv is not None,
+            has_steer_cmd=steer_argv is not None,
+            has_spawn_cmd=has_spawn,
+            scheduled=scheduled,
         )
-        mode = "wake"
-        if busy_now:
-            mode = "steer" if steer_argv is not None else "dispatch_or_spawn"
-        elif argv is None:
-            mode = "spawn" if wake.spawn_command(project=getattr(actor, "cwd", None), harness=harness) else "inbox_only"
-
-        scheduled = self._schedule_coro(
-            self._dispatch_non_socket_actor(actor, envelope, where, argv, steer_argv, route, chat_key)
-        )
-        return {
-            "dispatched": scheduled and mode != "inbox_only",
-            "scheduled": scheduled,
-            "mode": mode,
-            "chat": chat_key,
-            "harness": harness,
-            "busy": busy_now,
-            "has_wake_cmd": argv is not None,
-            "has_steer_cmd": steer_argv is not None,
-        }
+        out.pop("ok", None)
+        return dict(out)
 
     async def _dispatch_non_socket_actor(
         self,
@@ -374,65 +348,48 @@ class Hub:
         chat_key: str,
     ) -> None:
         """Execute canonical wake / live-busy dispatch-or-spawn / steer for a bridged non-socket actor."""
-        name = str(getattr(actor, "name", None) or chat_key)
-        text = str(envelope.get("text") or "").strip()
-        heard = {
-            "text": text,
-            "heard_at": str(envelope.get("sent_at") or self.hearing.now().isoformat(timespec="seconds")),
-            "addressed": name,
-            "to": name,
-            "modality": str(envelope.get("modality") or "text"),
-            "from_actor": str(envelope.get("from_actor") or "person"),
-        }
-        harness = (
-            (route.get("harness_id") if isinstance(route, dict) else None)
-            or getattr(actor, "harness_id", None)
-            or getattr(actor, "provider", None)
-        )
+        prep = rust_daemon_op(
+            "hub_prepare_non_socket_dispatch",
+            actor={"name": getattr(actor, "name", None), "harness_id": getattr(actor, "harness_id", None), "provider": getattr(actor, "provider", None)},
+            envelope=envelope,
+            route=route if isinstance(route, dict) else None,
+            chat_key=chat_key,
+            now_iso=self.hearing.now().isoformat(timespec="seconds"),
+        )["spec"]
+        name, text, title, harness, heard = prep["name"], prep["text"], prep["title"], prep["harness"], prep["heard"]
         is_actor_busy = chat_key in self._active_wakes or wake.is_busy(chat_key)
         if not is_actor_busy and where:
             is_actor_busy = await wake.probe_busy(where, chat=chat_key)
 
         if is_actor_busy:
-            sessions = self.open_session_rows()
-            if not any(s.get("session_id") == chat_key for s in sessions):
-                sessions.append(
-                    {
-                        "session_id": chat_key,
-                        "actor": name,
-                        "state": "busy",
-                        "space": "screen",
-                        "supports_steer": steer_argv is not None,
-                        "harness": harness,
-                    }
-                )
+            sessions = list(
+                rust_daemon_op(
+                    "hub_busy_session_patch",
+                    sessions=self.open_session_rows(),
+                    session_id=chat_key,
+                    actor_name=name,
+                    supports_steer=steer_argv is not None,
+                    harness=harness,
+                    append_if_missing=True,
+                )["sessions"]
+            )
             try:
                 plan = await asyncio.to_thread(
                     flow_dispatch.decide_dispatch,
-                    {
-                        "by": str(envelope.get("from_actor") or "person"),
-                        "modality": str(envelope.get("modality") or "text"),
-                        "text": text,
-                        "prefer_steer": steer_argv is not None,
-                    },
+                    {"by": prep["from_actor"], "modality": prep["modality"], "text": text, "prefer_steer": steer_argv is not None},
                     sessions,
                 )
             except Exception:
                 plan = None
-            actions = (plan or {}).get("actions") or []
-            decision = actions[0].get("decision") if actions else None
-            if decision == "steer" and steer_argv is not None:
+            busy_plan = rust_daemon_op("hub_plan_busy_dispatch", plan=plan, name=name, text=text, has_steer_cmd=steer_argv is not None, worker_suffix=True, route=route if isinstance(route, dict) else None)
+            if busy_plan["decision"] == "steer" and steer_argv is not None:
                 words = await asyncio.to_thread(self._wake_message, heard, name)
                 await self._run_wake_cmd(argv or steer_argv, words, chat_key, steer_argv=steer_argv, route=route)
                 return
-            if decision == "spawn":
-                spawn_argv = wake.spawn_command(
-                    project=getattr(actor, "cwd", None),
-                    title=(text or "Parallel task")[:60],
-                    harness=harness,
-                ) or wake.spawn_command(project=getattr(actor, "cwd", None), title=(text or "Parallel task")[:60])
+            if busy_plan["decision"] == "spawn":
+                spawn_argv = wake.spawn_command(project=getattr(actor, "cwd", None), title=title, harness=harness) or wake.spawn_command(project=getattr(actor, "cwd", None), title=title)
                 if spawn_argv is not None:
-                    spawn_actor = actions[0].get("actor") or f"{name}-worker"
+                    spawn_actor = str(busy_plan["spawn_actor"])
                     words = await asyncio.to_thread(self._wake_message, heard, spawn_actor)
                     if wake.spawn is not wake._ORIGINAL_SPAWN:
                         await wake.spawn(spawn_argv, words)
@@ -449,11 +406,7 @@ class Hub:
                 self._active_wakes.discard(chat_key)
             return
 
-        spawn_argv = wake.spawn_command(
-            project=getattr(actor, "cwd", None),
-            title=(text or "Parallel task")[:60],
-            harness=harness,
-        )
+        spawn_argv = wake.spawn_command(project=getattr(actor, "cwd", None), title=title, harness=harness)
         if spawn_argv is not None:
             words = await asyncio.to_thread(self._wake_message, heard, name)
             if wake.spawn is not wake._ORIGINAL_SPAWN:
@@ -461,31 +414,13 @@ class Hub:
             else:
                 await wake.spawn_async(spawn_argv, words, actor=chat_key, harness=harness)
 
-    _ANON_MCP_TRANSPORT_RE = re.compile(r"^mcp_[0-9a-f]{8,}$", re.IGNORECASE)
-
     @classmethod
     def _is_anonymous_mcp_transport_row(cls, row: dict) -> bool:
-        name = str(row.get("name") or "").strip()
-        if not cls._ANON_MCP_TRANSPORT_RE.match(name):
-            return False
-        # Raw `mcp_<hex>` transport handles must never leak into the UI regardless of
-        # whether their provider resolved to `custom`, `t3-code`, `claude`, etc.
-        return True
+        return bool(rust_daemon_op("hub_is_anon_mcp_row", row=row)["anonymous"])
 
     @classmethod
     def _ensure_on_call(cls, rows: list[dict]) -> list[dict]:
-        filtered: list[dict] = []
-        for row in rows:
-            if cls._is_anonymous_mcp_transport_row(row):
-                continue
-            if "on_call" not in row or not isinstance(row["on_call"], bool):
-                row["on_call"] = bool(
-                    row.get("source") == "socket"
-                    or row.get("transport") == "socket"
-                    or str(row.get("id") or "").startswith("present:")
-                )
-            filtered.append(row)
-        return filtered
+        return list(rust_daemon_op("hub_ensure_on_call", rows=rows)["rows"])
 
     async def sync_live_actors(self, *, publish: bool = True) -> list[dict]:
         """Refresh unified live actor discovery (non-blocking) and publish to app sessions."""
@@ -499,165 +434,104 @@ class Hub:
 
     async def handle_actors_live(self, req: dict) -> dict:
         """Control socket op `actors_live`: unified real live actors with provider, ephemeral, status & transport."""
-        if req.get("refresh") is not False:
+        args = rust_daemon_op("hub_normalize_handler_args", handler="actors_live", req=req)["args"]
+        if args["refresh"]:
             await asyncio.to_thread(self.live_actors.refresh)
-        if req.get("publish", True):
+        if args["publish"]:
             seen = self._ensure_on_call(self.live_actors.to_actor_seen_rows())
             if seen or self._live_actors_published:
                 self._live_actors_published = True
                 self.fan_rows = self.live_actors.to_fan_rows()
                 self.set_actors(seen)
-        provider = req.get("provider") if isinstance(req.get("provider"), str) else None
-        ephemeral = req.get("ephemeral") if isinstance(req.get("ephemeral"), bool) else None
-        include_dissolving = req.get("include_dissolving", True) is not False
-        actors = self._ensure_on_call(
-            self.live_actors.to_live_dicts(
-                provider=provider,
-                ephemeral=ephemeral,
-                include_dissolving=include_dissolving,
-            )
+        raw_actors = self.live_actors.to_live_dicts(
+            provider=args["provider"],
+            ephemeral=args["ephemeral"],
+            include_dissolving=args["include_dissolving"],
         )
-        return {
-            "ok": True,
-            "actors": actors,
-            "count": len(actors),
-            "on_call_count": sum(1 for a in actors if a.get("on_call")),
-            "providers": sorted({a["provider"] for a in actors if a.get("provider")}),
-        }
+        return dict(rust_daemon_op("hub_actors_live_summary", rows=raw_actors))
 
     async def handle_attach_all_harnesses(self, req: dict) -> dict:
         """Control socket op `attach_all_harnesses`: idempotently register xdive MCP across local harnesses."""
-        home_raw = req.get("home")
-        home = Path(home_raw).expanduser() if isinstance(home_raw, str) and home_raw.strip() else None
-        dry_run = bool(req.get("dry_run", False))
-        harnesses = req.get("harnesses") if isinstance(req.get("harnesses"), list) else None
+        args = rust_daemon_op("hub_normalize_handler_args", handler="attach_all_harnesses", req=req)["args"]
         return await asyncio.to_thread(
             harness_attach.attach_all_harnesses,
-            home=home,
-            dry_run=dry_run,
-            harnesses=harnesses,
+            home=Path(args["home"]).expanduser() if args["home"] else None,
+            dry_run=args["dry_run"],
+            harnesses=args["harnesses"],
         )
 
     async def handle_invite_chat_line(self, req: dict) -> dict:
         """Control socket op `invite_chat_line`: 1-line prompt to drop into any chat to join the live call."""
-        raw_port = req.get("port")
-        if isinstance(raw_port, int) and not isinstance(raw_port, bool) and 1 <= raw_port <= 65535:
-            port = raw_port
-        else:
-            port = int(os.getenv("XDIVE_PORT", "8765"))
+        port = int(rust_daemon_op("hub_resolve_invite_port", port=req.get("port"), env_port=os.getenv("XDIVE_PORT", "8765"))["port"])
         return harness_attach.invite_chat_payload(port=port)
 
     async def handle_actor_leave(self, req: dict) -> dict:
         """Control socket op `actor_leave`: cleanly remove a socket-connected actor from the live call."""
         target = str(req.get("actor_id") or req.get("client_id") or req.get("name") or "").strip()
-        if not target:
-            raise ValueError("actor_leave requires actor_id")
-
-        client_ids: set[str] = set()
-        actor = self.live_actors.resolve_actor(target)
-        if actor is not None and actor.client_id:
-            client_ids.add(actor.client_id)
-            client_ids.add(actor.client_id.split("#", 1)[0])
-        if target.startswith("present:"):
-            cid = target.removeprefix("present:")
-            client_ids.add(cid)
-            client_ids.add(cid.split("#", 1)[0])
-        if target in self.hearing.listeners:
-            client_ids.add(target)
-            client_ids.add(target.split("#", 1)[0])
-
+        actor = self.live_actors.resolve_actor(target) if target else None
+        ids = rust_daemon_op(
+            "hub_actor_leave_ids",
+            target=target,
+            resolved_client_id=actor.client_id if actor is not None else None,
+            listener_keys=list(self.hearing.listeners.keys()),
+        )
         removed: list[str] = []
-        for lid in list(self.hearing.listeners.keys()):
-            base = lid.split("#", 1)[0]
-            if lid in client_ids or base in client_ids:
-                listener = self.hearing.listeners.pop(lid, None)
-                if listener is not None:
-                    listener.present = 0
-                    listener.wake.set()
-                    removed.append(lid)
-        for cid in list(client_ids):
+        for lid in ids["matching_listener_ids"]:
+            listener = self.hearing.listeners.pop(lid, None)
+            if listener is not None:
+                listener.present = 0
+                listener.wake.set()
+                removed.append(lid)
+        for cid in ids["client_ids"]:
             for w in list(self._present_writers.pop(cid, ())):
                 with suppress(Exception):
                     w.close()
-
         if removed:
             self.hearing.changed()
             await self.sync_live_actors(publish=True)
         return {"ok": True, "removed": removed, "left": bool(removed)}
 
+    async def _resolve_harness_actor_spec(self, req: dict, *, require_open_in: bool) -> dict:
+        actor_id = str(req.get("actor_id") or "").strip() if isinstance(req.get("actor_id"), str) else ""
+        resolved_dict = None
+        if actor_id:
+            resolved = self.live_actors.resolve_actor(actor_id)
+            if resolved is None and require_open_in:
+                await asyncio.to_thread(self.live_actors.refresh)
+                resolved = self.live_actors.resolve_actor(actor_id)
+            if resolved is not None:
+                resolved_dict = resolved.to_live_dict()
+        return dict(
+            rust_daemon_op(
+                "hub_normalize_harness_actor_req",
+                req=req,
+                resolved_actor=resolved_dict,
+                require_open_in=require_open_in,
+            )["spec"]
+        )
+
     async def handle_installed_harnesses(self, req: dict) -> dict:
         """Control socket op `installed_harnesses`: ONLY harnesses actually installed on this Mac."""
-        actor_dict: dict | None = None
-        actor_id = req.get("actor_id")
-        if isinstance(actor_id, str) and actor_id.strip():
-            resolved = self.live_actors.resolve_actor(actor_id.strip())
-            if resolved is not None:
-                actor_dict = resolved.to_live_dict()
-            else:
-                actor_dict = {
-                    "id": actor_id.strip(),
-                    "provider": req.get("provider"),
-                    "harness_id": req.get("harness_id"),
-                }
-        elif isinstance(req.get("actor"), dict):
-            actor_dict = req["actor"]
-
-        raw_apps_dirs = req.get("apps_dirs")
-        apps_dirs = [Path(d) for d in raw_apps_dirs] if isinstance(raw_apps_dirs, list) else None
-        path_env = req.get("path_env") if isinstance(req.get("path_env"), str) else None
-        home_raw = req.get("home")
-        home = Path(home_raw).expanduser() if isinstance(home_raw, str) and home_raw.strip() else None
-
+        spec = await self._resolve_harness_actor_spec(req, require_open_in=False)
         return await asyncio.to_thread(
             harness_attach.list_installed_harnesses,
-            apps_dirs=apps_dirs,
-            path_env=path_env,
-            home=home,
-            actor=actor_dict,
+            apps_dirs=[Path(d) for d in spec["apps_dirs"]] if spec["apps_dirs"] is not None else None,
+            path_env=spec["path_env"],
+            home=Path(spec["home"]).expanduser() if spec["home"] else None,
+            actor=spec["actor"],
         )
 
     async def handle_actor_open_in(self, req: dict) -> dict:
         """Control socket op `actor_open_in`: open/focus an actor session in an installed harness app or terminal."""
-        harness_id = str(req.get("harness_id") or "").strip()
-        if not harness_id:
-            raise ValueError("actor_open_in requires harness_id")
-        actor_id = str(req.get("actor_id") or "").strip()
-        actor_dict: dict
-        if actor_id:
-            resolved = self.live_actors.resolve_actor(actor_id)
-            if resolved is None:
-                await asyncio.to_thread(self.live_actors.refresh)
-                resolved = self.live_actors.resolve_actor(actor_id)
-            if resolved is not None:
-                actor_dict = resolved.to_live_dict()
-            else:
-                actor_dict = {
-                    "id": actor_id,
-                    "name": str(req.get("actor_name") or actor_id),
-                    "provider": req.get("provider"),
-                    "session_id": req.get("session_id"),
-                    "cwd": req.get("cwd"),
-                }
-        elif isinstance(req.get("actor"), dict):
-            actor_dict = dict(req["actor"])
-        else:
-            raise ValueError("actor_open_in requires actor_id")
-
-        raw_apps_dirs = req.get("apps_dirs")
-        apps_dirs = [Path(d) for d in raw_apps_dirs] if isinstance(raw_apps_dirs, list) else None
-        path_env = req.get("path_env") if isinstance(req.get("path_env"), str) else None
-        home_raw = req.get("home")
-        home = Path(home_raw).expanduser() if isinstance(home_raw, str) and home_raw.strip() else None
-        dry_run = bool(req.get("dry_run", False))
-
+        spec = await self._resolve_harness_actor_spec(req, require_open_in=True)
         return await asyncio.to_thread(
             harness_attach.open_actor_in_harness,
-            actor_dict,
-            harness_id,
-            apps_dirs=apps_dirs,
-            path_env=path_env,
-            home=home,
-            dry_run=dry_run,
+            spec["actor"],
+            spec["harness_id"],
+            apps_dirs=[Path(d) for d in spec["apps_dirs"]] if spec["apps_dirs"] is not None else None,
+            path_env=spec["path_env"],
+            home=Path(spec["home"]).expanduser() if spec["home"] else None,
+            dry_run=bool(spec["dry_run"]),
         )
 
     def set_targeted_actor_ids(self, actor_ids: list[str] | None) -> list[str]:
@@ -682,69 +556,38 @@ class Hub:
 
     async def handle_set_targeted_actors(self, req: dict) -> dict:
         """Control socket op `set_targeted_actors`: select 1, N, or ALL (`[]`) live agents."""
-        raw_ids = req.get("targeted_actor_ids")
-        if raw_ids is None and "actor_ids" in req:
-            raw_ids = req.get("actor_ids")
-        if raw_ids is not None and not isinstance(raw_ids, list):
-            raise ValueError("targeted_actor_ids must be a list of actor ids")
+        raw_ids = req.get("targeted_actor_ids") if "targeted_actor_ids" in req else req.get("actor_ids")
+        rust_daemon_op("hub_targeted_actors_payload", targeted_actor_ids=raw_ids)
         targeted = self.set_targeted_actor_ids(raw_ids)
-        return {
-            "ok": True,
-            "targeted_actor_ids": targeted,
-            "mode": "subset" if targeted else "all",
-            "count": len(targeted),
-        }
+        return dict(rust_daemon_op("hub_targeted_actors_payload", targeted_actor_ids=targeted))
 
     async def handle_get_targeted_actors(self, _req: dict) -> dict:
         """Control socket op `get_targeted_actors`: read current multi-target selection (`[]` = ALL)."""
-        targeted = list(self.targeted_actor_ids)
-        return {
-            "ok": True,
-            "targeted_actor_ids": targeted,
-            "mode": "subset" if targeted else "all",
-            "count": len(targeted),
-        }
+        return dict(rust_daemon_op("hub_targeted_actors_payload", targeted_actor_ids=list(self.targeted_actor_ids)))
 
     async def handle_actor_steer(self, req: dict, *, default_from: str = "person") -> dict:
         """Control socket op `actor_steer`: steer 1 or N unified live actors via voice, text, or gesture."""
         self._loop = asyncio.get_running_loop()
-        text = req.get("text", "")
-        modality = str(req.get("modality") or "text").strip().lower()
-        from_actor = str(req.get("from_actor") or default_from).strip() or "person"
-        gesture = req.get("gesture") if isinstance(req.get("gesture"), dict) else None
-        invoke_bridge = req.get("invoke_bridge", True) is not False
-
-        raw_multi = req.get("targeted_actor_ids")
-        if raw_multi is None:
-            raw_multi = req.get("actor_ids")
-        if isinstance(raw_multi, list):
+        spec = rust_daemon_op("hub_normalize_actor_steer", req=req, default_from=default_from)["spec"]
+        if spec["multi"]:
             receipts = await asyncio.to_thread(
                 self.live_actors.steer_actors,
-                raw_multi,
-                "" if text is None else str(text),
-                modality=modality,
-                from_actor=from_actor,
-                gesture=gesture,
-                invoke_bridge=invoke_bridge,
+                spec["actor_ids"],
+                spec["text"],
+                modality=spec["modality"],
+                from_actor=spec["from_actor"],
+                gesture=spec["gesture"],
+                invoke_bridge=spec["invoke_bridge"],
             )
-            return {
-                "ok": True,
-                "receipts": receipts,
-                "count": len(receipts),
-                "actor_ids": [r["actor_id"] for r in receipts],
-            }
-
-        actor_id = req.get("actor_id") or req.get("actor_name") or req.get("target")
-        if not isinstance(actor_id, str) or not actor_id.strip():
-            raise ValueError("actor_steer requires actor_id")
+            return {"ok": True, "receipts": receipts, "count": len(receipts), "actor_ids": [r["actor_id"] for r in receipts]}
         return await asyncio.to_thread(
             self.live_actors.steer_actor,
-            actor_id.strip(),
-            "" if text is None else str(text),
-            modality=modality,
-            from_actor=from_actor,
-            gesture=gesture,
-            invoke_bridge=invoke_bridge,
+            spec["actor_id"],
+            spec["text"],
+            modality=spec["modality"],
+            from_actor=spec["from_actor"],
+            gesture=spec["gesture"],
+            invoke_bridge=spec["invoke_bridge"],
         )
 
     async def refresh_actors_forever(self) -> None:
@@ -881,42 +724,15 @@ class Hub:
     def _handle_party_or_drop_op(self, req: dict, *, client: str | None, kind: str | None) -> dict:
         sa_mod, pstore, dstore = self._party_and_drop_stores()
         op = str(req.get("op") or "")
-        op_req = {
-            **req,
-            **(
-                {"kind": kind}
-                if kind is not None and "kind" not in req and (op in ("roster_upsert", "drop_send") or client is None)
-                else {}
-            ),
-        }
-        if op != "drop_send":
+        prep = rust_daemon_op("hub_drop_send_prepare", req=req, client=client, kind=kind)
+        op_req = prep["op_req"]
+        if not prep["is_drop_send"]:
             return sa_mod.dispatch_op(op, op_req, party_store=pstore, drop_store=dstore, default_actor=client)
 
-        if not op_req.get("to_actor_id") and op_req.get("target_actor_id"):
-            op_req["to_actor_id"] = op_req["target_actor_id"]
-        if op_req.get("payload") is None:
-            built_payload: dict[str, Any] = {}
-            if op_req.get("text") is not None:
-                built_payload["text"] = str(op_req["text"])
-            if isinstance(op_req.get("strokes"), list):
-                built_payload["strokes"] = op_req["strokes"]
-                built_payload["stroke_count"] = len(op_req["strokes"])
-            if built_payload:
-                op_req["payload"] = built_payload
-        if not op_req.get("payload_kind") and not op_req.get("kind"):
-            payload_obj = op_req.get("payload")
-            has_strokes = isinstance(payload_obj, dict) and bool(payload_obj.get("strokes"))
-            has_text = isinstance(payload_obj, dict) and bool(str(payload_obj.get("text") or "").strip())
-            op_req["payload_kind"] = (
-                "annotated_note" if (has_strokes and has_text) else ("drawing" if has_strokes else "note")
-            )
-
-        sender = str(op_req.get("from_actor_id") or client or "").strip()
-        target = str(op_req.get("to_actor_id") or "").strip()
+        sender = str(prep["sender"])
+        target = str(prep["target"])
         live_target = self.live_actors.resolve_actor(target) if target else None
-        is_local_owner = client is None and sender in ("", "actor:local")
-
-        if is_local_owner and live_target is not None:
+        if prep["is_local_owner"] and live_target is not None:
             sender = "actor:local"
             op_req["from_actor_id"] = sender
             granted, _ref, _caps = pstore.has_valid_grant(sender, target)
@@ -929,40 +745,19 @@ class Hub:
             val["drop_id"] = drop_dict["drop_id"]
 
         if live_target is not None and isinstance(drop_dict, dict):
-            payload_obj = op_req.get("payload")
-            note_text = ""
-            strokes: list[Any] = []
-            if isinstance(payload_obj, dict):
-                note_text = str(payload_obj.get("text") or "").strip()
-                if isinstance(payload_obj.get("strokes"), list):
-                    strokes = payload_obj["strokes"]
-            elif isinstance(payload_obj, str):
-                note_text = payload_obj.strip()
-
-            if note_text and strokes:
-                delivery_text = f"[Surface drop + {len(strokes)} sketch stroke(s)] {note_text}"
-            elif strokes:
-                delivery_text = f"[Surface sketch drop: {len(strokes)} stroke(s)]"
-            elif note_text:
-                delivery_text = f"[Surface drop] {note_text}"
-            else:
-                delivery_text = f"[Surface drop: {drop_dict.get('payload_kind') or 'item'}]"
-
-            drop_gesture: dict[str, Any] | None = None
-            if strokes:
-                drop_gesture = {
-                    "kind": "surface_drop_sketch",
-                    "drop_id": drop_dict.get("drop_id"),
-                    "stroke_count": len(strokes),
-                    "strokes": strokes,
-                }
+            deliv = rust_daemon_op(
+                "hub_drop_send_delivery",
+                payload=op_req.get("payload"),
+                drop_id=drop_dict.get("drop_id"),
+                payload_kind=drop_dict.get("payload_kind"),
+            )
             try:
                 steering_receipt = self.live_actors.route_to_actor(
                     live_target,
-                    delivery_text,
-                    modality="gesture" if strokes else "text",
+                    str(deliv["delivery_text"]),
+                    modality=str(deliv["modality"]),
                     from_actor=sender or "person",
-                    gesture=drop_gesture,
+                    gesture=deliv.get("drop_gesture"),
                     invoke_bridge=True,
                 )
                 val["delivered_to_actor"] = True
@@ -978,13 +773,13 @@ class Hub:
         _budag.ensure_tool_path("person-profile", "do-work/python")
         import person_profile
 
-        target = req.get("profile") or req.get("profile_id") or req.get("actor_id") or self.active_profile_id or "base:default"
+        args = rust_daemon_op("hub_normalize_handler_args", handler="profile_resolve", req=req, extra={"active_profile_id": self.active_profile_id})["args"]
         resolved = person_profile.resolve_profile(
-            target,
-            overlays=req.get("overlays"),
-            context=req.get("context"),
+            args["target"],
+            overlays=args["overlays"],
+            context=args["context"],
             store=self.profiles if self.profiles else None,
-            now_dt=req.get("now_dt") or req.get("now"),
+            now_dt=args["now_dt"],
         )
         return {"ok": True, "profile": resolved, "resolved": resolved.get("_resolved")}
 
@@ -1014,16 +809,8 @@ class Hub:
             await s.emit("actors.updated", actors=actors)
 
     def visible_placed_items(self) -> list[dict]:
-        """Apply canonical filterActorSurfaces (dispatch-or-spawn.mjs) when an actor filter is active."""
-        if not self.actor_filter:
-            return list(self.placed_items)
-        surfaces = [{**it, "actor_id": it.get("made_by")} for it in self.placed_items]
-        try:
-            kept = flow_dispatch.filter_actor_surfaces(surfaces, self.actor_filter)
-        except Exception:
-            return list(self.placed_items)
-        kept_ids = {s.get("item_id") for s in kept}
-        return [it for it in self.placed_items if it.get("item_id") in kept_ids]
+        """Apply canonical actor surface filter via Rust `flow_dispatch.rs`."""
+        return list(rust_daemon_op("hub_visible_placed_items", items=self.placed_items, actor_filter=self.actor_filter)["items"])
 
     def set_placed_items(self, items: list[dict]) -> None:
         """Persist (V78-4) and broadcast canonical screen-layer placed items (put-item.mjs) to every connected app session."""
@@ -1060,43 +847,20 @@ class Hub:
             await s.emit("placed.updated", items=items)
 
     def open_session_rows(self) -> list[dict]:
-        """Current live listeners shaped for canonical harness/dispatch-or-spawn.mjs with real live busy state."""
-        rows = []
-        seen_ids: set[str] = set()
-        for l in self.hearing.listeners.values():
-            if not (l.present > 0 or l.waiting or wake.command(l.where) is not None):
-                continue
-            busy = l.client in self._active_wakes or wake.is_busy(l.client)
-            route = wake.route_for(l.where) if l.where else None
-            supports_steer = bool(l.where and wake.steer_command(l.where) is not None)
-            rows.append(
-                {
-                    "session_id": l.client,
-                    "actor": l.name or l.kind or l.client,
-                    "state": "busy" if busy else "ready",
-                    "space": "screen",
-                    "supports_steer": supports_steer,
-                    **({"harness": route.get("harness_id")} if isinstance(route, dict) and route.get("harness_id") else {}),
-                }
-            )
-            seen_ids.add(l.client)
-        # Also reflect live running fire-and-track spawned workers so dispatch-or-spawn never collides on names/busy state.
-        for sp in wake.active_spawns(include_finished=False):
-            sid = str(sp.get("spawn_id") or "")
-            if not sid or sid in seen_ids:
-                continue
-            rows.append(
-                {
-                    "session_id": sid,
-                    "actor": str(sp.get("actor") or sid),
-                    "state": "busy",
-                    "space": "screen",
-                    "supports_steer": False,
-                    **({"harness": sp["harness"]} if sp.get("harness") else {}),
-                }
-            )
-            seen_ids.add(sid)
-        return rows
+        """Current live listeners + active spawns shaped via Rust `flow_dispatch.rs`."""
+        listeners = [
+            {
+                "client": l.client,
+                "name": l.name,
+                "kind": l.kind,
+                "eligible": bool(l.present > 0 or l.waiting or wake.command(l.where) is not None),
+                "busy": bool(l.client in self._active_wakes or wake.is_busy(l.client)),
+                "supports_steer": bool(l.where and wake.steer_command(l.where) is not None),
+                "harness": (route.get("harness_id") if isinstance((route := wake.route_for(l.where) if l.where else None), dict) else None),
+            }
+            for l in self.hearing.listeners.values()
+        ]
+        return list(rust_daemon_op("hub_open_session_rows", listeners=listeners, active_spawns=wake.active_spawns(include_finished=False))["rows"])
 
     def agents_changed(self, agents: list[dict]) -> None:
         """Tell every app session which agents are there (agents.updated)."""
@@ -1159,19 +923,18 @@ class Hub:
 
     async def _wake_or_spawn(self, listener, argv, heard: dict, name: str) -> None:
         spoken = str(heard.get("text") or "").strip()
-        # Voice launch or control of canonical guided-tours (returnable onboarding anytime)
-        lowered = " ".join(spoken.lower().split())
-        if matched_tour := tours.matches_voice_phrase(spoken):
-            await self.handle_tour({"action": "start", "tour_id": matched_tour, "demonstrate": True})
+        vc = rust_daemon_op("tours_voice_control", spoken=spoken, has_active_tour=self.tour_state is not None, tours=tours.load_tours())["control"]
+        if vc["action"] == "start":
+            await self.handle_tour({"action": "start", "tour_id": vc["tour_id"], "demonstrate": True})
             return
-        if self.tour_state is not None:
-            if lowered in ("next step", "next", "skip step", "continue guide"):
-                await self.handle_tour({"action": "advance", "demonstrate": True})
-                return
-            if lowered in ("stop guide", "exit guide", "close guide", "stop tour"):
-                await self.handle_tour({"action": "stop"})
-                return
-            await self.record_tour_signal("xdive:heard")
+        if vc["action"] == "advance":
+            await self.handle_tour({"action": "advance", "demonstrate": True})
+            return
+        if vc["action"] == "stop":
+            await self.handle_tour({"action": "stop"})
+            return
+        if vc["action"] == "signal":
+            await self.record_tour_signal(vc["ref"])
         # Real live busy state: atomic mailbox + in-flight wake + DATA harness status probe (kills 50ms T3 blindspot).
         listener_busy = listener.client in self._active_wakes or wake.is_busy(listener.client)
         if not listener_busy and listener.where:
@@ -1179,12 +942,16 @@ class Hub:
         route = wake.route_for(listener.where) if listener.where else None
         steer_argv = wake.steer_command(listener.where) if listener.where else None
         if listener_busy:
-            sessions = self.open_session_rows()
-            for row in sessions:
-                if row.get("session_id") == listener.client:
-                    row["state"] = "busy"
-                    if steer_argv is not None:
-                        row["supports_steer"] = True
+            sessions = list(
+                rust_daemon_op(
+                    "hub_busy_session_patch",
+                    sessions=self.open_session_rows(),
+                    session_id=listener.client,
+                    actor_name=name,
+                    supports_steer=steer_argv is not None,
+                    append_if_missing=False,
+                )["sessions"]
+            )
             try:
                 plan = await asyncio.to_thread(
                     flow_dispatch.decide_dispatch,
@@ -1198,21 +965,18 @@ class Hub:
                 )
             except Exception:
                 plan = None
-            actions = (plan or {}).get("actions") or []
-            if actions and actions[0].get("decision") == "steer" and steer_argv is not None:
+            busy_plan = rust_daemon_op("hub_plan_busy_dispatch", plan=plan, name=name, text=str(heard.get("text") or ""), has_steer_cmd=steer_argv is not None, worker_suffix=False, route=route if isinstance(route, dict) else None)
+            if busy_plan["decision"] == "steer" and steer_argv is not None:
                 words = await asyncio.to_thread(self._wake_message, heard, name)
                 failed = await self._run_wake_cmd(argv, words, listener.client, steer_argv=steer_argv, route=route)
                 if failed is None:
                     log(f"push to talk: steered busy {redact(name)} live")
                     return
                 log(f"push to talk: live steer failed ({failed}); coalescing on {redact(name)}")
-            if actions and actions[0].get("decision") == "spawn":
-                harness = route.get("harness_id") if isinstance(route, dict) else None
-                spawn_argv = wake.spawn_command(title=heard.get("text", "Voice task")[:60], harness=harness) or wake.spawn_command(
-                    title=heard.get("text", "Voice task")[:60]
-                )
+            if busy_plan["decision"] == "spawn":
+                harness, stitle, actor = busy_plan.get("harness"), str(busy_plan["spawn_title"]), str(busy_plan["spawn_actor"])
+                spawn_argv = wake.spawn_command(title=stitle, harness=harness) or wake.spawn_command(title=stitle)
                 if spawn_argv is not None:
-                    actor = actions[0].get("actor") or "worker"
                     words = await asyncio.to_thread(self._wake_message, heard, actor)
                     if wake.spawn is not wake._ORIGINAL_SPAWN:
                         tid, err = await wake.spawn(spawn_argv, words)
@@ -1247,30 +1011,9 @@ class Hub:
         dry_run = bool(req.get("dry_run"))
         project = req.get("project")
         harness = req.get("harness") if isinstance(req.get("harness"), str) else None
-        trigger = {
-            "by": req.get("by") or "person",
-            "made_by": req.get("made_by") or default_by,
-            "modality": req.get("modality") or "voice",
-            "text": req.get("text") or "",
-            "space": req.get("space"),
-            "work_key": req.get("work_key"),
-            "target_actors": req.get("target_actors"),
-            "force_spawn": bool(req.get("force_spawn")),
-            "prefer_steer": bool(req.get("prefer_steer")),
-            "intents": req.get("intents"),
-            "payload": req.get("payload"),
-        }
-        options: dict = {}
-        if isinstance(req.get("modalities"), dict):
-            options["modalities"] = req["modalities"]
-        if isinstance(req.get("config"), dict):
-            options["config"] = req["config"]
-        plan = await asyncio.to_thread(
-            flow_dispatch.decide_dispatch,
-            trigger,
-            self.open_session_rows(),
-            options or None,
-        )
+        built = rust_daemon_op("hub_build_trigger_request", req=req, default_by=default_by)
+        trigger, options = built["trigger"], built["options"]
+        plan = await asyncio.to_thread(flow_dispatch.decide_dispatch, trigger, self.open_session_rows(), options or None)
         if not plan.get("ok"):
             raise ValueError(plan.get("refused") or "trigger refused")
         woken: list[dict] = []
@@ -1279,51 +1022,25 @@ class Hub:
         if not dry_run:
             now_iso = self.hearing.now().isoformat(timespec="seconds")
             spawn_jobs: list[tuple[dict, list[str], dict]] = []
-            for act in plan.get("actions", []):
-                intent = act.get("intent") or {}
-                text = str(intent.get("text") or trigger.get("text") or "").strip()
-                if not text and intent.get("payload") is not None:
-                    text = json.dumps(intent["payload"])
-                if not text:
-                    text = f"Triggered via {act.get('modality')}"
-                heard = {
-                    "text": text,
-                    "heard_at": now_iso,
-                    "addressed": None,
-                    "to": act.get("actor") or "worker",
-                    "modality": act.get("modality"),
-                }
-                decision = act.get("decision")
-                if decision == "wake" and act.get("session_id") in self.hearing.listeners:
-                    target = self.hearing.listeners[act["session_id"]]
-                    argv = wake.command(target.where)
-                    if argv is not None:
-                        task = asyncio.get_running_loop().create_task(
-                            self._wake_chat(target, argv, heard, act.get("actor") or "you")
-                        )
-                        self._telling.add(task)
-                        task.add_done_callback(self._telling.discard)
-                        woken.append({"session_id": target.client, "actor": act.get("actor")})
-                elif decision == "steer" and act.get("session_id") in self.hearing.listeners:
-                    target = self.hearing.listeners[act["session_id"]]
-                    s_argv = wake.steer_command(target.where)
-                    w_argv = wake.command(target.where)
-                    if s_argv is not None:
-                        task = asyncio.get_running_loop().create_task(
-                            self._wake_chat(target, w_argv or s_argv, heard, act.get("actor") or "you")
-                        )
-                        self._telling.add(task)
-                        task.add_done_callback(self._telling.discard)
-                        steered.append({"session_id": target.client, "actor": act.get("actor"), "reason": act.get("reason")})
+            for item in rust_daemon_op("hub_prepare_trigger_batch", actions=plan.get("actions", []), trigger=trigger, now_iso=now_iso)["items"]:
+                heard, title, decision = item["heard"], item["title"], item.get("decision")
+                if decision == "wake" and item.get("session_id") in self.hearing.listeners:
+                    target = self.hearing.listeners[item["session_id"]]
+                    if (argv := wake.command(target.where)) is not None:
+                        self._create_tracked_task(self._wake_chat(target, argv, heard, item.get("actor") or "you"))
+                        woken.append({"session_id": target.client, "actor": item.get("actor")})
+                elif decision == "steer" and item.get("session_id") in self.hearing.listeners:
+                    target = self.hearing.listeners[item["session_id"]]
+                    if (s_argv := wake.steer_command(target.where)) is not None:
+                        self._create_tracked_task(self._wake_chat(target, wake.command(target.where) or s_argv, heard, item.get("actor") or "you"))
+                        steered.append({"session_id": target.client, "actor": item.get("actor"), "reason": item.get("reason")})
                 elif decision == "spawn":
-                    spawn_argv = wake.spawn_command(project=project, title=text[:60], harness=harness)
+                    spawn_argv = wake.spawn_command(project=project, title=title, harness=harness)
                     if spawn_argv is None:
                         raise ValueError("no spawn command configured in wake.json or agent-harnesses.json")
-                    spawn_jobs.append((act, spawn_argv, heard))
+                    spawn_jobs.append((item, spawn_argv, heard))
 
             if spawn_jobs:
-                # Launch ALL N parallel spawns concurrently (non-blocking fire-and-track via spawn_async in production;
-                # preserves exact await semantics when wake.spawn is mocked or wait_for_spawns=True).
                 use_blocking_spawn = (wake.spawn is not wake._ORIGINAL_SPAWN) or bool(req.get("wait_for_spawns"))
 
                 async def _launch_one(act_row: dict, argv: list[str], heard_row: dict) -> dict:
@@ -1337,146 +1054,55 @@ class Hub:
                     handle = await wake.spawn_async(argv, words, actor=actor_name, harness=harness)
                     if handle.error is not None:
                         raise ValueError(f"spawn failed: {handle.error}")
-                    return {
-                        "spawn_id": handle.spawn_id,
-                        "thread_id": handle.thread_id or handle.spawn_id,
-                        "pid": handle.pid,
-                        "status": handle.status,
-                        "actor": actor_name,
-                        "reason": act_row.get("reason"),
-                    }
+                    return {"spawn_id": handle.spawn_id, "thread_id": handle.thread_id or handle.spawn_id, "pid": handle.pid, "status": handle.status, "actor": actor_name, "reason": act_row.get("reason")}
 
                 spawned = list(await asyncio.gather(*(_launch_one(a, av, h) for a, av, h in spawn_jobs)))
-        out = {
-            "ok": True,
-            "modality": plan.get("modality"),
-            "actions": plan.get("actions", []),
-            "woken": woken,
-            "spawned": spawned,
-        }
-        if steered:
-            out["steered"] = steered
-        return out
+        return dict(rust_daemon_op("hub_build_trigger_response", modality=plan.get("modality"), actions=plan.get("actions", []), woken=woken, spawned=spawned, steered=steered)["response"])
 
     async def handle_proactive_suggest(self, req: dict) -> dict:
         """PAI 1.5 proactive next-step observation -> canonical suggestion card (approval-gated, never auto-executes)."""
-        obs = (
-            req.get("observation")
-            if isinstance(req.get("observation"), dict)
-            else {
-                "app": req.get("app") or "unknown",
-                "window_title": req.get("window_title") or "",
-                "visible_text": req.get("visible_text") or req.get("text") or "",
-                "recent_actions": req.get("recent_actions") or [],
-            }
-        )
-        options = req.get("options") if isinstance(req.get("options"), dict) else {}
+        norm = rust_daemon_op("hub_normalize_proactive_observation", req=req)["result"]
+        obs, options = norm["observation"], norm["options"]
         out = await asyncio.to_thread(proactive.propose_next_step, obs, options)
         suggestion = out.get("suggestion")
         placed = None
         if isinstance(suggestion, dict) and suggestion.get("suggestion_id"):
             sid = str(suggestion["suggestion_id"])
             self.pending_suggestions[sid] = suggestion
-            source_refs = req.get("source_refs") or suggestion.get("source_refs") or []
-            if not source_refs and obs.get("app"):
-                source_refs = [
-                    {
-                        "label": f"{obs.get('app')}{': ' + str(obs.get('window_title')) if obs.get('window_title') else ''}",
-                        "kind": "observation",
-                    }
-                ]
-            choices = req.get("choices") or suggestion.get("choices") or screen_layer_bridge.DEFAULT_DECISION_CHOICES
-            card_req = {
-                "space": "screen",
-                "item_kind": "card",
-                "item_id": f"proactive:{sid}",
-                "title": suggestion.get("title") or "Suggested Next Step",
-                "text": f"{suggestion.get('summary') or suggestion.get('action_summary') or suggestion.get('action_text') or ''}\n(Approval required — never runs on its own)",
-                "persistence": "persistent",
-                "made_by": "proactive-next-step",
-                "metadata": {
-                    "suggestion_id": sid,
-                    "decision_id": sid,
-                    "status": suggestion.get("status", "pending_approval"),
-                    "source_refs": source_refs,
-                    "choices": choices,
-                    "worker_id": req.get("worker_id") or suggestion.get("worker_id"),
-                    "rule_pattern": req.get("rule_pattern") or suggestion.get("rule_pattern") or suggestion.get("title"),
-                    "confidence": suggestion.get("confidence"),
-                },
-            }
-            placed, next_items = await asyncio.to_thread(placed_items.put_item, self.placed_items, card_req)
+            built = rust_daemon_op("hub_proactive_build_card", req=req, observation=obs, suggestion=suggestion)
+            placed, next_items = await asyncio.to_thread(placed_items.put_item, self.placed_items, built["card_req"])
             self.set_placed_items(next_items)
-            await self._sync_placed_to_bridge(
-                {
-                    **placed,
-                    "decision_id": sid,
-                    "source_refs": source_refs,
-                    "choices": choices,
-                    "worker_id": req.get("worker_id") or suggestion.get("worker_id"),
-                    "rule_pattern": req.get("rule_pattern") or suggestion.get("rule_pattern") or suggestion.get("title"),
-                    "metadata": card_req["metadata"],
-                }
-            )
+            await self._sync_placed_to_bridge({**placed, **built["bridge_extra"]})
         return {"ok": True, "suggestion": suggestion, "placed": placed, "redacted": out.get("redacted")}
 
     async def handle_proactive_decide(self, req: dict) -> dict:
         """Architectural human-approval gate for PAI 1.5 suggestions (approve -> optional dispatch, dismiss -> clear)."""
-        sid = str(req.get("suggestion_id") or "").strip()
-        decision = str(req.get("decision") or "").strip().lower()
-        if not sid or sid not in self.pending_suggestions:
-            raise ValueError(f"unknown pending suggestion: {sid or '(missing)'}")
-        if decision not in ("approve", "dismiss", "always_auto_run", "jump_to_worker"):
-            raise ValueError("decision must be 'approve', 'dismiss', 'always_auto_run', or 'jump_to_worker'")
-        actor = str(req.get("actor") or "person")
-        modality = str(req.get("modality") or "proactive_approved")
+        raw_sid = str(req.get("suggestion_id") or "").strip()
+        prep = rust_daemon_op("hub_proactive_decide_validate", req=req, has_pending=bool(raw_sid in self.pending_suggestions))
+        sid, decision, actor, modality = prep["sid"], prep["decision"], prep["actor"], prep["modality"]
         bridge_res = None
         if self._screen_layer_bridge is not None and (
             sid in self._screen_layer_bridge._decisions
             or any(d.get("item_id") == f"proactive:{sid}" for d in self._screen_layer_bridge._decisions.values())
         ):
-            bridge_res = self._screen_layer_bridge.decision_respond(
-                sid,
-                decision,
-                modality=modality,
-                actor=actor,
-            )
+            bridge_res = self._screen_layer_bridge.decision_respond(sid, decision, modality=modality, actor=actor)
             if bridge_res.get("item") is not None:
                 await self._screen_layer_bridge.broadcast({"type": "item:put", "item": bridge_res["item"]})
-            await self._screen_layer_bridge.broadcast(
-                {
-                    "type": "decision:resolved",
-                    "decision_id": bridge_res["decision_id"],
-                    "choice_id": bridge_res["choice_id"],
-                    "status": bridge_res["status"],
-                    "modality": bridge_res["modality"],
-                    "actor": bridge_res["actor"],
-                    "auto_rule": bridge_res["auto_rule"],
-                    "worker_jump": bridge_res["worker_jump"],
-                }
-            )
+            await self._screen_layer_bridge.broadcast(rust_daemon_op("hub_normalize_handler_args", handler="decision_resolved_event", req=bridge_res)["event"])
         if decision == "jump_to_worker":
             return {"ok": True, "decision": decision, "verdict": None, "dispatched": None, "bridge": bridge_res}
         suggestion = self.pending_suggestions.pop(sid)
-        canonical_verdict = "approved" if decision in ("approve", "always_auto_run") else "dismissed"
-        verdict = await asyncio.to_thread(proactive.decide_suggestion, suggestion, canonical_verdict, actor)
+        verdict = await asyncio.to_thread(proactive.decide_suggestion, suggestion, prep["canonical_verdict"], actor)
         _, next_items = await asyncio.to_thread(
             placed_items.clear_items, self.placed_items, {"item_id": f"proactive:{sid}"}
         )
         self.set_placed_items(next_items)
         dispatched = None
         if verdict.get("execute") and bool(req.get("execute", False)):
-            trig = verdict.get("trigger") or {}
-            action_text = str(
-                trig.get("text") or suggestion.get("proposed_text") or suggestion.get("action_text") or ""
-            ).strip()
-            if action_text:
+            act_info = rust_daemon_op("hub_extract_proactive_action", verdict=verdict, suggestion=suggestion, modality=modality)["result"]
+            if act_info["action_text"]:
                 dispatched = await self.handle_trigger(
-                    {
-                        "modality": trig.get("modality") or modality,
-                        "text": action_text,
-                        "dry_run": bool(req.get("dry_run")),
-                    },
+                    {"modality": act_info["modality"], "text": act_info["action_text"], "dry_run": bool(req.get("dry_run"))},
                     actor,
                 )
         await self.record_tour_signal("xdive:proactive_decided")
@@ -1484,146 +1110,64 @@ class Hub:
 
     async def handle_decision_respond(self, req: dict, *, fallback_actor: str = "actor:local") -> dict:
         """Modality-agnostic decision response handler over control socket / voice / gesture / keyboard / click."""
-        decision_id = str(req.get("decision_id") or req.get("suggestion_id") or "").strip()
-        choice_id = str(req.get("choice_id") or req.get("decision") or "").strip()
-        modality = str(req.get("modality") or "click").strip() or "click"
-        actor = str(req.get("actor") or fallback_actor or "actor:local").strip() or "actor:local"
+        spec = rust_daemon_op("hub_normalize_decision_respond", req=req, fallback_actor=fallback_actor)["spec"]
+        decision_id = spec["decision_id"]
         bridge = self.screen_layer_bridge()
         res = bridge.decision_respond(
             decision_id,
-            choice_id,
-            modality=modality,
-            actor=actor,
-            metadata=req.get("metadata") if isinstance(req.get("metadata"), dict) else None,
+            spec["choice_id"],
+            modality=spec["modality"],
+            actor=spec["actor"],
+            metadata=spec["metadata"],
         )
         if res.get("item") is not None:
             await bridge.broadcast({"type": "item:put", "item": res["item"]})
-        await bridge.broadcast(
-            {
-                "type": "decision:resolved",
-                "decision_id": res["decision_id"],
-                "choice_id": res["choice_id"],
-                "status": res["status"],
-                "modality": res["modality"],
-                "actor": res["actor"],
-                "auto_rule": res["auto_rule"],
-                "worker_jump": res["worker_jump"],
-            }
-        )
-        # Keep pending_suggestions in sync if this decision originated from proactive_suggest
+        await bridge.broadcast(rust_daemon_op("hub_normalize_handler_args", handler="decision_resolved_event", req=res)["event"])
         if decision_id in self.pending_suggestions and res["choice_kind"] in ("approve", "always_auto_run", "dismiss"):
             self.pending_suggestions.pop(decision_id, None)
-            _, next_items = await asyncio.to_thread(
-                placed_items.clear_items, self.placed_items, {"item_id": f"proactive:{decision_id}"}
-            )
+            _, next_items = await asyncio.to_thread(placed_items.clear_items, self.placed_items, {"item_id": f"proactive:{decision_id}"})
             self.set_placed_items(next_items)
         return res
 
     async def _render_tour_card(
         self, tour: dict, step: dict | None, cursor: dict, demo_note: str | None = None
     ) -> dict | None:
-        if step is None or cursor.get("status") == "complete":
+        built = rust_daemon_op("tours_render_card_req", tour=tour, step=step, cursor=cursor, demo_note=demo_note)
+        if built["clear"]:
             _, next_items = await asyncio.to_thread(
                 placed_items.clear_items, self.placed_items, {"item_id": "tour:active"}
             )
             self.set_placed_items(next_items)
             return None
-        lines = [str(step.get("body") or "")]
-        if step.get("hint"):
-            lines.append(str(step["hint"]))
-        if demo_note:
-            lines.append(f"Live demo: {demo_note}")
-        card_req = {
-            "space": "screen",
-            "item_kind": "card",
-            "item_id": "tour:active",
-            "title": str(step.get("title") or tour.get("title") or "xdive Guide"),
-            "text": "\n".join(line for line in lines if line),
-            "persistence": "ephemeral",
-            "made_by": "xdive-guide",
-            "metadata": {"tour_id": tour.get("id"), "step_id": step.get("id")},
-        }
-        placed, next_items = await asyncio.to_thread(placed_items.put_item, self.placed_items, card_req)
+        placed, next_items = await asyncio.to_thread(placed_items.put_item, self.placed_items, built["card_req"])
         self.set_placed_items(next_items)
         return placed
 
     async def _run_tour_demo(self, step: dict) -> dict | None:
-        demo = step.get("demonstrate")
-        if not isinstance(demo, dict):
-            return None
-        kind = demo.get("kind")
-        if kind == "put_demo_note":
-            item_id = str(demo.get("item_id") or "tour:demo")
-            placed, next_items = await asyncio.to_thread(
-                placed_items.put_item,
-                self.placed_items,
-                {
-                    "space": "screen",
-                    "item_kind": "text",
-                    "item_id": item_id,
-                    "text": str(demo.get("text") or "xdive demo note"),
-                    "persistence": "ephemeral",
-                    "made_by": "xdive-guide",
-                },
-            )
+        plan = rust_daemon_op("tours_demo_plan", step=step)["plan"]
+        action = plan["action"]
+        if action == "put_demo_note":
+            placed, next_items = await asyncio.to_thread(placed_items.put_item, self.placed_items, plan["put_req"])
             self.set_placed_items(next_items)
-            return {"kind": kind, "placed": placed}
-        if kind == "dry_run_parallel_trigger":
-            plan = await self.handle_trigger(
-                {"modality": "voice", "intents": demo.get("intents") or ["Task A", "Task B"], "dry_run": True},
-                "xdive-guide",
-            )
-            return {"kind": kind, "actions": plan.get("actions", [])}
-        if kind == "proactive_demo_card":
-            sid = "tour-demo-suggestion"
-            suggestion = {
-                "suggestion_id": sid,
-                "title": "Demo Proactive Suggestion",
-                "summary": str(demo.get("suggestion_text") or "Approve or dismiss this demo card."),
-                "action_text": "Demo approved action",
-                "status": "pending_approval",
-                "confidence": 0.99,
-            }
-            self.pending_suggestions[sid] = suggestion
-            placed, next_items = await asyncio.to_thread(
-                placed_items.put_item,
-                self.placed_items,
-                {
-                    "space": "screen",
-                    "item_kind": "card",
-                    "item_id": f"proactive:{sid}",
-                    "title": suggestion["title"],
-                    "text": suggestion["summary"],
-                    "persistence": "ephemeral",
-                    "made_by": "proactive-next-step",
-                },
-            )
+            return {"kind": plan["kind"], "placed": placed}
+        if action == "dry_run_parallel_trigger":
+            res = await self.handle_trigger(plan["trigger_req"], plan["default_by"])
+            return {"kind": plan["kind"], "actions": res.get("actions", [])}
+        if action == "proactive_demo_card":
+            sid = plan["suggestion_id"]
+            self.pending_suggestions[sid] = plan["suggestion"]
+            placed, next_items = await asyncio.to_thread(placed_items.put_item, self.placed_items, plan["put_req"])
             self.set_placed_items(next_items)
             await self._sync_placed_to_bridge({**placed, "decision_id": sid})
-            return {"kind": kind, "suggestion_id": sid, "placed": placed}
+            return {"kind": plan["kind"], "suggestion_id": sid, "placed": placed}
         return None
 
     def all_tours(self) -> list[dict]:
         """Return static DATA tours merged with AI-published returnable moment tours."""
-        by_id: dict[str, dict] = {}
-        for t in tours.load_tours():
-            tid = str(t.get("id") or "")
-            if tid:
-                by_id[tid] = t
-        for tid, t in self.dynamic_tours.items():
-            by_id[tid] = t
-        return list(by_id.values())
+        return list(rust_daemon_op("tours_merge", static_tours=tours.load_tours(), dynamic_tours=self.dynamic_tours)["tours"])
 
     def get_tour(self, tour_id: str | None = None) -> dict:
-        items = self.all_tours()
-        if not items:
-            raise ValueError("no tours defined")
-        if not tour_id:
-            return items[0]
-        for t in items:
-            if t.get("id") == tour_id:
-                return t
-        raise ValueError(f"unknown tour: {tour_id}")
+        return dict(rust_daemon_op("tours_get", tours=self.all_tours(), tour_id=tour_id)["tour"])
 
     def _persist_profiles(self) -> None:
         if self.profiles_path is not None:
@@ -1638,10 +1182,23 @@ class Hub:
                 log(f"actor profiles persist skipped: {exc}")
 
     def _profile_slug(self, profile: dict) -> str:
-        actor_id = str(profile.get("actor_id") or "")
-        if ":" in actor_id:
-            return actor_id.split(":", 1)[1].strip().lower()
-        return profiles_and_moment_tours._slugify(str(profile.get("display_name") or "person"))
+        return str(rust_daemon_op("hub_profile_slug", profile=profile)["slug"])
+
+    def _run_profile_state_op(self, action: str, req: dict, *, fallback_kind: str | None = None) -> dict:
+        out = rust_daemon_op(
+            "hub_profile_state_op",
+            action=action,
+            profiles=self.profiles,
+            active_profile_id=self.active_profile_id,
+            req=req,
+            fallback_kind=fallback_kind,
+            read_data_dir=profiles_and_moment_tours._read_data_dir(profiles_and_moment_tours._PERSON_PROFILE_REL),
+        )
+        if out.get("changed"):
+            self.profiles = dict(out["profiles"])
+            self.active_profile_id = out["active_profile_id"]
+            self._persist_profiles()
+        return dict(out["response"])
 
     async def _ensure_default_profile(self) -> dict:
         """Auto-seed a default active profile from voice-print.json (`me: true`) when none exists yet."""
@@ -1654,18 +1211,9 @@ class Hub:
 
         me_rec = voice_gate.default_me_person(self.voice_prints_path)
         if me_rec is None:
-            all_prints = voice_gate.read_voice_prints(self.voice_prints_path)
-            me_rec = next(iter(all_prints.values()), None)
-
-        if isinstance(me_rec, dict) and str(me_rec.get("name") or "").strip():
-            display_name = str(me_rec["name"]).strip()
-            slug = str(me_rec.get("person") or profiles_and_moment_tours._slugify(display_name)).strip()
-            actor_id = f"human:{slug}"
-            samples_count = len(me_rec.get("samples") or [])
-        else:
-            display_name = "Primary Profile"
-            actor_id = "human:primary-profile"
-            samples_count = 0
+            me_rec = next(iter(voice_gate.read_voice_prints(self.voice_prints_path).values()), None)
+        seed = rust_daemon_op("hub_profile_default_seed_spec", me_rec=me_rec)
+        display_name, actor_id, samples_count = str(seed["display_name"]), str(seed["actor_id"]), int(seed["samples_count"])
 
         profile = await asyncio.to_thread(
             profiles_and_moment_tours.create_profile,
@@ -1694,271 +1242,73 @@ class Hub:
         return profile
 
     def _summarize_profile(self, profile: dict, voice_prints: dict[str, dict], face_prints: dict[str, dict]) -> dict:
-        pid = str(profile.get("actor_id") or "")
-        name = str(profile.get("display_name") or pid or "Profile")
-        slug = self._profile_slug(profile)
-        v_rec = voice_prints.get(slug)
-        if v_rec is None:
-            name_slug = profiles_and_moment_tours._slugify(name)
-            v_rec = voice_prints.get(name_slug)
-        f_rec = face_prints.get(slug)
-        if f_rec is None:
-            f_rec = face_prints.get(profiles_and_moment_tours._slugify(name))
-
-        voice_samples = len(v_rec.get("samples") or []) if isinstance(v_rec, dict) else 0
-        face_samples = len(f_rec.get("samples") or []) if isinstance(f_rec, dict) else 0
-        completed = (
-            profile.get("completed_calibrations") if isinstance(profile.get("completed_calibrations"), dict) else {}
-        )
-
-        voice_cal = completed.get("voice_signature") if isinstance(completed.get("voice_signature"), dict) else None
-        voice_done = voice_samples > 0 or bool(voice_cal and voice_cal.get("completed_at"))
-        voice_summary = "Ready" if voice_done else "Not set up"
-
-        face_cal = completed.get("face_gaze") if isinstance(completed.get("face_gaze"), dict) else None
-        face_done = face_samples > 0 or bool(face_cal and face_cal.get("completed_at"))
-        face_summary = "Ready" if face_done else "Not set up"
-
-        silent_cal = completed.get("silent_speech") if isinstance(completed.get("silent_speech"), dict) else None
-        silent_done = bool(silent_cal and silent_cal.get("completed_at"))
-        silent_summary = "Ready" if silent_done else "Not set up"
-
-        gestures_map = profile.get("gesture_bindings") if isinstance(profile.get("gesture_bindings"), dict) else {}
-        gestures_list = [
-            {
-                "id": str(g.get("gesture_id") or gid),
-                "label": str(g.get("label") or gid),
-                "action": str(g.get("action") or "noop"),
-                "trigger_modality": str(g.get("trigger_modality") or "hand_gesture"),
-                "enabled": bool(g.get("enabled", True)),
-                "custom": bool(g.get("custom", False)),
-            }
-            for gid, g in gestures_map.items()
-            if isinstance(g, dict)
-        ]
-        enabled_gestures = sum(1 for g in gestures_list if g["enabled"])
-        gest_cal = completed.get("hand_gestures") if isinstance(completed.get("hand_gestures"), dict) else None
-        gest_done = enabled_gestures > 0 or bool(gest_cal and gest_cal.get("completed_at"))
-        gest_summary = "Ready" if gest_done else "Not set up"
-
-        def _samples_to_bands(samples: object, count: int = 12) -> list[float]:
-            if not isinstance(samples, list) or not samples:
-                return []
-            valid = [row for row in samples if isinstance(row, list) and row]
-            if not valid:
-                return []
-            dim = min(len(row) for row in valid)
-            if dim <= 0:
-                return []
-            mean = [sum(float(row[i]) for row in valid) / len(valid) for i in range(dim)]
-            buckets: list[float] = []
-            for b in range(count):
-                lo = (b * dim) // count
-                hi = max(lo + 1, ((b + 1) * dim) // count)
-                energy = sum(abs(v) for v in mean[lo:hi]) / max(1, hi - lo)
-                buckets.append(energy)
-            peak = max(buckets) if buckets else 0.0
-            if peak <= 1e-9:
-                return []
-            return [round(min(1.0, max(0.0, 0.22 + 0.78 * (val / peak))), 4) for val in buckets]
-
-        voice_sig_bands: list[float] = []
-        raw_harmonics = voice_cal.get("harmonic_bands") if isinstance(voice_cal, dict) else None
-        if isinstance(raw_harmonics, list) and any(
-            abs(float(v)) > 1e-6 for v in raw_harmonics if isinstance(v, (int, float))
-        ):
-            voice_sig_bands = [
-                round(min(1.0, max(0.0, (float(v) + 6.0) / 12.0)), 4)
-                for v in raw_harmonics
-                if isinstance(v, (int, float))
-            ]
-        elif isinstance(v_rec, dict):
-            voice_sig_bands = _samples_to_bands(v_rec.get("samples"), count=12)
-
-        face_sig_vector = _samples_to_bands(f_rec.get("samples"), count=12) if isinstance(f_rec, dict) else []
-        silent_cues = (
-            [str(w) for w in (silent_cal.get("trained_words") or []) if str(w).strip()]
-            if isinstance(silent_cal, dict)
-            else []
-        )
-
-        return {
-            "id": pid,
-            "actor_id": pid,
-            "name": name,
-            "display_name": name,
-            "actor_kind": str(profile.get("actor_kind") or "human"),
-            "active": pid == self.active_profile_id,
-            "voice_samples_count": voice_samples,
-            "face_samples_count": face_samples,
-            "voice_gate_enabled": self.voice_gate_enabled,
-            "signature": {
-                "voice_bands": voice_sig_bands,
-                "face_vector": face_sig_vector,
-                "silent_speech_cues": silent_cues,
-            },
-            "setups": {
-                "voice_signature": {
-                    "status": "complete" if voice_done else "needs_calibration",
-                    "completed": voice_done,
-                    "summary": voice_summary,
-                    "samples_count": voice_samples,
-                },
-                "face_recognition": {
-                    "status": "complete" if face_done else "needs_calibration",
-                    "completed": face_done,
-                    "summary": face_summary,
-                    "samples_count": face_samples,
-                },
-                "silent_speech": {
-                    "status": "complete" if silent_done else "needs_calibration",
-                    "completed": silent_done,
-                    "summary": silent_summary,
-                },
-                "custom_gestures": {
-                    "status": "complete" if gest_done else "needs_calibration",
-                    "completed": gest_done,
-                    "summary": gest_summary,
-                    "count": enabled_gestures,
-                },
-            },
-            "gestures": gestures_list,
-            "profile": profile,
-        }
+        return rust_daemon_op(
+            "profile_summarize",
+            profile=profile,
+            voice_prints=voice_prints,
+            face_prints=face_prints,
+            active_profile_id=self.active_profile_id,
+            voice_gate_enabled=self.voice_gate_enabled,
+        )["summary"]
 
     async def handle_profiles_list(self, req: dict) -> dict:
         active = await self._ensure_default_profile()
-        voice_prints = voice_gate.read_voice_prints(self.voice_prints_path)
-        face_prints = voice_gate.read_face_prints(self.voice_prints_path)
-        summaries = [self._summarize_profile(p, voice_prints, face_prints) for p in self.profiles.values()]
-        active_summary = next((s for s in summaries if s["active"]), None)
-        active_samples = active_summary["voice_samples_count"] if active_summary else 0
-        return {
-            "ok": True,
-            "active_profile_id": str(active["actor_id"]),
-            "voice_gate_enabled": self.voice_gate_enabled,
-            "voice_samples_count": active_samples,
-            "samples_count": active_samples,
-            "profiles": summaries,
-        }
+        return dict(
+            rust_daemon_op(
+                "hub_profiles_list_summary",
+                profiles=list(self.profiles.values()),
+                active_profile_id=str(active["actor_id"]),
+                voice_gate_enabled=self.voice_gate_enabled,
+                voice_prints=voice_gate.read_voice_prints(self.voice_prints_path),
+                face_prints=voice_gate.read_face_prints(self.voice_prints_path),
+            )
+        )
 
     async def handle_profile_select(self, req: dict) -> dict:
         await self._ensure_default_profile()
-        target_id = str(req.get("actor_id") or req.get("id") or "").strip()
-        if not target_id or target_id not in self.profiles:
-            raise ValueError(f"unknown actor profile: {target_id or '(empty)'}")
-        self.active_profile_id = target_id
-        self._persist_profiles()
-        profile = self.profiles[target_id]
-        return {
-            "ok": True,
-            "id": target_id,
-            "name": profile.get("display_name"),
-            "active_profile_id": target_id,
-            "profile": profile,
-        }
+        return await asyncio.to_thread(self._run_profile_state_op, "select", req)
 
     async def handle_profile_create(self, req: dict) -> dict:
-        display_name = str(req.get("name") or req.get("display_name") or "").strip()
-        if not display_name:
-            raise ValueError("profile_create requires a non-empty name")
-        actor_kind = str(req.get("actor_kind") or "human").strip() or "human"
-        base_id = str(req.get("actor_id") or f"{actor_kind}:{profiles_and_moment_tours._slugify(display_name)}").strip()
-        candidate_id = base_id
-        suffix = 2
-        while candidate_id in self.profiles:
-            candidate_id = f"{base_id}-{suffix}"
-            suffix += 1
-        profile = await asyncio.to_thread(
-            profiles_and_moment_tours.create_profile,
-            display_name,
-            actor_id=candidate_id,
-            actor_kind=actor_kind,
-            talk_shortcut=req.get("talk_shortcut"),
-            preferred_tts_engine=req.get("preferred_tts_engine"),
-            tts_tone=req.get("tts_tone"),
-        )
-        pid = str(profile["actor_id"])
-        self.profiles[pid] = profile
-        if req.get("activate", True) is not False or self.active_profile_id is None:
-            self.active_profile_id = pid
-        self._persist_profiles()
-        return {
-            "ok": True,
-            "id": pid,
-            "name": profile.get("display_name"),
-            "active_profile_id": self.active_profile_id,
-            "profile": profile,
-        }
+        return await asyncio.to_thread(self._run_profile_state_op, "create", req)
 
     async def handle_profile_rename(self, req: dict) -> dict:
         await self._ensure_default_profile()
-        target_id = str(req.get("actor_id") or req.get("id") or self.active_profile_id or "").strip()
-        new_name = str(req.get("name") or req.get("display_name") or "").strip()
-        if not target_id or target_id not in self.profiles:
-            raise ValueError(f"unknown actor profile: {target_id or '(empty)'}")
-        if not new_name:
-            raise ValueError("profile_rename requires a non-empty name")
-        profile = dict(self.profiles[target_id])
-        profile["display_name"] = new_name
-        profile["updated_at"] = profiles_and_moment_tours._now_iso()
-        self.profiles[target_id] = profile
-        self._persist_profiles()
-        return {
-            "ok": True,
-            "id": target_id,
-            "name": new_name,
-            "active_profile_id": self.active_profile_id,
-            "profile": profile,
-        }
+        return await asyncio.to_thread(self._run_profile_state_op, "rename", req)
 
     async def handle_profile_voice_enroll(self, req: dict) -> dict:
         profile = await self._ensure_default_profile()
         req_actor_id = req.get("actor_id") or req.get("id")
         if req_actor_id and str(req_actor_id) in self.profiles:
             profile = self.profiles[str(req_actor_id)]
-        name = str(req.get("name") or req.get("display_name") or profile.get("display_name") or "").strip()
-        if not name:
-            raise ValueError("profile_voice_enroll requires a person name or active profile")
-
-        encoded = req.get("wav_b64") or req.get("audio_b64") or req.get("pcm_b64")
-        if not isinstance(encoded, str) or not encoded.strip():
-            raise ValueError("profile_voice_enroll requires base64 audio (wav_b64, audio_b64, or pcm_b64)")
+        spec = rust_daemon_op(
+            "hub_normalize_profile_voice_enroll",
+            req=req,
+            profile_display_name=str(profile.get("display_name") or ""),
+            brain_rate=int(voice_gate.BRAIN_RATE),
+        )["spec"]
         try:
-            audio_bytes = base64.b64decode(encoded)
+            audio_bytes = base64.b64decode(spec["encoded"])
         except Exception as exc:
             raise ValueError(f"invalid base64 audio payload: {exc}") from exc
 
-        sample_rate = int(req.get("sample_rate") or voice_gate.BRAIN_RATE)
-        consent = req.get("consent")
-        is_me = bool(req.get("me", True))
-
         enrolled = await asyncio.to_thread(
             voice_gate.enroll_voice_sample,
-            name,
+            spec["name"],
             audio_bytes,
-            consent=str(consent) if consent is not None else None,
-            me=is_me,
-            sample_rate=sample_rate,
+            consent=spec["consent"],
+            me=spec["me"],
+            sample_rate=spec["sample_rate"],
             prints_path=self.voice_prints_path,
             embed_fn=self._voice_embed_fn,
         )
-
-        bands = req.get("harmonic_bands")
-        if not isinstance(bands, list) or not bands:
-            bands = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         try:
             updated = await asyncio.to_thread(
                 profiles_and_moment_tours.update_calibration,
                 profile,
                 "voice_signature",
-                {
-                    "harmonic_bands": bands,
-                    "summary": "Ready",
-                },
+                {"harmonic_bands": spec["harmonic_bands"], "summary": "Ready"},
             )
-            pid = str(updated["actor_id"])
-            self.profiles[pid] = updated
+            self.profiles[str(updated["actor_id"])] = updated
             self._persist_profiles()
         except Exception as exc:
             log(f"profile voice_signature calibration sync skipped: {exc}")
@@ -1969,22 +1319,15 @@ class Hub:
             if gate is not None and hasattr(gate, "reload"):
                 gate.reload(self.voice_prints_path)
                 reloaded += 1
-
         return {
             "ok": True,
-            "person": enrolled["person"],
-            "name": enrolled["name"],
-            "samples_count": enrolled["samples_count"],
-            "prior_samples_count": enrolled["prior_samples_count"],
-            "match_score": enrolled["match_score"],
+            **{k: enrolled[k] for k in ("person", "name", "samples_count", "prior_samples_count", "match_score")},
             "reloaded_sessions": reloaded,
             "active_profile_id": self.active_profile_id,
         }
 
     async def handle_voice_gate_set(self, req: dict) -> dict:
-        enabled = req.get("enabled")
-        if not isinstance(enabled, bool):
-            raise ValueError("voice_gate_set requires a boolean 'enabled' field")
+        enabled = bool(rust_daemon_op("hub_voice_gate_validate", req=req)["enabled"])
         self.voice_gate_enabled = enabled
         if self.cfg is not None:
             self.cfg.voice_gate_enabled = enabled
@@ -2000,12 +1343,7 @@ class Hub:
                 persist_config_bool("voice_gate_enabled", enabled, path=self.config_path)
             except OSError as exc:
                 log(f"voice_gate_enabled config persist skipped: {exc}")
-        return {
-            "ok": True,
-            "enabled": self.voice_gate_enabled,
-            "voice_gate_enabled": self.voice_gate_enabled,
-            "updated_sessions": updated_sessions,
-        }
+        return {"ok": True, "enabled": enabled, "voice_gate_enabled": enabled, "updated_sessions": updated_sessions}
 
     def _persist_dynamic_tours(self) -> None:
         if self.dynamic_tours_path is not None:
@@ -2014,121 +1352,39 @@ class Hub:
             except Exception as exc:
                 log(f"moment tours persist skipped: {exc}")
 
-    async def _resolve_profile(self, req: dict, *, create_if_missing: bool = False) -> dict:
-        actor_id = req.get("actor_id") or self.active_profile_id
-        if actor_id and str(actor_id) in self.profiles:
-            return self.profiles[str(actor_id)]
-        if create_if_missing or req.get("display_name"):
-            display_name = str(req.get("display_name") or actor_id or "Primary Actor").strip()
-            profile = await asyncio.to_thread(
-                profiles_and_moment_tours.create_profile,
-                display_name,
-                actor_id=str(actor_id) if actor_id else None,
-                actor_kind=str(req.get("actor_kind") or "human"),
-                talk_shortcut=req.get("talk_shortcut"),
-                preferred_tts_engine=req.get("preferred_tts_engine"),
-                tts_tone=req.get("tts_tone"),
-            )
-            pid = str(profile["actor_id"])
-            self.profiles[pid] = profile
-            if req.get("activate", True) or self.active_profile_id is None:
-                self.active_profile_id = pid
-            self._persist_profiles()
-            return profile
-        raise ValueError(f"unknown actor profile: {actor_id or '(no active profile)'}")
-
     async def handle_profile_get(self, req: dict) -> dict:
-        if req.get("list") is True:
-            return {
-                "ok": True,
-                "active_profile_id": self.active_profile_id,
-                "profiles": list(self.profiles.values()),
-            }
-        profile = await self._resolve_profile(req, create_if_missing=bool(req.get("create", False)))
-        if req.get("activate") is True:
-            self.active_profile_id = str(profile["actor_id"])
-            self._persist_profiles()
-        return {"ok": True, "profile": profile, "active_profile_id": self.active_profile_id}
+        return await asyncio.to_thread(self._run_profile_state_op, "get", req)
 
     async def handle_profile_set_calibration(self, req: dict, *, fallback_kind: str | None = None) -> dict:
-        kind = str(req.get("calibration_kind") or req.get("kind") or fallback_kind or "").strip()
-        data = req.get("data")
-        if not isinstance(data, dict):
-            raise ValueError("profile_set_calibration requires a data object")
-        profile = await self._resolve_profile(req, create_if_missing=bool(req.get("display_name")))
-        updated = await asyncio.to_thread(profiles_and_moment_tours.update_calibration, profile, kind, data)
-        pid = str(updated["actor_id"])
-        self.profiles[pid] = updated
-        if self.active_profile_id is None:
-            self.active_profile_id = pid
-        self._persist_profiles()
-        setups = await asyncio.to_thread(profiles_and_moment_tours.list_returnable_setups, updated)
-        return {"ok": True, "profile": updated, "setups": setups}
+        return await asyncio.to_thread(self._run_profile_state_op, "set_calibration", req, fallback_kind=fallback_kind)
 
     async def handle_profile_set_gesture(self, req: dict) -> dict:
-        gesture_id = str(req.get("gesture_id") or "").strip()
-        action_spec = req.get("action_spec")
-        if not isinstance(action_spec, dict):
-            raise ValueError("profile_set_gesture requires an action_spec object")
-        profile = await self._resolve_profile(req, create_if_missing=bool(req.get("display_name")))
-        updated = await asyncio.to_thread(
-            profiles_and_moment_tours.set_custom_gesture, profile, gesture_id, action_spec
-        )
-        pid = str(updated["actor_id"])
-        self.profiles[pid] = updated
-        self._persist_profiles()
-        return {"ok": True, "profile": updated}
+        return await asyncio.to_thread(self._run_profile_state_op, "set_gesture", req)
 
     async def handle_profile_returnable_setups(self, req: dict) -> dict:
         if not req.get("actor_id") and not req.get("display_name"):
-            profile = await self._ensure_default_profile()
-        else:
-            profile = await self._resolve_profile(req, create_if_missing=bool(req.get("display_name")))
-        setups = await asyncio.to_thread(profiles_and_moment_tours.list_returnable_setups, profile)
-        return {"ok": True, **setups}
+            await self._ensure_default_profile()
+        return await asyncio.to_thread(self._run_profile_state_op, "returnable_setups", req)
 
     async def handle_moment_tour_brief(self, req: dict) -> dict:
-        profile = req.get("person_profile")
-        if profile is None:
-            actor_id = req.get("actor_id") or self.active_profile_id
-            if actor_id and str(actor_id) in self.profiles:
-                profile = self.profiles[str(actor_id)]
-        brief = await asyncio.to_thread(
-            profiles_and_moment_tours.moment_tour_brief,
-            profile,
-            req.get("current_context") if isinstance(req.get("current_context"), dict) else {},
-            tools_dir=req.get("tools_dir"),
-            capabilities=req.get("capabilities") if isinstance(req.get("capabilities"), list) else None,
-            max_demos=req.get("max_demos"),
-        )
+        args = rust_daemon_op("hub_normalize_handler_args", handler="moment_tour_brief", req=req, extra={"active_profile_id": self.active_profile_id})["args"]
+        profile = req.get("person_profile") if args["has_inline_profile"] else (self.profiles.get(str(args["actor_id"])) if args["actor_id"] else None)
+        brief = await asyncio.to_thread(profiles_and_moment_tours.moment_tour_brief, profile, args["current_context"], tools_dir=args["tools_dir"], capabilities=args["capabilities"], max_demos=args["max_demos"])
         return {"ok": True, "brief": brief}
 
     async def handle_moment_tour_publish(self, req: dict) -> dict:
-        spec = req.get("spec")
-        if not isinstance(spec, dict):
-            raise ValueError("moment_tour_publish requires a spec object")
-        existing = self.dynamic_tours.get(str(spec.get("id") or ""))
-        compiled = await asyncio.to_thread(
-            profiles_and_moment_tours.compile_moment_tour,
-            spec,
-            earlier=existing,
-            authored_by=req.get("authored_by"),
+        res = await asyncio.to_thread(
+            rust_daemon_op,
+            "hub_moment_tour_publish_op",
+            req=req,
+            dynamic_tours=self.dynamic_tours,
+            read_data_dir=profiles_and_moment_tours._read_data_dir(profiles_and_moment_tours._MOMENT_TOUR_REL),
         )
-        tour = compiled["tour"]
-        tid = str(tour["id"])
-        self.dynamic_tours[tid] = tour
+        self.dynamic_tours = dict(res["dynamic_tours"])
         self._persist_dynamic_tours()
-        out: dict = {
-            "ok": True,
-            "tour": tour,
-            "tour_id": tid,
-            "category": compiled["category"],
-            "returnable": compiled["returnable"],
-        }
-        if req.get("start_now") is True:
-            out["started"] = await self.handle_tour(
-                {"action": "start", "tour_id": tid, "demonstrate": bool(req.get("demonstrate", False))}
-            )
+        out = dict(res["response"])
+        if res.get("start_now"):
+            out["started"] = await self.handle_tour({"action": "start", "tour_id": res["tour_id"], "demonstrate": bool(res.get("demonstrate"))})
         return out
 
     def _persist_byo_models(self) -> None:
@@ -2138,28 +1394,27 @@ class Hub:
             except OSError as exc:
                 log(f"byo models save failed: {exc}")
 
-    async def handle_harnesses_list(self, req: dict) -> dict:
-        out = await asyncio.to_thread(
-            harnesses_and_byo.list_harnesses,
-            path_env=req.get("path_env") if isinstance(req.get("path_env"), str) else None,
-            apps_dir=req.get("apps_dir") if isinstance(req.get("apps_dir"), (str, list)) else None,
-            extra_harnesses=req.get("extra_harnesses") if isinstance(req.get("extra_harnesses"), list) else None,
-            env=req.get("env") if isinstance(req.get("env"), dict) else None,
+    def _run_byo_state_op(self, action: str, req: dict) -> dict:
+        out = rust_daemon_op(
+            "hub_byo_state_op",
+            action=action,
+            store=self.byo_models_store,
+            req=req,
+            read_data_dir=harnesses_and_byo._read_data_dir(),
         )
-        return {"ok": True, **out}
+        if out.get("changed"):
+            self.byo_models_store = dict(out["store"])
+            self._persist_byo_models()
+        return dict(out["response"])
+
+    async def handle_harnesses_list(self, req: dict) -> dict:
+        args = rust_daemon_op("hub_normalize_handler_args", handler="harnesses_list", req=req)["args"]
+        return {"ok": True, **await asyncio.to_thread(harnesses_and_byo.list_harnesses, **args)}
 
     async def handle_action_ladder_resolve(self, req: dict) -> dict:
-        task = str(req.get("task") or "")
-        res = await asyncio.to_thread(
-            action_ladder.resolve_ladder,
-            task,
-            domain=req.get("domain") if isinstance(req.get("domain"), str) else None,
-            app=req.get("app") if isinstance(req.get("app"), str) else None,
-            available_interfaces=req.get("available_interfaces"),
-            failed_rungs=req.get("failed_rungs"),
-            extra_rungs=req.get("extra_rungs") if isinstance(req.get("extra_rungs"), list) else None,
-            config=req.get("config") if isinstance(req.get("config"), dict) else None,
-        )
+        args = rust_daemon_op("hub_normalize_handler_args", handler="action_ladder_resolve", req=req)["args"]
+        task = args.pop("task")
+        res = await asyncio.to_thread(action_ladder.resolve_ladder, task, **args)
         return {"ok": True, **res.to_dict()}
 
     async def handle_action_ladder_config(self, _req: dict) -> dict:
@@ -2167,142 +1422,52 @@ class Hub:
         return {"ok": True, "config": cfg}
 
     async def handle_byo_models_list(self, req: dict) -> dict:
-        providers = await asyncio.to_thread(harnesses_and_byo.list_byo_provider_templates)
-        return {
-            "ok": True,
-            "models": list(self.byo_models_store.get("models") or []),
-            "providers": providers,
-        }
+        return await asyncio.to_thread(self._run_byo_state_op, "list", req)
 
     async def handle_byo_models_save(self, req: dict) -> dict:
-        entry = req.get("entry")
-        if entry is None:
-            entry = {k: v for k, v in req.items() if k not in ("op", "token", "client", "kind")}
-        if not isinstance(entry, dict):
-            raise ValueError("byo_models_save requires an entry object")
-        out = await asyncio.to_thread(harnesses_and_byo.upsert_custom_model, self.byo_models_store, entry)
-        self.byo_models_store = out["store"]
-        self._persist_byo_models()
-        return {
-            "ok": True,
-            "entry": out["entry"],
-            "created": bool(out["created"]),
-            "models": list(self.byo_models_store.get("models") or []),
-        }
+        return await asyncio.to_thread(self._run_byo_state_op, "save", req)
 
     async def handle_byo_models_remove(self, req: dict) -> dict:
-        model_id = str(req.get("id") or "").strip()
-        if not model_id:
-            raise ValueError("byo_models_remove requires an id")
-        out = await asyncio.to_thread(harnesses_and_byo.remove_custom_model, self.byo_models_store, model_id)
-        self.byo_models_store = out["store"]
-        self._persist_byo_models()
-        return {
-            "ok": True,
-            "removed": bool(out["removed"]),
-            "removed_id": out["removed_id"],
-            "models": list(self.byo_models_store.get("models") or []),
-        }
+        return await asyncio.to_thread(self._run_byo_state_op, "remove", req)
 
     async def handle_tour(self, req: dict) -> dict:
-        """Returnable, self-demonstrating interactive tours powered by existing canonical tools/guided-tours."""
-        action = str(req.get("action") or "status").strip().lower()
-        if action == "list":
-            items = [
-                {
-                    "id": t.get("id"),
-                    "title": t.get("title"),
-                    "summary": t.get("summary"),
-                    "category": t.get("category", "onboarding"),
-                    "returnable": bool(t.get("returnable", True)),
-                    "steps": len(t.get("steps") or []),
-                }
-                for t in self.all_tours()
-            ]
-            return {"ok": True, "tours": items, "active": self.tour_state is not None}
-        if action == "status":
-            if self.tour_state is None:
-                return {"ok": True, "active": False}
-            return {
-                "ok": True,
-                "active": True,
-                "tour_id": self.tour_state["tour"].get("id"),
-                "cursor": self.tour_state["cursor"],
-                "step": self.tour_state["step"],
-            }
-        if action == "stop":
+        """Returnable, self-demonstrating interactive tours powered by native Rust `hub_lifecycle.rs` + `tours_engine.rs`."""
+        res = await asyncio.to_thread(
+            rust_daemon_op,
+            "hub_tour_state_op",
+            req=req,
+            tour_state=self.tour_state,
+            static_tours=tours.load_tours(),
+            dynamic_tours=self.dynamic_tours,
+        )
+        kind = res["kind"]
+        if kind == "immediate":
+            return dict(res["response"])
+        if kind == "stop":
             self.tour_state = None
-            for cid in ("tour:active", "tour:demo", "tour:demo-card", "proactive:tour-demo-suggestion"):
+            for cid in res["clear_ids"]:
                 _, next_items = await asyncio.to_thread(placed_items.clear_items, self.placed_items, {"item_id": cid})
                 self.set_placed_items(next_items)
-            self.pending_suggestions.pop("tour-demo-suggestion", None)
-            return {"ok": True, "active": False}
-        if action == "demonstrate":
-            if self.tour_state is None:
-                raise ValueError("no active tour to demonstrate; start a tour first")
-            demo = await self._run_tour_demo(self.tour_state["step"])
-            return {"ok": True, "step": self.tour_state["step"], "demo": demo}
-        if action in ("start", "restart"):
-            tour = self.get_tour(req.get("tour_id"))
-            stepped = await asyncio.to_thread(tours.step_tour, tour, action)
-        elif action in ("advance", "back", "jump"):
-            if self.tour_state is None:
-                raise ValueError(f"cannot {action}: no active tour")
-            tour = self.tour_state["tour"]
-            stepped = await asyncio.to_thread(
-                tours.step_tour,
-                tour,
-                action,
-                self.tour_state["cursor"],
-                answer=req.get("answer"),
-                step_id=req.get("step_id"),
-            )
-        else:
-            raise ValueError(f"unknown tour action: {action}")
-        finished = bool(stepped.get("finished"))
-        if finished:
+            self.pending_suggestions.pop(res["pop_suggestion"], None)
+            return dict(res["response"])
+        if kind == "demonstrate":
+            demo = await self._run_tour_demo(res["step"])
+            return {"ok": True, "step": res["step"], "demo": demo}
+        if kind == "finished":
             self.tour_state = None
-            await self._render_tour_card(tour, None, stepped["cursor"])
-            return {
-                "ok": True,
-                "tour_id": tour.get("id"),
-                "cursor": stepped["cursor"],
-                "step": stepped.get("step"),
-                "finished": True,
-            }
-        self.tour_state = {"tour": tour, "cursor": stepped["cursor"], "step": stepped["step"]}
-        demo_out = await self._run_tour_demo(stepped["step"]) if bool(req.get("demonstrate")) else None
-        demo_note = None
-        if isinstance(demo_out, dict):
-            if demo_out.get("kind") == "dry_run_parallel_trigger":
-                actors = [a.get("actor") for a in demo_out.get("actions", [])]
-                demo_note = f"Planned parallel actors: {', '.join(str(a) for a in actors)}"
-            elif demo_out.get("kind") == "proactive_demo_card":
-                demo_note = "Suggestion card pinned (waiting for your approval)"
-        placed = await self._render_tour_card(tour, stepped["step"], stepped["cursor"], demo_note=demo_note)
-        return {
-            "ok": True,
-            "tour_id": tour.get("id"),
-            "cursor": stepped["cursor"],
-            "step": stepped["step"],
-            "finished": False,
-            "placed": placed,
-            "demo": demo_out,
-        }
+            await self._render_tour_card(res["tour"], None, res["cursor"])
+            return dict(res["response"])
+        self.tour_state = res["tour_state"]
+        demo_out = await self._run_tour_demo(res["step"]) if res.get("demonstrate") else None
+        demo_note = rust_daemon_op("tours_demo_note", demo_out=demo_out).get("note")
+        placed = await self._render_tour_card(res["tour"], res["step"], res["cursor"], demo_note=demo_note)
+        return {"ok": True, "tour_id": res["tour_id"], "cursor": res["cursor"], "step": res["step"], "finished": False, "placed": placed, "demo": demo_out}
 
     async def record_tour_signal(self, ref: str) -> dict | None:
-        """Feed a live xdive event into canonical tools/guided-tours may-advance; auto-advance if satisfied."""
+        """Feed a live xdive event into native Rust `hub_tour_check_signal`; auto-advance if satisfied."""
         if self.tour_state is None:
             return None
-        step = self.tour_state.get("step") or {}
-        cond = step.get("advance_condition")
-        if not isinstance(cond, dict):
-            return None
-        try:
-            ok = await asyncio.to_thread(tours.may_advance, cond, {"surface_completion_refs": [ref]})
-        except Exception:
-            return None
-        if ok:
+        if rust_daemon_op("hub_tour_check_signal", tour_state=self.tour_state, ref=ref)["advance"]:
             return await self.handle_tour({"action": "advance"})
         return None
 
@@ -2327,13 +1492,17 @@ class Hub:
         nonce = data.pop("owner_nonce", None)
         presented = data.pop("owner_proof", None)
         data.pop("owner_token", None)  # the old form: the raw token is no longer accepted
-        token = self._owner_token
-        if token is None or not _valid_nonce(nonce) or not isinstance(presented, str) or nonce in self._nonces:
-            return None
-        if not hmac.compare_digest(presented.encode(), owner_proof(token, OWNER_APP_ROLE, nonce).encode()):
+        proof = rust_daemon_op(
+            "hub_verify_owner_proof",
+            token=self._owner_token,
+            nonce=nonce if isinstance(nonce, str) else None,
+            presented=presented if isinstance(presented, str) else None,
+            used_nonces=list(self._nonces),
+        ).get("proof")
+        if proof is None:
             return None
         self._nonces.add(nonce)
-        return owner_proof(token, OWNER_BRAIN_ROLE, nonce)
+        return str(proof)
 
     def is_owner(self, data) -> bool:
         return self.owner_proof(data) is not None
@@ -2360,12 +1529,8 @@ class Hub:
                 raw = await ws.recv()
             if not isinstance(raw, str):
                 raise ValueError
-            first = json.loads(raw)
-            if not isinstance(first["data"], dict):
-                raise ValueError
-            if first["type"] != "session.create":
-                raise ValueError
-            proof = self.owner_proof(first["data"])  # pops the owner fields before anything sees the data
+            first_data = rust_daemon_op("hub_ws_validate_session_create", raw=raw)["data"]
+            proof = self.owner_proof(first_data)  # pops the owner fields before anything sees the data
             if proof is None and self.owner_only:
                 # The app's brain: another local process or user gets no
                 # session, so no planning on the user's keys and no notes.
@@ -2373,7 +1538,7 @@ class Hub:
                 return
             s.owner = proof is not None
             s.owner_proof = proof
-            await s.create(first["data"])
+            await s.create(first_data)
             self.sessions.add(s)
             if not self._live_actors_published and not os.environ.get("XDIVE_ACTORS_FILE"):
                 with suppress(Exception):
@@ -2426,9 +1591,9 @@ class Hub:
             if not isinstance(client, str):
                 raise ValueError("present needs a client")
             connection = self.hearing.listeners[client]
-            ago = req.get("ago_s")
-            if isinstance(ago, (int, float)) and not isinstance(ago, bool) and 0 <= ago <= 30 * 86400:
-                connection.active = self.hearing.clock() - ago
+            sp = rust_daemon_op("hub_normalize_stay_present", req=req)["spec"]
+            if sp["ago_s"] is not None:
+                connection.active = self.hearing.clock() - float(sp["ago_s"])
             target_listener = connection
             if (name := clean_name(req.get("name"))) is not None:
                 lid = listener_id(client, name)
@@ -2436,12 +1601,12 @@ class Hub:
                     named = self.hearing.touch(lid, connection.kind, name, connection.where)
                     named.active = connection.active
                 target_listener = self.hearing.listeners[lid]
-            if isinstance(req.get("provider"), str) and req["provider"].strip():
-                target_listener.provider = req["provider"].strip()
-            if isinstance(req.get("ephemeral"), bool):
-                target_listener.ephemeral = req["ephemeral"]
-            if isinstance(req.get("working_on"), str) and req["working_on"].strip():
-                target_listener.working_on = req["working_on"].strip()[:160]
+            if sp["provider"] is not None:
+                target_listener.provider = sp["provider"]
+            if sp["ephemeral"] is not None:
+                target_listener.ephemeral = sp["ephemeral"]
+            if sp["working_on"] is not None:
+                target_listener.working_on = sp["working_on"]
             connection.present += 1
             self._present_writers.setdefault(client, set()).add(writer)
             self.hearing.changed()
@@ -2466,19 +1631,20 @@ class Hub:
             writer.close()
 
     async def listen(self, reader, client, req) -> dict | None:
-        """The next utterance for `client`; None after the timeout or once
-        the caller hangs up (its end of the connection closes)."""
-        if not isinstance(client, str):
-            raise ValueError("listen needs a client")
-        if not self.sessions:
-            raise ValueError(NOT_RUNNING)
-        timeout_s = req.get("timeout_s", 60)
-        if not isinstance(timeout_s, (int, float)) or isinstance(timeout_s, bool):
-            raise ValueError("invalid timeout_s")
+        """The next utterance for `client`; None after the timeout or once the caller hangs up."""
+        timeout_s = float(
+            rust_daemon_op(
+                "hub_listen_validate",
+                client=client,
+                has_sessions=bool(self.sessions),
+                timeout_s=req.get("timeout_s", 60),
+                not_running=NOT_RUNNING,
+            )["timeout_s"]
+        )
         gone = asyncio.ensure_future(reader.read(1))
         try:
             heard = await self.hearing.next(
-                client, req.get("name"), float(timeout_s), gone, background=req.get("background") is True
+                client, req.get("name"), timeout_s, gone, background=req.get("background") is True
             )
             if heard is not None:
                 heard["id"] = listener_id(client, clean_name(req.get("name")))  # who to give it back to
@@ -2492,313 +1658,128 @@ class Hub:
         self._loop = asyncio.get_running_loop()
         self._control_tasks.add(task)
         client = heard = None
+        req: dict = {}
         try:
             try:
                 async with asyncio.timeout(5):
                     line = await _read_control_line(reader)
-                req = json.loads(line)
-                if token is not None:  # Windows loopback port: anyone local can connect
-                    presented = req.pop("token", None) if isinstance(req, dict) else None
-                    if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
-                        raise ValueError("unauthorized")
-                # Each MCP client names itself: its calls make it the most
-                # recently active listener (hearing.py).
-                client = req.pop("client", None)
-                kind = req.pop("kind", None)
-                where = wake.clean_where(req.pop("where", None))  # which chat it is, to wake it (wake.py)
+                cls = rust_daemon_op(
+                    "hub_classify_control_op",
+                    raw_line=line.decode("utf-8", errors="replace"),
+                    token=token,
+                    has_sessions=bool(self.sessions),
+                    session_count=len(self.sessions),
+                    draw_verbs=list(marks_adapter.ALL_DRAW_VERBS),
+                    has_bridge=self._screen_layer_bridge is not None,
+                )
+                route, op, client, kind, where, req = str(cls["route"]), str(cls["op"]), cls["client"], cls["kind"], cls["where"], dict(cls["req"])
                 if client is not None:
                     self.hearing.touch(client, kind, where=where)
-                if req.get("op") in ("status", "hello"):
+                if route == "error":
+                    raise ValueError(str(cls["error_message"]))
+                elif route == "status":
                     bridge = self._screen_layer_bridge
-                    result = {
-                        "value": {
-                            "ok": True,
-                            "sessions": len(self.sessions),
-                            "actors": len(self.actors),
-                            "voice_gate_enabled": self.voice_gate_enabled,
-                            "screen_layer_url": bridge.url if bridge is not None else "",
-                            "screen_layer_ws_url": bridge.ws_url if bridge is not None else "",
-                        }
-                    }
-                elif req.get("op") == "present":
+                    result = {"value": rust_daemon_op("hub_status_payload", sessions=len(self.sessions), actors=len(self.actors), voice_gate_enabled=self.voice_gate_enabled, bridge_url=bridge.url if bridge is not None else "", bridge_ws_url=bridge.ws_url if bridge is not None else "")["value"]}
+                elif route == "present":
                     await self.stay_present(reader, writer, client, req)
                     return
-                elif req.get("op") == "listen":
+                elif route == "listen":
                     result = {"value": (heard := await self.listen(reader, client, req))}
-                elif req.get("op") == "mic":  # the one row a gesture writes: {"op": "mic", "state": "paused"|"open"}
+                elif route == "mic":
                     for s in list(self.sessions):
-                        await s.set_mic(req.get("state"), how=str(req.get("how") or client or "control")[:40])
+                        await s.set_mic(cls["mic_state"], how=str(cls["mic_how"]))
                     result = {"value": "ok"}
-                elif req.get("op") == "whoami":
-                    if not isinstance(client, str):
-                        raise ValueError("whoami needs a client")
+                elif route == "whoami":
                     result = {"value": self.hearing.whoami(client)}
-                elif req.get("op") == "put":
-                    put_req = {k: v for k, v in req.items() if k != "op"}
-                    if not put_req.get("made_by"):
-                        agent = self.hearing.agent_of(client) if client else None
-                        put_req["made_by"] = (agent.name or agent.kind) if agent else (client or "person")
+                elif route == "put":
+                    agent = self.hearing.agent_of(client) if client else None
+                    put_req = rust_daemon_op("hub_put_prepare", req=req, agent_name=agent.name if agent else None, agent_kind=agent.kind if agent else None, client=client)["put_req"]
                     placed, next_items = await asyncio.to_thread(placed_items.put_item, self.placed_items, put_req)
                     self.set_placed_items(next_items)
                     await self._sync_placed_to_bridge({**put_req, **placed})
                     if not str(placed.get("item_id") or "").startswith("tour:"):
                         await self.record_tour_signal("xdive:put")
                     result = {"value": {"placed": placed, "count": len(next_items)}}
-                elif req.get("op") == "clear_placed":
-                    filt = {k: v for k, v in req.items() if k != "op"}
-                    prev_ids = {str(it.get("item_id") or "") for it in self.placed_items}
-                    removed, next_items = await asyncio.to_thread(placed_items.clear_items, self.placed_items, filt)
+                elif route == "clear_placed":
+                    prev_items = list(self.placed_items)
+                    removed, next_items = await asyncio.to_thread(placed_items.clear_items, self.placed_items, cls["filter"])
                     self.set_placed_items(next_items)
-                    kept_ids = {str(it.get("item_id") or "") for it in next_items}
-                    for removed_id in prev_ids - kept_ids:
+                    for removed_id in rust_daemon_op("hub_clear_placed_diff", prev_items=prev_items, next_items=next_items)["removed_ids"]:
                         await self._remove_from_bridge(removed_id)
                     result = {"value": {"removed": removed, "count": len(next_items)}}
-                elif req.get("op") == "list_placed":
-                    filt = {k: v for k, v in req.items() if k != "op"}
-                    items = await asyncio.to_thread(placed_items.list_items, self.placed_items, filt)
-                    result = {"value": {"items": items}}
-                elif req.get("op") == "set_actor_filter":
-                    actor_ids = req.get("actor_ids")
-                    if actor_ids is None:
-                        self.actor_filter = None
-                    else:
-                        self.actor_filter = {
-                            "actor_ids": list(actor_ids),
-                            "include_unassigned": bool(req.get("include_unassigned", False)),
-                        }
+                elif route == "list_placed":
+                    result = {"value": {"items": await asyncio.to_thread(placed_items.list_items, self.placed_items, cls["filter"])}}
+                elif route == "set_actor_filter":
+                    self.actor_filter = rust_daemon_op("hub_normalize_actor_filter", actor_ids=req.get("actor_ids"), include_unassigned=req.get("include_unassigned", False))["filter"]
                     self.set_placed_items(self.placed_items)
                     await self.record_tour_signal("xdive:filter")
                     result = {"value": {"filter": self.actor_filter, "visible_count": len(self.visible_placed_items())}}
-                elif req.get("op") == "get_actor_filter":
+                elif route == "get_actor_filter":
                     result = {"value": {"filter": self.actor_filter, "visible_count": len(self.visible_placed_items())}}
-                elif req.get("op") == "proactive_suggest":
-                    result = {"value": await self.handle_proactive_suggest(req)}
-                elif req.get("op") == "proactive_decide":
-                    result = {"value": await self.handle_proactive_decide(req)}
-                elif req.get("op") == "decision_respond":
+                elif route == "decision_respond":
                     result = {"value": await self.handle_decision_respond(req, fallback_actor=client or "actor:local")}
-                elif req.get("op") == "tour":
-                    result = {"value": await self.handle_tour(req)}
-                elif req.get("op") == "moment_tour_brief":
-                    result = {"value": await self.handle_moment_tour_brief(req)}
-                elif req.get("op") == "moment_tour_publish":
-                    result = {"value": await self.handle_moment_tour_publish(req)}
-                elif req.get("op") == "profile_get":
-                    result = {"value": await self.handle_profile_get(req)}
-                elif req.get("op") == "profiles_list":
-                    result = {"value": await self.handle_profiles_list(req)}
-                elif req.get("op") == "profile_select":
-                    result = {"value": await self.handle_profile_select(req)}
-                elif req.get("op") == "profile_create":
-                    result = {"value": await self.handle_profile_create(req)}
-                elif req.get("op") == "profile_rename":
-                    result = {"value": await self.handle_profile_rename(req)}
-                elif req.get("op") == "profile_voice_enroll":
-                    result = {"value": await self.handle_profile_voice_enroll(req)}
-                elif req.get("op") == "voice_gate_set":
-                    result = {"value": await self.handle_voice_gate_set(req)}
-                elif req.get("op") == "profile_set_calibration":
+                elif route == "profile_set_calibration":
                     result = {"value": await self.handle_profile_set_calibration(req, fallback_kind=kind)}
-                elif req.get("op") == "profile_set_gesture":
-                    result = {"value": await self.handle_profile_set_gesture(req)}
-                elif req.get("op") == "profile_returnable_setups":
-                    result = {"value": await self.handle_profile_returnable_setups(req)}
-                elif req.get("op") == "harnesses_list":
-                    result = {"value": await self.handle_harnesses_list(req)}
-                elif req.get("op") == "action_ladder_resolve":
-                    result = {"value": await self.handle_action_ladder_resolve(req)}
-                elif req.get("op") == "action_ladder_config":
-                    result = {"value": await self.handle_action_ladder_config(req)}
-                elif req.get("op") == "installed_harnesses":
-                    result = {"value": await self.handle_installed_harnesses(req)}
-                elif req.get("op") == "actor_open_in":
-                    result = {"value": await self.handle_actor_open_in(req)}
-                elif req.get("op") == "attach_all_harnesses":
-                    result = {"value": await self.handle_attach_all_harnesses(req)}
-                elif req.get("op") == "invite_chat_line":
-                    result = {"value": await self.handle_invite_chat_line(req)}
-                elif req.get("op") == "actor_leave":
-                    result = {"value": await self.handle_actor_leave(req)}
-                elif req.get("op") == "actors_live":
-                    result = {"value": await self.handle_actors_live(req)}
-                elif req.get("op") == "actor_steer":
+                elif route == "actor_steer":
                     result = {"value": await self.handle_actor_steer(req, default_from=client or "person")}
-                elif req.get("op") == "set_targeted_actors":
-                    result = {"value": await self.handle_set_targeted_actors(req)}
-                elif req.get("op") == "get_targeted_actors":
-                    result = {"value": await self.handle_get_targeted_actors(req)}
-                elif req.get("op") == "byo_models_list":
-                    result = {"value": await self.handle_byo_models_list(req)}
-                elif req.get("op") == "byo_models_save":
-                    result = {"value": await self.handle_byo_models_save(req)}
-                elif req.get("op") == "byo_models_remove":
-                    result = {"value": await self.handle_byo_models_remove(req)}
-                elif req.get("op") == "trigger":
+                elif route == "async_handler":
+                    result = {"value": await getattr(self, str(cls["handler"]))(req)}
+                elif route == "trigger":
                     out = await self.handle_trigger(req, client or "person")
                     await self.record_tour_signal("xdive:trigger")
                     result = {"value": out}
-                elif req.get("op") == "worker_busy":
-                    chat_id = str(req.get("chat") or req.get("session_id") or client or "").strip()
-                    if not chat_id:
-                        raise ValueError("worker_busy requires chat or client")
-                    busy_flag = bool(req.get("busy", True))
-                    snap = wake.set_worker_busy(chat_id, busy_flag)
-                    result = {"value": {"ok": True, "mailbox": snap}}
-                elif req.get("op") == "worker_idle":
-                    chat_id = str(req.get("chat") or req.get("session_id") or client or "").strip()
-                    if not chat_id:
-                        raise ValueError("worker_idle requires chat or client")
-                    flushed_err = await wake.mark_worker_idle(chat_id)
-                    result = {"value": {"ok": flushed_err is None, "error": flushed_err, "mailbox": wake.mailbox_state(chat_id)}}
-                elif req.get("op") == "wake_status":
-                    chat_id = req.get("chat") if isinstance(req.get("chat"), str) and req["chat"].strip() else None
-                    result = {
-                        "value": {
-                            "ok": True,
-                            "mailbox": wake.mailbox_state(chat_id),
-                            "active_spawns": wake.active_spawns(include_finished=bool(req.get("include_finished", True))),
-                            "open_sessions": self.open_session_rows(),
-                        }
-                    }
-                elif req.get("op") == "space_layer_grant":
-                    result = {"value": space_layers.space_layer_grant(self.space_layer_store(), req)}
-                elif req.get("op") == "space_layer_revoke":
-                    result = {"value": space_layers.space_layer_revoke(self.space_layer_store(), req)}
-                elif req.get("op") == "space_layer_publish":
-                    pub_res = space_layers.space_layer_publish(self.space_layer_store(), req)
-                    item_row = pub_res.get("item") if isinstance(pub_res, dict) else None
-                    if (
-                        isinstance(item_row, dict)
-                        and item_row.get("kind") == "cursor"
-                        and self.lead_mode_state.get("enabled")
-                        and item_row.get("actor_id") == self.lead_mode_state.get("leader_actor_id")
-                    ):
-                        payload = item_row.get("payload") if isinstance(item_row.get("payload"), dict) else {}
-                        if payload.get("x") is not None and payload.get("y") is not None:
-                            self.lead_mode_state = space_layers.normalize_lead_mode(
-                                {
-                                    "enabled": True,
-                                    "leader_actor_id": item_row["actor_id"],
-                                    "space_id": item_row.get("space_id"),
-                                    "x": payload["x"],
-                                    "y": payload["y"],
-                                    "now": item_row.get("updated_at"),
-                                },
-                                current=self.lead_mode_state,
-                            )
+                elif route == "worker_busy":
+                    result = {"value": {"ok": True, "mailbox": wake.set_worker_busy(str(cls["chat_id"]), bool(cls["busy"]))}}
+                elif route == "worker_idle":
+                    flushed_err = await wake.mark_worker_idle(str(cls["chat_id"]))
+                    result = {"value": {"ok": flushed_err is None, "error": flushed_err, "mailbox": wake.mailbox_state(str(cls["chat_id"]))}}
+                elif route == "wake_status":
+                    result = {"value": {"ok": True, "mailbox": wake.mailbox_state(cls.get("chat_id")), "active_spawns": wake.active_spawns(include_finished=bool(cls["include_finished"])), "open_sessions": self.open_session_rows()}}
+                elif route == "space_layer":
+                    if op == "space_layer_publish":
+                        pub_res = space_layers.space_layer_publish(self.space_layer_store(), req)
+                        lead_req = rust_daemon_op("hub_lead_mode_cursor_req", item=pub_res.get("item") if isinstance(pub_res, dict) else None, lead_mode_state=self.lead_mode_state).get("req")
+                        if isinstance(lead_req, dict):
+                            self.lead_mode_state = space_layers.normalize_lead_mode(lead_req, current=self.lead_mode_state)
                             await self._broadcast_lead_mode()
-                    result = {"value": pub_res}
-                elif req.get("op") == "lead_mode":
+                        result = {"value": pub_res}
+                    elif op == "gesture_bindings_resolve":
+                        result = {"value": space_layers.gesture_bindings_resolve(self.gesture_bindings(), req)}
+                    elif op == "space_layer_filter":
+                        result = {"value": space_layers.space_layer_filter(None if req.get("items") is not None else self.space_layer_store(), req)}
+                    else:
+                        result = {"value": getattr(space_layers, op)(self.space_layer_store(), req)}
+                elif route == "lead_mode":
                     self.lead_mode_state = space_layers.normalize_lead_mode(req, current=self.lead_mode_state)
                     await self._broadcast_lead_mode()
                     result = {"value": {"ok": True, **self.lead_mode_state}}
-                elif req.get("op") == "space_layer_sync":
-                    result = {"value": space_layers.space_layer_sync(self.space_layer_store(), req)}
-                elif req.get("op") == "space_layer_filter":
-                    store = None if req.get("items") is not None else self.space_layer_store()
-                    result = {"value": space_layers.space_layer_filter(store, req)}
-                elif req.get("op") == "gesture_bindings_resolve":
-                    result = {"value": space_layers.gesture_bindings_resolve(self.gesture_bindings(), req)}
-                elif req.get("op") in (
-                    "layer_set_opacity",
-                    "layer_select",
-                    "layer_merge",
-                    "layer_flatten",
-                    "layer_group",
-                    "layer_duplicate",
-                    "layer_reorder",
-                    "layer_view_all",
-                    "layer_set_look",
-                ):
+                elif route == "layer_algebra":
                     la, _, sr_store = self._layer_algebra_and_replay()
-                    result = {"value": la.dispatch_layer_op(self.space_layer_store(), req["op"], req, replay_store=sr_store)}
-                elif req.get("op") in ("session_save", "session_list", "session_replay"):
+                    result = {"value": la.dispatch_layer_op(self.space_layer_store(), op, req, replay_store=sr_store)}
+                elif route == "session_replay":
                     _, sr, sr_store = self._layer_algebra_and_replay()
-                    result = {"value": sr.dispatch_session_op(sr_store, req["op"], req, space_store=self.space_layer_store())}
-                elif req.get("op") == "surface_share":
-                    result = {"value": await asyncio.to_thread(self.shared_surface_session().share, req)}
-                elif req.get("op") == "surface_publish":
-                    pub_req = {**req, "kind": req.get("surface_kind") or kind or "display"}
-                    result = {"value": await asyncio.to_thread(self.shared_surface_session().publish_surface, pub_req)}
-                elif req.get("op") == "surface_join":
-                    result = {"value": await asyncio.to_thread(self.shared_surface_session().join_link, req)}
-                elif req.get("op") == "surface_list":
-                    result = {"value": self.shared_surface_session().list_state()}
-                elif req.get("op") == "surface_draw":
-                    draw_req = {**req, "kind": req.get("draw_kind") or kind or ""}
-                    translated = await asyncio.to_thread(self.shared_surface_session().translate_overlay, draw_req)
-                    dispatched_act = False
-                    if translated.get("draw_lines") and len(self.sessions) == 1:
-                        await next(iter(self.sessions)).call(
-                            op="act",
-                            lines=translated["draw_lines"],
-                            by=translated.get("actor_id"),
-                        )
-                        dispatched_act = True
-                    result = {"value": {**translated, "dispatched_act": dispatched_act}}
-                elif req.get("op") == "surface_stop":
-                    result = {"value": await asyncio.to_thread(self.shared_surface_session().stop)}
-                elif req.get("op") == "share_grant":
-                    result = {"value": await asyncio.to_thread(self.shared_surface_session().grant_access, req)}
-                elif req.get("op") == "share_revoke":
-                    result = {"value": await asyncio.to_thread(self.shared_surface_session().revoke_access, req)}
-                elif req.get("op") == "share_access":
-                    result = {"value": await asyncio.to_thread(self.shared_surface_session().grants.access, grant=req["grant"])}
-                elif req.get("op") == "share_list":
-                    result = {"value": {"grants": await asyncio.to_thread(self.shared_surface_session().grants.list_grants)}}
-                elif req.get("op") in (
-                    "party_status",
-                    "party_set_mode",
-                    "party_knock",
-                    "party_respond",
-                    "roster_list",
-                    "roster_upsert",
-                    "drop_send",
-                    "drop_list",
-                    "drop_ack",
-                ):
+                    result = {"value": sr.dispatch_session_op(sr_store, op, req, space_store=self.space_layer_store())}
+                elif route == "shared_surface":
+                    result = {"value": await self._handle_shared_surface_op(op, cls.get("prepared_req") or req)}
+                elif route == "party_drop":
                     result = {"value": self._handle_party_or_drop_op(req, client=client, kind=kind)}
-                elif req.get("op") == "profile_resolve":
+                elif route == "profile_resolve":
                     result = {"value": self._handle_profile_resolve(req)}
-                elif req.get("op") == "act" and isinstance(req.get("lines"), list) and req["lines"] and all(
-                    isinstance(ln, str) and (ln.strip().split(None, 1)[0].lower() in marks_adapter.ALL_DRAW_VERBS or ln.strip().split(None, 1)[0].lower() in ("clear", "undo"))
-                    for ln in req["lines"] if isinstance(ln, str) and ln.strip()
-                ) and not self.sessions:
+                elif route == "act_offline_draw":
                     agent = self.hearing.agent_of(client) if client else None
                     made_by = str(req.get("by") or ((agent.name or agent.kind) if agent else None) or client or "actor:xdive")
-                    ops = await self.screen_layer_bridge().apply_act_draw_lines_and_broadcast(
-                        req["lines"],
-                        made_by=made_by,
-                        layer_path=req.get("layer_path"),
-                    )
+                    ops = await self.screen_layer_bridge().apply_act_draw_lines_and_broadcast(req["lines"], made_by=made_by, layer_path=req.get("layer_path"))
                     result = {"value": {"ok": True, "operations": ops}}
-                elif not self.sessions:
+                elif route == "offline":
                     result = {"offline": True}
-                elif len(self.sessions) > 1:
-                    raise ValueError("connect only one app for MCP control")
                 else:
-                    # The voice the app set for this agent's name wins over the one
-                    # its MCP server was started with (XDIVE_VOICE).
-                    if req.get("op") in ("act", "run_task"):
+                    if cls.get("enrich_actor"):
                         if voice := self.hearing.voice_for(client):
                             req["voice"] = voice
-                        # Whose lines these are, for the conversation rows (conversation.py).
                         agent = self.hearing.agent_of(client) if client else None
                         req["by"] = (agent.name or agent.kind) if agent else None
-                        if req.get("op") == "act" and isinstance(req.get("lines"), list) and self._screen_layer_bridge is not None:
-                            draw_lines = [
-                                ln for ln in req["lines"]
-                                if isinstance(ln, str) and ln.strip() and (
-                                    ln.strip().split(None, 1)[0].lower() in marks_adapter.ALL_DRAW_VERBS
-                                    or ln.strip().split(None, 1)[0].lower() in ("clear", "undo")
-                                )
-                            ]
-                            if draw_lines:
-                                await self._screen_layer_bridge.apply_act_draw_lines_and_broadcast(
-                                    draw_lines,
-                                    made_by=str(req.get("by") or client or "actor:xdive"),
-                                    layer_path=req.get("layer_path"),
-                                )
+                        if cls.get("draw_lines") and self._screen_layer_bridge is not None:
+                            await self._screen_layer_bridge.apply_act_draw_lines_and_broadcast(cls["draw_lines"], made_by=str(req.get("by") or client or "actor:xdive"), layer_path=req.get("layer_path"))
                     result = {"value": await next(iter(self.sessions)).call(**req)}
             except (ValueError, PermissionError) as exc:
                 result = {"error": str(exc)}
@@ -2815,6 +1796,26 @@ class Hub:
             # Also on cancellation, which propagates: nothing is answered then.
             self._control_tasks.discard(task)
             writer.close()
+
+    async def _handle_shared_surface_op(self, op: str, req: dict) -> dict:
+        sess = self.shared_surface_session()
+        if op == "surface_list":
+            return sess.list_state()
+        if op == "surface_stop":
+            return await asyncio.to_thread(sess.stop)
+        if op == "share_access":
+            return await asyncio.to_thread(sess.grants.access, grant=req["grant"])
+        if op == "share_list":
+            return {"grants": await asyncio.to_thread(sess.grants.list_grants)}
+        if op == "surface_draw":
+            translated = await asyncio.to_thread(sess.translate_overlay, req)
+            dispatched_act = False
+            if translated.get("draw_lines") and len(self.sessions) == 1:
+                await next(iter(self.sessions)).call(op="act", lines=translated["draw_lines"], by=translated.get("actor_id"))
+                dispatched_act = True
+            return {**translated, "dispatched_act": dispatched_act}
+        method = {"surface_share": sess.share, "surface_publish": sess.publish_surface, "surface_join": sess.join_link, "share_grant": sess.grant_access, "share_revoke": sess.revoke_access}[op]
+        return await asyncio.to_thread(method, req)
 
     async def cancel_control(self) -> None:
         """Brain shutdown: cancel the control requests still running and wait
@@ -2849,21 +1850,15 @@ class _WindowsControl:
 
 
 async def _start_windows_control(hub, path):
-    token = secrets.token_hex(32)
+    token_box: list[str] = []
     server = await asyncio.start_server(
-        lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=_CONTROL_MAX_LINE_BYTES
+        lambda r, w: hub.control(r, w, token=token_box[0]), "127.0.0.1", 0, limit=_CONTROL_MAX_LINE_BYTES
     )
     path = Path(path)
-    tmp = None
     try:
-        fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
-        tmp = Path(name)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
-        os.replace(tmp, path)
+        ep = rust_daemon_op("hub_write_windows_control_endpoint", path=str(path), port=int(server.sockets[0].getsockname()[1]))
+        token_box.append(str(ep["token"]))
     except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
         server.close()
         await server.wait_closed()
         raise
@@ -2871,19 +1866,20 @@ async def _start_windows_control(hub, path):
 
 
 class _ProbeFilter(logging.Filter):
-    """Drop websockets' "opening handshake failed" traceback when the peer was
-    only checking the port: the macOS app connects and closes to see whether a
-    brain is listening, and plain HTTP clients send `Connection: close`. Any
-    other handshake failure keeps its traceback."""
+    """Drop websockets' opening handshake traceback for port probes via Rust `hub_control.rs`."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if record.getMessage() != "opening handshake failed" or not record.exc_info:
-            return True
-        exc = record.exc_info[1]
-        probe = isinstance(exc, InvalidUpgrade) or (
-            isinstance(exc, InvalidMessage) and isinstance(exc.__cause__, EOFError)
+        exc = record.exc_info[1] if record.exc_info else None
+        return not bool(
+            rust_daemon_op(
+                "hub_should_drop_probe_log",
+                message=record.getMessage(),
+                has_exc=exc is not None,
+                is_invalid_upgrade=isinstance(exc, InvalidUpgrade),
+                is_invalid_message=isinstance(exc, InvalidMessage),
+                cause_is_eof=isinstance(getattr(exc, "__cause__", None), EOFError),
+            )["drop"]
         )
-        return not probe
 
 
 def ws_logger() -> logging.Logger:

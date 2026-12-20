@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "view_id": "media_gallery",
+  "zoom": {
+    "min_scale": 0.5,
+    "max_scale": 4.0,
+    "default_scale": 1.0,
+    "pinch_enabled": true,
+    "tiers": [
+      {"tier_id": "years", "min_scale": 0.5, "max_scale": 0.75, "columns": 10, "tile_px": 96},
+      {"tier_id": "months", "min_scale": 0.75, "max_scale": 1.25, "columns": 6, "tile_px": 160},
+      {"tier_id": "days", "min_scale": 1.25, "max_scale": 2.25, "columns": 4, "tile_px": 240},
+      {"tier_id": "focus", "min_scale": 2.25, "max_scale": 4.01, "columns": 2, "tile_px": 480}
+    ]
+  },
+  "thumbnail_rules": {
+    "forbid_grey_placeholder": true,
+    "disallowed_thumbnail_states": [
+      "grey_box",
+      "placeholder",
+      "missing",
+      "broken"
+    ],
+    "require_real_thumbnail_uri": true,
+    "require_thumbnail_dimensions": true,
+    "min_thumbnail_px": 64
+  },
+  "allowed_file_types": [
+    "image",
+    "video",
+    "audio",
+    "document"
+  ],
+  "default_page_size": 48,
+  "max_page_size": 200,
+  "reason_codes": {
+    "invalid_zoom_scale": "Zoom scale is outside the configured continuous pinch range",
+    "grey_box_thumbnail_forbidden": "Media item cannot render as a grey box or placeholder; a real thumbnail is required",
+    "invalid_thumbnail_dimensions": "Real thumbnail dimensions must meet minimum pixel requirements",
+    "unknown_file_type": "File type filter is not registered in media gallery policy",
+    "duplicate_media_id": "Media item identifier already exists in gallery index",
+    "invalid_page_size": "Requested gallery page size is outside policy limits"
+  }
+}

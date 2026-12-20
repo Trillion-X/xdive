@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "policy_id": "v75c-files-search-pagination-and-bytestore-preflight",
+  "default_page_size": 200,
+  "max_page_size": 1000,
+  "media_query_synonyms": {
+    "footage": ["video", "clip", "match", "recording", "raw"],
+    "video": ["footage", "clip", "recording"],
+    "clip": ["footage", "video", "shot"]
+  },
+  "media_extensions": [
+    ".mp4",
+    ".mov",
+    ".mkv",
+    ".webm",
+    ".m4v"
+  ],
+  "byte_store_error_signatures": {
+    "InvalidAccessKeyId": "byte_store_key_refused",
+    "SignatureDoesNotMatch": "byte_store_signature_mismatch",
+    "ExpiredToken": "byte_store_token_expired"
+  },
+  "required_credential_fields": [
+    "key_id",
+    "key_fingerprint",
+    "bucket",
+    "endpoint"
+  ],
+  "reason_codes": {
+    "byte_store_key_refused": "Byte-store key rejected (HTTP 403 InvalidAccessKeyId); rotate vault key and verify preflight before range reads.",
+    "byte_store_signature_mismatch": "Byte-store request signature mismatch; check vault secret synchronization.",
+    "byte_store_token_expired": "Byte-store session token expired; refresh credentials.",
+    "incomplete_credential_preflight": "Byte-store credential descriptor is missing required fields.",
+    "invalid_pagination_cursor": "Pagination cursor is malformed or out of bounds.",
+    "invalid_page_size": "Requested page size must be between 1 and max_page_size."
+  }
+}

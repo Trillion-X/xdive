@@ -144,6 +144,12 @@ export interface MarkMaterialPath {
   layerPath?: string;
   text?: MarkTextContent;
   head?: MarkHeadSpec;
+  locked?: boolean;
+  lockedBy?: string;
+  rotationDeg?: number;
+  crop?: { x: number; y: number; width: number; height: number; unit?: string };
+  mediaAnchor?: { media_ref: string; time_ms: number; duration_ms?: number };
+  windowAnchor?: { window_id: string; window_frame?: { x: number; y: number; width: number; height: number } };
 }
 
 export interface MarkMaterial {
@@ -732,20 +738,145 @@ function applyReferenceEffects(
     const dx = Number.isFinite(offsets[0]) ? offsets[0]! : 0;
     const dy = Number.isFinite(offsets[1]) ? offsets[1]! : 0;
     if (dx === 0 && dy === 0) continue;
+      pathsByRef.set(ref, {
+        ...path,
+        coordinateSet: {
+          ...path.coordinateSet,
+          points: path.coordinateSet.points.map((point) => ({
+            ...point,
+            values: [
+              coordinate(point, 0) + dx,
+              coordinate(point, 1) + dy,
+              ...point.values.slice(2),
+            ],
+          })),
+        },
+      });
+    }
+
+  // Append-only show_refs (redo of hide_refs without mutating history).
+  for (const ref of refsFrom(effects.show_refs ?? effects.showRefs)) {
+    hiddenRefs.delete(ref);
+  }
+
+  // Append-only scale/rotate transform_by_ref (ledger:item:043).
+  const transformByRef = objectValue(effects.transform_by_ref ?? effects.transformByRef);
+  for (const [ref, rawSpec] of Object.entries(transformByRef)) {
+    const path = pathsByRef.get(ref);
+    if (!path || !isObject(rawSpec)) continue;
+    const pts = path.coordinateSet.points;
+    if (!pts.length) continue;
+    const sx = number(rawSpec.scale_x ?? rawSpec.scale) ?? 1;
+    const sy = number(rawSpec.scale_y ?? rawSpec.scale) ?? 1;
+    const rotDeg = number(rawSpec.rotation_deg ?? rawSpec.rotationDeg) ?? 0;
+    const originArr = Array.isArray(rawSpec.origin) ? rawSpec.origin.map(Number) : [];
+    const ox = Number.isFinite(originArr[0])
+      ? originArr[0]!
+      : pts.reduce((acc, p) => acc + coordinate(p, 0), 0) / pts.length;
+    const oy = Number.isFinite(originArr[1])
+      ? originArr[1]!
+      : pts.reduce((acc, p) => acc + coordinate(p, 1), 0) / pts.length;
+    const rad = (rotDeg * Math.PI) / 180;
+    const cosA = Math.cos(rad);
+    const sinA = Math.sin(rad);
     pathsByRef.set(ref, {
       ...path,
+      rotationDeg: ((path.rotationDeg ?? 0) + rotDeg) % 360,
       coordinateSet: {
         ...path.coordinateSet,
-        points: path.coordinateSet.points.map((point) => ({
-          ...point,
-          values: [
-            coordinate(point, 0) + dx,
-            coordinate(point, 1) + dy,
-            ...point.values.slice(2),
-          ],
-        })),
+        points: pts.map((point) => {
+          const lx = (coordinate(point, 0) - ox) * sx;
+          const ly = (coordinate(point, 1) - oy) * sy;
+          return {
+            ...point,
+            values: [
+              Math.round((ox + lx * cosA - ly * sinA) * 10000) / 10000,
+              Math.round((oy + lx * sinA + ly * cosA) * 10000) / 10000,
+              ...point.values.slice(2),
+            ],
+          };
+        }),
       },
     });
+  }
+
+  // Append-only lock_by_ref (ledger:item:046).
+  const lockByRef = objectValue(effects.lock_by_ref ?? effects.lockByRef);
+  for (const [ref, rawLock] of Object.entries(lockByRef)) {
+    const path = pathsByRef.get(ref);
+    if (!path || !isObject(rawLock)) continue;
+    const isLocked = rawLock.locked === true;
+    pathsByRef.set(ref, {
+      ...path,
+      locked: isLocked,
+      lockedBy: isLocked ? (firstText(rawLock, ['owner']) ?? path.madeBy) : undefined,
+    });
+  }
+
+  // Append-only crop_by_ref (ledger:item:043).
+  const cropByRef = objectValue(effects.crop_by_ref ?? effects.cropByRef);
+  for (const [ref, rawCrop] of Object.entries(cropByRef)) {
+    const path = pathsByRef.get(ref);
+    if (!path) continue;
+    if (rawCrop === null) {
+      pathsByRef.set(ref, { ...path, crop: undefined });
+    } else if (isObject(rawCrop)) {
+      pathsByRef.set(ref, {
+        ...path,
+        crop: {
+          x: number(rawCrop.x) ?? 0,
+          y: number(rawCrop.y) ?? 0,
+          width: Math.max(0, number(rawCrop.width) ?? 1),
+          height: Math.max(0, number(rawCrop.height) ?? 1),
+          unit: firstText(rawCrop, ['unit']) ?? 'px',
+        },
+      });
+    }
+  }
+
+  // Append-only media_anchor_by_ref (ledger:item:048) & window_anchor_by_ref (ledger:item:047).
+  const mediaAnchorByRef = objectValue(effects.media_anchor_by_ref ?? effects.mediaAnchorByRef);
+  for (const [ref, rawAnchor] of Object.entries(mediaAnchorByRef)) {
+    const path = pathsByRef.get(ref);
+    if (!path) continue;
+    if (isObject(rawAnchor) && typeof rawAnchor.media_ref === 'string') {
+      pathsByRef.set(ref, {
+        ...path,
+        mediaAnchor: {
+          media_ref: rawAnchor.media_ref,
+          time_ms: number(rawAnchor.time_ms) ?? 0,
+          duration_ms: number(rawAnchor.duration_ms) ?? 3000,
+        },
+      });
+    } else {
+      pathsByRef.set(ref, { ...path, mediaAnchor: undefined });
+    }
+  }
+
+  const windowAnchorByRef = objectValue(effects.window_anchor_by_ref ?? effects.windowAnchorByRef);
+  for (const [ref, rawWin] of Object.entries(windowAnchorByRef)) {
+    const path = pathsByRef.get(ref);
+    if (!path) continue;
+    if (isObject(rawWin) && typeof rawWin.window_id === 'string') {
+      pathsByRef.set(ref, {
+        ...path,
+        windowAnchor: {
+          window_id: rawWin.window_id,
+          ...(isObject(rawWin.window_frame)
+            ? {
+                window_frame: {
+                  x: number(rawWin.window_frame.x) ?? 0,
+                  y: number(rawWin.window_frame.y) ?? 0,
+                  width: number(rawWin.window_frame.width) ?? 1,
+                  height: number(rawWin.window_frame.height) ?? 1,
+                },
+              }
+            : {}),
+        },
+      });
+    } else {
+      pathsByRef.set(ref, { ...path, windowAnchor: undefined });
+    }
   }
 }
 
@@ -846,6 +977,8 @@ export function materializeMarkRecords(options: MarkMaterialOptions): MarkMateri
       const style = mergeOperationStyle(referenced, operation.body.raw.style);
       const resolvedText = coordinateSet.text ?? operation.body.text;
       const resolvedHead = coordinateSet.head ?? bodyHead;
+      const rawMediaAnchor = isObject(operation.raw.media_anchor) ? operation.raw.media_anchor : null;
+      const rawWindowAnchor = isObject(operation.raw.window_anchor) ? operation.raw.window_anchor : null;
       pathsByRef.set(ref, {
         ref,
         targetKey: operationTargetKey,
@@ -857,6 +990,22 @@ export function materializeMarkRecords(options: MarkMaterialOptions): MarkMateri
         ...(operation.layerPath ? { layerPath: operation.layerPath } : {}),
         ...(resolvedText ? { text: resolvedText } : {}),
         ...(resolvedHead ? { head: resolvedHead } : {}),
+        ...(rawMediaAnchor && typeof rawMediaAnchor.media_ref === 'string'
+          ? {
+              mediaAnchor: {
+                media_ref: rawMediaAnchor.media_ref,
+                time_ms: number(rawMediaAnchor.time_ms) ?? 0,
+                duration_ms: number(rawMediaAnchor.duration_ms) ?? 3000,
+              },
+            }
+          : {}),
+        ...(rawWindowAnchor && typeof rawWindowAnchor.window_id === 'string'
+          ? {
+              windowAnchor: {
+                window_id: rawWindowAnchor.window_id,
+              },
+            }
+          : {}),
       });
     });
     applyReferenceEffects(pathsByRef, hiddenRefs, styles, operation.body.effects);

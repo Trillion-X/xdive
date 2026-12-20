@@ -95,7 +95,7 @@
   position: absolute; top: 0.25rem; z-index: 2; width: max-content; min-width: 8.5rem; max-width: 16rem; padding: 0.5rem 0.625rem;
   border: 1px solid color-mix(in oklab, var(--chart-ink) 10%, transparent); border-radius: 0.5rem;
   background: var(--color-popover, var(--chart-surface)); box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
-  pointer-events: none; font-size: 0.75rem; animation: chart-fade 120ms ease both; transition: left 80ms var(--chart-ease);
+  pointer-events: none; font-size: 0.75rem; animation: chart-fade var(--motion-hover-in, 120ms) ease-out both; transition: transform var(--motion-press, 80ms) var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--motion-hover-in, 120ms) ease-out;
 }
 .chart-tooltip[data-side="right"] { transform: translateX(12px); }
 .chart-tooltip[data-side="left"] { transform: translateX(calc(-100% - 12px)); }
@@ -212,7 +212,7 @@ g[data-active="true"] > .chart-radar-label { fill: var(--chart-ink); font-weight
 .chart-ranked-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--chart-ink); }
 .chart-ranked-track { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; height: 0.75rem; border-radius: 0.375rem; background: color-mix(in oklab, var(--chart-ink) 5%, transparent); overflow: hidden; }
 .chart-ranked[data-pair="true"] .chart-ranked-track { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.chart-ranked-fill { display: block; height: 100%; border-radius: 0.375rem; background: var(--series); transition: width 300ms var(--chart-ease); }
+.chart-ranked-fill { display: block; height: 100%; border-radius: 0.375rem; background: var(--series); transition: transform var(--motion-sheet-exit, 250ms) var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--motion-hover-in, 120ms) ease-out; }
 .chart-ranked-fill[data-side="left"] { justify-self: end; border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .chart-ranked-fill[data-side="right"] { justify-self: start; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .chart-ranked-value { font-family: var(--font-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--chart-ink); text-align: right; }

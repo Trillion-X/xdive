@@ -1,29 +1,14 @@
-"""Thin glue calling the canonical registry dispatch-or-spawn engine.
-
-Zero routing or modality rules live here: every decision is delegated to
-tools/keep-and-wake-ai-sessions-on-this-computer/harness/dispatch-or-spawn.mjs.
-"""
+"""Thin L101 glue delegating modality-agnostic dispatch-or-spawn & actor surface filtering to Rust `xdive-daemon`."""
 
 from __future__ import annotations
 
-import json
 import os
-import shutil
-import subprocess
 from pathlib import Path
 
 from .. import tools_root
+from .._budag import rust_daemon_op
 
 _REL = Path("keep-and-wake-ai-sessions-on-this-computer/harness/dispatch-or-spawn.mjs")
-_SEARCH_PATHS = ("/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.nvm/versions/node/v25.3.0/bin"))
-
-
-def _node() -> str:
-    path = os.pathsep.join([os.environ.get("PATH", ""), *_SEARCH_PATHS])
-    found = shutil.which("node", path=path)
-    if not found:
-        raise RuntimeError("node not found on PATH for canonical dispatch-or-spawn")
-    return found
 
 
 def module_path() -> Path:
@@ -37,25 +22,22 @@ def module_path() -> Path:
     raise FileNotFoundError(f"canonical dispatch-or-spawn module not found at {bundled} or {candidate}")
 
 
-_RUNNER = """
-import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-const { mod, op, args } = JSON.parse(readFileSync(0, 'utf8'));
-const m = await import(pathToFileURL(mod).href);
-const out = op === 'filter'
-  ? m.filterActorSurfaces(args.surfaces, args.filter)
-  : m.decideDispatch(args.trigger, args.sessions, args.options);
-process.stdout.write(JSON.stringify(out));
-"""
-
-
 def decide_dispatch(trigger: dict, sessions: list[dict], options: dict | None = None) -> dict:
-    payload = {"mod": str(module_path()), "op": "decide", "args": {"trigger": trigger, "sessions": sessions, "options": options or {}}}
-    res = subprocess.run([_node(), "--input-type=module", "-e", _RUNNER], input=json.dumps(payload), capture_output=True, text=True, timeout=10, check=True)
-    return json.loads(res.stdout)
+    try:
+        cfg_dir = str(module_path().parent)
+    except FileNotFoundError:
+        cfg_dir = None
+    return dict(
+        rust_daemon_op(
+            "flow_decide_dispatch",
+            trigger=trigger,
+            sessions=list(sessions or []),
+            options=options or {},
+            config_dir=cfg_dir,
+            env_max_parallel=os.environ.get("XDIVE_MAX_PARALLEL_SPAWNS", ""),
+        )["plan"]
+    )
 
 
 def filter_actor_surfaces(surfaces: list[dict], filt: dict | None = None) -> list[dict]:
-    payload = {"mod": str(module_path()), "op": "filter", "args": {"surfaces": surfaces, "filter": filt or {}}}
-    res = subprocess.run([_node(), "--input-type=module", "-e", _RUNNER], input=json.dumps(payload), capture_output=True, text=True, timeout=10, check=True)
-    return json.loads(res.stdout)
+    return list(rust_daemon_op("flow_filter_actor_surfaces", surfaces=list(surfaces or []), filter=filt or {})["surfaces"])

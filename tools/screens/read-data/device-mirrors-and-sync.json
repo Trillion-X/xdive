@@ -1,0 +1,81 @@
+{
+  "about": "Open DATA rules for Screen Layer Final Batch Cluster 4: Window/Phone/Other-Mac Mirrors, Multi-Device Canonical Layer-Row Sync, Remote-Mac Layer Placement, Wall Projector Projection, Watch Haptics (WatchFeel.swift contract), and V80-19 Hybrid Sync & B2B Embed. Zero raw hex/rgba values.",
+  "mac_window_mirror_policy": {
+    "min_scale": 0.15,
+    "max_scale": 2.0,
+    "default_scale": 0.6,
+    "free_placement": true,
+    "capture_fps": 30
+  },
+  "iphone_mirror_item_policy": {
+    "transport": "iphone-mirroring",
+    "orientations": ["portrait", "landscape"],
+    "default_scale": 0.5,
+    "global_input": false
+  },
+  "other_mac_mirror_item_policy": {
+    "protocol": "screen-sharing-vnc",
+    "default_scale": 0.75,
+    "multi_display_select": true,
+    "global_input": false
+  },
+  "remote_layer_placement_policy": {
+    "transport": "trillion-mesh-sync",
+    "preserves_layer_rows": true,
+    "origin_audit": true
+  },
+  "wall_projector_layer_policy": {
+    "projection_modes": ["wall-ambient", "presentation", "interactive-calibration"],
+    "keystone_correction": true,
+    "min_font_scale": 1.4,
+    "default_aspect": "16:9"
+  },
+  "multi_device_layer_sync_policy": {
+    "surfaces": ["mac", "phone", "watch"],
+    "transport_mode": "canonical-layer-rows",
+    "pixel_stream_fallback": false,
+    "watch_max_cards": 6,
+    "phone_layout": "responsive-touch-cards"
+  },
+  "watch_haptic_feel_moments": {
+    "contract_source": "trillion-apps/ios/Watch/WatchFeel.swift",
+    "repeat_gap_ms": 1500,
+    "moments": [
+      {
+        "id": "ai-needs-you-notice",
+        "on": { "event_kind": "ai_needs_you", "match": { "urgency": "normal" } },
+        "feel": "notice-arrived",
+        "haptic": { "events": [{ "type": "notification", "intensity": 0.75, "sharpness": 0.6, "duration_ms": 120 }] }
+      },
+      {
+        "id": "ai-needs-approval",
+        "on": { "event_kind": "ai_needs_you", "match": { "urgency": "approval" } },
+        "feel": "approval-needed",
+        "haptic": {
+          "events": [
+            { "type": "directionUp", "intensity": 0.85, "sharpness": 0.7, "duration_ms": 100 },
+            { "type": "click", "intensity": 0.6, "sharpness": 0.8, "duration_ms": 80 }
+          ]
+        }
+      },
+      {
+        "id": "ai-urgent-handoff",
+        "on": { "event_kind": "ai_needs_you", "match": { "urgency": "urgent" } },
+        "feel": "urgent-handoff",
+        "haptic": {
+          "events": [
+            { "type": "retry", "intensity": 1.0, "sharpness": 0.9, "duration_ms": 140 },
+            { "type": "notification", "intensity": 0.9, "sharpness": 0.8, "duration_ms": 140 }
+          ]
+        }
+      }
+    ]
+  },
+  "hybrid_sync_embed_policy": {
+    "embed_package": "@trillion/xdive-embed",
+    "transports": ["tailscale-p2p", "elestio-cloud-relay", "local-only"],
+    "heavy_compute_local_only": true,
+    "cloud_heavy_compute_status_code": 422,
+    "max_embed_lines": 5
+  }
+}

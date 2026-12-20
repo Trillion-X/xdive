@@ -1,0 +1,31 @@
+{
+  "about": "Open DATA rules for Screen Layer Batch 15 (Collaborative, Co-Editing & Remote Coaching Layer: ledger:use:041-050). Zero raw hex/rgba values.",
+  "author_tones": ["accent", "info", "success", "warning"],
+  "coaching_cue_kinds": ["arrow", "circle", "callout", "checklist"],
+  "classroom_broadcast": {
+    "default_max_students": 40,
+    "stroke_widths": [2, 3, 5],
+    "default_tone": "accent"
+  },
+  "support_spotlight": {
+    "allow_remote_click": false,
+    "require_customer_confirm": true,
+    "default_radius_px": 28
+  },
+  "phone_helper_defaults": {
+    "large_print": true,
+    "max_words_per_step": 14,
+    "beacon_style": "ring"
+  },
+  "brainstorm_rules": {
+    "allow_duplicate_voter": false,
+    "sort_by": "net_votes_desc",
+    "actor_parity": "every_actor_same_model"
+  },
+  "interview_signals": ["strong-yes", "follow-up", "insight", "concern", "quote"],
+  "coedit_defaults": {
+    "cursor_mode": "unified-actor",
+    "max_history_entries": 200
+  },
+  "share_link_scopes": ["view", "comment", "fork"]
+}

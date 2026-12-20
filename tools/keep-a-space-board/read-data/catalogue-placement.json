@@ -1,0 +1,29 @@
+{
+  "_what": "Open BUDAG DATA policy for V73 1d/1h: generic bookmarked physical/spatial catalogue placement source with unit conversions, mount surfaces, and clearance rules.",
+  "schema_version": "1.0.0",
+  "actor_symmetry": true,
+  "unit_to_meters": {
+    "m": 1.0,
+    "cm": 0.01,
+    "mm": 0.001,
+    "in": 0.0254,
+    "ft": 0.3048
+  },
+  "mount_surfaces": [
+    "floor",
+    "wall",
+    "tabletop",
+    "ceiling"
+  ],
+  "default_clearances_m": {
+    "seating": { "front": 0.60, "side": 0.15, "back": 0.05 },
+    "table": { "front": 0.75, "side": 0.60, "back": 0.60 },
+    "storage": { "front": 0.80, "side": 0.05, "back": 0.02 },
+    "lighting": { "front": 0.15, "side": 0.15, "back": 0.15 },
+    "equipment": { "front": 0.50, "side": 0.20, "back": 0.10 },
+    "decor": { "front": 0.05, "side": 0.05, "back": 0.02 }
+  },
+  "board_item_kind": "model-3d",
+  "min_walkway_clearance_m": 0.60,
+  "collision_epsilon_m": 0.001
+}

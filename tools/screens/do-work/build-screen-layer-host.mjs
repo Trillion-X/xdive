@@ -110,10 +110,32 @@ function resolveToolFile(toolName, subpath) {
   return null;
 }
 
+const PINNED_REACT_ENTRIES = Object.freeze({
+  react: resolve(SCREENS_ROOT, 'node_modules', 'react', 'index.js'),
+  'react-dom': resolve(SCREENS_ROOT, 'node_modules', 'react-dom', 'index.js'),
+  'react-dom/client': resolve(SCREENS_ROOT, 'node_modules', 'react-dom', 'client.js'),
+  'react/jsx-runtime': resolve(SCREENS_ROOT, 'node_modules', 'react', 'jsx-runtime.js'),
+  'react/jsx-dev-runtime': resolve(SCREENS_ROOT, 'node_modules', 'react', 'jsx-dev-runtime.js'),
+});
+
 function makeCoordinatorDeskPlugin() {
   return {
     name: 'coordinator-desk-canonical-resolver',
     setup(build) {
+      // 0. Pin React & ReactDOM strictly to the single copy under tools/screens/node_modules
+      //    so cross-tool imports (tools/ui, tool-registry, a2ui-renderer) never bundle a second
+      //    React instance (which causes `Cannot read properties of null (reading 'useContext')`).
+      build.onResolve(
+        { filter: /^(?:react|react-dom|react-dom\/client|react\/jsx-runtime|react\/jsx-dev-runtime)$/ },
+        (args) => {
+          const pinned = PINNED_REACT_ENTRIES[args.path];
+          if (pinned && existsSync(pinned)) {
+            return { path: pinned };
+          }
+          return null;
+        },
+      );
+
       // 1. Bridge Composer's voice capture straight to native xdive.app mic (no duplicate MediaRecorder).
       build.onResolve({ filter: /record-audio\/show\/record-in-the-browser(?:\.ts)?$/ }, () => ({
         path: DESK_RECORD_SHIM,

@@ -1,0 +1,67 @@
+{
+  "about": "Open DATA rules for Screen Layer Batch 18 (Talk-to-Your-Editor End-to-End Flow + Flagship Voice & Open-Source Demos: ledger:talk:002-007, 010-011, ledger:use:095, 100). Zero raw hex/rgba values.",
+  "content_workflow_id": "workflow:make-one-piece-of-content-from-audience-to-publish",
+  "source_kinds": ["tweet", "article", "paper", "transcript", "bookmark"],
+  "voice_copy_rules": [
+    {
+      "id": "rule:plain-words",
+      "label": "Plain words, zero AI-slop filler",
+      "banned_phrases": [
+        "delve into",
+        "in today's fast-paced world",
+        "game-changer",
+        "unlock the power of",
+        "leverage synergy"
+      ]
+    },
+    {
+      "id": "rule:short-hook",
+      "label": "Opening hook under 18 words and concrete",
+      "max_words": 18
+    },
+    {
+      "id": "rule:no-invented-sources",
+      "label": "Never invent or fabricate a missing source citation",
+      "strict_grounding": true
+    },
+    {
+      "id": "rule:preserve-speaker-words",
+      "label": "Preserve the speaker's own phrasing and cadence",
+      "preserve_verbatim": true
+    }
+  ],
+  "missing_source_policy": {
+    "never_invent": true,
+    "placeholder_tag": "[SOURCE NOT FOUND — UNVERIFIED]",
+    "require_explicit_notice": true
+  },
+  "talk_demo_script": {
+    "one_click": true,
+    "global_input": false,
+    "stages": [
+      { "stage": "speak", "label": "1. Speak draft idea aloud" },
+      { "stage": "find-sources", "label": "2. Stream live sources & tweets while speaking" },
+      { "stage": "place-beside", "label": "3. Place each source beside the draft on one layer" },
+      { "stage": "edit-in-place", "label": "4. Edit draft row in place from content workflow" },
+      { "stage": "critique", "label": "5. Run voice & copy rules critique on the same layer" }
+    ]
+  },
+  "cloned_voice_characters": {
+    "founder-guide": {
+      "name": "Founder Guide",
+      "voice_profile": "owner-cloned-v1",
+      "style": "direct-conversational"
+    },
+    "studio-host": {
+      "name": "Studio Host",
+      "voice_profile": "studio-cloned-v1",
+      "style": "crisp-walkthrough"
+    }
+  },
+  "open_source_demo_commands": [
+    { "phrase": "put a live counter here", "item_kind": "live-counter", "label": "Live GitHub Stars" },
+    { "phrase": "pin a sticky note here", "item_kind": "sticky-note", "label": "Point & Speak Note" },
+    { "phrase": "drop a checklist here", "item_kind": "checklist", "label": "Open-Source Launch Steps" },
+    { "phrase": "show a timer here", "item_kind": "timer", "label": "60s Demo Sprint" }
+  ]
+}

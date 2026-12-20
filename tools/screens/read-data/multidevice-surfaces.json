@@ -1,0 +1,52 @@
+{
+  "about": "Open DATA rules for Screen Layer Batch 17 (Multi-Device, Cross-Surface & Ambient Layers: ledger:use:051-060). Zero raw hex/rgba values.",
+  "relay_actions": ["click", "open", "place-note", "scroll", "zoom", "draw-arrow"],
+  "mirror_policy": {
+    "transport": "iphone-mirroring",
+    "max_fps": 60,
+    "allow_touch_proxy": true,
+    "coordinate_space": "normalized-pct",
+    "global_input": false
+  },
+  "watch_statuses": ["working", "waiting", "needs-approval", "idle", "done"],
+  "remote_mac_transport": {
+    "protocol": "screen-sharing-vnc",
+    "default_scale": 0.75,
+    "steer_modes": ["pointer", "keyboard", "voice", "item-drop"]
+  },
+  "camera_photo_defaults": {
+    "auto_orient": true,
+    "default_width": 440,
+    "default_height": 340,
+    "supported_sources": ["iphone-camera", "ipad-camera", "mac-continuity", "upload"]
+  },
+  "walking_capture_rules": {
+    "segment_kinds": ["sticky-note", "checklist", "link-card", "outline", "question"],
+    "auto_layout_grid": true,
+    "preserve_spoken_words": true
+  },
+  "ipad_handoff_policy": {
+    "pencil_tools": ["pen", "highlighter", "lasso", "eraser"],
+    "roundtrip_sync": true,
+    "preserve_z_order": true
+  },
+  "projector_defaults": {
+    "aspect_ratios": ["16:9", "16:10", "21:9", "4:3"],
+    "high_contrast_wall_mode": true,
+    "min_font_scale": 1.4
+  },
+  "car_audio_policy": {
+    "visual_distraction_free": true,
+    "audio_only_filter": true,
+    "default_wpm": 165,
+    "voice_commands": ["next", "repeat", "pause", "bookmark"]
+  },
+  "silent_headphone_lexicon": {
+    "note": { "command": "place_note", "item_kind": "sticky-note", "label": "Place sticky note" },
+    "pin": { "command": "pin_item", "item_kind": "link-card", "label": "Pin current item" },
+    "arrow": { "command": "draw_arrow", "item_kind": "mark", "label": "Point with arrow" },
+    "timer": { "command": "place_timer", "item_kind": "timer", "label": "Place countdown timer" },
+    "checklist": { "command": "place_checklist", "item_kind": "checklist", "label": "Place checklist" },
+    "hide": { "command": "hide_layer", "item_kind": "layer-op", "label": "Hide active layer" }
+  }
+}

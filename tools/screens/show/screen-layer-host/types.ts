@@ -32,6 +32,7 @@ export interface LayerRecord {
   accent?: string;
   theme?: Record<string, unknown>;
   merged_from_layers?: string[];
+  silenced?: boolean;
 }
 
 export interface SessionSnapshotRecord {
@@ -111,6 +112,119 @@ export interface ScreenLayerFilterState {
   layerPath: string | null;
 }
 
+export interface ItemCropSpec {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  unit?: 'ratio' | 'px' | string;
+}
+
+export interface ItemMediaAnchor {
+  media_ref: string;
+  time_ms: number;
+  duration_ms?: number;
+}
+
+export interface ItemReactionSummary {
+  item_id: string;
+  reactions: Record<string, string[]>;
+  votes: Record<string, number>;
+  score: number;
+}
+
+export interface SpotlightState {
+  item_id: string | null;
+  dim_opacity: number;
+}
+
+export interface SpatialAudioParams {
+  item_id: string;
+  layer_path: string;
+  center: { x: number; y: number };
+  viewport: { width: number; height: number };
+  pan: number;
+  elevation: number;
+  gain: number;
+  silenced: boolean;
+  effective_gain: number;
+}
+
+export interface AudioLogEntry {
+  kind: 'sfx' | 'mood' | 'cue' | 'spatial';
+  name: string;
+  layer_path: string;
+  played: boolean;
+  suppressed_reason: string | null;
+  pan: number;
+  gain: number;
+  at: string;
+}
+
+export interface ReactionBurstEvent {
+  id: string;
+  emoji: string;
+  made_by: string;
+  item_id?: string | null;
+  layer_path: string;
+  x: number;
+  y: number;
+  count: number;
+  at: string;
+}
+
+export interface ItemPinnedReasonRecord {
+  id: string;
+  item_id: string;
+  action_id?: string | null;
+  reason: string;
+  evidence?: string[];
+  made_by: string;
+  created_at: string;
+}
+
+export interface ItemSeenRecord {
+  actor_id: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  count: number;
+  surface?: string;
+}
+
+export interface SingleFocusState {
+  enabled: boolean;
+  layer_path: string | null;
+  focused_item_id: string | null;
+  queue: string[];
+  index: number;
+  hidden_count?: number;
+}
+
+export interface LowVisionState {
+  zoom: number;
+  high_contrast: boolean;
+  speak_descriptions: boolean;
+  last_description?: Record<string, unknown> | null;
+}
+
+export interface ReadAloudState {
+  item_id: string | null;
+  words: Array<{ index: number; word: string; start: number; end: number }>;
+  word_index: number;
+  rate_wpm: number;
+  playing: boolean;
+  dyslexia_font: boolean;
+  active_word?: { index: number; word: string; start: number; end: number } | null;
+}
+
+export interface KillSwitchState {
+  engaged: boolean;
+  engaged_by: string | null;
+  engaged_at: string | null;
+  reason: string;
+  item_id: string | null;
+}
+
 export interface PlacedItemRecord {
   id: string;
   kind: string;
@@ -121,6 +235,17 @@ export interface PlacedItemRecord {
   y: number;
   width: number;
   height: number;
+  rotation_deg?: number;
+  crop?: ItemCropSpec | null;
+  locked?: boolean;
+  locked_by?: string | null;
+  last_acted_by?: string | null;
+  last_input_modality?: string | null;
+  media_anchor?: ItemMediaAnchor | null;
+  reactions?: Record<string, string[]>;
+  votes?: Record<string, number>;
+  pinned_reasons?: ItemPinnedReasonRecord[];
+  seen_by?: ItemSeenRecord[];
   z_index?: number;
   selected?: boolean;
   reason?: string;
@@ -205,6 +330,16 @@ export interface ScreenLayerState {
   clutterBudget: ClutterBudgetPolicy;
   speechFocus: SpeechFocusState;
   expandedItemIds: string[];
+  selectedItemIds: string[];
+  spotlight: SpotlightState;
+  mediaPlaybackByRef: Record<string, number>;
+  reactionsByItem: Record<string, ItemReactionSummary>;
+  silencedLayers: Record<string, boolean>;
+  workMoodByLayer: Record<string, string>;
+  killSwitch: KillSwitchState;
+  singleFocus: SingleFocusState;
+  lowVision: LowVisionState;
+  readAloud: ReadAloudState;
 }
 
 export interface BridgeEvent {
@@ -264,6 +399,27 @@ export interface XdiveLayerBridge {
     scrollDX?: number,
     scrollDY?: number,
   ): number;
+  rotateItem(id: string, rotationDeg: number): void;
+  cropItem(id: string, crop: ItemCropSpec | null): void;
+  lockItem(id: string, locked: boolean, actor?: string): boolean;
+  pinToMediaMoment(id: string, mediaRef: string, timeMs: number, durationMs?: number): void;
+  setMediaPlaybackTime(mediaRef: string, timeMs: number | null): void;
+  reactToItem(itemId: string, reaction: string, actor?: string, vote?: number): ItemReactionSummary;
+  setSpotlight(itemId: string | null, dimOpacity?: number): SpotlightState;
+  autoArrange(layout: 'grid' | 'flow' | 'timeline', opts?: { layerPath?: string; columns?: number }): number;
+  searchAcrossLayers(query: string, mode?: 'all' | 'words' | 'look' | 'sound'): { items: PlacedItemRecord[]; total: number };
+  setLayerSilence(layerPath: string, silenced: boolean): boolean;
+  isLayerSilenced(layerPath?: string): boolean;
+  setWorkMood(mood: string, layerPath?: string): { mood: string; layer_path: string; played: boolean };
+  getWorkMood(layerPath?: string): string | null;
+  triggerSoundEffect(eventType: string, opts?: { layerPath?: string; itemId?: string }): AudioLogEntry;
+  emitAudioCue(cue: string, opts?: { layerPath?: string; itemId?: string; pan?: number; panTo?: number }): AudioLogEntry;
+  getSpatialAudioParams(itemId: string): SpatialAudioParams | null;
+  triggerReactionBurst(opts: { emoji?: string; itemId?: string; x?: number; y?: number; count?: number; layerPath?: string }): ReactionBurstEvent;
+  setSingleFocus(opts: { enabled?: boolean; itemId?: string | null; step?: 'next' | 'prev'; layerPath?: string }): SingleFocusState;
+  setLowVision(opts: { zoom?: number; highContrast?: boolean }): LowVisionState;
+  setReadAloud(opts: Partial<ReadAloudState>): ReadAloudState;
+  getAudioLog(): AudioLogEntry[];
   setCamera(camera: Partial<CanvasCamera>): void;
   resetCamera(): void;
   getCamera(): CanvasCamera;

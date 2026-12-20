@@ -3,7 +3,7 @@
   "source": {
     "repo": "tool-registry",
     "ref": "origin/main",
-    "commit": "b99a900a25f23b42bc37b9e9a1e2462780024f5c",
+    "commit": "3a820341ba3ed4cc29c0fc89ccdcfe127a00922f",
     "ui_path": "tools/ui"
   },
   "stats": {

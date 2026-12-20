@@ -2,15 +2,77 @@
  * The composite surface classes the shared screens name (a pane's frame is `glass-surface`), from the screen-look
  * design system layer 2 (bitfield-packages screen-look show/styles/bitfield-site-global-look.css). Every value is a
  * look token, so a pane reads as a card on whichever look is chosen. */
-/* Motion runs at full length unless the person asked for less: then every look duration (--motion-*, which the
-   resolver writes as a multiple of this) shrinks to almost nothing, never to zero, so a part waiting on transitionend
-   still hears it. */
-:root { --motion-scale: 1; }
-@media (prefers-reduced-motion: reduce) { :root { --motion-scale: 0.001; } }
+/* Canonical transitions-ds motion tokens (semantic --motion-* layer + primitive fallbacks).
+   Reduced motion neutralizes spatial tokens (press scale, enter travel, blur, overshoot) while preserving
+   readable opacity/color state transitions instead of collapsing everything to 0.001. */
+:root {
+  --motion-scale: 1;
+  --motion-spatial-scale: 1;
+  --duration-stagger: 40ms;
+  --duration-micro: 80ms;
+  --duration-quick: 150ms;
+  --duration-fast: 250ms;
+  --duration-medium: 350ms;
+  --duration-slow: 400ms;
+  --duration-very-slow: 500ms;
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.36, 0.64, 1);
+  --scale-large: 0.96;
+  --scale-medium: 0.97;
+  --scale-small: 0.98;
+  --scale-tiny: 0.99;
+  --distance-micro: 4px;
+  --distance-small: 6px;
+  --distance-base: 8px;
+  --distance-medium: 12px;
+  --blur-small: 2px;
+  --blur-medium: 3px;
+  --motion-hover-in: 120ms;
+  --motion-hover-out: 200ms;
+  --motion-press: var(--duration-micro);
+  --motion-release: var(--duration-quick);
+  --motion-press-scale: 0.97;
+  --motion-press-scale-icon: 0.95;
+  --motion-overlay-enter: var(--duration-fast);
+  --motion-overlay-exit: var(--duration-quick);
+  --motion-sheet-enter: var(--duration-slow);
+  --motion-sheet-exit: var(--duration-fast);
+  --motion-toast-enter: var(--duration-medium);
+  --motion-toast-exit: var(--duration-fast);
+  --motion-swap: var(--duration-quick);
+  --motion-swap-icon: var(--duration-fast);
+  --motion-slide: var(--duration-fast);
+  --motion-collapse: var(--duration-fast);
+  --motion-list-enter: var(--duration-fast);
+  --motion-list-exit: var(--duration-quick);
+  --motion-list-collapse: 200ms;
+  --motion-stagger: var(--duration-stagger);
+  --motion-indicator-in: var(--duration-quick);
+  --motion-indicator-out: 100ms;
+  --motion-feedback-delay: 300ms;
+  --motion-feedback-min: 500ms;
+  --motion-ease: var(--ease-smooth-out);
+  --motion-ease-exit: var(--motion-ease);
+  --motion-ease-swap: ease-in-out;
+  --motion-ease-pop: var(--ease-bounce);
+  --motion-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-distance-enter: var(--distance-micro);
+  --motion-blur-swap: var(--blur-small);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-scale: 1;
+    --motion-spatial-scale: 0;
+    --motion-press-scale: 1;
+    --motion-press-scale-icon: 1;
+    --motion-distance-enter: 0px;
+    --motion-blur-swap: 0px;
+    --motion-ease-pop: var(--motion-ease);
+  }
+}
 /* The one focus ring (resolve-screen-look-palette.js resolveScreenLookFocus): the look's ink with a gap of the page's
-   own colour, so it shows on every fill, the accent-filled strong button included. Zero specificity: a part that
-   draws its own ring or none (a Tailwind ring-* or outline-none, .glass-input) keeps it, being in a later layer; anything else focused from the keyboard wears this
-   one instead of the browser's own. */
+   own colour, so it shows on every fill, the accent-filled strong button included. Focus rings always appear and
+   disappear in 0ms (never transitioned). Zero specificity: a part that draws its own ring keeps it. */
 @layer base {
   :where(:focus-visible) { outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, currentColor); outline-offset: var(--focus-ring-offset, 2px); }
   :where([aria-invalid="true"]:focus-visible) { outline-color: var(--focus-ring-danger-color, currentColor); }
@@ -133,3 +195,109 @@
 /* The Mac recording window (tools/record-audio/show/RecordingPill.tsx) is a floating panel that shows only the island
    it holds: its page has no ground or scroll of its own, so the panel is exactly the pill over the other apps. */
 html[data-recording-window], html[data-recording-window] body { background: transparent; margin: 0; overflow: hidden; }
+
+/* Shared transitions-ds motion primitives: asymmetric button press/hover, trigger-origin dropdown, warm-window
+   tooltip, and GPU-composited grid-row collapse. Every shared ui primitive reads these rules once. */
+@keyframes ds-dropdown-in {
+  from { opacity: 0; transform: scale(var(--scale-medium, 0.97)); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes ds-dropdown-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(var(--scale-tiny, 0.99)); }
+}
+@keyframes ds-dropdown-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ds-dropdown-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes ds-tooltip-in {
+  from { opacity: 0; transform: scale(var(--scale-small, 0.98)); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@layer components {
+  .ds-press {
+    transition-property: scale, background-color, color;
+    transition-duration: var(--motion-release, 150ms), var(--motion-hover-out, 200ms), var(--motion-hover-out, 200ms);
+    transition-timing-function: var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1)), ease, ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .ds-press:hover:not(:disabled):not([data-work="pending"]) {
+      transition-duration: var(--motion-release, 150ms), var(--motion-hover-in, 120ms), var(--motion-hover-in, 120ms);
+    }
+  }
+  .ds-press:active:not(:disabled):not([data-work="pending"]) {
+    scale: var(--motion-press-scale, 0.97);
+    transition-duration: var(--motion-press, 80ms), var(--motion-hover-in, 120ms), var(--motion-hover-in, 120ms);
+  }
+  .ds-press--icon:active:not(:disabled):not([data-work="pending"]) {
+    scale: var(--motion-press-scale-icon, 0.95);
+  }
+  .ds-press:disabled:active,
+  .ds-press[data-work="pending"]:active {
+    scale: 1;
+  }
+
+  .ds-dropdown-content {
+    transform-origin: var(--radix-popover-content-transform-origin, top center);
+    will-change: transform, opacity;
+  }
+  .ds-dropdown-content[data-state="open"] {
+    animation: ds-dropdown-in var(--motion-overlay-enter, 250ms) var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+  .ds-dropdown-content[data-state="closed"] {
+    pointer-events: none;
+    animation: ds-dropdown-out var(--motion-overlay-exit, 150ms) var(--motion-ease-exit, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+
+  .ds-tooltip-content {
+    transform-origin: var(--radix-tooltip-content-transform-origin, bottom center);
+    will-change: transform, opacity;
+  }
+  .ds-tooltip-content[data-state="delayed-open"] {
+    animation: ds-tooltip-in 150ms ease-out both;
+  }
+  .ds-tooltip-content[data-state="instant-open"],
+  .ds-tooltip-content[data-instant="true"] {
+    animation: none;
+  }
+  .ds-tooltip-content[data-state="closed"] {
+    animation: none;
+  }
+
+  .ds-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows var(--motion-collapse, 250ms) var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+  .ds-collapse[data-open="true"] {
+    grid-template-rows: 1fr;
+  }
+  .ds-collapse > .ds-collapse__inner {
+    overflow: hidden;
+    min-height: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-press:active,
+  .ds-press--icon:active {
+    scale: 1;
+  }
+  .ds-dropdown-content[data-state="open"] {
+    animation: ds-dropdown-fade-in 150ms ease-out both;
+  }
+  .ds-dropdown-content[data-state="closed"] {
+    animation: ds-dropdown-fade-out 100ms ease-out both;
+  }
+  .ds-tooltip-content[data-state="delayed-open"] {
+    animation: ds-dropdown-fade-in 120ms ease-out both;
+  }
+  .ds-collapse {
+    transition: opacity 150ms ease-out;
+  }
+}

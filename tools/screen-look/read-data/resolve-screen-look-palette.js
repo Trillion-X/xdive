@@ -440,19 +440,76 @@
     };
   }
 
-  // Motion. Five durations and the curves things move on (Claude's 60-450ms ladder; ChatGPT's enter, exit and move
-  // curves; a snap and an overshoot), the same numbers the browser reads as CSS variables and tools/ui/motion reads as
-  // JavaScript. Every CSS duration is multiplied by --motion-scale, which screen-look/show/surfaces.css sets to almost
-  // nothing when the person asks for reduced motion (never 0: a 0s transition fires no transitionend, which would leave
-  // a part waiting). The spring is a damped spring sampled into a linear() curve over its own settle time.
+  // Motion. Canonical transitions-ds primitive scale + semantic --motion-* intent tokens + backward-compatible
+  // screen-look aliases. Exits use smooth-out ([0.22, 1, 0.36, 1]), NEVER ease-in or bounce. Reduced motion
+  // neutralizes spatial tokens (--motion-press-scale, --motion-distance-enter, --motion-blur-swap, --motion-ease-pop)
+  // while keeping readable opacity/color timing alive.
   var MOTION = {
-    durations: { instant: 60, fast: 120, base: 200, sheet: 300, slow: 450 },
+    durations: {
+      stagger: 40,
+      instant: 60,
+      micro: 80,
+      fast: 120,
+      quick: 150,
+      base: 200,
+      move: 250,
+      sheet: 300,
+      medium: 350,
+      slow: 450,
+      very_slow: 500,
+    },
     curves: {
-      enter: [0.19, 1, 0.22, 1],
-      exit: [0.8, 0, 0.4, 1],
+      smooth_out: [0.22, 1, 0.36, 1],
+      enter: [0.22, 1, 0.36, 1],
+      exit: [0.22, 1, 0.36, 1],
       move: [0.65, 0, 0.35, 1],
       snap: [0.32, 0.72, 0, 1],
-      overshoot: [0.34, 1.3, 0.64, 1],
+      overshoot: [0.34, 1.36, 0.64, 1],
+      bounce: [0.34, 1.36, 0.64, 1],
+    },
+    semantic: {
+      'hover-in': 120,
+      'hover-out': 200,
+      press: 80,
+      release: 150,
+      'overlay-enter': 250,
+      'overlay-exit': 150,
+      'sheet-enter': 400,
+      'sheet-exit': 250,
+      'toast-enter': 350,
+      'toast-exit': 250,
+      swap: 150,
+      'swap-icon': 250,
+      slide: 250,
+      collapse: 250,
+      'list-enter': 250,
+      'list-exit': 150,
+      'list-collapse': 200,
+      stagger: 40,
+      'indicator-in': 150,
+      'indicator-out': 100,
+    },
+    waits_ms: {
+      'feedback-delay': 300,
+      'feedback-min': 500,
+    },
+    scales: {
+      'press-scale': 0.97,
+      'press-scale-icon': 0.95,
+      'scale-large': 0.96,
+      'scale-medium': 0.97,
+      'scale-small': 0.98,
+      'scale-tiny': 0.99,
+    },
+    distances_px: {
+      'distance-micro': 4,
+      'distance-small': 6,
+      'distance-base': 8,
+      'distance-medium': 12,
+    },
+    blurs_px: {
+      'blur-small': 2,
+      'blur-medium': 3,
     },
     spring: { stiffness: 400, damping: 28, mass: 1, samples: 24 },
   };
@@ -510,8 +567,45 @@
   function resolveScreenLookMotion() {
     var variables = {};
     var scaled = function (ms) { return 'calc(' + ms + 'ms * var(--motion-scale, 1))'; };
-    for (var name in MOTION.durations) variables['--motion-' + name] = scaled(MOTION.durations[name]);
-    for (var curve in MOTION.curves) variables['--ease-' + curve] = 'cubic-bezier(' + MOTION.curves[curve].join(', ') + ')';
+    for (var name in MOTION.durations) {
+      var cssName = name.replace(/_/g, '-');
+      variables['--motion-' + cssName] = scaled(MOTION.durations[name]);
+      variables['--duration-' + cssName] = MOTION.durations[name] + 'ms';
+    }
+    for (var curve in MOTION.curves) {
+      variables['--ease-' + curve.replace(/_/g, '-')] = 'cubic-bezier(' + MOTION.curves[curve].join(', ') + ')';
+    }
+    // Semantic intent tokens (transitions-ds _tokens.css): components read these so one change cascades everywhere.
+    for (var intent in MOTION.semantic) {
+      variables['--motion-' + intent] = scaled(MOTION.semantic[intent]);
+    }
+    // Wait timings are non-motion delays (never shrink with --motion-scale).
+    for (var wait in MOTION.waits_ms) {
+      variables['--motion-' + wait] = MOTION.waits_ms[wait] + 'ms';
+    }
+    // Surface pre-scales and press scales (spatial tokens — neutralized to 1 under prefers-reduced-motion).
+    variables['--motion-press-scale'] = String(MOTION.scales['press-scale']);
+    variables['--motion-press-scale-icon'] = String(MOTION.scales['press-scale-icon']);
+    variables['--scale-large'] = String(MOTION.scales['scale-large']);
+    variables['--scale-medium'] = String(MOTION.scales['scale-medium']);
+    variables['--scale-small'] = String(MOTION.scales['scale-small']);
+    variables['--scale-tiny'] = String(MOTION.scales['scale-tiny']);
+    // Distances & blurs (spatial tokens — neutralized to 0px under prefers-reduced-motion).
+    for (var dist in MOTION.distances_px) {
+      variables['--' + dist] = MOTION.distances_px[dist] + 'px';
+    }
+    for (var blur in MOTION.blurs_px) {
+      variables['--' + blur] = MOTION.blurs_px[blur] + 'px';
+    }
+    // Semantic easings & spatial defaults.
+    variables['--motion-ease'] = variables['--ease-smooth-out'];
+    variables['--motion-ease-exit'] = variables['--ease-smooth-out'];
+    variables['--motion-ease-swap'] = 'ease-in-out';
+    variables['--motion-ease-pop'] = variables['--ease-bounce'];
+    variables['--motion-ease-drawer'] = variables['--ease-snap'];
+    variables['--motion-distance-enter'] = variables['--distance-micro'];
+    variables['--motion-blur-swap'] = variables['--blur-small'];
+
     var spring = springCurve(MOTION.spring);
     variables['--ease-spring'] = spring.curve;
     variables['--motion-spring'] = scaled(spring.duration);
@@ -541,7 +635,8 @@
     contact: { offset_y: 1, blur: 1, color: 'rgba(25, 25, 25, 0.16)' },
     shadow: { offset_y: 3, blur: 8, color: 'rgba(25, 25, 25, 0.14)' },
     pressed_highlight: { offset_y: 2, blur: 0, color: 'rgba(0, 0, 0, 0.12)' },
-    pressed_scale: 0.98,
+    pressed_scale: 0.97,
+    pressed_scale_icon: 0.95,
   };
 
   // A theme's primary button as plain values: every colour concrete, every length in pixels.
@@ -559,6 +654,7 @@
       shadow: BUTTON_DEPTH.shadow,
       pressed_highlight: BUTTON_DEPTH.pressed_highlight,
       pressed_scale: BUTTON_DEPTH.pressed_scale,
+      pressed_scale_icon: BUTTON_DEPTH.pressed_scale_icon,
     };
   }
 
@@ -577,6 +673,7 @@
       '--button-shadow': lineShadow(BUTTON_DEPTH.contact, false) + ', ' + lineShadow(BUTTON_DEPTH.shadow, false),
       '--button-pressed-highlight': 'inset 0 0 0 1px ' + BUTTON_DEPTH.edge + ', ' + lineShadow(BUTTON_DEPTH.pressed_highlight, true),
       '--button-pressed-scale': String(BUTTON_DEPTH.pressed_scale),
+      '--button-pressed-scale-icon': String(BUTTON_DEPTH.pressed_scale_icon),
     };
   }
 
@@ -702,6 +799,7 @@
       '--button-shadow': buttonDepth['--button-shadow'],
       '--button-pressed-highlight': buttonDepth['--button-pressed-highlight'],
       '--button-pressed-scale': buttonDepth['--button-pressed-scale'],
+      '--button-pressed-scale-icon': buttonDepth['--button-pressed-scale-icon'],
       '--font-primary': font,
       '--font-display': displayFont,
       '--font-mono': monoFont,

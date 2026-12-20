@@ -14,8 +14,19 @@ html[data-look-scheme="dark"] { color-scheme: dark !important; }
 
 /* The arrival wash takes the existing record-reveal pace. A theme's authored root
    property may replace it; ordinary pages need no test or host to inject a duration. */
-:root { --motion-arrival: calc(2400ms * var(--motion-scale, 1)); }
-@media (prefers-reduced-motion: reduce) { :root { --motion-scale: 0; } }
+:root { --motion-arrival: calc(2400ms * var(--motion-spatial-scale, 1)); }
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-scale: 1;
+    --motion-spatial-scale: 0;
+    --motion-arrival: 0ms;
+    --motion-press-scale: 1;
+    --motion-press-scale-icon: 1;
+    --motion-distance-enter: 0px;
+    --motion-blur-swap: 0px;
+    --motion-ease-pop: var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+}
 
 body.screen-look-page {
   background: var(--bg-primary);

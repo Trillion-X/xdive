@@ -22,12 +22,18 @@
   border:0;border-radius:12px;background:transparent;box-shadow:none;
   color:color-mix(in srgb,var(--text,currentColor) 78%,transparent);
   font-size:13px;font-weight:550;line-height:1;white-space:nowrap;
-  transition:background-color var(--motion-fast) ease,color var(--motion-fast) ease,gap var(--motion-sheet) var(--ease-snap),padding var(--motion-sheet) var(--ease-snap);
+  transition:background-color var(--motion-hover-out,200ms) ease,color var(--motion-hover-out,200ms) ease;
 }
 .ui-action-row button:is([data-action-row-item],[data-slot=button],[data-slot=menu-trigger])::before,
 .ui-action-row button:is([data-action-row-item],[data-slot=button],[data-slot=menu-trigger])::after{display:none}
-.ui-action-row button:is([data-action-row-item],[data-slot=button],[data-slot=menu-trigger]):is(:hover,:focus-visible,[aria-expanded=true]):not(:disabled){
+.ui-action-row button:is([data-action-row-item],[data-slot=button],[data-slot=menu-trigger]):is(:focus-visible,[aria-expanded=true]):not(:disabled){
   background:color-mix(in srgb,var(--text,#111) 11%,transparent);color:var(--text,currentColor);
+}
+@media (hover: hover){
+  .ui-action-row button:is([data-action-row-item],[data-slot=button],[data-slot=menu-trigger]):hover:not(:disabled){
+    background:color-mix(in srgb,var(--text,#111) 11%,transparent);color:var(--text,currentColor);
+    transition-duration:var(--motion-hover-in,120ms);
+  }
 }
 
 /* Labels open for the whole row at once while the pointer or focus is inside it (the beui Expandable Action Bar

@@ -1,0 +1,35 @@
+{
+  "about": "Open DATA defaults and geometry/budget/trigger rules for Batch 14 Personal Life & Daily Command Screen Layer flows (ledger:use:031 through ledger:use:040).",
+  "budget_defaults": {
+    "warning_pct": 80,
+    "over_pct": 100,
+    "default_categories": ["housing", "food", "transport", "health", "software", "travel", "savings"]
+  },
+  "calendar_slot_defaults": {
+    "day_start_hour": 8,
+    "day_end_hour": 20,
+    "slot_minutes": 30,
+    "pixels_per_slot": 48,
+    "origin_y": 80
+  },
+  "furniture_catalog": {
+    "sofa": { "label": "Sofa", "width_ft": 7.0, "depth_ft": 3.0 },
+    "queen_bed": { "label": "Queen Bed", "width_ft": 5.0, "depth_ft": 6.7 },
+    "king_bed": { "label": "King Bed", "width_ft": 6.3, "depth_ft": 6.7 },
+    "desk": { "label": "Work Desk", "width_ft": 5.0, "depth_ft": 2.5 },
+    "dining_table": { "label": "Dining Table", "width_ft": 6.0, "depth_ft": 3.5 },
+    "bookshelf": { "label": "Bookshelf", "width_ft": 3.0, "depth_ft": 1.2 },
+    "armchair": { "label": "Armchair", "width_ft": 3.0, "depth_ft": 3.0 },
+    "coffee_table": { "label": "Coffee Table", "width_ft": 4.0, "depth_ft": 2.0 }
+  },
+  "room_layout_rules": {
+    "min_walkway_clearance_ft": 2.5,
+    "max_recommended_coverage_pct": 65.0
+  },
+  "health_targets": {
+    "sleep_hours_goal": 7.5,
+    "weekly_training_minutes_goal": 180,
+    "resting_hr_reference_bpm": 58
+  },
+  "reminder_trigger_kinds": ["due_at", "active_app", "layer_path", "location", "keyword"]
+}

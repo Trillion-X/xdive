@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "index_id": "publications-design-reference-pdf-archive-v1",
+  "allowed_corpus_kinds": [
+    "publication",
+    "design_reference",
+    "pdf_archive"
+  ],
+  "allowed_source_statuses": [
+    "confirmed",
+    "unconfirmed_og_only",
+    "archived"
+  ],
+  "require_confirmed_for_promotion": true,
+  "default_limit": 25,
+  "max_limit": 100,
+  "seed_entries": [
+    {
+      "entry_id": "lead-discovery-browser",
+      "title": "Discovery browser lead (publications, design references, PDF archives)",
+      "corpus_kind": "design_reference",
+      "source_url": "https://x.com/lovishotherdays/status/2133694918795403298",
+      "source_status": "unconfirmed_og_only",
+      "licence_status": "unverified",
+      "tags": ["publications", "design_reference", "pdf_archive", "discovery_lead"],
+      "notes": "Open Graph metadata read 2026-12-18; source openness unconfirmed, kept strictly non-promoted until primary licence and source terms are read."
+    }
+  ],
+  "reason_codes": {
+    "unknown_corpus_kind": "Entry corpus_kind must be publication, design_reference, or pdf_archive",
+    "unknown_source_status": "Entry source_status is not registered in policy",
+    "unconfirmed_source_cannot_promote": "Entries with unconfirmed_og_only status cannot be promoted to confirmed truth without primary verification evidence",
+    "duplicate_entry_id": "Index entry id already exists",
+    "empty_title": "Index entry requires a non-empty title",
+    "invalid_limit": "Query limit is outside the configured policy range",
+    "unknown_entry_id": "Entry id was not found in the index"
+  }
+}

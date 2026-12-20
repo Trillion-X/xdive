@@ -1,0 +1,100 @@
+{
+  "about": "Open DATA rules for Screen Layer Final Batch Cluster 1-3: Circle-to-Explain (ledger:attention:006-008,015), Camera Control of a Game (ledger:game:001,002,005,008,010,012), and Improve Box Upstream Fork & Demo (ledger:improve:004,008). Zero raw hex/rgba values.",
+  "capture_region_policy": {
+    "capture_owner": "capture-the-screen",
+    "padding_px": 16,
+    "min_side_px": 24,
+    "max_side_px": 4096,
+    "global_input": false,
+    "format": "png"
+  },
+  "model_route_policy": {
+    "route_owner": "route-model-calls",
+    "default_route": "vision-fast-grounded",
+    "allowed_routes": ["vision-fast-grounded", "vision-deep-explain", "local-vlm"],
+    "require_region_digest": true,
+    "cite_region_bounds": true
+  },
+  "answer_card_placement": {
+    "offset_x_px": 24,
+    "offset_y_px": 0,
+    "card_width": 440,
+    "card_height": 260,
+    "link_kind": "explains-mark",
+    "stay_on_same_layer": true
+  },
+  "circle_to_explain_demo": {
+    "one_click": true,
+    "global_input": false,
+    "fixture_region": { "x": 120, "y": 90, "width": 260, "height": 140 },
+    "default_question": "What does this highlighted chart spike mean?",
+    "stages": [
+      { "id": "draw-mark", "label": "Circle target region on layer" },
+      { "id": "capture-pixels", "label": "Capture pixels strictly under mark bounds" },
+      { "id": "route-answer", "label": "Route region + question through route-model-calls" },
+      { "id": "place-answer", "label": "Place linked answer card beside mark on same layer" }
+    ]
+  },
+  "camera_watch_policy": {
+    "owner": "watch-and-keep-a-live-camera",
+    "targets": ["hand", "plate"],
+    "fps_budget": 30,
+    "ring_buffer_size": 32,
+    "global_input": false
+  },
+  "camera_calibration_policy": {
+    "owner": "calibrate-a-camera-frame",
+    "required_before_control": true,
+    "min_corners": 4,
+    "max_reprojection_err_px": 2.5,
+    "default_deadzone_deg": 4.0
+  },
+  "game_steering_policy": {
+    "owner": "act-on-what-any-device-sees",
+    "requires_calibration": true,
+    "global_input": false,
+    "steer_axes": ["steer", "throttle", "brake"],
+    "max_tilt_deg": 45.0
+  },
+  "ai_opponent_game_rules": {
+    "reuses_steering_loop": true,
+    "actor_parity": true,
+    "modes": ["rally-pong", "lane-duel", "plate-dodge"],
+    "arena_width": 100.0,
+    "paddle_speed": 12.0
+  },
+  "window_follow_guard": {
+    "retarget_on_move": true,
+    "reject_out_of_window_leak": true,
+    "global_input": false
+  },
+  "camera_game_demo": {
+    "one_click": true,
+    "fixture_target_only": true,
+    "global_input": false,
+    "stages": [
+      { "id": "watch-hand", "label": "Start live hand/plate camera watch" },
+      { "id": "calibrate-frame", "label": "Calibrate camera frame before any control" },
+      { "id": "steer-fixture", "label": "Dispatch target-scoped steering to fixture window" },
+      { "id": "move-window", "label": "Move fixture window and prove 0 input leak" },
+      { "id": "ai-opponent", "label": "Step AI opponent on the identical steering loop" }
+    ]
+  },
+  "improve_upstream_policy": {
+    "offer_tool": "tool:offer-changes-between-a-copied-tool-and-its-source",
+    "every_user_a_fork": true,
+    "preserves_provenance": true,
+    "rfc6902_required": true,
+    "statuses": ["draft", "offered", "accepted", "conflict-detected", "withdrawn"]
+  },
+  "improve_box_demo": {
+    "one_click": true,
+    "global_input": false,
+    "stages": [
+      { "id": "open-improve", "label": "Open inline Improve Box on live screen item" },
+      { "id": "apply-patch", "label": "Apply RFC 6902 child recipe patch" },
+      { "id": "verify-revert", "label": "Verify append-only version tree & revert safety" },
+      { "id": "offer-upstream", "label": "Package fork diff for offer-changes upstream" }
+    ]
+  }
+}

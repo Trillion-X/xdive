@@ -368,7 +368,7 @@
 .coss-ui [data-slot=table] .record-view-tag:is([data-tone=error],[data-tone=bad],[data-tone=danger]){background:color-mix(in srgb,var(--color-error) 9%,var(--color-background));border:1px solid color-mix(in srgb,var(--color-error) 28%,transparent);color:color-mix(in srgb,var(--color-error) 80%,var(--text-primary));padding:0 var(--t-spacing-2,8px)}
 .coss-ui [data-slot=table] .record-view-tag[data-filterable=true]:is(:hover,:focus-visible){color:var(--t-font-color-primary);text-decoration:underline;text-underline-offset:2px}
 .coss-ui .record-view-tag[data-filterable="true"]{cursor:pointer}
-.coss-ui .record-view-tag-count{max-width:0;overflow:hidden;opacity:0;transition:max-width 140ms ease,opacity 140ms ease;padding-inline:0;color:var(--t-font-color-tertiary);font-size:.72em;white-space:nowrap}
+.coss-ui .record-view-tag-count{max-width:0;overflow:hidden;opacity:0;transition:opacity var(--motion-hover-in,120ms) ease;padding-inline:0;color:var(--t-font-color-tertiary);font-size:.72em;white-space:nowrap}
 .coss-ui .record-view-tag-wrap:hover .record-view-tag-count,.coss-ui .record-view-tag-wrap:focus-within .record-view-tag-count{max-width:5rem;opacity:1;padding-inline:.35rem}
 .coss-ui .record-view-tag-wrap[data-active="true"] .record-view-tag{box-shadow:0 0 0 1px currentColor}
 @media(prefers-reduced-motion:reduce){.coss-ui .record-view-tag-count{transition:none}}
@@ -404,7 +404,7 @@
 .coss-ui .record-views-open-link{text-decoration:underline;text-decoration-color:var(--t-border-color-medium,currentColor);text-underline-offset:3px;text-decoration-thickness:1px}
 .coss-ui .record-views-open-link:hover,.coss-ui .record-views-open-link:focus-visible{color:var(--link-hover-color);text-decoration-color:currentColor}
 .linked-identity{border-radius:var(--radius-chip)}
-.linked-identity-face{display:inline-flex;width:22px;height:22px;border-radius:var(--radius-chip);transition:transform .15s ease,box-shadow .15s ease}
+.linked-identity-face{display:inline-flex;width:22px;height:22px;border-radius:var(--radius-chip);transition:transform var(--motion-release,150ms) var(--motion-ease,cubic-bezier(0.22,1,0.36,1))}
 .linked-identity-face>*{width:100%;height:100%;min-width:0}
 .linked-identity-face[data-mark="provider"]{background:transparent}
 .linked-identity-fallback{background:var(--t-background-transparent-light,transparent);color:inherit}

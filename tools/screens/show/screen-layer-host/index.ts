@@ -13,6 +13,7 @@
 // ZERO artificial glow by default, ZERO left-click-deletes.
 
 import startingMarks from '../../../addressed-marks/starting-marks.json';
+import audioProfiles from '../../../keep-a-space-board/read-data/audio-profiles.json';
 import spaceLayerPolicy from '../../../share-cursors-between-people-and-computers/read-data/space-layer-policy.json';
 import {
   computeHeadSegments,
@@ -64,22 +65,32 @@ import { StackedLayersHud } from './layers-hud.ts';
 import { LiveBridgeTransport } from './bridge.ts';
 import type {
   ActorCursorRecord,
+  AudioLogEntry,
   BridgeEvent,
   BridgeEventListener,
   ClutterBudgetPolicy,
   ClutterMetrics,
   ItemCommentRecord,
+  ItemCropSpec,
   ItemFadePolicy,
   ItemLinkRecord,
+  ItemReactionSummary,
+  KillSwitchState,
   LayerRecord,
+  LowVisionState,
   PlacedItemRecord,
+  ReactionBurstEvent,
+  ReadAloudState,
   RecipeVersionNode,
   RecipeVersionTree,
   ReplayState,
   ScreenLayerFilterState,
   ScreenLayerState,
   SessionSnapshotRecord,
+  SingleFocusState,
+  SpatialAudioParams,
   SpeechFocusState,
+  SpotlightState,
   ToolbarDockEdge,
   ToolbarPosition,
   XdiveLayerBridge,
@@ -172,7 +183,12 @@ export class ScreenLayerHostApp {
   private marksSvgEl: SVGSVGElement;
   private linksSvgEl: SVGSVGElement;
   private itemsLayerEl: HTMLDivElement;
+  private burstLayerEl: HTMLDivElement;
+  private singleFocusHudEl: HTMLDivElement;
+  private readAloudBarEl: HTMLDivElement;
   private draftGroupEl: SVGGElement;
+  private audioLog: AudioLogEntry[] = [];
+  private audioCtx: AudioContext | null = null;
   private toolbar: ScreenLayerToolbar;
   private layersHud: StackedLayersHud;
 
@@ -273,6 +289,19 @@ export class ScreenLayerHostApp {
         updated_at_ms: 0,
       },
       expandedItemIds: [],
+      selectedItemIds: [],
+      spotlight: {
+        item_id: null,
+        dim_opacity: 0.22,
+      },
+      mediaPlaybackByRef: {},
+      reactionsByItem: {},
+      silencedLayers: {},
+      workMoodByLayer: {},
+      killSwitch: { engaged: false, engaged_by: null, engaged_at: null, reason: '', item_id: null },
+      singleFocus: { enabled: false, layer_path: null, focused_item_id: null, queue: [], index: 0 },
+      lowVision: { zoom: 1.0, high_contrast: false, speak_descriptions: true, last_description: null },
+      readAloud: { item_id: null, words: [], word_index: 0, rate_wpm: 160, playing: false, dyslexia_font: false },
     };
 
     // Follow OS prefers-color-scheme changes automatically unless explicitly overridden.
@@ -308,6 +337,18 @@ export class ScreenLayerHostApp {
     this.itemsLayerEl.className = 'sl-items-layer';
     this.itemsLayerEl.dataset.testid = 'placed-items-layer';
 
+    this.burstLayerEl = document.createElement('div');
+    this.burstLayerEl.className = 'sl-burst-layer';
+    this.burstLayerEl.dataset.testid = 'reaction-burst-layer';
+    this.singleFocusHudEl = document.createElement('div');
+    this.singleFocusHudEl.className = 'sl-single-focus-hud';
+    this.singleFocusHudEl.dataset.testid = 'single-focus-hud';
+    this.singleFocusHudEl.style.display = 'none';
+    this.readAloudBarEl = document.createElement('div');
+    this.readAloudBarEl.className = 'sl-read-aloud-bar';
+    this.readAloudBarEl.dataset.testid = 'read-aloud-bar';
+    this.readAloudBarEl.style.display = 'none';
+
     this.marksSvgEl = document.createElementNS(SVG_NS, 'svg');
     this.marksSvgEl.setAttribute('class', 'sl-marks-svg');
     this.marksSvgEl.setAttribute('data-testid', 'addressed-marks-svg');
@@ -322,7 +363,7 @@ export class ScreenLayerHostApp {
     this.draftGroupEl.setAttribute('class', 'sl-draft-group');
 
     this.worldEl.append(this.linksSvgEl, this.itemsLayerEl, this.marksSvgEl);
-    this.viewportEl.appendChild(this.worldEl);
+    this.viewportEl.append(this.worldEl, this.burstLayerEl, this.singleFocusHudEl, this.readAloudBarEl);
 
     this.toolbar = new ScreenLayerToolbar({
       onSelectTool: (toolId) => this.selectTool(toolId),
@@ -1682,6 +1723,16 @@ export class ScreenLayerHostApp {
       y: Number.isFinite(raw.y) ? raw.y! : 120,
       width: Number.isFinite(raw.width) ? raw.width! : defaultSize.width,
       height: Number.isFinite(raw.height) ? raw.height! : defaultSize.height,
+      rotation_deg: Number.isFinite(raw.rotation_deg) ? Number(raw.rotation_deg) : 0,
+      crop: raw.crop ? structuredClone(raw.crop) : null,
+      locked: Boolean(raw.locked ?? false),
+      locked_by: raw.locked_by ?? null,
+      ...(raw.last_acted_by !== undefined ? { last_acted_by: raw.last_acted_by } : {}),
+      ...(raw.media_anchor ? { media_anchor: structuredClone(raw.media_anchor) } : {}),
+      ...(raw.reactions ? { reactions: structuredClone(raw.reactions) } : {}),
+      ...(raw.votes ? { votes: structuredClone(raw.votes) } : {}),
+      ...(raw.pinned_reasons ? { pinned_reasons: structuredClone(raw.pinned_reasons) } : {}),
+      ...(raw.seen_by ? { seen_by: structuredClone(raw.seen_by) } : {}),
       z_index: raw.z_index ?? this.state.items.length + 1,
       selected: raw.selected ?? false,
       ...(raw.reason !== undefined ? { reason: String(raw.reason) } : {}),
@@ -2017,6 +2068,12 @@ export class ScreenLayerHostApp {
     this.marksSvgEl.innerHTML = '';
 
     for (const path of material.paths) {
+      if (path.mediaAnchor && path.mediaAnchor.media_ref in this.state.mediaPlaybackByRef) {
+        const curT = this.state.mediaPlaybackByRef[path.mediaAnchor.media_ref]!;
+        const start = Number(path.mediaAnchor.time_ms ?? 0);
+        const dur = Number(path.mediaAnchor.duration_ms ?? 3000);
+        if (curT < start || curT > start + dur) continue;
+      }
       this.marksSvgEl.appendChild(this.renderMaterialPath(path));
     }
     this.marksSvgEl.appendChild(this.draftGroupEl);
@@ -2028,7 +2085,8 @@ export class ScreenLayerHostApp {
     const layer = this.layerByPath(layerPath);
     const layerAlpha = this.layerOpacity(layerPath);
     const fadeAlpha = this.markFadeOpacity(path.operation);
-    const effectiveAlpha = Math.max(0, Math.min(1, layerAlpha * fadeAlpha));
+    const spotAlpha = this.state.spotlight.item_id ? this.state.spotlight.dim_opacity : 1;
+    const effectiveAlpha = Math.max(0, Math.min(1, layerAlpha * fadeAlpha * spotAlpha));
 
     g.setAttribute('data-mark-ref', path.ref);
     if (path.madeBy) g.setAttribute('data-made-by', path.madeBy);
@@ -2153,6 +2211,12 @@ export class ScreenLayerHostApp {
         })
       ) {
         return false;
+      }
+      if (item.media_anchor && item.media_anchor.media_ref in this.state.mediaPlaybackByRef) {
+        const curT = this.state.mediaPlaybackByRef[item.media_anchor.media_ref]!;
+        const start = Number(item.media_anchor.time_ms ?? 0);
+        const dur = Number(item.media_anchor.duration_ms ?? 3000);
+        if (curT < start || curT > start + dur) return false;
       }
       return this.itemFadeOpacity(item, nowMs) > 0;
     });
@@ -2407,22 +2471,40 @@ export class ScreenLayerHostApp {
       const layer = this.layerByPath(item.layer_path);
       const layerAlpha = this.layerOpacity(item.layer_path);
       const fadeAlpha = this.itemFadeOpacity(item, nowMs);
-      const effectiveAlpha = Math.max(0, Math.min(1, layerAlpha * fadeAlpha));
-      const isCollapsed = collapsedIds.has(item.id);
+      const spotlightId = this.state.spotlight.item_id;
+      const isSpotlightFocus = Boolean(spotlightId && spotlightId === item.id);
+      const isSpotlightDimmed = Boolean(spotlightId && spotlightId !== item.id);
+      const spotAlpha = isSpotlightDimmed ? this.state.spotlight.dim_opacity : 1;
+      const effectiveAlpha = Math.max(0, Math.min(1, layerAlpha * fadeAlpha * spotAlpha));
+      const isCollapsed = collapsedIds.has(item.id) && !isSpotlightFocus;
+      const isItemLocked = Boolean(item.locked);
+      const canMutateItem = !isItemLocked || (item.locked_by || item.made_by) === this.state.actor;
+      const sf = this.state.singleFocus;
+      const singleFocusApplies = Boolean(sf?.enabled && sf.focused_item_id);
+      const isSingleFocusTarget = singleFocusApplies && sf.focused_item_id === item.id;
+      const isSingleFocusHidden = singleFocusApplies && sf.focused_item_id !== item.id;
 
       const card = document.createElement('div');
-      card.className = `sl-item-card${this.state.selectedItemId === item.id ? ' is-selected' : ''}${isCollapsed ? ' is-collapsed-pill' : ''}`;
+      card.className = `sl-item-card${this.state.selectedItemId === item.id ? ' is-selected' : ''}${isCollapsed ? ' is-collapsed-pill' : ''}${isItemLocked ? ' is-locked' : ''}${isSpotlightFocus ? ' is-spotlight-focus' : ''}${isSpotlightDimmed ? ' is-spotlight-dimmed' : ''}${isSingleFocusTarget ? ' is-single-focus-target' : ''}${isSingleFocusHidden ? ' is-single-focus-hidden' : ''}`;
       card.dataset.itemId = item.id;
       card.dataset.itemKind = item.kind;
       card.dataset.layerPath = item.layer_path;
       card.dataset.layerOpacity = String(effectiveAlpha);
       card.dataset.fadeOpacity = String(fadeAlpha);
       card.dataset.collapsed = isCollapsed ? 'true' : 'false';
+      card.dataset.locked = isItemLocked ? 'true' : 'false';
+      card.dataset.spotlight = isSpotlightFocus ? 'focus' : (isSpotlightDimmed ? 'dimmed' : 'none');
+      card.dataset.singleFocusHidden = isSingleFocusHidden ? 'true' : 'false';
+      if (isSingleFocusHidden) card.setAttribute('aria-hidden', 'true');
       card.style.left = `${item.x}px`;
       card.style.top = `${item.y}px`;
       card.style.width = isCollapsed ? 'auto' : `${item.width}px`;
       card.style.height = isCollapsed ? 'auto' : `${item.height}px`;
       card.style.opacity = String(effectiveAlpha);
+      if (item.rotation_deg && Math.abs(item.rotation_deg) > 0.001) {
+        card.style.transform = `rotate(${item.rotation_deg}deg)`;
+        card.dataset.rotationDeg = String(item.rotation_deg);
+      }
       if (item.z_index) card.style.zIndex = String(item.z_index);
       applyLayerLookToElement(card, layer);
 
@@ -2505,6 +2587,18 @@ export class ScreenLayerHostApp {
         this.renderItems();
       });
 
+      const lockBtn = document.createElement('button');
+      lockBtn.type = 'button';
+      lockBtn.className = `sl-item-action-btn${isItemLocked ? ' is-active' : ''}`;
+      lockBtn.dataset.testid = 'item-lock-btn';
+      lockBtn.dataset.itemId = item.id;
+      lockBtn.title = isItemLocked ? `Locked by ${item.locked_by || item.made_by}` : 'Lock item to maker';
+      lockBtn.textContent = isItemLocked ? 'Locked' : 'Lock';
+      lockBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.lockItem(item.id, !isItemLocked, this.state.actor);
+      });
+
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'sl-item-close';
@@ -2512,16 +2606,17 @@ export class ScreenLayerHostApp {
       closeBtn.textContent = '×';
       closeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (!canMutateItem) return;
         this.removeItem(item.id);
       });
 
-      actions.append(whyBtn, commentsBtn, closeBtn);
+      actions.append(whyBtn, commentsBtn, lockBtn, closeBtn);
       header.append(meta, actions);
 
       // Header pointer drag to move item in world coordinates with pointer capture
       header.addEventListener('pointerdown', (e) => {
         if (!this.state.interactive || (e.button !== 0 && e.button !== undefined)) return;
-        if (this.isLayerLocked(item.layer_path)) return;
+        if (this.isLayerLocked(item.layer_path) || !canMutateItem) return;
         if ((e.target as HTMLElement).closest('button')) return;
         e.preventDefault();
         e.stopPropagation();
@@ -2579,6 +2674,23 @@ export class ScreenLayerHostApp {
 
       const body = document.createElement('div');
       body.className = 'sl-item-body';
+      if (item.crop) {
+        const c = item.crop;
+        if ((c.unit ?? 'ratio') === 'px') {
+          const top = Math.max(0, Number(c.y ?? 0));
+          const left = Math.max(0, Number(c.x ?? 0));
+          const right = Math.max(0, item.width - left - Number(c.width ?? item.width));
+          const bottom = Math.max(0, item.height - top - Number(c.height ?? item.height));
+          body.style.clipPath = `inset(${top}px ${right}px ${bottom}px ${left}px)`;
+        } else {
+          const top = Math.max(0, Math.min(100, Number(c.y ?? 0) * 100));
+          const left = Math.max(0, Math.min(100, Number(c.x ?? 0) * 100));
+          const right = Math.max(0, Math.min(100, (1 - Number(c.x ?? 0) - Number(c.width ?? 1)) * 100));
+          const bottom = Math.max(0, Math.min(100, (1 - Number(c.y ?? 0) - Number(c.height ?? 1)) * 100));
+          body.style.clipPath = `inset(${top}% ${right}% ${bottom}% ${left}%)`;
+        }
+        body.dataset.cropped = 'true';
+      }
       if (typeof item.data?.draft_id === 'string' && item.data.draft_id && item.data?.editable === true) {
         const draftId = item.data.draft_id;
         const lineIndex = typeof item.data.line_index === 'number' ? item.data.line_index : 0;
@@ -2628,11 +2740,28 @@ export class ScreenLayerHostApp {
                 typeof detail.modality === 'string' ? detail.modality : 'click',
                 this.state.actor,
               );
+            } else if (action === 'safety:action-preview:resolve' && typeof detail.decision === 'string') {
+              this.transport.postRest(`/api/safety/action-preview/${encodeURIComponent(id)}/resolve`, {
+                decision: detail.decision,
+                made_by: this.state.actor,
+              });
+            } else if (action === 'board-game:move') {
+              this.transport.postRest('/api/flows/board-game', {
+                action: 'move',
+                item_id: id,
+                move: detail,
+                made_by: this.state.actor,
+              });
             }
           },
         });
         if (cleanup) this.itemCleanups.push(cleanup);
+        body.classList.add('sl-item-body');
         card.dataset.rendererOwner = rendererOwner;
+      }
+      if (item.crop) {
+        card.dataset.cropped = 'true';
+        body.dataset.cropped = 'true';
       }
 
       // Bottom-right resize handle with pointer capture
@@ -2760,6 +2889,75 @@ export class ScreenLayerHostApp {
       }
 
       card.append(body, resizeHandle);
+      const reactSummary = this.state.reactionsByItem[item.id] ?? (item.reactions ? {
+        item_id: item.id,
+        reactions: item.reactions,
+        votes: item.votes ?? {},
+        score: Object.values(item.votes ?? {}).reduce((a, b) => a + Number(b), 0),
+      } : null);
+      if (reactSummary && Object.keys(reactSummary.reactions).length > 0) {
+        const bar = document.createElement('div');
+        bar.className = 'sl-reactions-bar';
+        bar.dataset.testid = 'item-reactions-bar';
+        for (const [rKey, actors] of Object.entries(reactSummary.reactions)) {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'sl-reaction-pill';
+          pill.dataset.reaction = rKey;
+          pill.title = actors.join(', ');
+          pill.textContent = `${rKey} ${actors.length}`;
+          pill.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.reactToItem(item.id, rKey, this.state.actor);
+          });
+          bar.appendChild(pill);
+        }
+        card.appendChild(bar);
+      }
+      const pinnedReasons = Array.isArray(item.pinned_reasons) ? item.pinned_reasons : [];
+      const seenBy = Array.isArray(item.seen_by) ? item.seen_by : [];
+      const revBadgeData =
+        item.data && typeof item.data.revenue_badge === 'object' && item.data.revenue_badge !== null
+          ? (item.data.revenue_badge as Record<string, unknown>)
+          : null;
+      if (pinnedReasons.length > 0 || seenBy.length > 0 || revBadgeData !== null) {
+        const provRow = document.createElement('div');
+        provRow.className = 'sl-item-provenance-row';
+        provRow.dataset.testid = 'item-provenance-row';
+        if (revBadgeData !== null) {
+          const revVal = Number(revBadgeData.revenue_usd ?? revBadgeData.revenue ?? 0);
+          const orders = Number(revBadgeData.orders ?? 0);
+          const currency = String(revBadgeData.currency ?? 'USD');
+          const revEl = document.createElement('span');
+          revEl.className = 'sl-item-revenue-badge';
+          revEl.dataset.testid = 'item-revenue-badge';
+          revEl.dataset.revenueUsd = revVal.toFixed(2);
+          revEl.dataset.orders = String(orders);
+          revEl.title = `Attributed revenue (${currency}): $${revVal.toFixed(2)} across ${orders} orders`;
+          revEl.textContent = `$${revVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${orders > 0 ? ` · ${orders} orders` : ''}`;
+          provRow.appendChild(revEl);
+        }
+        if (pinnedReasons.length > 0) {
+          const latest = pinnedReasons[pinnedReasons.length - 1];
+          const rBadge = document.createElement('span');
+          rBadge.className = 'sl-item-reason-badge';
+          rBadge.dataset.testid = 'item-reason-badge';
+          rBadge.dataset.reasonCount = String(pinnedReasons.length);
+          rBadge.title = pinnedReasons.map((r) => `${r.made_by}: ${r.reason}`).join('\n');
+          rBadge.textContent = `Reason: ${latest.reason}`;
+          provRow.appendChild(rBadge);
+        }
+        if (seenBy.length > 0) {
+          const sBadge = document.createElement('span');
+          sBadge.className = 'sl-item-seen-badge';
+          sBadge.dataset.testid = 'item-seen-badge';
+          sBadge.dataset.seenCount = String(seenBy.length);
+          sBadge.title = seenBy.map((s) => `${s.actor_id} (${s.count}×)`).join(', ');
+          sBadge.textContent = `Seen by ${seenBy.map((s) => s.actor_id).join(', ')}`;
+          provRow.appendChild(sBadge);
+        }
+        card.appendChild(provRow);
+      }
       this.itemsLayerEl.appendChild(card);
     }
     this.renderLinks();
@@ -2825,12 +3023,78 @@ export class ScreenLayerHostApp {
     });
   }
 
+  private renderAccessibilityOverlays(): void {
+    // Low-vision zoom & high contrast (ledger:use:071)
+    const lv = this.state.lowVision;
+    const lvZoom = Math.max(1, Math.min(4, Number(lv?.zoom ?? 1)));
+    this.rootEl.dataset.lowVisionZoom = String(lvZoom);
+    this.rootEl.classList.toggle('is-high-contrast', Boolean(lv?.high_contrast));
+    this.rootEl.dataset.killSwitchEngaged = this.state.killSwitch?.engaged ? 'true' : 'false';
+    if (lvZoom > 1.001) {
+      this.viewportEl.style.zoom = String(lvZoom);
+    } else {
+      this.viewportEl.style.zoom = '';
+    }
+
+    // ADHD Single-Focus HUD (ledger:use:076)
+    const sf = this.state.singleFocus;
+    if (sf?.enabled && sf.focused_item_id) {
+      this.rootEl.dataset.singleFocusActive = 'true';
+      this.singleFocusHudEl.style.display = 'inline-flex';
+      this.singleFocusHudEl.innerHTML = '';
+      const label = document.createElement('span');
+      const total = Math.max(1, (sf.queue || []).length);
+      label.textContent = `Focus mode · ${(sf.index ?? 0) + 1}/${total}`;
+      const prevBtn = document.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'sl-a2ui-btn';
+      prevBtn.dataset.testid = 'single-focus-prev';
+      prevBtn.textContent = 'Prev';
+      prevBtn.addEventListener('click', () => this.setSingleFocus({ step: 'prev' }));
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'sl-a2ui-btn';
+      nextBtn.dataset.testid = 'single-focus-next';
+      nextBtn.textContent = 'Next';
+      nextBtn.addEventListener('click', () => this.setSingleFocus({ step: 'next' }));
+      const exitBtn = document.createElement('button');
+      exitBtn.type = 'button';
+      exitBtn.className = 'sl-a2ui-btn';
+      exitBtn.dataset.testid = 'single-focus-exit';
+      exitBtn.textContent = 'Show All';
+      exitBtn.addEventListener('click', () => this.setSingleFocus({ enabled: false }));
+      this.singleFocusHudEl.append(label, prevBtn, nextBtn, exitBtn);
+    } else {
+      this.rootEl.dataset.singleFocusActive = 'false';
+      this.singleFocusHudEl.style.display = 'none';
+    }
+
+    // Dyslexia word-by-word read-aloud highlight bar (ledger:use:074)
+    const ra = this.state.readAloud;
+    if (ra && Array.isArray(ra.words) && ra.words.length > 0 && (ra.playing || ra.item_id)) {
+      this.readAloudBarEl.style.display = 'inline-flex';
+      this.readAloudBarEl.classList.toggle('is-dyslexia-font', Boolean(ra.dyslexia_font));
+      this.readAloudBarEl.dataset.wordIndex = String(ra.word_index ?? 0);
+      this.readAloudBarEl.innerHTML = '';
+      ra.words.forEach((w, idx) => {
+        const sp = document.createElement('span');
+        sp.className = `sl-read-word${idx === ra.word_index ? ' is-active' : ''}`;
+        sp.dataset.wordIndex = String(idx);
+        sp.textContent = w.word;
+        this.readAloudBarEl.appendChild(sp);
+      });
+    } else {
+      this.readAloudBarEl.style.display = 'none';
+    }
+  }
+
   private renderAll(): void {
     this.applyCameraTransform();
     this.updatePointerMode();
     this.renderItems();
     this.renderMarks();
     this.renderChrome();
+    this.renderAccessibilityOverlays();
   }
 
   private applyStatePatch(snap: Record<string, unknown>, fromServer = false): void {
@@ -2951,6 +3215,47 @@ export class ScreenLayerHostApp {
         updated_at_ms: Number(sf.updated_at_ms ?? 0),
       };
     }
+    if (snap.spotlight && typeof snap.spotlight === 'object') {
+      const sp = snap.spotlight as Partial<SpotlightState>;
+      this.state.spotlight = {
+        item_id: sp.item_id ? String(sp.item_id) : null,
+        dim_opacity: Number(sp.dim_opacity ?? 0.22),
+      };
+    }
+    if (snap.reactions_by_item && typeof snap.reactions_by_item === 'object' && !Array.isArray(snap.reactions_by_item)) {
+      this.state.reactionsByItem = structuredClone(snap.reactions_by_item as Record<string, ItemReactionSummary>);
+    }
+    if (snap.media_playback && typeof snap.media_playback === 'object' && !Array.isArray(snap.media_playback)) {
+      this.state.mediaPlaybackByRef = structuredClone(snap.media_playback as Record<string, number>);
+    }
+    if (snap.silenced_layers && typeof snap.silenced_layers === 'object' && !Array.isArray(snap.silenced_layers)) {
+      this.state.silencedLayers = structuredClone(snap.silenced_layers as Record<string, boolean>);
+      for (const l of this.state.layers) {
+        if (typeof this.state.silencedLayers[l.path] === 'boolean') {
+          l.silenced = this.state.silencedLayers[l.path];
+        }
+      }
+    }
+    if (snap.work_moods && typeof snap.work_moods === 'object' && !Array.isArray(snap.work_moods)) {
+      const wm = snap.work_moods as Record<string, { mood?: string } | string>;
+      const nextMoods: Record<string, string> = {};
+      for (const [lp, val] of Object.entries(wm)) {
+        nextMoods[lp] = typeof val === 'string' ? val : String(val?.mood ?? '');
+      }
+      this.state.workMoodByLayer = nextMoods;
+    }
+    if (snap.kill_switch && typeof snap.kill_switch === 'object') {
+      this.state.killSwitch = { ...this.state.killSwitch, ...(snap.kill_switch as Partial<KillSwitchState>) };
+    }
+    if (snap.single_focus && typeof snap.single_focus === 'object') {
+      this.state.singleFocus = { ...this.state.singleFocus, ...(snap.single_focus as Partial<SingleFocusState>) };
+    }
+    if (snap.low_vision && typeof snap.low_vision === 'object') {
+      this.state.lowVision = { ...this.state.lowVision, ...(snap.low_vision as Partial<LowVisionState>) };
+    }
+    if (snap.read_aloud && typeof snap.read_aloud === 'object') {
+      this.state.readAloud = { ...this.state.readAloud, ...(snap.read_aloud as Partial<ReadAloudState>) };
+    }
     if (snap.camera && typeof snap.camera === 'object') {
       const cam = snap.camera as Partial<{ pan_x: number; pan_y: number; zoom: number }>;
       this.state.camera = {
@@ -3055,7 +3360,584 @@ export class ScreenLayerHostApp {
         Number(msg.scroll_dy ?? 0),
         true,
       );
+    } else if (type === 'item:reacted' && typeof msg.item_id === 'string' && msg.summary && typeof msg.summary === 'object') {
+      this.state.reactionsByItem = {
+        ...this.state.reactionsByItem,
+        [msg.item_id]: structuredClone(msg.summary as ItemReactionSummary),
+      };
+      this.renderItems();
+    } else if (type === 'spotlight:updated' && msg.spotlight && typeof msg.spotlight === 'object') {
+      const sp = msg.spotlight as Partial<SpotlightState>;
+      this.state.spotlight = {
+        item_id: sp.item_id ? String(sp.item_id) : null,
+        dim_opacity: Number(sp.dim_opacity ?? 0.22),
+      };
+      this.renderAll();
+    } else if (type === 'layer:silence' && typeof msg.layer_path === 'string') {
+      this.setLayerSilence(msg.layer_path, Boolean(msg.silenced), true);
+    } else if (type === 'audio:mood' && typeof msg.mood === 'string') {
+      this.setWorkMood(msg.mood, typeof msg.layer_path === 'string' ? msg.layer_path : undefined, true);
+    } else if (type === 'audio:sfx' && typeof msg.event_type === 'string') {
+      this.triggerSoundEffect(
+        msg.event_type,
+        {
+          layerPath: typeof msg.layer_path === 'string' ? msg.layer_path : undefined,
+          itemId: typeof msg.item_id === 'string' ? msg.item_id : undefined,
+        },
+        true,
+      );
+    } else if (type === 'audio:cue' && typeof msg.cue === 'string') {
+      const sp = msg.spatial && typeof msg.spatial === 'object' ? (msg.spatial as Record<string, unknown>) : {};
+      this.emitAudioCue(
+        msg.cue,
+        {
+          layerPath: typeof msg.layer_path === 'string' ? msg.layer_path : undefined,
+          itemId: typeof msg.item_id === 'string' ? msg.item_id : undefined,
+          pan: typeof sp.pan === 'number' ? sp.pan : undefined,
+          panTo: typeof sp.pan_to === 'number' ? sp.pan_to : undefined,
+        },
+        true,
+      );
+    } else if (type === 'burst:emit' && msg.burst && typeof msg.burst === 'object') {
+      const b = msg.burst as Partial<ReactionBurstEvent>;
+      this.triggerReactionBurst(
+        {
+          emoji: b.emoji,
+          itemId: b.item_id ?? undefined,
+          x: b.x,
+          y: b.y,
+          count: b.count,
+          layerPath: b.layer_path,
+        },
+        true,
+      );
+    } else if (type === 'link:put' && msg.link && typeof msg.link === 'object') {
+      const l = msg.link as ItemLinkRecord;
+      this.linkItems(l.from_id, l.to_id, l.label ?? '', true, l);
+    } else if (type === 'safety:kill-switch' && msg.kill_switch && typeof msg.kill_switch === 'object') {
+      this.state.killSwitch = { ...this.state.killSwitch, ...(msg.kill_switch as Partial<KillSwitchState>) };
+      this.renderAccessibilityOverlays();
+    } else if (type === 'accessibility:single-focus' && msg.single_focus && typeof msg.single_focus === 'object') {
+      this.state.singleFocus = { ...this.state.singleFocus, ...(msg.single_focus as Partial<SingleFocusState>) };
+      this.renderAll();
+    } else if (type === 'accessibility:low-vision' && msg.low_vision && typeof msg.low_vision === 'object') {
+      this.state.lowVision = { ...this.state.lowVision, ...(msg.low_vision as Partial<LowVisionState>) };
+      this.renderAccessibilityOverlays();
+    } else if (type === 'accessibility:read-aloud' && msg.read_aloud && typeof msg.read_aloud === 'object') {
+      this.state.readAloud = { ...this.state.readAloud, ...(msg.read_aloud as Partial<ReadAloudState>) };
+      this.renderAccessibilityOverlays();
     }
+  }
+
+  private playWebAudioTone(
+    frequenciesHz: number[],
+    durationMs: number,
+    volume: number,
+    waveform: OscillatorType = 'sine',
+    pan = 0,
+    panTo?: number,
+  ): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const Ctor = (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext);
+      if (!Ctor) return;
+      if (!this.audioCtx) this.audioCtx = new Ctor();
+      const ctx = this.audioCtx;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      const now = ctx.currentTime;
+      const durSec = Math.max(0.03, durationMs / 1000);
+      const gainNode = ctx.createGain();
+      gainNode.gain.setValueAtTime(Math.max(0.001, Math.min(0.4, volume)), now);
+      gainNode.gain.exponentialRampToValueAtTime(0.0001, now + durSec);
+
+      if (typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        const clampedPan = Math.max(-1, Math.min(1, pan));
+        panner.pan.setValueAtTime(clampedPan, now);
+        if (typeof panTo === 'number') {
+          panner.pan.linearRampToValueAtTime(Math.max(-1, Math.min(1, panTo)), now + durSec);
+        }
+        gainNode.connect(panner);
+        panner.connect(ctx.destination);
+      } else {
+        gainNode.connect(ctx.destination);
+      }
+
+      const step = durSec / Math.max(1, frequenciesHz.length);
+      frequenciesHz.forEach((hz, idx) => {
+        const osc = ctx.createOscillator();
+        osc.type = waveform;
+        osc.frequency.setValueAtTime(hz, now + idx * step);
+        osc.connect(gainNode);
+        osc.start(now + idx * step);
+        osc.stop(now + (idx + 1) * step);
+      });
+    } catch {
+      // Headless / autoplay-restricted AudioContext never breaks host
+    }
+  }
+
+  private setLayerSilence(layerPath: string, silenced: boolean, fromServer = false): boolean {
+    const lp = layerPath || this.state.activeLayerPath || '/workspace/default';
+    this.ensureLayerExists(lp);
+    this.state.silencedLayers[lp] = Boolean(silenced);
+    const layer = this.layerByPath(lp);
+    if (layer) layer.silenced = Boolean(silenced);
+    this.rootEl.dataset.activeLayerSilenced = this.isLayerSilenced(this.state.activeLayerPath) ? 'true' : 'false';
+    this.renderChrome();
+    if (!fromServer) {
+      this.transport.postRest('/api/layers/silence', {
+        layer_path: lp,
+        silenced: Boolean(silenced),
+        made_by: this.state.actor,
+      });
+    }
+    return Boolean(silenced);
+  }
+
+  private isLayerSilenced(layerPath?: string): boolean {
+    const lp = layerPath || this.state.activeLayerPath || '/workspace/default';
+    if (typeof this.state.silencedLayers[lp] === 'boolean') return this.state.silencedLayers[lp];
+    return Boolean(this.layerByPath(lp)?.silenced);
+  }
+
+  private getSpatialAudioParams(itemId: string): SpatialAudioParams | null {
+    const item = this.state.items.find((it) => it.id === itemId);
+    if (!item) return null;
+    const rect = this.viewportEl?.getBoundingClientRect?.();
+    const vw = Math.max(1, Number(rect?.width || window.innerWidth || 1440));
+    const vh = Math.max(1, Number(rect?.height || window.innerHeight || 900));
+    const cx = Number(item.x) + Number(item.width || 200) / 2;
+    const cy = Number(item.y) + Number(item.height || 120) / 2;
+    const nx = (cx / vw) * 2 - 1;
+    const ny = (cy / vh) * 2 - 1;
+    const pan = Math.max(-1, Math.min(1, Number(nx.toFixed(4))));
+    const elevation = Math.max(-1, Math.min(1, Number((-ny).toFixed(4))));
+    const dist = Math.hypot(nx, ny);
+    const gain = Math.max(0.25, Math.min(1, Number((1 - 0.35 * Math.min(dist, 2)).toFixed(4))));
+    const silenced = this.isLayerSilenced(item.layer_path);
+    return {
+      item_id: item.id,
+      layer_path: item.layer_path,
+      center: { x: Number(cx.toFixed(2)), y: Number(cy.toFixed(2)) },
+      viewport: { width: vw, height: vh },
+      pan,
+      elevation,
+      gain,
+      silenced,
+      effective_gain: silenced ? 0 : gain,
+    };
+  }
+
+  private setWorkMood(
+    mood: string,
+    layerPath?: string,
+    fromServer = false,
+  ): { mood: string; layer_path: string; played: boolean } {
+    const lp = layerPath || this.state.activeLayerPath || '/workspace/default';
+    const profiles = (audioProfiles.mood_profiles ?? {}) as Record<
+      string,
+      { waveform?: OscillatorType; chord_hz?: number[]; volume?: number }
+    >;
+    const key = String(mood || '').trim().toLowerCase();
+    const prof = profiles[key];
+    this.state.workMoodByLayer[lp] = key;
+    this.rootEl.dataset.workMood = key;
+    const silenced = this.isLayerSilenced(lp);
+    const played = Boolean(prof) && !silenced;
+    if (played && prof?.chord_hz) {
+      this.playWebAudioTone(prof.chord_hz, 320, Number(prof.volume ?? 0.08), prof.waveform ?? 'sine', 0);
+    }
+    this.audioLog.push({
+      kind: 'mood',
+      name: key,
+      layer_path: lp,
+      played,
+      suppressed_reason: silenced ? 'layer_silenced' : prof ? null : 'unknown_mood',
+      pan: 0,
+      gain: played ? Number(prof?.volume ?? 0.08) : 0,
+      at: new Date().toISOString(),
+    });
+    if (!fromServer) {
+      this.transport.postRest('/api/audio/mood', { mood: key, layer_path: lp, made_by: this.state.actor });
+    }
+    return { mood: key, layer_path: lp, played };
+  }
+
+  private triggerSoundEffect(
+    eventType: string,
+    opts?: { layerPath?: string; itemId?: string },
+    fromServer = false,
+  ): AudioLogEntry {
+    const item = opts?.itemId ? this.state.items.find((it) => it.id === opts.itemId) : undefined;
+    const lp = opts?.layerPath || item?.layer_path || this.state.activeLayerPath || '/workspace/default';
+    const sfxMap = (audioProfiles.event_sound_effects ?? {}) as Record<
+      string,
+      { waveform?: OscillatorType; frequencies_hz?: number[]; duration_ms?: number; volume?: number }
+    >;
+    const spec = sfxMap[eventType] ?? { waveform: 'sine' as OscillatorType, frequencies_hz: [523.25], duration_ms: 100, volume: 0.16 };
+    const spatial = item ? this.getSpatialAudioParams(item.id) : null;
+    const silenced = this.isLayerSilenced(lp);
+    const pan = spatial ? spatial.pan : 0;
+    const gain = silenced ? 0 : (spatial ? spatial.gain : 1) * Number(spec.volume ?? 0.16);
+    if (!silenced) {
+      this.playWebAudioTone(
+        spec.frequencies_hz ?? [523.25],
+        Number(spec.duration_ms ?? 100),
+        gain,
+        spec.waveform ?? 'sine',
+        pan,
+      );
+    }
+    const entry: AudioLogEntry = {
+      kind: 'sfx',
+      name: eventType,
+      layer_path: lp,
+      played: !silenced,
+      suppressed_reason: silenced ? 'layer_silenced' : null,
+      pan,
+      gain: Number(gain.toFixed(4)),
+      at: new Date().toISOString(),
+    };
+    this.audioLog.push(entry);
+    if (!fromServer) {
+      this.transport.postRest('/api/sound-effects', {
+        event_type: eventType,
+        trigger: true,
+        layer_path: lp,
+        item_id: opts?.itemId ?? null,
+        actor: this.state.actor,
+      });
+    }
+    return entry;
+  }
+
+  private emitAudioCue(
+    cue: string,
+    opts?: { layerPath?: string; itemId?: string; pan?: number; panTo?: number },
+    fromServer = false,
+  ): AudioLogEntry {
+    const item = opts?.itemId ? this.state.items.find((it) => it.id === opts.itemId) : undefined;
+    const lp = opts?.layerPath || item?.layer_path || this.state.activeLayerPath || '/workspace/default';
+    const cues = (audioProfiles.cues ?? {}) as Record<
+      string,
+      { waveform?: OscillatorType; frequencies_hz?: number[]; duration_ms?: number; volume?: number }
+    >;
+    const spec = cues[cue] ?? { waveform: 'sine' as OscillatorType, frequencies_hz: [660], duration_ms: 70, volume: 0.12 };
+    const silenced = this.isLayerSilenced(lp);
+    const spatial = item ? this.getSpatialAudioParams(item.id) : null;
+    const pan = typeof opts?.pan === 'number' ? opts.pan : (spatial ? spatial.pan : 0);
+    const gain = silenced ? 0 : Number(spec.volume ?? 0.12);
+    if (!silenced) {
+      this.playWebAudioTone(
+        spec.frequencies_hz ?? [660],
+        Number(spec.duration_ms ?? 70),
+        gain,
+        spec.waveform ?? 'sine',
+        pan,
+        opts?.panTo,
+      );
+    }
+    const entry: AudioLogEntry = {
+      kind: 'cue',
+      name: cue,
+      layer_path: lp,
+      played: !silenced,
+      suppressed_reason: silenced ? 'layer_silenced' : null,
+      pan,
+      gain: Number(gain.toFixed(4)),
+      at: new Date().toISOString(),
+    };
+    this.audioLog.push(entry);
+    if (!fromServer) {
+      this.transport.postRest('/api/audio/cue', {
+        cue,
+        layer_path: lp,
+        item_id: opts?.itemId ?? null,
+        pan: opts?.pan ?? null,
+        pan_to: opts?.panTo ?? null,
+        actor: this.state.actor,
+      });
+    }
+    return entry;
+  }
+
+  private triggerReactionBurst(
+    opts: { emoji?: string; itemId?: string; x?: number; y?: number; count?: number; layerPath?: string },
+    fromServer = false,
+  ): ReactionBurstEvent {
+    const item = opts.itemId ? this.state.items.find((it) => it.id === opts.itemId) : undefined;
+    const lp = opts.layerPath || item?.layer_path || this.state.activeLayerPath || '/workspace/default';
+    const bx = typeof opts.x === 'number' ? opts.x : (item ? Number(item.x) + Number(item.width || 200) / 2 : 360);
+    const by = typeof opts.y === 'number' ? opts.y : (item ? Number(item.y) + Number(item.height || 120) / 2 : 240);
+    const count = Math.max(1, Math.min(32, Number(opts.count ?? 10)));
+    const emoji = String(opts.emoji || '🎉');
+    const ev: ReactionBurstEvent = {
+      id: uid('burst'),
+      emoji,
+      made_by: this.state.actor,
+      item_id: opts.itemId ?? null,
+      layer_path: lp,
+      x: bx,
+      y: by,
+      count,
+      at: new Date().toISOString(),
+    };
+    for (let i = 0; i < count; i += 1) {
+      const p = document.createElement('span');
+      p.className = 'sl-burst-particle';
+      p.dataset.burstId = ev.id;
+      p.dataset.emoji = emoji;
+      p.textContent = emoji;
+      const angle = (Math.PI * 2 * i) / count;
+      const dist = 48 + (i % 3) * 26;
+      p.style.left = `${bx}px`;
+      p.style.top = `${by}px`;
+      p.style.setProperty('--burst-dx', `${Math.round(Math.cos(angle) * dist)}px`);
+      p.style.setProperty('--burst-dy', `${Math.round(Math.sin(angle) * dist - 24)}px`);
+      this.burstLayerEl.appendChild(p);
+      window.setTimeout(() => p.remove(), 1200);
+    }
+    if (!fromServer) {
+      this.triggerSoundEffect('item:burst', { layerPath: lp, itemId: opts.itemId }, true);
+      this.transport.postRest(opts.itemId ? `/api/items/${encodeURIComponent(opts.itemId)}/burst` : '/api/burst', {
+        emoji,
+        x: bx,
+        y: by,
+        count,
+        layer_path: lp,
+        made_by: this.state.actor,
+      });
+    }
+    return ev;
+  }
+
+  private setSingleFocus(opts: { enabled?: boolean; itemId?: string | null; step?: 'next' | 'prev'; layerPath?: string }): SingleFocusState {
+    const lp = opts.layerPath || this.state.activeLayerPath || '/workspace/default';
+    const queue = this.state.items.filter((it) => it.layer_path === lp).map((it) => it.id);
+    const cur = this.state.singleFocus;
+    let enabled = typeof opts.enabled === 'boolean' ? opts.enabled : cur.enabled;
+    let focusedId = cur.focused_item_id;
+    let idx = cur.index;
+    if (opts.itemId) {
+      focusedId = opts.itemId;
+      idx = Math.max(0, queue.indexOf(opts.itemId));
+      if (opts.enabled === undefined) enabled = true;
+    } else if (opts.step && queue.length > 0) {
+      const curIdx = focusedId ? queue.indexOf(focusedId) : 0;
+      idx = ((curIdx < 0 ? 0 : curIdx) + (opts.step === 'next' ? 1 : -1) + queue.length) % queue.length;
+      focusedId = queue[idx] ?? null;
+      enabled = true;
+    } else if (enabled && (!focusedId || !queue.includes(focusedId))) {
+      idx = 0;
+      focusedId = queue[0] ?? null;
+    }
+    this.state.singleFocus = { enabled, layer_path: lp, focused_item_id: focusedId, queue, index: idx };
+    this.renderAll();
+    this.transport.postRest('/api/accessibility/single-focus', {
+      enabled,
+      item_id: opts.itemId ?? focusedId,
+      step: opts.step ?? null,
+      layer_path: lp,
+      made_by: this.state.actor,
+    });
+    return { ...this.state.singleFocus };
+  }
+
+  private setLowVision(opts: { zoom?: number; highContrast?: boolean }): LowVisionState {
+    if (typeof opts.zoom === 'number') {
+      this.state.lowVision.zoom = Math.max(1, Math.min(4, opts.zoom));
+    }
+    if (typeof opts.highContrast === 'boolean') {
+      this.state.lowVision.high_contrast = opts.highContrast;
+    }
+    this.renderAccessibilityOverlays();
+    this.transport.postRest('/api/accessibility/low-vision', {
+      zoom: this.state.lowVision.zoom,
+      high_contrast: this.state.lowVision.high_contrast,
+      made_by: this.state.actor,
+    });
+    return { ...this.state.lowVision };
+  }
+
+  private setReadAloud(opts: Partial<ReadAloudState>): ReadAloudState {
+    this.state.readAloud = { ...this.state.readAloud, ...opts };
+    this.renderAccessibilityOverlays();
+    return { ...this.state.readAloud };
+  }
+
+  private rotateItem(id: string, rotationDeg: number, fromServer = false): void {
+    const item = this.state.items.find((it) => it.id === id);
+    if (!item) return;
+    if (item.locked && (item.locked_by || item.made_by) !== this.state.actor && !fromServer) return;
+    item.rotation_deg = ((Number(rotationDeg) % 360) + 360) % 360;
+    this.renderItems();
+    if (!fromServer) {
+      this.transport.postRest(`/api/items/${encodeURIComponent(id)}/transform`, {
+        rotation_deg: item.rotation_deg,
+        made_by: this.state.actor,
+      });
+    }
+  }
+
+  private cropItem(id: string, crop: ItemCropSpec | null, fromServer = false): void {
+    const item = this.state.items.find((it) => it.id === id);
+    if (!item) return;
+    if (item.locked && (item.locked_by || item.made_by) !== this.state.actor && !fromServer) return;
+    item.crop = crop ? structuredClone(crop) : null;
+    this.renderItems();
+    if (!fromServer) {
+      this.transport.postRest(`/api/items/${encodeURIComponent(id)}/transform`, {
+        crop: item.crop,
+        made_by: this.state.actor,
+      });
+    }
+  }
+
+  private lockItem(id: string, locked: boolean, actor = this.state.actor, fromServer = false): boolean {
+    const item = this.state.items.find((it) => it.id === id);
+    if (!item) return false;
+    const owner = item.locked_by || item.made_by;
+    if (owner && actor !== owner && !fromServer) return false;
+    item.locked = Boolean(locked);
+    item.locked_by = item.locked ? owner : null;
+    this.renderItems();
+    if (!fromServer) {
+      this.transport.postRest(`/api/items/${encodeURIComponent(id)}/lock`, {
+        locked: item.locked,
+        made_by: actor,
+      });
+    }
+    return true;
+  }
+
+  private pinToMediaMoment(id: string, mediaRef: string, timeMs: number, durationMs = 3000, fromServer = false): void {
+    const item = this.state.items.find((it) => it.id === id);
+    if (!item) return;
+    item.media_anchor = { media_ref: mediaRef, time_ms: Math.max(0, timeMs), duration_ms: Math.max(0, durationMs) };
+    this.renderItems();
+    if (!fromServer) {
+      this.transport.postRest(`/api/items/${encodeURIComponent(id)}/pin-media`, {
+        media_ref: mediaRef,
+        time_ms: timeMs,
+        duration_ms: durationMs,
+        made_by: this.state.actor,
+      });
+    }
+  }
+
+  private setMediaPlaybackTime(mediaRef: string, timeMs: number | null): void {
+    if (timeMs === null) {
+      const next = { ...this.state.mediaPlaybackByRef };
+      delete next[mediaRef];
+      this.state.mediaPlaybackByRef = next;
+    } else {
+      this.state.mediaPlaybackByRef = { ...this.state.mediaPlaybackByRef, [mediaRef]: Math.max(0, Number(timeMs)) };
+    }
+    this.renderAll();
+  }
+
+  private reactToItem(itemId: string, reaction: string, actor = this.state.actor, vote = 1, fromServer = false): ItemReactionSummary {
+    const prev = this.state.reactionsByItem[itemId] ?? { item_id: itemId, reactions: {}, votes: {}, score: 0 };
+    const nextReactions = structuredClone(prev.reactions);
+    const nextVotes = { ...prev.votes };
+    const list = nextReactions[reaction] ?? [];
+    if (list.includes(actor)) {
+      const rem = list.filter((a) => a !== actor);
+      if (rem.length > 0) nextReactions[reaction] = rem;
+      else delete nextReactions[reaction];
+      delete nextVotes[actor];
+    } else {
+      nextReactions[reaction] = [...list, actor];
+      nextVotes[actor] = vote;
+    }
+    const summary: ItemReactionSummary = {
+      item_id: itemId,
+      reactions: nextReactions,
+      votes: nextVotes,
+      score: Object.values(nextVotes).reduce((a, b) => a + Number(b), 0),
+    };
+    this.state.reactionsByItem = { ...this.state.reactionsByItem, [itemId]: summary };
+    this.renderItems();
+    if (!fromServer) {
+      this.transport.postRest(`/api/items/${encodeURIComponent(itemId)}/reactions`, {
+        reaction,
+        made_by: actor,
+        vote,
+      });
+    }
+    return summary;
+  }
+
+  private setSpotlight(itemId: string | null, dimOpacity = 0.22, fromServer = false): SpotlightState {
+    const clamped = Math.max(0.05, Math.min(0.85, Number(dimOpacity)));
+    this.state.spotlight = { item_id: itemId || null, dim_opacity: clamped };
+    this.renderAll();
+    if (!fromServer) {
+      this.transport.postRest('/api/spotlight', { item_id: this.state.spotlight.item_id, dim_opacity: clamped });
+    }
+    return { ...this.state.spotlight };
+  }
+
+  private autoArrange(layout: 'grid' | 'flow' | 'timeline', opts?: { layerPath?: string; columns?: number }): number {
+    const layerPath = opts?.layerPath;
+    const cols = Math.max(1, Number(opts?.columns ?? 3));
+    const items = this.state.items.filter((it) => (!layerPath || it.layer_path === layerPath) && (!it.locked || (it.locked_by || it.made_by) === this.state.actor));
+    if (layout === 'grid') {
+      items.forEach((it, idx) => {
+        const c = idx % cols;
+        const r = Math.floor(idx / cols);
+        it.x = 80 + c * 390;
+        it.y = 80 + r * 270;
+      });
+    } else if (layout === 'timeline') {
+      const sorted = [...items].sort((a, b) => {
+        const ta = a.media_anchor?.time_ms ?? Number.MAX_SAFE_INTEGER;
+        const tb = b.media_anchor?.time_ms ?? Number.MAX_SAFE_INTEGER;
+        if (ta !== tb) return ta - tb;
+        return String(a.created_at ?? '').localeCompare(String(b.created_at ?? ''));
+      });
+      let curX = 80;
+      for (const it of sorted) {
+        it.x = curX;
+        it.y = 80;
+        curX += it.width + 28;
+      }
+    } else {
+      let curX = 80;
+      for (const it of items) {
+        it.x = curX;
+        it.y = 80;
+        curX += it.width + 28;
+      }
+    }
+    this.renderItems();
+    this.transport.postRest('/api/items/auto-arrange', { layout, layer_path: layerPath, columns: cols, made_by: this.state.actor });
+    return items.length;
+  }
+
+  private searchAcrossLayers(query: string, mode: 'all' | 'words' | 'look' | 'sound' = 'all'): { items: PlacedItemRecord[]; total: number } {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return { items: [], total: 0 };
+    const matched = this.state.items.filter((it) => {
+      const data = it.data ?? {};
+      const wordsHit =
+        (mode === 'all' || mode === 'words') &&
+        [it.title, it.reason, it.made_by, it.layer_path, data.text, data.content, data.body]
+          .some((v) => v && String(v).toLowerCase().includes(q));
+      const lookHit =
+        (mode === 'all' || mode === 'look') &&
+        [it.kind, data.color, data.theme, data.look_ref, data.visual_description]
+          .some((v) => v && String(v).toLowerCase().includes(q));
+      const soundHit =
+        (mode === 'all' || mode === 'sound') &&
+        [data.transcript, data.utterance, data.caption, data.audio_cue, it.media_anchor?.media_ref]
+          .some((v) => v && String(v).toLowerCase().includes(q));
+      return wordsHit || lookHit || soundHit;
+    });
+    return { items: structuredClone(matched), total: matched.length };
   }
 
   private centerCameraOnWorldPoint(worldX: number, worldY: number): void {
@@ -3161,6 +4043,29 @@ export class ScreenLayerHostApp {
       getClutterMetrics: () => this.getClutterMetrics(),
       syncWindowBounds: (windowId, newFrame, scrollDX, scrollDY) =>
         this.syncWindowBounds(windowId, newFrame, scrollDX ?? 0, scrollDY ?? 0, false),
+      rotateItem: (id, rotationDeg) => this.rotateItem(id, rotationDeg, false),
+      cropItem: (id, crop) => this.cropItem(id, crop, false),
+      lockItem: (id, locked, actor) => this.lockItem(id, locked, actor ?? this.state.actor, false),
+      pinToMediaMoment: (id, mediaRef, timeMs, durationMs) =>
+        this.pinToMediaMoment(id, mediaRef, timeMs, durationMs ?? 3000, false),
+      setMediaPlaybackTime: (mediaRef, timeMs) => this.setMediaPlaybackTime(mediaRef, timeMs),
+      reactToItem: (itemId, reaction, actor, vote) =>
+        this.reactToItem(itemId, reaction, actor ?? this.state.actor, vote ?? 1, false),
+      setSpotlight: (itemId, dimOpacity) => this.setSpotlight(itemId, dimOpacity ?? 0.22, false),
+      autoArrange: (layout, opts) => this.autoArrange(layout, opts),
+      searchAcrossLayers: (query, mode) => this.searchAcrossLayers(query, mode ?? 'all'),
+      setLayerSilence: (layerPath, silenced) => this.setLayerSilence(layerPath, silenced, false),
+      isLayerSilenced: (layerPath) => this.isLayerSilenced(layerPath),
+      setWorkMood: (mood, layerPath) => this.setWorkMood(mood, layerPath, false),
+      getWorkMood: (layerPath) => this.state.workMoodByLayer[layerPath || this.state.activeLayerPath] ?? null,
+      triggerSoundEffect: (eventType, opts) => this.triggerSoundEffect(eventType, opts, false),
+      emitAudioCue: (cue, opts) => this.emitAudioCue(cue, opts, false),
+      getSpatialAudioParams: (itemId) => this.getSpatialAudioParams(itemId),
+      triggerReactionBurst: (opts) => this.triggerReactionBurst(opts, false),
+      setSingleFocus: (opts) => this.setSingleFocus(opts),
+      setLowVision: (opts) => this.setLowVision(opts),
+      setReadAloud: (opts) => this.setReadAloud(opts),
+      getAudioLog: () => structuredClone(this.audioLog),
       setCamera: (cam) => {
         this.state.camera = {
           pan_x: cam.pan_x ?? this.state.camera.pan_x,

@@ -30,12 +30,20 @@ export class LiveBridgeTransport {
     const explicitApi = params.get('api');
     const explicitWs = params.get('ws');
 
+    const sharedToken =
+      typeof window !== 'undefined'
+        ? (window as unknown as { __XDIVE_SHARED_TOKEN__?: string }).__XDIVE_SHARED_TOKEN__ ?? null
+        : null;
+
     if (offline || (!isHttp && !explicitApi && !explicitWs)) {
       this.apiBase = null;
       this.wsUrl = null;
     } else {
       this.apiBase = explicitApi ?? '';
-      if (explicitWs) {
+      if (sharedToken) {
+        // Strictly single-layer scoped view: never attach to the full-workspace WS stream.
+        this.wsUrl = null;
+      } else if (explicitWs) {
         this.wsUrl = explicitWs;
       } else if (isHttp) {
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -72,7 +80,14 @@ export class LiveBridgeTransport {
   private async fetchInitialState(): Promise<void> {
     if (this.apiBase === null) return;
     try {
-      const res = await fetch(`${this.apiBase}/api/state`, { headers: { accept: 'application/json' } });
+      const sharedToken =
+        typeof window !== 'undefined'
+          ? (window as unknown as { __XDIVE_SHARED_TOKEN__?: string }).__XDIVE_SHARED_TOKEN__ ?? null
+          : null;
+      const endpoint = sharedToken
+        ? `${this.apiBase}/api/shared/${encodeURIComponent(sharedToken)}`
+        : `${this.apiBase}/api/state`;
+      const res = await fetch(endpoint, { headers: { accept: 'application/json' } });
       if (!res.ok) return;
       const data = (await res.json()) as Record<string, unknown>;
       if (data && typeof data === 'object') {

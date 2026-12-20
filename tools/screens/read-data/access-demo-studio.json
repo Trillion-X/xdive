@@ -1,0 +1,48 @@
+{
+  "about": "Open DATA rules for Screen Layer Batch 16 (Dev/Design Collaboration, Accessible Guidance, Live Subtitles & Public Showcase Demos: ledger:use:018-020, 072, 075, 077-079, 094, 096). Zero raw hex/rgba values.",
+  "api_docs_methods": ["GET", "POST", "PUT", "PATCH", "DELETE"],
+  "design_review_statuses": ["open", "addressed", "resolved"],
+  "voice_pointer_commands": [
+    { "phrase": "tap here", "action": "activate_target", "description": "Activate the item under the finger pointer" },
+    { "phrase": "open this", "action": "activate_target", "description": "Open the focused item under the pointer" },
+    { "phrase": "place note here", "action": "place_note", "description": "Place a sticky note at the pointed coordinate" },
+    { "phrase": "zoom in", "action": "zoom_in", "description": "Zoom closer around the pointed coordinate" },
+    { "phrase": "scroll down", "action": "scroll_down", "description": "Scroll the pointed item downward" },
+    { "phrase": "go back", "action": "navigate_back", "description": "Return to the previous layer or step" }
+  ],
+  "guided_tap_policy": {
+    "one_step_at_a_time": true,
+    "plain_language": true,
+    "large_target_px": 56
+  },
+  "kids_guide_characters": {
+    "pip": { "name": "Pip the Fox", "badge": "Explorer", "cheer": "Awesome job! You earned a star!" },
+    "milo": { "name": "Milo the Owl", "badge": "Builder", "cheer": "Hoo-ray! Ready for the next clue?" },
+    "nova": { "name": "Nova the Bot", "badge": "Maker", "cheer": "Beep-boop brilliance! Next step unlocked!" }
+  },
+  "subtitle_languages": [
+    { "code": "en", "label": "English" },
+    { "code": "es", "label": "Spanish" },
+    { "code": "fr", "label": "French" },
+    { "code": "ja", "label": "Japanese" },
+    { "code": "ar", "label": "Arabic" },
+    { "code": "ur", "label": "Urdu" }
+  ],
+  "sign_language_lexicon": {
+    "HELLO": { "english": "Hello", "category": "greeting" },
+    "THANK_YOU": { "english": "Thank you", "category": "courtesy" },
+    "HELP": { "english": "Please help me", "category": "action" },
+    "YES": { "english": "Yes", "category": "response" },
+    "NO": { "english": "No", "category": "response" },
+    "NEXT": { "english": "Next step", "category": "navigation" },
+    "STOP": { "english": "Stop", "category": "navigation" },
+    "QUESTION": { "english": "I have a question", "category": "dialogue" }
+  },
+  "watch_stream_event_kinds": ["plan", "code", "design", "test", "ship"],
+  "viral_tweet_rebuild_stages": [
+    { "stage": "deconstruct", "label": "1. Deconstruct Viral Hook & UX", "artifact_kind": "sticky-note" },
+    { "stage": "scaffold", "label": "2. Scaffold Interactive Surface", "artifact_kind": "markdown" },
+    { "stage": "wire-live", "label": "3. Wire Live Data & Controls", "artifact_kind": "live-counter" },
+    { "stage": "polish", "label": "4. Polish & Demo Ready", "artifact_kind": "link-card" }
+  ]
+}

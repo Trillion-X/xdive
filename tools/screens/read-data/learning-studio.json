@@ -1,0 +1,71 @@
+{
+  "about": "Open DATA rules and reference bands for Batch 13 Learning, Study & Coaching Screen Layer flows (ledger:use:021 through ledger:use:030).",
+  "annotation_tags": ["insight", "question", "vocab", "quote", "critique"],
+  "math_voice_rules": [
+    { "phrase": "square root of", "symbol": "√" },
+    { "phrase": "squared", "symbol": "²" },
+    { "phrase": "cubed", "symbol": "³" },
+    { "phrase": "divided by", "symbol": "÷" },
+    { "phrase": "multiplied by", "symbol": "×" },
+    { "phrase": "times", "symbol": "×" },
+    { "phrase": "plus or minus", "symbol": "±" },
+    { "phrase": "plus", "symbol": "+" },
+    { "phrase": "minus", "symbol": "-" },
+    { "phrase": "equals", "symbol": "=" },
+    { "phrase": "greater than or equal to", "symbol": "≥" },
+    { "phrase": "less than or equal to", "symbol": "≤" },
+    { "phrase": "pi", "symbol": "π" }
+  ],
+  "tennis_biomechanics_bands": {
+    "forehand": {
+      "label": "Modern Forehand",
+      "elbow_deg": { "min": 115, "max": 165, "low_cue": "Extend hitting arm further from torso at contact for cleaner lever.", "high_cue": "Allow slight natural elbow bend to protect wrist and load topspin." },
+      "knee_deg": { "min": 115, "max": 150, "low_cue": "Rise up through contact instead of staying stuck in deep squat.", "high_cue": "Bend knees deeper on unit turn to drive upward leg energy." },
+      "shoulder_hip_sep_deg": { "min": 20, "max": 55, "low_cue": "Coil shoulders further ahead of hips during unit turn for elastic torque.", "high_cue": "Release hips slightly earlier so torso unwinds smoothly." }
+    },
+    "serve": {
+      "label": "Trophy Serve",
+      "elbow_deg": { "min": 80, "max": 120, "low_cue": "Keep trophy elbow near 90° instead of collapsing racquet too close to head.", "high_cue": "Drop racquet head deeper in trophy position before upward pronation." },
+      "knee_deg": { "min": 105, "max": 140, "low_cue": "Avoid over-squatting; explode vertically off the front leg.", "high_cue": "Load deeper knee bend at toss apex for explosive leg drive." },
+      "shoulder_hip_sep_deg": { "min": 15, "max": 45, "low_cue": "Tilt hitting shoulder lower than toss shoulder in trophy pose.", "high_cue": "Keep chest balanced into the court to prevent pulling left." }
+    },
+    "backhand": {
+      "label": "Two-Handed Backhand",
+      "elbow_deg": { "min": 110, "max": 160, "low_cue": "Create spacing away from the body so the swing path stays free.", "high_cue": "Keep lead elbow softly flexed to steer depth cleanly." },
+      "knee_deg": { "min": 115, "max": 150, "low_cue": "Transfer weight forward into the court through contact.", "high_cue": "Sit lower behind the ball to lift low bounces safely." },
+      "shoulder_hip_sep_deg": { "min": 20, "max": 55, "low_cue": "Turn shoulders early with the non-dominant hand leading back.", "high_cue": "Unwind hips and shoulders together cleanly on contact." }
+    }
+  },
+  "flashcard_sm2_intervals_days": {
+    "again": 0,
+    "hard": 1,
+    "good": 3,
+    "easy": 7
+  },
+  "homework_hint_policy": {
+    "never_reveal_final_answer": true,
+    "max_hint_level": 3,
+    "templates": {
+      "arithmetic": [
+        { "level": 1, "diagram": "number-line", "prompt": "Break the numbers into tens and ones first—what pieces do you see?" },
+        { "level": 2, "diagram": "grouping-boxes", "prompt": "Group the easier part first on the diagram, then count what is left over." },
+        { "level": 3, "diagram": "check-reverse", "prompt": "Try combining your two partial groups and check by working backwards." }
+      ],
+      "algebra": [
+        { "level": 1, "diagram": "balance-scale", "prompt": "Picture both sides on a balance scale—what operation undoes the constant next to the variable?" },
+        { "level": 2, "diagram": "arrow-steps", "prompt": "Apply that same inverse operation to BOTH sides so the scale stays level." },
+        { "level": 3, "diagram": "substitute-check", "prompt": "Isolate the variable by dividing both sides by its coefficient, then plug your number back in to verify." }
+      ],
+      "fractions": [
+        { "level": 1, "diagram": "fraction-bars", "prompt": "Compare the bottom numbers (denominators)—do the pieces have the same size yet?" },
+        { "level": 2, "diagram": "common-grid", "prompt": "Split both fraction bars into equal-sized slices so they share a common denominator." },
+        { "level": 3, "diagram": "combine-slices", "prompt": "Now combine only the shaded top slices while keeping the slice size (denominator) the same." }
+      ],
+      "general": [
+        { "level": 1, "diagram": "highlight-knowns", "prompt": "Underline what the question gives you and circle what it asks you to find." },
+        { "level": 2, "diagram": "step-arrow", "prompt": "Write the very first small step that connects what you know to what is missing." },
+        { "level": 3, "diagram": "verify-sense", "prompt": "Test your intermediate step with a smaller example to see if the pattern holds." }
+      ]
+    }
+  }
+}
