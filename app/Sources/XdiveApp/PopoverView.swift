@@ -287,26 +287,6 @@ struct PopoverView: View {
                     updateNotice(note)
                 }
 
-                let activeProgressActors = liveAgents.visible.filter {
-                    $0.speaking || !($0.working_on?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                }
-                if activeProgressActors.count >= 2 {
-                    ActorProgressPillsView(
-                        actors: activeProgressActors,
-                        onFocusActor: { actor in
-                            withAnimation(Theme.Motion.snappy) {
-                                focusedActorID = actor.id
-                                targetedActorIDs = [actor.id]
-                                messageExpanded = true
-                            }
-                            syncTargetedActorsToBrain([actor.id])
-                        },
-                        onOpenSurface: { actor in
-                            onOpenSurfaceViewer?([actor])
-                        }
-                    )
-                }
-
                 if hasActivity {
                     if effectiveMaxHeight != nil {
                         ScrollView {

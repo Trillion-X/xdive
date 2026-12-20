@@ -636,10 +636,10 @@ public struct FocusedActorDetailStrip: View {
                        let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines),
                        !work.isEmpty {
                         Text(work)
-                            .font(.system(size: 10, weight: .regular))
+                            .font(Theme.Typography.caption)
                             .foregroundStyle(Theme.Palette.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .layoutPriority(0)

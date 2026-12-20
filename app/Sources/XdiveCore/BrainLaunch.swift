@@ -107,6 +107,7 @@ public enum BrainLaunch {
         env["XDIVE_APP_KEYS"] = appKeys
         env["XDIVE_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         XdiveDataMove.mirrorLegacyBrainEnv(&env, appKeys: appKeys, ownerToken: ownerToken)
         return env
     }
