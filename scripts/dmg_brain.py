@@ -559,6 +559,7 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
 
     stage_tools(brain, root)
     build_neural_engine(brain)
+    stage_native_engines(app, root)
     manifest = {
         "runtime": dict(RUNTIME, url=RUNTIME_URL),
         "python": PY_REL,
@@ -735,24 +736,74 @@ def codesign_args(identity: str | None, entitlements: Path | None = None, local:
     return args
 
 
+NATIVE_ENGINE_DYLIBS = (
+    ("tools/check-an-action-before-an-ai-takes-it/do-work/rust", "libaction_gate.dylib"),
+    ("tools/talk-to-my-ais-by-voice/do-work/rust", "libturn_router.dylib"),
+    ("tools/share-cursors-between-people-and-computers/do-work/rust", "libspace_layer_engine.dylib"),
+    ("tools/keep-and-wake-ai-sessions-on-this-computer/do-work/rust", "libwake_hearing_engine.dylib"),
+)
+
+
+def stage_native_engines(app: Path, root: Path = ROOT) -> list[str]:
+    """Build (when cargo is available) and stage all 4 native arm64 Rust engine dylibs
+    (+ libxdive_daemon.dylib) into APP/Contents/Frameworks/ with @rpath install names and
+    zero build/home path leaks, plus xdive-daemon into APP/Contents/MacOS/xdive-daemon."""
+    build_script = root / "scripts" / "build_native_engines.sh"
+    if build_script.is_file() and shutil.which("cargo"):
+        subprocess.run([str(build_script), "--stage", str(app)], check=True)
+    else:
+        frameworks = app / "Contents" / "Frameworks"
+        macos = app / "Contents" / "MacOS"
+        frameworks.mkdir(parents=True, exist_ok=True)
+        macos.mkdir(parents=True, exist_ok=True)
+        for rel_dir, lib_name in NATIVE_ENGINE_DYLIBS:
+            src = root / rel_dir / "target" / "release" / lib_name
+            if not src.is_file():
+                raise SystemExit(f"error: missing native engine dylib {src}")
+            dst = frameworks / lib_name
+            shutil.copy2(src, dst)
+            subprocess.run(["install_name_tool", "-id", f"@rpath/{lib_name}", str(dst)], check=True)
+        daemon_dylib = root / "crates" / "xdive-daemon" / "target" / "release" / "libxdive_daemon.dylib"
+        if daemon_dylib.is_file():
+            dst = frameworks / "libxdive_daemon.dylib"
+            shutil.copy2(daemon_dylib, dst)
+            subprocess.run(["install_name_tool", "-id", "@rpath/libxdive_daemon.dylib", str(dst)], check=True)
+        daemon_bin = root / "crates" / "xdive-daemon" / "target" / "release" / "xdive-daemon"
+        if daemon_bin.is_file():
+            dst = macos / "xdive-daemon"
+            shutil.copy2(daemon_bin, dst)
+            os.chmod(dst, 0o755)
+    staged = sorted(p.name for p in (app / "Contents" / "Frameworks").glob("*.dylib"))
+    log(f"native engines staged into Contents/Frameworks: {', '.join(staged)}")
+    return staged
+
+
 def sign(app: Path, identity: str | None, work: Path, local: bool = False) -> None:
     brain = app / BRAIN_DIR
     libs, exes = macho_files(brain)
+    frameworks_dir = app / "Contents" / "Frameworks"
+    fw_libs = [p for p in sorted(frameworks_dir.rglob("*")) if is_macho(p)] if frameworks_dir.is_dir() else []
+    all_libs = libs + fw_libs
     # A local identity has no team ID either, so the brain's libraries cannot share one.
     ents = brain_entitlements(identity is None or local, work)
-    for chunk in range(0, len(libs), 64):
+    for chunk in range(0, len(all_libs), 64):
         subprocess.run(
-            codesign_args(identity, local=local) + [str(p) for p in libs[chunk : chunk + 64]],
+            codesign_args(identity, local=local) + [str(p) for p in all_libs[chunk : chunk + 64]],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-    subprocess.run(codesign_args(identity, ents, local) + [str(p) for p in exes], check=True, stderr=subprocess.DEVNULL)
+    daemon_bin = app / "Contents" / "MacOS" / "xdive-daemon"
+    all_exes = list(exes)
+    if daemon_bin.is_file() and is_macho(daemon_bin):
+        all_exes.append(daemon_bin)
+    if all_exes:
+        subprocess.run(codesign_args(identity, ents, local) + [str(p) for p in all_exes], check=True, stderr=subprocess.DEVNULL)
     app_ents = ROOT / "app/Resources/xdive.entitlements"
     subprocess.run(codesign_args(identity, app_ents, local) + [str(app)], check=True, stderr=subprocess.DEVNULL)
     subprocess.run(["codesign", "--verify", "--strict", "--deep", str(app)], check=True)
     kind = "local identity" if local else "Developer ID" if identity else "ad-hoc"
-    log(f"signed {len(libs)} libraries, {len(exes)} brain executables and the app ({kind}, hardened runtime)")
+    log(f"signed {len(all_libs)} libraries ({len(fw_libs)} in Frameworks), {len(all_exes)} executables and the app ({kind}, hardened runtime)")
 
 
 # ---------------------------------------------------------------- plan
@@ -824,6 +875,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("stage")
     s.add_argument("--app", type=Path, required=True)
     s.add_argument("--cache", type=Path, required=True)
+    sn = sub.add_parser("stage-native")
+    sn.add_argument("--app", type=Path, required=True)
     g = sub.add_parser("sign")
     g.add_argument("--app", type=Path, required=True)
     g.add_argument("--identity", default="")
@@ -847,6 +900,8 @@ def main(argv: list[str] | None = None) -> int:
         fetch(a.cache)
     elif a.cmd == "stage":
         stage(a.app, a.cache)
+    elif a.cmd == "stage-native":
+        stage_native_engines(a.app)
     elif a.cmd == "sign":
         sign(a.app, a.identity or None, a.work, a.local)
     elif a.cmd == "lock":

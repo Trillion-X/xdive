@@ -1,0 +1,144 @@
+#!/bin/sh
+# Build all native arm64 Rust engines (4 tool dylibs + xdive-daemon binary & dylib)
+# with reproducible --remap-path-prefix flags (zero $HOME / build-root string leaks)
+# and @rpath install names, then optionally stage them into an .app bundle's
+# Contents/Frameworks/ and Contents/MacOS/.
+#
+# Usage:
+#   scripts/build_native_engines.sh                   build all 4 dylibs + xdive-daemon in place
+#   scripts/build_native_engines.sh --stage APP       build and stage into APP/Contents/{Frameworks,MacOS}
+#   scripts/build_native_engines.sh --verify-only     verify existing release artifacts have @rpath & 0 leaks
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT_P="$(cd "$ROOT" && pwd -P)"
+HOME_P="$(cd "$HOME" && pwd -P)"
+
+STAGE_APP=""
+VERIFY_ONLY=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stage)
+      shift
+      [ $# -gt 0 ] || { echo "error: --stage requires an .app path" >&2; exit 2; }
+      STAGE_APP="$1"
+      ;;
+    --verify-only)
+      VERIFY_ONLY=1
+      ;;
+    -h|--help)
+      sed -n '2,12p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+step() { printf '==> %s\n' "$1"; }
+fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
+
+# Remap both logical and realpath $HOME and $ROOT so panic/registry paths never leak
+# build-machine paths into release Mach-O binaries or dylibs.
+REMAP_FLAGS="--remap-path-prefix=${ROOT}=/src --remap-path-prefix=${ROOT_P}=/src --remap-path-prefix=${HOME}=/src --remap-path-prefix=${HOME_P}=/src -C strip=debuginfo"
+
+ENGINES="
+tools/check-an-action-before-an-ai-takes-it/do-work/rust:libaction_gate.dylib
+tools/talk-to-my-ais-by-voice/do-work/rust:libturn_router.dylib
+tools/share-cursors-between-people-and-computers/do-work/rust:libspace_layer_engine.dylib
+tools/keep-and-wake-ai-sessions-on-this-computer/do-work/rust:libwake_hearing_engine.dylib
+"
+
+build_one_dylib() {
+  rel_dir="$1"
+  dylib_name="$2"
+  crate_dir="$ROOT/$rel_dir"
+  target_dir="$crate_dir/target"
+  out_dylib="$target_dir/release/$dylib_name"
+
+  if [ "$VERIFY_ONLY" = 0 ]; then
+    step "Building $dylib_name ($rel_dir)"
+    RUSTFLAGS="$REMAP_FLAGS" cargo build --release \
+      --manifest-path "$crate_dir/Cargo.toml" \
+      --target-dir "$target_dir"
+    [ -f "$out_dylib" ] || fail "missing built dylib: $out_dylib"
+    install_name_tool -id "@rpath/$dylib_name" "$out_dylib"
+    strip -x "$out_dylib" 2>/dev/null || true
+  fi
+
+  verify_macho "$out_dylib" "$dylib_name"
+}
+
+verify_macho() {
+  bin_path="$1"
+  expected_rpath_name="${2:-}"
+  [ -f "$bin_path" ] || fail "missing artifact: $bin_path"
+
+  if [ -n "$expected_rpath_name" ]; then
+    actual_id="$(otool -D "$bin_path" | tail -n +2 | head -n 1 | tr -d '[:space:]')"
+    if [ "$actual_id" != "@rpath/$expected_rpath_name" ]; then
+      fail "$bin_path install name is '$actual_id', expected '@rpath/$expected_rpath_name'"
+    fi
+  fi
+
+  leaks_home="$(strings "$bin_path" | grep -F -c "$HOME" || true)"
+  leaks_home_p="$(strings "$bin_path" | grep -F -c "$HOME_P" || true)"
+  leaks_root="$(strings "$bin_path" | grep -F -c "$ROOT" || true)"
+  if [ "$leaks_home" != 0 ] || [ "$leaks_home_p" != 0 ] || [ "$leaks_root" != 0 ]; then
+    fail "$bin_path leaked build/home path (HOME=$leaks_home HOME_P=$leaks_home_p ROOT=$leaks_root)"
+  fi
+  printf '    ok: %s (0 path leaks%s)\n' \
+    "$(basename "$bin_path")" \
+    "$([ -n "$expected_rpath_name" ] && printf ', id=@rpath/%s' "$expected_rpath_name" || printf '')"
+}
+
+for entry in $ENGINES; do
+  rel_dir="${entry%%:*}"
+  dylib_name="${entry##*:}"
+  build_one_dylib "$rel_dir" "$dylib_name"
+done
+
+DAEMON_DIR="$ROOT/crates/xdive-daemon"
+DAEMON_TARGET="$DAEMON_DIR/target"
+DAEMON_BIN="$DAEMON_TARGET/release/xdive-daemon"
+DAEMON_DYLIB="$DAEMON_TARGET/release/libxdive_daemon.dylib"
+
+if [ "$VERIFY_ONLY" = 0 ]; then
+  step "Building xdive-daemon (bin + libxdive_daemon.dylib)"
+  RUSTFLAGS="$REMAP_FLAGS" cargo build --release \
+    --manifest-path "$DAEMON_DIR/Cargo.toml" \
+    --target-dir "$DAEMON_TARGET"
+  [ -f "$DAEMON_BIN" ] || fail "missing built binary: $DAEMON_BIN"
+  strip -S "$DAEMON_BIN" 2>/dev/null || true
+  if [ -f "$DAEMON_DYLIB" ]; then
+    install_name_tool -id "@rpath/libxdive_daemon.dylib" "$DAEMON_DYLIB"
+    strip -x "$DAEMON_DYLIB" 2>/dev/null || true
+  fi
+fi
+
+verify_macho "$DAEMON_BIN" ""
+if [ -f "$DAEMON_DYLIB" ]; then
+  verify_macho "$DAEMON_DYLIB" "libxdive_daemon.dylib"
+fi
+
+if [ -n "$STAGE_APP" ]; then
+  step "Staging native engines into $STAGE_APP/Contents/{Frameworks,MacOS}"
+  mkdir -p "$STAGE_APP/Contents/Frameworks" "$STAGE_APP/Contents/MacOS"
+  for entry in $ENGINES; do
+    rel_dir="${entry%%:*}"
+    dylib_name="${entry##*:}"
+    src="$ROOT/$rel_dir/target/release/$dylib_name"
+    cp -f "$src" "$STAGE_APP/Contents/Frameworks/$dylib_name"
+    install_name_tool -id "@rpath/$dylib_name" "$STAGE_APP/Contents/Frameworks/$dylib_name"
+  done
+  if [ -f "$DAEMON_DYLIB" ]; then
+    cp -f "$DAEMON_DYLIB" "$STAGE_APP/Contents/Frameworks/libxdive_daemon.dylib"
+    install_name_tool -id "@rpath/libxdive_daemon.dylib" "$STAGE_APP/Contents/Frameworks/libxdive_daemon.dylib"
+  fi
+  cp -f "$DAEMON_BIN" "$STAGE_APP/Contents/MacOS/xdive-daemon"
+  chmod +x "$STAGE_APP/Contents/MacOS/xdive-daemon"
+  step "Staged 4 native engine dylibs (+ libxdive_daemon.dylib) and xdive-daemon into $STAGE_APP"
+fi

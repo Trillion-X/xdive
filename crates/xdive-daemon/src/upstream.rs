@@ -38,8 +38,23 @@ impl UpstreamSupervisor {
         let spec: UpstreamCommandSpec = serde_json::from_str(raw_json)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid XDIVE_UPSTREAM_CMD_JSON: {e}")))?;
 
+        let mut args = spec.arguments.clone();
+        let exe_name = std::path::Path::new(&spec.executable)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if (exe_name == "python" || exe_name.starts_with("python3"))
+            && !args.iter().any(|a| a == "-B")
+        {
+            if let Some(m_idx) = args.iter().position(|a| a == "-m") {
+                args.insert(m_idx, "-B".to_string());
+            } else {
+                args.insert(0, "-B".to_string());
+            }
+        }
+
         let mut cmd = Command::new(&spec.executable);
-        cmd.args(&spec.arguments)
+        cmd.args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())

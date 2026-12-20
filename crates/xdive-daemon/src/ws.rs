@@ -178,6 +178,7 @@ pub fn owner_proof(token: &str, role: &str, nonce: &str) -> String {
 // ------------------------------------------------------------------ RFC 6455 Framing
 
 #[derive(Debug)]
+#[allow(dead_code)]
 enum WsFrame {
     Text(String),
     Ping(Vec<u8>),

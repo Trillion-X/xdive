@@ -1,0 +1,2318 @@
+//! Native arm64 Rust engine for auto-attaching xdive MCP across installed local agent
+//! harnesses, 1-line call invites, installed harness discovery, and `actor_open_in`.
+//!
+//! Single source of truth: every harness ID, alias, MCP config path/format, companion bundle,
+//! CLI resume flag, workspace-arg capability, and terminal app lives in canonical DATA
+//! `tools/route-model-calls/read-data/agent-harnesses.json`.
+
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const BUNDLED_APP_PYTHON: &str =
+    "/Applications/xdive.app/Contents/Resources/brain/python/bin/python3";
+pub const MCP_ARGS: &[&str] = &["-I", "-B", "-m", "xdive.cli", "mcp"];
+pub const SERVER_NAME: &str = "xdive";
+
+const HARNESS_CATALOG_CANDIDATES: &[&str] = &[
+    "route-model-calls/read-data/harnesses.json",
+    "route-model-calls/read-data/agent-harnesses.json",
+];
+
+const EXTRA_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
+
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn default_home_dir() -> PathBuf {
+    env::var("HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
+}
+
+pub fn resolve_mcp_command(
+    bundled_python: Option<&Path>,
+    executable: Option<&str>,
+) -> (String, Vec<String>) {
+    let bundled = bundled_python
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(BUNDLED_APP_PYTHON));
+    let args: Vec<String> = MCP_ARGS.iter().map(|s| (*s).to_string()).collect();
+    if is_executable_file(&bundled) {
+        return (bundled.to_string_lossy().into_owned(), args);
+    }
+    let fallback = executable
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| "python3".to_string());
+    (fallback, args)
+}
+
+pub fn invite_chat_line(port: u16) -> String {
+    format!(
+        "Join my live xdive desktop call: use your xdive MCP tools (or ~/.xdive/control-{port}.sock) with op \"present\" so we can see, talk, and work together live."
+    )
+}
+
+pub fn invite_chat_payload(port: u16) -> Value {
+    json!({
+        "ok": true,
+        "line": invite_chat_line(port),
+        "socket_path": format!("~/.xdive/control-{port}.sock"),
+        "port": port,
+    })
+}
+
+pub fn harness_catalog_path(
+    catalog_path: Option<&Path>,
+    extra_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    if let Some(p) = catalog_path {
+        return Ok(p.to_path_buf());
+    }
+    if let Ok(env_cat) = env::var("XDIVE_HARNESS_CATALOG") {
+        let p = PathBuf::from(env_cat.trim());
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for r in extra_roots {
+        if !roots.contains(r) {
+            roots.push(r.clone());
+        }
+    }
+    if let Ok(env_reg) = env::var("XDIVE_TOOL_REGISTRY") {
+        let trimmed = env_reg.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed).join("tools");
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    for base in discovery_roots() {
+        for sub in ["tools", "Contents/Resources/brain/tools"] {
+            let p = base.join(sub);
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+
+    for root in &roots {
+        for rel in HARNESS_CATALOG_CANDIDATES {
+            let cand = root.join(rel);
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    Err("canonical route-model-calls harness catalog json not found".to_string())
+}
+
+fn discovery_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(env_root) = env::var("XDIVE_ROOT") {
+        let trimmed = env_root.trim();
+        if !trimmed.is_empty() {
+            roots.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        for anc in exe.ancestors().take(7) {
+            let p = anc.to_path_buf();
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        for anc in cwd.ancestors().take(5) {
+            let p = anc.to_path_buf();
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    roots
+}
+
+fn load_catalog_doc(
+    catalog_path: Option<&Path>,
+    extra_roots: &[PathBuf],
+) -> Result<Value, String> {
+    let path = harness_catalog_path(catalog_path, extra_roots)?;
+    let raw = fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read catalog {}: {e}", path.display()))?;
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid catalog json {}: {e}", path.display()))?;
+    if parsed.is_object() {
+        Ok(parsed)
+    } else if parsed.is_array() {
+        Ok(json!({ "harnesses": parsed, "terminal_apps": [] }))
+    } else {
+        Ok(json!({ "harnesses": [], "terminal_apps": [] }))
+    }
+}
+
+pub fn load_harness_catalog_data(
+    catalog_path: Option<&Path>,
+    extra_roots: &[PathBuf],
+) -> Result<Vec<Value>, String> {
+    let doc = load_catalog_doc(catalog_path, extra_roots)?;
+    let Some(items) = doc.get("harnesses").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .iter()
+        .filter(|it| {
+            it.as_object()
+                .and_then(|o| o.get("id"))
+                .map(|v| match v {
+                    Value::String(s) => !s.is_empty(),
+                    Value::Null | Value::Bool(false) => false,
+                    _ => true,
+                })
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect())
+}
+
+pub fn load_terminal_apps_data(
+    catalog_path: Option<&Path>,
+    extra_roots: &[PathBuf],
+) -> Result<Vec<Value>, String> {
+    let doc = load_catalog_doc(catalog_path, extra_roots)?;
+    let Some(items) = doc.get("terminal_apps").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .iter()
+        .filter(|it| {
+            it.as_object()
+                .and_then(|o| o.get("id"))
+                .map(|v| match v {
+                    Value::String(s) => !s.is_empty(),
+                    Value::Null | Value::Bool(false) => false,
+                    _ => true,
+                })
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect())
+}
+
+// ------------------------------------------------------------------ Atomic Config Writers
+
+pub fn atomic_write_text(path: &Path, text: &str, default_mode: u32) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
+        }
+    }
+    let mode = fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o777)
+        .unwrap_or(default_mode);
+
+    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config");
+    let tmp_path = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".{file_name}.{pid}.{seq}.tmp"));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut fh = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&tmp_path)
+            .map_err(|e| format!("failed to create temp file {}: {e}", tmp_path.display()))?;
+        fh.write_all(text.as_bytes())
+            .map_err(|e| format!("failed to write temp file: {e}"))?;
+        let _ = fh.flush();
+        let _ = fh.sync_all();
+        drop(fh);
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode));
+        fs::rename(&tmp_path, path)
+            .map_err(|e| format!("failed to rename temp file into {}: {e}", path.display()))?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+fn json_entry_matches(existing: Option<&Value>, entry_style: &str, command: &str, args: &[String]) -> bool {
+    let Some(obj) = existing.and_then(|v| v.as_object()) else {
+        return false;
+    };
+    let expected_args: Vec<Value> = args.iter().map(|s| Value::String(s.clone())).collect();
+    if entry_style == "opencode_local" {
+        let mut expected_cmd = Vec::with_capacity(args.len() + 1);
+        expected_cmd.push(Value::String(command.to_string()));
+        expected_cmd.extend(expected_args);
+        return obj.get("type").and_then(|v| v.as_str()) == Some("local")
+            && obj.get("command").and_then(|v| v.as_array()) == Some(&expected_cmd)
+            && obj.get("enabled") != Some(&Value::Bool(false));
+    }
+    if entry_style == "t3_transport" {
+        let Some(transport) = obj.get("transport").and_then(|v| v.as_object()) else {
+            return false;
+        };
+        return transport.get("type").and_then(|v| v.as_str()) == Some("stdio")
+            && transport.get("command").and_then(|v| v.as_str()) == Some(command)
+            && transport.get("args").and_then(|v| v.as_array()) == Some(&expected_args)
+            && obj.get("enabled") != Some(&Value::Bool(false));
+    }
+    let base_ok = obj.get("command").and_then(|v| v.as_str()) == Some(command)
+        && obj.get("args").and_then(|v| v.as_array()) == Some(&expected_args)
+        && obj.get("disabled") != Some(&Value::Bool(true))
+        && obj.get("enabled") != Some(&Value::Bool(false));
+    if !base_ok {
+        return false;
+    }
+    if entry_style == "stdio_type" {
+        match obj.get("type") {
+            None => true,
+            Some(Value::String(s)) => s == "stdio",
+            Some(_) => false,
+        }
+    } else {
+        true
+    }
+}
+
+fn build_json_entry(existing: Option<&Value>, entry_style: &str, command: &str, args: &[String]) -> Value {
+    let mut entry: Map<String, Value> = existing
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let args_val: Vec<Value> = args.iter().map(|s| Value::String(s.clone())).collect();
+    if entry_style == "opencode_local" {
+        let mut cmd_arr = Vec::with_capacity(args.len() + 1);
+        cmd_arr.push(Value::String(command.to_string()));
+        cmd_arr.extend(args_val);
+        entry.insert("type".to_string(), Value::String("local".to_string()));
+        entry.insert("command".to_string(), Value::Array(cmd_arr));
+        entry.insert("enabled".to_string(), Value::Bool(true));
+        return Value::Object(entry);
+    }
+    if entry_style == "t3_transport" {
+        entry.insert("enabled".to_string(), Value::Bool(true));
+        entry.insert(
+            "transport".to_string(),
+            json!({
+                "type": "stdio",
+                "command": command,
+                "args": args_val,
+                "env": [],
+            }),
+        );
+        return Value::Object(entry);
+    }
+    if entry_style == "stdio_type" {
+        entry.insert("type".to_string(), Value::String("stdio".to_string()));
+    }
+    entry.insert("command".to_string(), Value::String(command.to_string()));
+    entry.insert("args".to_string(), Value::Array(args_val));
+    if entry.get("disabled") == Some(&Value::Bool(true)) {
+        entry.remove("disabled");
+    }
+    if entry.get("enabled") == Some(&Value::Bool(false)) {
+        entry.insert("enabled".to_string(), Value::Bool(true));
+    }
+    Value::Object(entry)
+}
+
+fn attach_json_config(
+    path: &Path,
+    installed: bool,
+    servers_key: &str,
+    entry_style: &str,
+    command: &str,
+    args: &[String],
+    dry_run: bool,
+) -> Value {
+    let path_str = path.to_string_lossy().into_owned();
+    if !installed {
+        return json!({ "path": path_str, "status": "skipped", "reason": "not installed" });
+    }
+
+    let mut data: Map<String, Value> = if path.is_file() {
+        let raw = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => return json!({ "path": path_str, "status": "skipped", "reason": format!("read error: {e}") }),
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Map::new()
+        } else {
+            let parsed: Value = match serde_json::from_str(trimmed) {
+                Ok(v) => v,
+                Err(e) => {
+                    return json!({
+                        "path": path_str,
+                        "status": "skipped",
+                        "reason": format!("invalid json: {e}"),
+                    })
+                }
+            };
+            match parsed.as_object() {
+                Some(obj) => obj.clone(),
+                None => {
+                    return json!({
+                        "path": path_str,
+                        "status": "skipped",
+                        "reason": "json root is not an object",
+                    })
+                }
+            }
+        }
+    } else {
+        Map::new()
+    };
+
+    if let Some(existing_servers) = data.get(servers_key) {
+        if !existing_servers.is_object() {
+            return json!({
+                "path": path_str,
+                "status": "skipped",
+                "reason": format!("{servers_key} is not an object"),
+            });
+        }
+    } else {
+        data.insert(servers_key.to_string(), Value::Object(Map::new()));
+    }
+
+    let servers = data
+        .get_mut(servers_key)
+        .and_then(|v| v.as_object_mut())
+        .expect("verified object");
+
+    let existing = servers.get(SERVER_NAME);
+    if json_entry_matches(existing, entry_style, command, args) {
+        return json!({ "path": path_str, "status": "already_attached", "updated": false });
+    }
+
+    let updated_existing = servers.contains_key(SERVER_NAME);
+    let new_entry = build_json_entry(existing, entry_style, command, args);
+    servers.insert(SERVER_NAME.to_string(), new_entry);
+
+    let mut rendered = serde_json::to_string_pretty(&Value::Object(data))
+        .unwrap_or_else(|_| "{}".to_string());
+    rendered.push('\n');
+
+    if !dry_run {
+        if let Err(e) = atomic_write_text(path, &rendered, 0o600) {
+            return json!({ "path": path_str, "status": "skipped", "reason": e });
+        }
+    }
+    json!({ "path": path_str, "status": "attached", "updated": updated_existing })
+}
+
+// ------------------------------------------------------------------ TOML Config Merger & Validator
+
+fn toml_basic_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn toml_string_array(values: &[String]) -> String {
+    let parts: Vec<String> = values.iter().map(|v| toml_basic_string(v)).collect();
+    format!("[{}]", parts.join(", "))
+}
+
+fn strip_toml_inline_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+        } else if b == b'"' {
+            in_double = true;
+        } else if b == b'\'' {
+            in_single = true;
+        } else if b == b'#' {
+            return &s[..i];
+        }
+    }
+    s
+}
+
+fn is_toml_xdive_header(line: &str, servers_key: &str) -> bool {
+    let without_comment = strip_toml_inline_comment(line).trim();
+    let Some(inner) = without_comment
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    else {
+        return false;
+    };
+    let expected = format!("{servers_key}.{SERVER_NAME}");
+    inner.trim() == expected
+}
+
+fn is_toml_table_header(line: &str) -> bool {
+    line.trim_start().starts_with('[')
+}
+
+fn parse_toml_string_val(raw: &str) -> Option<String> {
+    let v = strip_toml_inline_comment(raw).trim();
+    if v.starts_with('"') && v.ends_with('"') && v.len() >= 2 {
+        serde_json::from_str::<String>(v).ok()
+    } else if v.starts_with('\'') && v.ends_with('\'') && v.len() >= 2 {
+        Some(v[1..v.len() - 1].to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
+    let v = strip_toml_inline_comment(raw).trim();
+    if !v.starts_with('[') || !v.ends_with(']') {
+        return None;
+    }
+    if let Ok(arr) = serde_json::from_str::<Vec<String>>(v) {
+        return Some(arr);
+    }
+    // Support single-quoted TOML string arrays too
+    let inner = v[1..v.len() - 1].trim();
+    if inner.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut items = Vec::new();
+    for part in inner.split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        items.push(parse_toml_string_val(p)?);
+    }
+    Some(items)
+}
+
+#[derive(Debug, Default)]
+struct TomlXdiveEntry {
+    found_section: bool,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    enabled: Option<bool>,
+}
+
+/// Validate basic TOML syntax and extract `[<servers_key>.xdive]` fields.
+fn parse_and_validate_toml(raw: &str, servers_key: &str) -> Result<TomlXdiveEntry, String> {
+    let mut entry = TomlXdiveEntry::default();
+    let mut in_xdive = false;
+    let mut bracket_depth: i32 = 0;
+
+    for (line_no, raw_line) in raw.lines().enumerate() {
+        let stripped = strip_toml_inline_comment(raw_line).trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        if bracket_depth > 0 {
+            for ch in stripped.chars() {
+                if ch == '[' {
+                    bracket_depth += 1;
+                } else if ch == ']' {
+                    bracket_depth -= 1;
+                }
+            }
+            continue;
+        }
+        if stripped.starts_with('[') {
+            if stripped.starts_with("[[") {
+                if !stripped.ends_with("]]") || stripped.len() < 5 {
+                    return Err(format!("unclosed array table header at line {}", line_no + 1));
+                }
+                in_xdive = false;
+            } else {
+                if !stripped.ends_with(']') || stripped.len() < 3 {
+                    return Err(format!("unclosed table header at line {}", line_no + 1));
+                }
+                in_xdive = is_toml_xdive_header(raw_line, servers_key);
+                if in_xdive {
+                    entry.found_section = true;
+                }
+            }
+            continue;
+        }
+        let Some((lhs, rhs)) = stripped.split_once('=') else {
+            return Err(format!("expected key = value at line {}", line_no + 1));
+        };
+        let key = lhs.trim();
+        let val = rhs.trim();
+        if key.is_empty() || val.is_empty() {
+            return Err(format!("invalid key/value at line {}", line_no + 1));
+        }
+        // Check unclosed quotes on single-line strings
+        if val.starts_with('"') && !val.starts_with("\"\"\"") && !val.ends_with('"') {
+            return Err(format!("unterminated string at line {}", line_no + 1));
+        }
+        if val.starts_with('\'') && !val.starts_with("'''") && !val.ends_with('\'') {
+            return Err(format!("unterminated literal string at line {}", line_no + 1));
+        }
+        if val.starts_with('[') {
+            let mut depth = 0i32;
+            let mut in_q = false;
+            let mut esc = false;
+            for b in val.bytes() {
+                if in_q {
+                    if esc {
+                        esc = false;
+                    } else if b == b'\\' {
+                        esc = true;
+                    } else if b == b'"' {
+                        in_q = false;
+                    }
+                } else if b == b'"' {
+                    in_q = true;
+                } else if b == b'[' {
+                    depth += 1;
+                } else if b == b']' {
+                    depth -= 1;
+                }
+            }
+            if depth < 0 {
+                return Err(format!("mismatched brackets at line {}", line_no + 1));
+            }
+            bracket_depth = depth;
+        }
+        if in_xdive {
+            match key {
+                "command" => entry.command = parse_toml_string_val(val),
+                "args" => entry.args = parse_toml_string_array(val),
+                "enabled" => {
+                    if val == "true" {
+                        entry.enabled = Some(true);
+                    } else if val == "false" {
+                        entry.enabled = Some(false);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if bracket_depth != 0 {
+        return Err("unclosed array bracket in TOML".to_string());
+    }
+    Ok(entry)
+}
+
+fn starts_with_toml_key(stripped: &str, key: &str) -> bool {
+    let Some(rest) = stripped.strip_prefix(key) else {
+        return false;
+    };
+    rest.trim_start().starts_with('=')
+}
+
+fn is_enabled_false_line(stripped: &str) -> bool {
+    let Some(rest) = stripped.strip_prefix("enabled") else {
+        return false;
+    };
+    let Some(after_eq) = rest.trim_start().strip_prefix('=') else {
+        return false;
+    };
+    let val = strip_toml_inline_comment(after_eq).trim();
+    val == "false"
+}
+
+fn update_codex_toml_text(raw: &str, servers_key: &str, command: &str, args: &[String]) -> String {
+    let cmd_line = format!("command = {}", toml_basic_string(command));
+    let args_line = format!("args = {}", toml_string_array(args));
+
+    let lines: Vec<&str> = raw.lines().collect();
+    let header_idx = lines
+        .iter()
+        .position(|line| is_toml_xdive_header(line, servers_key));
+
+    let Some(h_idx) = header_idx else {
+        let block = format!("[{servers_key}.{SERVER_NAME}]\n{cmd_line}\n{args_line}\n");
+        if raw.trim().is_empty() {
+            return block;
+        }
+        let sep = if raw.ends_with("\n\n") {
+            ""
+        } else if raw.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        return format!("{raw}{sep}{block}");
+    };
+
+    let mut end_idx = lines.len();
+    for (idx, line) in lines.iter().enumerate().skip(h_idx + 1) {
+        if is_toml_table_header(line) {
+            end_idx = idx;
+            break;
+        }
+    }
+
+    let section_lines = &lines[h_idx + 1..end_idx];
+    let mut kept: Vec<String> = Vec::new();
+    let mut replaced_cmd = false;
+    let mut replaced_args = false;
+
+    for &line in section_lines {
+        let stripped = line.trim();
+        if starts_with_toml_key(stripped, "command") {
+            if !replaced_cmd {
+                kept.push(cmd_line.clone());
+                replaced_cmd = true;
+            }
+            continue;
+        }
+        if starts_with_toml_key(stripped, "args") {
+            if !replaced_args {
+                kept.push(args_line.clone());
+                replaced_args = true;
+            }
+            continue;
+        }
+        if is_enabled_false_line(stripped) {
+            kept.push("enabled = true".to_string());
+            continue;
+        }
+        kept.push(line.to_string());
+    }
+
+    let mut trailing_blanks: Vec<String> = Vec::new();
+    while kept.last().map(|s| s.trim().is_empty()).unwrap_or(false) {
+        if let Some(b) = kept.pop() {
+            trailing_blanks.push(b);
+        }
+    }
+    if !replaced_cmd {
+        kept.insert(0, cmd_line.clone());
+    }
+    if !replaced_args {
+        let insert_pos = if kept.first().map(|s| s == &cmd_line).unwrap_or(false) {
+            1
+        } else {
+            kept.len()
+        };
+        kept.insert(insert_pos, args_line);
+    }
+    for b in trailing_blanks.into_iter().rev() {
+        kept.push(b);
+    }
+
+    let mut rebuilt: Vec<String> = Vec::with_capacity(lines.len() + 2);
+    rebuilt.extend(lines[..=h_idx].iter().map(|s| (*s).to_string()));
+    rebuilt.extend(kept);
+    rebuilt.extend(lines[end_idx..].iter().map(|s| (*s).to_string()));
+    let mut out = rebuilt.join("\n");
+    while out.ends_with('\n') {
+        out.pop();
+    }
+    out.push('\n');
+    out
+}
+
+fn attach_toml_config(
+    path: &Path,
+    installed: bool,
+    servers_key: &str,
+    command: &str,
+    args: &[String],
+    dry_run: bool,
+) -> Value {
+    let path_str = path.to_string_lossy().into_owned();
+    if !installed {
+        return json!({ "path": path_str, "status": "skipped", "reason": "not installed" });
+    }
+
+    let mut raw = String::new();
+    let mut existing = TomlXdiveEntry::default();
+    if path.is_file() {
+        raw = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => return json!({ "path": path_str, "status": "skipped", "reason": format!("read error: {e}") }),
+        };
+        if !raw.trim().is_empty() {
+            match parse_and_validate_toml(&raw, servers_key) {
+                Ok(parsed) => existing = parsed,
+                Err(e) => {
+                    return json!({
+                        "path": path_str,
+                        "status": "skipped",
+                        "reason": format!("invalid toml: {e}"),
+                    })
+                }
+            }
+        }
+    }
+
+    if existing.found_section
+        && existing.command.as_deref() == Some(command)
+        && existing.args.as_deref() == Some(args)
+        && existing.enabled != Some(false)
+    {
+        return json!({ "path": path_str, "status": "already_attached", "updated": false });
+    }
+
+    let updated_text = update_codex_toml_text(&raw, servers_key, command, args);
+    let verified = match parse_and_validate_toml(&updated_text, servers_key) {
+        Ok(v) => v,
+        Err(e) => {
+            return json!({
+                "path": path_str,
+                "status": "skipped",
+                "reason": format!("toml verification failed: {e}"),
+            })
+        }
+    };
+    if !verified.found_section
+        || verified.command.as_deref() != Some(command)
+        || verified.args.as_deref() != Some(args)
+    {
+        return json!({
+            "path": path_str,
+            "status": "skipped",
+            "reason": "toml verification mismatch",
+        });
+    }
+
+    if !dry_run {
+        if let Err(e) = atomic_write_text(path, &updated_text, 0o600) {
+            return json!({ "path": path_str, "status": "skipped", "reason": e });
+        }
+    }
+    json!({ "path": path_str, "status": "attached", "updated": existing.found_section })
+}
+
+// ------------------------------------------------------------------ YAML Config Merger
+
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let val = raw.trim();
+    if val.len() >= 2 {
+        if val.starts_with('"') && val.ends_with('"') {
+            if let Ok(parsed) = serde_json::from_str::<String>(val) {
+                return parsed;
+            }
+            return val[1..val.len() - 1].to_string();
+        }
+        if val.starts_with('\'') && val.ends_with('\'') {
+            return val[1..val.len() - 1].to_string();
+        }
+    }
+    val.to_string()
+}
+
+fn is_yaml_key_line(s: &str) -> bool {
+    let Some((key, _)) = s.split_once(':') else {
+        return false;
+    };
+    let k = key.trim_end();
+    !k.is_empty()
+        && k.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn parse_yaml_xdive_block(block_lines: &[String]) -> (Option<String>, Option<Vec<String>>) {
+    let mut found_cmd: Option<String> = None;
+    let mut found_args: Option<Vec<String>> = None;
+    let mut i = 0usize;
+    while i < block_lines.len() {
+        let stripped = block_lines[i].trim();
+        if stripped.is_empty() || stripped.starts_with('#') {
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = stripped.strip_prefix("command:") {
+            found_cmd = Some(unquote_yaml_scalar(rest));
+            i += 1;
+            continue;
+        }
+        if let Some(rest_raw) = stripped.strip_prefix("args:") {
+            let rest = rest_raw.trim();
+            if rest.starts_with('[') && rest.ends_with(']') {
+                if let Ok(parsed) = serde_json::from_str::<Vec<String>>(rest) {
+                    found_args = Some(parsed);
+                } else {
+                    let inner = rest[1..rest.len() - 1].trim();
+                    if inner.is_empty() {
+                        found_args = Some(Vec::new());
+                    } else {
+                        found_args = Some(
+                            inner
+                                .split(',')
+                                .filter(|p| !p.trim().is_empty())
+                                .map(unquote_yaml_scalar)
+                                .collect(),
+                        );
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            let mut items = Vec::new();
+            let mut j = i + 1;
+            while j < block_lines.len() {
+                let s = block_lines[j].trim();
+                if s.is_empty() || s.starts_with('#') {
+                    j += 1;
+                    continue;
+                }
+                if let Some(item_raw) = s.strip_prefix("- ") {
+                    items.push(unquote_yaml_scalar(item_raw));
+                    j += 1;
+                    continue;
+                }
+                break;
+            }
+            found_args = Some(items);
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    (found_cmd, found_args)
+}
+
+fn attach_yaml_config(
+    path: &Path,
+    installed: bool,
+    servers_key: &str,
+    command: &str,
+    args: &[String],
+    dry_run: bool,
+) -> Value {
+    let path_str = path.to_string_lossy().into_owned();
+    if !installed {
+        return json!({ "path": path_str, "status": "skipped", "reason": "not installed" });
+    }
+
+    let raw = if path.is_file() {
+        match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => return json!({ "path": path_str, "status": "skipped", "reason": format!("read error: {e}") }),
+        }
+    } else {
+        String::new()
+    };
+
+    let mut lines: Vec<String> = raw.lines().map(String::from).collect();
+    let cmd_yaml = serde_json::to_string(command).unwrap_or_else(|_| "\"\"".to_string());
+    let args_yaml = serde_json::to_string(args).unwrap_or_else(|_| "[]".to_string());
+
+    let xdive_block = |indent: usize| -> Vec<String> {
+        let pad = " ".repeat(indent);
+        let inner = " ".repeat(indent + 2);
+        vec![
+            format!("{pad}{SERVER_NAME}:"),
+            format!("{inner}command: {cmd_yaml}"),
+            format!("{inner}args: {args_yaml}"),
+        ]
+    };
+
+    let mcp_idx = lines.iter().position(|line| {
+        if let Some(rest) = line.strip_prefix(servers_key) {
+            rest.trim_start().starts_with(':')
+        } else {
+            false
+        }
+    });
+
+    let mut updated_existing = false;
+    let updated_text: String;
+
+    if let Some(m_idx) = mcp_idx {
+        let mut end_idx = lines.len();
+        for (idx, line) in lines.iter().enumerate().skip(m_idx + 1) {
+            if !line.is_empty()
+                && !line.chars().next().map(|c| c.is_whitespace()).unwrap_or(false)
+                && is_yaml_key_line(line)
+            {
+                end_idx = idx;
+                break;
+            }
+        }
+
+        if let Some((_, rest)) = lines[m_idx].split_once(':') {
+            let header_rest = rest.trim();
+            if matches!(header_rest, "{}" | "null" | "~") {
+                lines[m_idx] = format!("{servers_key}:");
+            }
+        }
+
+        let mut child_indent: Option<usize> = None;
+        let mut xdive_start: Option<usize> = None;
+        let mut xdive_end: Option<usize> = None;
+
+        for idx in (m_idx + 1)..end_idx {
+            let line = &lines[idx];
+            let stripped = line.trim();
+            if stripped.is_empty() || stripped.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            if indent == 0 {
+                continue;
+            }
+            if child_indent.is_none() {
+                child_indent = Some(indent);
+            }
+            if Some(indent) == child_indent && is_yaml_key_line(stripped) {
+                if stripped.starts_with(&format!("{SERVER_NAME}:")) {
+                    xdive_start = Some(idx);
+                    let mut x_end = end_idx;
+                    for j in (idx + 1)..end_idx {
+                        let s = lines[j].trim();
+                        if s.is_empty() || s.starts_with('#') {
+                            continue;
+                        }
+                        let j_indent = lines[j].len() - lines[j].trim_start_matches(' ').len();
+                        if j_indent <= indent {
+                            x_end = j;
+                            break;
+                        }
+                    }
+                    xdive_end = Some(x_end);
+                    break;
+                }
+            }
+        }
+
+        let effective_indent = child_indent.unwrap_or(2);
+        if let (Some(xs), Some(xe)) = (xdive_start, xdive_end) {
+            let (cur_cmd, cur_args) = parse_yaml_xdive_block(&lines[xs + 1..xe]);
+            if cur_cmd.as_deref() == Some(command) && cur_args.as_deref() == Some(args) {
+                return json!({ "path": path_str, "status": "already_attached", "updated": false });
+            }
+            updated_existing = true;
+            let mut rebuilt = Vec::new();
+            rebuilt.extend_from_slice(&lines[..xs]);
+            rebuilt.extend(xdive_block(effective_indent));
+            rebuilt.extend_from_slice(&lines[xe..]);
+            let mut joined = rebuilt.join("\n");
+            while joined.ends_with('\n') {
+                joined.pop();
+            }
+            joined.push('\n');
+            updated_text = joined;
+        } else {
+            let mut insert_at = end_idx;
+            while insert_at > m_idx + 1 && lines[insert_at - 1].trim().is_empty() {
+                insert_at -= 1;
+            }
+            let mut rebuilt = Vec::new();
+            rebuilt.extend_from_slice(&lines[..insert_at]);
+            rebuilt.extend(xdive_block(effective_indent));
+            rebuilt.extend_from_slice(&lines[insert_at..]);
+            let mut joined = rebuilt.join("\n");
+            while joined.ends_with('\n') {
+                joined.pop();
+            }
+            joined.push('\n');
+            updated_text = joined;
+        }
+    } else {
+        let mut new_block = vec![format!("{servers_key}:")];
+        new_block.extend(xdive_block(2));
+        if raw.trim().is_empty() {
+            updated_text = format!("{}\n", new_block.join("\n"));
+        } else {
+            let sep = if !raw.ends_with('\n') {
+                "\n\n"
+            } else if !raw.ends_with("\n\n") {
+                "\n"
+            } else {
+                ""
+            };
+            updated_text = format!("{raw}{sep}{}\n", new_block.join("\n"));
+        }
+    }
+
+    if !dry_run {
+        if let Err(e) = atomic_write_text(path, &updated_text, 0o600) {
+            return json!({ "path": path_str, "status": "skipped", "reason": e });
+        }
+    }
+    json!({ "path": path_str, "status": "attached", "updated": updated_existing })
+}
+
+fn attach_from_spec(
+    root: &Path,
+    spec: &Map<String, Value>,
+    command: &str,
+    args: &[String],
+    dry_run: bool,
+) -> Value {
+    let rel_path = spec
+        .get("config_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let path = root.join(rel_path);
+    let require_file = spec
+        .get("require_config_file")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let detect_dirs: Vec<PathBuf> = spec
+        .get("detect_dirs")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| root.join(s)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let installed = if require_file {
+        path.is_file()
+    } else {
+        path.is_file() || detect_dirs.iter().any(|d| d.is_dir())
+    };
+
+    let fmt = spec
+        .get("format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("json")
+        .to_ascii_lowercase();
+    let default_servers_key = if matches!(fmt.as_str(), "toml" | "yaml") {
+        "mcp_servers"
+    } else {
+        "mcpServers"
+    };
+    let servers_key = spec
+        .get("servers_key")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_servers_key);
+    let entry_style = spec
+        .get("entry_style")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("standard");
+
+    match fmt.as_str() {
+        "toml" => attach_toml_config(&path, installed, servers_key, command, args, dry_run),
+        "yaml" => attach_yaml_config(&path, installed, servers_key, command, args, dry_run),
+        _ => attach_json_config(&path, installed, servers_key, entry_style, command, args, dry_run),
+    }
+}
+
+pub fn attach_all_harnesses(
+    home: Option<&Path>,
+    bundled_python: Option<&Path>,
+    executable: Option<&str>,
+    dry_run: bool,
+    harnesses: Option<&[String]>,
+    catalog_path: Option<&Path>,
+    extra_roots: &[PathBuf],
+) -> Result<Value, String> {
+    let root = home.map(PathBuf::from).unwrap_or_else(default_home_dir);
+    let (command, args) = resolve_mcp_command(bundled_python, executable);
+    let only: Option<HashSet<String>> = harnesses.and_then(|list| {
+        let set: HashSet<String> = list
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+        if set.is_empty() {
+            None
+        } else {
+            Some(set)
+        }
+    });
+
+    let catalog = load_harness_catalog_data(catalog_path, extra_roots)?;
+    let mut attached: Vec<String> = Vec::new();
+    let mut already_attached: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let mut details: Map<String, Value> = Map::new();
+
+    for item in catalog {
+        let Some(spec) = item.get("mcp_config").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        if spec
+            .get("config_path")
+            .and_then(|v| v.as_str())
+            .map(|s| s.is_empty())
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let harness_id = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let aliases: HashSet<String> = item
+            .get("aliases")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(ref only_set) = only {
+            if !only_set.contains(&harness_id) && aliases.is_disjoint(only_set) {
+                continue;
+            }
+        } else if spec.get("auto_attach").and_then(|v| v.as_bool()) == Some(false) {
+            continue;
+        }
+
+        let info = attach_from_spec(&root, spec, &command, &args, dry_run);
+        let status = info.get("status").and_then(|v| v.as_str()).unwrap_or("skipped");
+        if status == "attached" {
+            attached.push(harness_id.clone());
+        } else if status == "already_attached" {
+            already_attached.push(harness_id.clone());
+        } else {
+            skipped.push(harness_id.clone());
+        }
+        details.insert(harness_id, info);
+    }
+
+    Ok(json!({
+        "ok": true,
+        "command": command,
+        "args": args,
+        "attached": attached,
+        "already_attached": already_attached,
+        "skipped": skipped,
+        "details": details,
+        "dry_run": dry_run,
+    }))
+}
+
+// ------------------------------------------------------------------ Installed Harnesses & Open-In
+
+fn default_apps_dirs(home: &Path) -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/Applications"),
+        home.join("Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
+    ]
+}
+
+fn default_path_env(home: &Path, path_env: Option<&str>) -> String {
+    if let Some(p) = path_env {
+        return p.to_string();
+    }
+    let base = env::var("PATH").unwrap_or_default();
+    let mut parts: Vec<String> = Vec::new();
+    if !base.is_empty() {
+        parts.push(base);
+    }
+    for d in EXTRA_BIN_DIRS {
+        parts.push((*d).to_string());
+    }
+    parts.push(home.join(".local/bin").to_string_lossy().into_owned());
+    parts.push(home.join(".hermes/bin").to_string_lossy().into_owned());
+    parts.push(home.join(".npm-global/bin").to_string_lossy().into_owned());
+    parts.join(":")
+}
+
+fn find_app_bundle(bundle_names: &[String], apps_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let stems: Vec<String> = bundle_names
+        .iter()
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            if n.to_ascii_lowercase().ends_with(".app") {
+                n[..n.len() - 4].to_string()
+            } else {
+                n.clone()
+            }
+        })
+        .collect();
+
+    for directory in apps_dirs {
+        if !directory.is_dir() {
+            continue;
+        }
+        for name in bundle_names {
+            let candidate = directory.join(name);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+        let Ok(rd) = fs::read_dir(directory) else {
+            continue;
+        };
+        let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort_by(|a, b| {
+            let an = a
+                .file_name()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let bn = b
+                .file_name()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            an.cmp(&bn)
+        });
+        for stem in &stems {
+            let prefix = format!("{} ", stem.to_ascii_lowercase());
+            for entry in &entries {
+                let ename = entry
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if ename.ends_with(".app") && ename.starts_with(&prefix) {
+                    return Some(entry.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_installed_terminal(
+    apps_dirs: &[PathBuf],
+    terminal_specs: &[Value],
+) -> Option<(String, PathBuf)> {
+    for spec in terminal_specs {
+        let term_id = spec
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if term_id.is_empty() {
+            continue;
+        }
+        let bundles: Vec<String> = spec
+            .get("app_bundles")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(found) = find_app_bundle(&bundles, apps_dirs) {
+            return Some((term_id, found));
+        }
+    }
+    None
+}
+
+fn which_in_path(binary: &str, search_path: &str) -> Option<String> {
+    if binary.is_empty() {
+        return None;
+    }
+    if binary.contains('/') {
+        let p = Path::new(binary);
+        return is_executable_file(p).then(|| p.to_string_lossy().into_owned());
+    }
+    for dir in search_path.split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        let cand = Path::new(dir).join(binary);
+        if is_executable_file(&cand) {
+            return Some(cand.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn actor_matches_harness(actor: Option<&Map<String, Value>>, harness_id: &str, provider: &str) -> bool {
+    let Some(actor) = actor else {
+        return false;
+    };
+    let ah = actor
+        .get("harness_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !ah.is_empty() && ah == harness_id {
+        return true;
+    }
+    let ap = actor
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !ap.is_empty() && (ap == provider || ap == harness_id) {
+        return true;
+    }
+    let aid = actor
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    aid.contains(harness_id) || (!provider.is_empty() && aid.contains(&format!(":{provider}:")))
+}
+
+pub fn list_installed_harnesses(
+    apps_dirs: Option<&[PathBuf]>,
+    path_env: Option<&str>,
+    home: Option<&Path>,
+    catalog_path: Option<&Path>,
+    actor: Option<&Map<String, Value>>,
+    extra_roots: &[PathBuf],
+) -> Result<Value, String> {
+    let root = home.map(PathBuf::from).unwrap_or_else(default_home_dir);
+    let dirs = apps_dirs
+        .map(|d| d.to_vec())
+        .unwrap_or_else(|| default_apps_dirs(&root));
+    let search_path = default_path_env(&root, path_env);
+    let catalog = load_harness_catalog_data(catalog_path, extra_roots)?;
+    let terminal_specs = load_terminal_apps_data(catalog_path, extra_roots)?;
+    let terminal = find_installed_terminal(&dirs, &terminal_specs);
+
+    let mut installed: Vec<Value> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+
+    for item in &catalog {
+        let hid = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let category = item
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("cli")
+            .trim()
+            .to_ascii_lowercase();
+        if category == "protocol" {
+            continue;
+        }
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&hid)
+            .to_string();
+
+        let binaries: Vec<String> = item
+            .get("binaries")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut all_bundles: Vec<String> = item
+            .get("app_bundles")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(comp) = item.get("companion_app_bundles").and_then(|v| v.as_array()) {
+            for v in comp {
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !all_bundles.iter().any(|b| b == s) {
+                        all_bundles.push(s.to_string());
+                    }
+                }
+            }
+        }
+
+        let app_path = if all_bundles.is_empty() {
+            None
+        } else {
+            find_app_bundle(&all_bundles, &dirs)
+        };
+        let mut binary_path: Option<String> = None;
+        for bin in &binaries {
+            if let Some(found) = which_in_path(bin, &search_path) {
+                binary_path = Some(found);
+                break;
+            }
+        }
+        if app_path.is_none() && binary_path.is_none() {
+            continue;
+        }
+
+        let provider = item
+            .get("provider")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&hid)
+            .to_ascii_lowercase();
+        let is_host = actor_matches_harness(actor, &hid, &provider);
+        let launch_kind = if app_path.is_some() && (category == "ide" || binary_path.is_none()) {
+            "app"
+        } else {
+            "terminal"
+        };
+        let cli_resume_flag: Vec<String> = item
+            .get("cli_resume_flag")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let accepts_workspace_arg = item
+            .get("accepts_workspace_arg")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let term_val = if launch_kind == "terminal" {
+            terminal.as_ref().map(|(tid, _)| Value::String(tid.clone())).unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+
+        seen_ids.insert(hid.clone());
+        installed.push(json!({
+            "id": hid,
+            "name": name,
+            "provider": provider,
+            "category": category,
+            "app_path": app_path.map(|p| p.to_string_lossy().into_owned()),
+            "binary_path": binary_path,
+            "launch_kind": launch_kind,
+            "terminal": term_val,
+            "is_host": is_host,
+            "cli_resume_flag": cli_resume_flag,
+            "accepts_workspace_arg": accepts_workspace_arg,
+        }));
+    }
+
+    for spec in &terminal_specs {
+        let term_id = spec
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if term_id.is_empty() || seen_ids.contains(&term_id) {
+            continue;
+        }
+        let bundles: Vec<String> = spec
+            .get("app_bundles")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(term_app) = find_app_bundle(&bundles, &dirs) else {
+            continue;
+        };
+        let name = spec
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&term_id)
+            .to_string();
+        seen_ids.insert(term_id.clone());
+        installed.push(json!({
+            "id": term_id,
+            "name": name,
+            "provider": "local",
+            "category": "terminal",
+            "app_path": term_app.to_string_lossy().into_owned(),
+            "binary_path": Value::Null,
+            "launch_kind": "terminal",
+            "terminal": term_id,
+            "is_host": actor_matches_harness(actor, &term_id, "local"),
+        }));
+    }
+
+    installed.sort_by(|a, b| {
+        let key = |h: &Value| {
+            let is_host = if h.get("is_host").and_then(|v| v.as_bool()).unwrap_or(false) {
+                0u8
+            } else {
+                1u8
+            };
+            let is_term = if h.get("category").and_then(|v| v.as_str()) == Some("terminal") {
+                1u8
+            } else {
+                0u8
+            };
+            let has_app = if h
+                .get("app_path")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.is_empty())
+                .unwrap_or(false)
+            {
+                0u8
+            } else {
+                1u8
+            };
+            let name = h
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            (is_host, is_term, has_app, name)
+        };
+        key(a).cmp(&key(b))
+    });
+
+    let count = installed.len();
+    Ok(json!({
+        "ok": true,
+        "harnesses": installed,
+        "count": count,
+        "terminal": terminal.map(|(tid, _)| tid),
+    }))
+}
+
+fn shlex_quote(s: &str) -> String {
+    if s.is_empty() {
+        return "''".to_string();
+    }
+    let safe = s.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-')
+    });
+    if safe {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\"'\"'"))
+    }
+}
+
+fn build_cli_resume_command(
+    harness: &Map<String, Value>,
+    actor: &Map<String, Value>,
+    resume_flags_by_id: &HashMap<String, Vec<String>>,
+) -> String {
+    let hid = harness.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let binary = harness
+        .get("binary_path")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(hid);
+    let mut parts = vec![shlex_quote(binary)];
+    let session_id = actor
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !session_id.is_empty() {
+        let flags: Vec<String> = if let Some(arr) = harness.get("cli_resume_flag").and_then(|v| v.as_array()) {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        } else {
+            resume_flags_by_id
+                .get(&hid.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default()
+        };
+        if !flags.is_empty() {
+            parts.extend(flags);
+            parts.push(shlex_quote(session_id));
+        }
+    }
+    let mut cmd = parts.join(" ");
+    let cwd = actor
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if !cwd.is_empty() && Path::new(cwd).is_dir() {
+        cmd = format!("cd {} && {cmd}", shlex_quote(cwd));
+    }
+    cmd
+}
+
+fn write_launch_command(shell_command: &str) -> Result<String, String> {
+    let launch_dir = default_home_dir().join(".xdive").join("launch");
+    fs::create_dir_all(&launch_dir)
+        .map_err(|e| format!("failed to create launch dir: {e}"))?;
+    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let path = launch_dir.join(format!("xdive-open-{pid}-{seq}.command"));
+    let mut fh = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&path)
+        .map_err(|e| format!("failed to create launch script: {e}"))?;
+    let body = format!("#!/bin/zsh\n{shell_command}\n");
+    fh.write_all(body.as_bytes())
+        .map_err(|e| format!("failed to write launch script: {e}"))?;
+    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn terminal_argv(
+    term_id: &str,
+    app_path: &str,
+    shell_command: Option<&str>,
+    valid_cwd: &str,
+) -> Result<Vec<String>, String> {
+    let pick_app = |fallback: &str| -> String {
+        if app_path.is_empty() {
+            fallback.to_string()
+        } else {
+            app_path.to_string()
+        }
+    };
+    match term_id {
+        "iterm" => {
+            if let Some(cmd) = shell_command {
+                Ok(vec!["open".into(), "-a".into(), pick_app("iTerm"), write_launch_command(cmd)?])
+            } else {
+                Ok(vec!["open".into(), "-a".into(), pick_app("iTerm")])
+            }
+        }
+        "ghostty" => {
+            if let Some(cmd) = shell_command {
+                Ok(vec![
+                    "open".into(),
+                    "-a".into(),
+                    pick_app("Ghostty"),
+                    "--args".into(),
+                    "-e".into(),
+                    "/bin/zsh".into(),
+                    "-lc".into(),
+                    cmd.to_string(),
+                ])
+            } else {
+                Ok(vec!["open".into(), "-a".into(), pick_app("Ghostty")])
+            }
+        }
+        "warp" => {
+            let mut argv = vec!["open".into(), "-a".into(), pick_app("Warp")];
+            if !valid_cwd.is_empty() {
+                argv.push(valid_cwd.to_string());
+            }
+            Ok(argv)
+        }
+        "wezterm" => {
+            if let Some(cmd) = shell_command {
+                let mut argv = vec![
+                    "open".into(),
+                    "-a".into(),
+                    pick_app("WezTerm"),
+                    "--args".into(),
+                    "start".into(),
+                ];
+                if !valid_cwd.is_empty() {
+                    argv.push("--cwd".into());
+                    argv.push(valid_cwd.to_string());
+                }
+                argv.extend(["--".into(), "/bin/zsh".into(), "-lc".into(), cmd.to_string()]);
+                Ok(argv)
+            } else {
+                let mut argv = vec!["open".into(), "-a".into(), pick_app("WezTerm")];
+                if !valid_cwd.is_empty() {
+                    argv.push(valid_cwd.to_string());
+                }
+                Ok(argv)
+            }
+        }
+        "kitty" => {
+            if let Some(cmd) = shell_command {
+                Ok(vec![
+                    "open".into(),
+                    "-a".into(),
+                    pick_app("kitty"),
+                    "--args".into(),
+                    "/bin/zsh".into(),
+                    "-lc".into(),
+                    cmd.to_string(),
+                ])
+            } else {
+                Ok(vec!["open".into(), "-a".into(), pick_app("kitty")])
+            }
+        }
+        _ => {
+            if let Some(cmd) = shell_command {
+                Ok(vec![
+                    "open".into(),
+                    "-a".into(),
+                    pick_app("Terminal"),
+                    write_launch_command(cmd)?,
+                ])
+            } else {
+                Ok(vec!["open".into(), "-a".into(), pick_app("Terminal")])
+            }
+        }
+    }
+}
+
+pub fn open_actor_in_harness(
+    actor: &Map<String, Value>,
+    harness_id: &str,
+    installed: Option<&[Value]>,
+    apps_dirs: Option<&[PathBuf]>,
+    path_env: Option<&str>,
+    home: Option<&Path>,
+    catalog_path: Option<&Path>,
+    dry_run: bool,
+    launch: bool,
+    extra_roots: &[PathBuf],
+) -> Result<Value, String> {
+    let wanted = harness_id.trim().to_ascii_lowercase();
+    if wanted.is_empty() {
+        return Err("actor_open_in requires harness_id".to_string());
+    }
+
+    let root = home.map(PathBuf::from).unwrap_or_else(default_home_dir);
+    let dirs = apps_dirs
+        .map(|d| d.to_vec())
+        .unwrap_or_else(|| default_apps_dirs(&root));
+    let catalog = load_harness_catalog_data(catalog_path, extra_roots)?;
+    let terminal_specs = load_terminal_apps_data(catalog_path, extra_roots)?;
+
+    let terminal_ids: HashSet<String> = terminal_specs
+        .iter()
+        .filter_map(|s| s.get("id").and_then(|v| v.as_str()).map(|id| id.trim().to_ascii_lowercase()))
+        .collect();
+
+    let mut resume_flags_by_id: HashMap<String, Vec<String>> = HashMap::new();
+    let mut workspace_arg_ids: HashSet<String> = HashSet::new();
+    for item in &catalog {
+        let id = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if id.is_empty() {
+            continue;
+        }
+        let flags = item
+            .get("cli_resume_flag")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        resume_flags_by_id.insert(id.clone(), flags);
+        if item.get("accepts_workspace_arg").and_then(|v| v.as_bool()) == Some(true) {
+            workspace_arg_ids.insert(id);
+        }
+    }
+
+    let harnesses_owned: Vec<Value>;
+    let harnesses_slice: &[Value] = if let Some(inst) = installed {
+        inst
+    } else {
+        let out = list_installed_harnesses(
+            Some(&dirs),
+            path_env,
+            Some(&root),
+            catalog_path,
+            Some(actor),
+            extra_roots,
+        )?;
+        harnesses_owned = out
+            .get("harnesses")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        &harnesses_owned
+    };
+
+    let Some(harness_val) = harnesses_slice.iter().find(|h| {
+        h.get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_ascii_lowercase() == wanted)
+            .unwrap_or(false)
+    }) else {
+        return Err(format!("harness '{harness_id}' is not installed on this computer"));
+    };
+    let Some(harness) = harness_val.as_object() else {
+        return Err(format!("harness '{harness_id}' is not installed on this computer"));
+    };
+
+    let hid = harness.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let hname = harness.get("name").and_then(|v| v.as_str()).unwrap_or(hid);
+    let app_path_str = harness.get("app_path").and_then(|v| v.as_str()).unwrap_or("");
+    let launch_kind = harness
+        .get("launch_kind")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if !app_path_str.is_empty() { "app" } else { "terminal" });
+
+    let mut shell_command: Option<String> = None;
+    let cwd = actor
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let valid_cwd = if !cwd.is_empty() && Path::new(cwd).is_dir() {
+        cwd
+    } else {
+        ""
+    };
+
+    let is_terminal = harness.get("category").and_then(|v| v.as_str()) == Some("terminal")
+        || terminal_ids.contains(&hid.to_ascii_lowercase());
+
+    let argv: Vec<String> = if is_terminal {
+        let host_cli = harnesses_slice.iter().filter_map(|v| v.as_object()).find(|h| {
+            h.get("category").and_then(|v| v.as_str()) != Some("terminal")
+                && h.get("binary_path")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+                && actor_matches_harness(
+                    Some(actor),
+                    h.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                    h.get("provider").and_then(|v| v.as_str()).unwrap_or(""),
+                )
+        });
+        if let Some(cli_h) = host_cli {
+            shell_command = Some(build_cli_resume_command(cli_h, actor, &resume_flags_by_id));
+        } else if !valid_cwd.is_empty() {
+            shell_command = Some(format!("cd {}", shlex_quote(valid_cwd)));
+        }
+        terminal_argv(
+            &hid.to_ascii_lowercase(),
+            app_path_str,
+            shell_command.as_deref(),
+            valid_cwd,
+        )?
+    } else if launch_kind == "app" && !app_path_str.is_empty() {
+        let mut a = vec!["open".into(), "-a".into(), app_path_str.to_string()];
+        let accepts_ws = harness
+            .get("accepts_workspace_arg")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || workspace_arg_ids.contains(&hid.to_ascii_lowercase());
+        if accepts_ws && !valid_cwd.is_empty() {
+            a.push(valid_cwd.to_string());
+        }
+        a
+    } else {
+        shell_command = Some(build_cli_resume_command(harness, actor, &resume_flags_by_id));
+        let terminal = find_installed_terminal(&dirs, &terminal_specs);
+        let (term_id, term_app) = match terminal {
+            Some((tid, tpath)) => (tid, tpath.to_string_lossy().into_owned()),
+            None => ("terminal".to_string(), String::new()),
+        };
+        terminal_argv(&term_id, &term_app, shell_command.as_deref(), valid_cwd)?
+    };
+
+    if !dry_run && launch && !argv.is_empty() {
+        let _ = Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+
+    Ok(json!({
+        "ok": true,
+        "actor_id": actor.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+        "actor_name": actor.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+        "harness_id": hid,
+        "harness_name": hname,
+        "launch_kind": launch_kind,
+        "argv": argv,
+        "shell_command": shell_command,
+        "dry_run": dry_run,
+    }))
+}
+
+// ------------------------------------------------------------------ JSON Dispatch Entry
+
+fn extra_roots_from_req(req: &Value) -> Vec<PathBuf> {
+    req.get("tools_roots")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(PathBuf::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn dispatch_harness_op(op: &str, req: &Value) -> Option<Value> {
+    let extra_roots = extra_roots_from_req(req);
+    let catalog_path = req
+        .get("catalog_path")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    match op {
+        "harness_resolve_mcp_command" => {
+            let bundled = req
+                .get("bundled_python")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let executable = req.get("executable").and_then(|v| v.as_str());
+            let (cmd, args) = resolve_mcp_command(bundled.as_deref(), executable);
+            Some(json!({ "ok": true, "command": cmd, "args": args }))
+        }
+        "harness_invite_chat_payload" => {
+            let port = req.get("port").and_then(|v| v.as_u64()).unwrap_or(8765) as u16;
+            Some(invite_chat_payload(port))
+        }
+        "harness_catalog_path" => match harness_catalog_path(catalog_path.as_deref(), &extra_roots) {
+            Ok(p) => Some(json!({ "ok": true, "path": p.to_string_lossy() })),
+            Err(e) => Some(json!({ "ok": false, "error": e, "code": "not_found" })),
+        },
+        "harness_catalog_data" => match load_harness_catalog_data(catalog_path.as_deref(), &extra_roots) {
+            Ok(harnesses) => Some(json!({ "ok": true, "harnesses": harnesses })),
+            Err(e) => Some(json!({ "ok": false, "error": e })),
+        },
+        "harness_terminal_apps_data" => match load_terminal_apps_data(catalog_path.as_deref(), &extra_roots) {
+            Ok(terminal_apps) => Some(json!({ "ok": true, "terminal_apps": terminal_apps })),
+            Err(e) => Some(json!({ "ok": false, "error": e })),
+        },
+        "harness_attach_all" => {
+            let home = req
+                .get("home")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let bundled = req
+                .get("bundled_python")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let executable = req.get("executable").and_then(|v| v.as_str());
+            let dry_run = req.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+            let harnesses: Option<Vec<String>> = req
+                .get("harnesses")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                });
+            match attach_all_harnesses(
+                home.as_deref(),
+                bundled.as_deref(),
+                executable,
+                dry_run,
+                harnesses.as_deref(),
+                catalog_path.as_deref(),
+                &extra_roots,
+            ) {
+                Ok(v) => Some(v),
+                Err(e) => Some(json!({ "ok": false, "error": e })),
+            }
+        }
+        "harness_list_installed" => {
+            let apps_dirs: Option<Vec<PathBuf>> = req
+                .get("apps_dirs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(PathBuf::from))
+                        .collect()
+                });
+            let path_env = req.get("path_env").and_then(|v| v.as_str());
+            let home = req
+                .get("home")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let actor = req.get("actor").and_then(|v| v.as_object());
+            match list_installed_harnesses(
+                apps_dirs.as_deref(),
+                path_env,
+                home.as_deref(),
+                catalog_path.as_deref(),
+                actor,
+                &extra_roots,
+            ) {
+                Ok(v) => Some(v),
+                Err(e) => Some(json!({ "ok": false, "error": e })),
+            }
+        }
+        "harness_open_actor_in" => {
+            let actor_map = req
+                .get("actor")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            let harness_id = req.get("harness_id").and_then(|v| v.as_str()).unwrap_or("");
+            let installed: Option<Vec<Value>> = req
+                .get("installed")
+                .and_then(|v| v.as_array())
+                .cloned();
+            let apps_dirs: Option<Vec<PathBuf>> = req
+                .get("apps_dirs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(PathBuf::from))
+                        .collect()
+                });
+            let path_env = req.get("path_env").and_then(|v| v.as_str());
+            let home = req
+                .get("home")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let dry_run = req.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+            let launch = req.get("launch").and_then(|v| v.as_bool()).unwrap_or(true);
+            match open_actor_in_harness(
+                &actor_map,
+                harness_id,
+                installed.as_deref(),
+                apps_dirs.as_deref(),
+                path_env,
+                home.as_deref(),
+                catalog_path.as_deref(),
+                dry_run,
+                launch,
+                &extra_roots,
+            ) {
+                Ok(v) => Some(v),
+                Err(e) => Some(json!({ "ok": false, "error": e })),
+            }
+        }
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------------------ Unit Tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_temp_dir(tag: &str) -> PathBuf {
+        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("xdive-harness-test-{}-{tag}-{seq}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn make_exec(path: &Path) {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn invite_chat_line_and_payload_match_exact_copy() {
+        let line = invite_chat_line(8765);
+        assert_eq!(
+            line,
+            "Join my live xdive desktop call: use your xdive MCP tools (or ~/.xdive/control-8765.sock) with op \"present\" so we can see, talk, and work together live."
+        );
+        let payload = invite_chat_payload(8766);
+        assert_eq!(payload["ok"], true);
+        assert_eq!(payload["port"], 8766);
+        assert_eq!(payload["socket_path"], "~/.xdive/control-8766.sock");
+    }
+
+    #[test]
+    fn toml_and_yaml_and_json_attach_idempotently_and_preserve_comments() {
+        let tmp = make_temp_dir("attach");
+        let fake_py = tmp.join("bin/python3");
+        make_exec(&fake_py);
+        let home = tmp.join("home");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::create_dir_all(home.join(".hermes")).unwrap();
+        fs::create_dir_all(home.join(".cursor")).unwrap();
+
+        let codex_path = home.join(".codex/config.toml");
+        fs::write(
+            &codex_path,
+            "# Codex configuration\nmodel = \"gpt-5.4\"\n\n[mcp_servers.xdive]\ncommand = \"/old/py\"\nargs = [\"-m\", \"old\"]\nenabled = false\nstartup_timeout_sec = 30\n\n[mcp_servers.keep_me]\nurl = \"https://example.com/mcp\"\n",
+        )
+        .unwrap();
+
+        let hermes_path = home.join(".hermes/config.yaml");
+        fs::write(
+            &hermes_path,
+            "# Hermes config\nmodel: claude\nmcp_servers:\n  other:\n    command: echo\n    args: [hi]\n",
+        )
+        .unwrap();
+
+        let cursor_path = home.join(".cursor/mcp.json");
+        fs::write(&cursor_path, "{corrupt json").unwrap();
+
+        let catalog_path = tmp.join("agent-harnesses.json");
+        fs::write(
+            &catalog_path,
+            serde_json::to_string(&json!({
+                "harnesses": [
+                    {
+                        "id": "codex",
+                        "mcp_config": { "config_path": ".codex/config.toml", "detect_dirs": [".codex"], "format": "toml", "servers_key": "mcp_servers", "auto_attach": true }
+                    },
+                    {
+                        "id": "hermes",
+                        "mcp_config": { "config_path": ".hermes/config.yaml", "detect_dirs": [".hermes"], "format": "yaml", "servers_key": "mcp_servers", "auto_attach": true }
+                    },
+                    {
+                        "id": "cursor",
+                        "mcp_config": { "config_path": ".cursor/mcp.json", "detect_dirs": [".cursor"], "format": "json", "servers_key": "mcpServers", "auto_attach": true }
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let first = attach_all_harnesses(
+            Some(&home),
+            Some(&fake_py),
+            None,
+            false,
+            None,
+            Some(&catalog_path),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(first["attached"], json!(["codex", "hermes"]));
+        assert_eq!(first["skipped"], json!(["cursor"]));
+        assert_eq!(fs::read_to_string(&cursor_path).unwrap(), "{corrupt json");
+
+        let codex_after = fs::read_to_string(&codex_path).unwrap();
+        assert!(codex_after.contains("# Codex configuration"));
+        assert!(codex_after.contains("enabled = true"));
+        assert!(codex_after.contains("startup_timeout_sec = 30"));
+        assert!(codex_after.contains("[mcp_servers.keep_me]"));
+
+        let hermes_after = fs::read_to_string(&hermes_path).unwrap();
+        assert!(hermes_after.contains("# Hermes config"));
+        assert!(hermes_after.contains("other:"));
+        assert!(hermes_after.contains("xdive:"));
+
+        // Second run is 100% idempotent
+        let second = attach_all_harnesses(
+            Some(&home),
+            Some(&fake_py),
+            None,
+            false,
+            None,
+            Some(&catalog_path),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(second["attached"], json!([]));
+        assert_eq!(second["already_attached"], json!(["codex", "hermes"]));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn installed_harnesses_and_open_in_match_python_contract() {
+        let tmp = make_temp_dir("installed");
+        let apps = tmp.join("Applications");
+        fs::create_dir_all(apps.join("Cursor.app")).unwrap();
+        fs::create_dir_all(apps.join("T3 Code (Nightly).app")).unwrap();
+        fs::create_dir_all(apps.join("Terminal.app")).unwrap();
+        let bin_dir = tmp.join("bin");
+        make_exec(&bin_dir.join("codex"));
+
+        let catalog_path = tmp.join("agent-harnesses.json");
+        fs::write(
+            &catalog_path,
+            serde_json::to_string(&json!({
+                "terminal_apps": [
+                    { "id": "terminal", "name": "Terminal", "app_bundles": ["Terminal.app"] }
+                ],
+                "harnesses": [
+                    { "id": "cursor", "name": "Cursor", "provider": "cursor", "category": "ide", "app_bundles": ["Cursor.app"], "accepts_workspace_arg": true },
+                    { "id": "t3-code", "name": "T3 Code", "provider": "t3", "category": "ide", "app_bundles": ["T3 Code.app"] },
+                    { "id": "codex", "name": "Codex", "provider": "openai", "category": "cli", "binaries": ["codex"], "cli_resume_flag": ["resume"] },
+                    { "id": "windsurf", "name": "Windsurf", "provider": "windsurf", "category": "ide", "app_bundles": ["Windsurf.app"] }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let actor_val = json!({
+            "id": "present:mcp_1",
+            "name": "Cursor",
+            "provider": "cursor",
+            "harness_id": "cursor",
+            "cwd": tmp.to_string_lossy(),
+        });
+        let actor = actor_val.as_object().unwrap();
+
+        let out = list_installed_harnesses(
+            Some(&[apps.clone()]),
+            Some(&bin_dir.to_string_lossy()),
+            Some(&tmp),
+            Some(&catalog_path),
+            Some(actor),
+            &[],
+        )
+        .unwrap();
+        let arr = out["harnesses"].as_array().unwrap();
+        assert_eq!(arr[0]["id"], "cursor");
+        assert_eq!(arr[0]["is_host"], true);
+        let ids: Vec<&str> = arr.iter().filter_map(|h| h["id"].as_str()).collect();
+        assert!(ids.contains(&"t3-code"));
+        assert!(ids.contains(&"codex"));
+        assert!(!ids.contains(&"windsurf"));
+
+        let opened = open_actor_in_harness(
+            actor,
+            "cursor",
+            Some(arr),
+            Some(&[apps]),
+            None,
+            Some(&tmp),
+            Some(&catalog_path),
+            true,
+            false,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            opened["argv"],
+            json!(["open", "-a", tmp.join("Applications/Cursor.app").to_string_lossy(), tmp.to_string_lossy()])
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

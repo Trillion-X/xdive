@@ -425,6 +425,391 @@ pub fn dispatch_op(
             state.policy_op(&Value::Object(inner))
         }
         "turn_route" => state.route_turn(&Value::Object(req.clone())),
+        "space_layer_filter" => state.space_layer_filter(&Value::Object(req.clone())),
+        "space_layer_algebra" => state.space_layer_algebra(&Value::Object(req.clone())),
+        "space_layer_merge" => state.space_layer_merge(&Value::Object(req.clone())),
+        "space_layer_member" => state.space_layer_member(&Value::Object(req.clone())),
+        "space_layer_cursors" => state.space_layer_cursors(&Value::Object(req.clone())),
+        "lead_mode" => {
+            if req.len() <= 1 {
+                Ok(state.get_lead_mode())
+            } else {
+                state.set_lead_mode(req)
+            }
+        }
+        "layers" => {
+            if req.get("action").is_none() && req.get("path").is_none() && req.get("name").is_none() && req.get("layer").is_none() {
+                Ok(state.list_layers())
+            } else {
+                Ok(state.mutate_layers(req, "create"))
+            }
+        }
+        "links_list" => Ok(state.list_links(req.get("item_id").and_then(|v| v.as_str()))),
+        "link_create" => state.create_link(req),
+        "link_delete" => {
+            let lid = req
+                .get("id")
+                .or_else(|| req.get("link_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            state.delete_link(lid)
+        }
+        "comments_list" => {
+            let iid = req.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+            Ok(state.list_item_comments(iid))
+        }
+        "comment_add" => {
+            let iid = req.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+            state.add_item_comment(iid, req)
+        }
+        "speech_focus" => {
+            if req.get("utterance").is_none() && req.get("text").is_none() && req.get("keywords").is_none() {
+                Ok(state.get_speech_focus())
+            } else {
+                Ok(state.update_speech_focus(req))
+            }
+        }
+        "add_caption" => state.add_room_caption(req),
+        "invite_chat_line" => {
+            let port = req
+                .get("port")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(8765) as u16;
+            Ok(crate::harness_attach::invite_chat_payload(port))
+        }
+        "attach_all_harnesses" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::harness_attach::dispatch_harness_op("harness_attach_all", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "attach_all_harnesses failed" }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("attach_all_harnesses failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "installed_harnesses" => {
+            let mut enriched = req.clone();
+            if !enriched.contains_key("actor") {
+                if let Some(aid) = enriched.get("actor_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                    let actors_payload = state.list_actors(None);
+                    if let Some(found) = actors_payload
+                        .get("actors")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(aid)))
+                    {
+                        enriched.insert("actor".to_string(), found.clone());
+                    }
+                }
+            }
+            let val = Value::Object(enriched);
+            let resp = crate::harness_attach::dispatch_harness_op("harness_list_installed", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "installed_harnesses failed" }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("installed_harnesses failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "actor_open_in" => {
+            let mut enriched = req.clone();
+            if !enriched.contains_key("actor") {
+                if let Some(aid) = enriched.get("actor_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                    let actors_payload = state.list_actors(None);
+                    if let Some(found) = actors_payload
+                        .get("actors")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(aid)))
+                    {
+                        enriched.insert("actor".to_string(), found.clone());
+                    } else {
+                        enriched.insert("actor".to_string(), json!({ "id": aid }));
+                    }
+                }
+            }
+            let val = Value::Object(enriched);
+            let resp = crate::harness_attach::dispatch_harness_op("harness_open_actor_in", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "actor_open_in failed" }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("actor_open_in failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "app_status" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::app_status::dispatch_app_status_op("app_status_check", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "app_status failed" })))
+        }
+        "wake_routes" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::wake::dispatch_wake_op("wake_all_routes", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "wake_routes failed" })))
+        }
+        "wake_spawn_routes" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::wake::dispatch_wake_op("wake_all_spawn_routes", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "wake_spawn_routes failed" })))
+        }
+        "wake_resolve_harness" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::wake::dispatch_wake_op("wake_resolve_harness", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "wake_resolve_harness failed" })))
+        }
+        "wake_needs_keys" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::wake::dispatch_wake_op("wake_needs_keys", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "wake_needs_keys failed" })))
+        }
+        "cli_platform" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::platform::dispatch_platform_op("cli_platform_adapter", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "cli_platform failed" })))
+        }
+        "set_targeted_actors" => state.set_targeted_actors(req),
+        "get_targeted_actors" => Ok(state.get_targeted_actors()),
+        "doctor_fixes" | "doctor_serve_notes" | "doctor_report_lines" | "doctor_selected_key_report" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::doctor::dispatch_doctor_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") })))
+        }
+        "byo_models_load" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::hub_ops::dispatch_hub_op("byo_models_load_file", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "byo_models_load failed" }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("byo_models_load failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "tours_load" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::hub_ops::dispatch_hub_op("tours_load_file", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_load failed" }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("tours_load failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "set_actor_filter" => Ok(state.set_actor_filter(req)),
+        "get_actor_filter" => Ok(state.get_actor_filter()),
+        "decide_dispatch" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::flow_dispatch::dispatch_flow_op("flow_decide_dispatch", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "decide_dispatch failed" })))
+        }
+        "filter_actor_surfaces" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::flow_dispatch::dispatch_flow_op("flow_filter_actor_surfaces", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "filter_actor_surfaces failed" })))
+        }
+        "tours_step" | "tours_may_advance" | "tours_find" | "proactive_decide_suggestion" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::tours_engine::dispatch_tours_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("tours op failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "cli_replay" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::cli_ops::dispatch_cli_op("cli_replay", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "cli_replay failed" })))
+        }
+        "wake_active_spawns" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::wake::dispatch_wake_op("wake_active_spawns", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "wake_active_spawns failed" })))
+        }
+        "harnesses_list" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::byo::dispatch_byo_op("byo_list_harnesses", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "harnesses_list failed" }));
+            let mut out = resp.get("result").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+            out.insert("ok".to_string(), Value::Bool(true));
+            Ok(Value::Object(out))
+        }
+        "byo_list_providers" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::byo::dispatch_byo_op("byo_list_providers", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "byo_list_providers failed" })))
+        }
+        "capabilities_discover" | "moment_tour_brief" | "moment_tour_compile" => {
+            let mapped = match op {
+                "capabilities_discover" => "moment_tours_discover",
+                "moment_tour_brief" => "moment_tours_brief",
+                _ => "moment_tours_compile",
+            };
+            let val = Value::Object(req.clone());
+            let resp = crate::moment_tours::dispatch_moment_tours_op(mapped, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("moment_tours op failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "profile_validate" | "profile_tts_config" | "profile_update_calibration" | "profile_set_gesture" | "profile_list_setups" => {
+            let mut enriched = req.clone();
+            if op == "profile_update_calibration" && !enriched.contains_key("kind") {
+                if let Some(ck) = enriched
+                    .get("calibration_kind")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| kind.map(String::from))
+                {
+                    enriched.insert("kind".to_string(), Value::String(ck));
+                }
+            }
+            let val = Value::Object(enriched);
+            let resp = crate::profiles::dispatch_profile_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("profile op failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "profile_create" => {
+            if req.get("req").and_then(|v| v.as_object()).is_some() {
+                let val = Value::Object(req.clone());
+                let resp = crate::profiles::dispatch_profile_op(op, &val)
+                    .unwrap_or_else(|| json!({ "ok": false, "error": "profile_create failed" }));
+                if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                    Ok(resp)
+                } else {
+                    Err(DaemonError::BadRequest(
+                        resp.get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("profile_create failed")
+                            .to_string(),
+                    ))
+                }
+            } else {
+                state.profile_stateful_op("create", req, kind)
+            }
+        }
+        "proactive_redact" | "proactive_should_propose" | "proactive_build_prompt" | "proactive_propose_next_step" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::proactive::dispatch_proactive_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("proactive op failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "profiles_list" => Ok(state.profiles_list_stateful()),
+        "profile_select" => state.profile_stateful_op("select", req, kind),
+        "profile_get" => state.profile_stateful_op("get", req, kind),
+        "profile_rename" => state.profile_stateful_op("rename", req, kind),
+        "profile_set_calibration" => state.profile_stateful_op("set_calibration", req, kind),
+        "profile_returnable_setups" => state.profile_stateful_op("returnable_setups", req, kind),
+        "voice_gate_set" => state.set_voice_gate(req),
+        "voice_gate_get" => Ok(state.get_voice_gate()),
+        "moment_tour_publish" => state.moment_tour_publish_stateful(req),
+        "byo_models_list" => state.byo_models_stateful_op("list", req),
+        "byo_models_save" => state.byo_models_stateful_op("save", req),
+        "byo_models_remove" => state.byo_models_stateful_op("remove", req),
+        "tour" => state.tour_stateful_op(req),
+        "mcp_validate_token" | "mcp_format_point" | "mcp_parse_http_bind" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::mcp_ops::dispatch_mcp_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("mcp op failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "wake_seeds_terms" | "wake_seeds_block" | "wake_read_seeds_direct" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::wake_seeds::dispatch_wake_seeds_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("wake seeds op failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "hub_next_task_id_block" | "hub_classify_control_op" | "hub_plan_busy_dispatch" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::hub_control::dispatch_hub_control_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("hub control op failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "cli_render_doctor_report" => {
+            let val = Value::Object(req.clone());
+            Ok(crate::cli_ops::dispatch_cli_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "cli_render_doctor_report failed" })))
+        }
         "" => Err(DaemonError::BadRequest("missing op".to_string())),
         other => Err(DaemonError::BadRequest(format!("unknown op: {other}"))),
     }

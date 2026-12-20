@@ -1,9 +1,28 @@
 //! `xdive-daemon` — Standalone native arm64 Rust control-socket & loopback HTTP core daemon.
 
+pub mod actors;
+pub mod app_status;
+pub mod byo;
+pub mod cli_ops;
+pub mod doctor;
+pub mod flow_dispatch;
+pub mod harness_attach;
 pub mod http;
+pub mod hub_control;
+pub mod hub_lifecycle;
+pub mod hub_ops;
+pub mod mcp_ops;
+pub mod moment_tours;
+pub mod platform;
+pub mod proactive;
+pub mod profiles;
+pub mod screen_layer;
 pub mod socket;
 pub mod state;
+pub mod tours_engine;
 pub mod upstream;
+pub mod wake;
+pub mod wake_seeds;
 pub mod ws;
 
 use crate::http::HttpServer;

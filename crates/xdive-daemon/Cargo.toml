@@ -8,6 +8,7 @@ description = "Standalone native arm64 Rust control-socket & loopback HTTP core 
 [lib]
 name = "xdive_daemon"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "xdive-daemon"

@@ -42,6 +42,85 @@ extern "C" {
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
+    fn dlerror() -> *const c_char;
+}
+
+unsafe fn last_dlerror() -> String {
+    let err = dlerror();
+    if err.is_null() {
+        "unknown dlopen error".to_string()
+    } else {
+        CStr::from_ptr(err).to_string_lossy().into_owned()
+    }
+}
+
+fn discovery_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(env_root) = std::env::var("XDIVE_ROOT") {
+        let trimmed = env_root.trim();
+        if !trimmed.is_empty() {
+            roots.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().take(7) {
+            let p = anc.to_path_buf();
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors().take(5) {
+            let p = anc.to_path_buf();
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    roots
+}
+
+fn push_dylib_candidates(out: &mut Vec<PathBuf>, lib_name: &str, tool_dir_name: &str) {
+    // 1. Relative to executable inside app bundle (Contents/MacOS/xdive-daemon -> Contents/Frameworks/ & Contents/Resources/brain/tools/...)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if let Some(contents_dir) = exe_dir.parent() {
+                out.push(contents_dir.join("Frameworks").join(lib_name));
+                out.push(
+                    contents_dir
+                        .join("Resources/brain/tools")
+                        .join(tool_dir_name)
+                        .join("do-work/rust/target/release")
+                        .join(lib_name),
+                );
+            }
+            out.push(exe_dir.join(lib_name));
+        }
+    }
+    // 2. Ancestor roots (app bundle Contents/, brain/tools/, and dev repo tools/*/do-work/rust/target/{release,debug}/)
+    for root in discovery_roots() {
+        out.push(root.join("Contents/Frameworks").join(lib_name));
+        out.push(root.join("Frameworks").join(lib_name));
+        out.push(
+            root.join("Contents/Resources/brain/tools")
+                .join(tool_dir_name)
+                .join("do-work/rust/target/release")
+                .join(lib_name),
+        );
+        out.push(
+            root.join("tools")
+                .join(tool_dir_name)
+                .join("do-work/rust/target/release")
+                .join(lib_name),
+        );
+        out.push(
+            root.join("tools")
+                .join(tool_dir_name)
+                .join("do-work/rust/target/debug")
+                .join(lib_name),
+        );
+    }
 }
 
 type JsonFfiFn = unsafe extern "C" fn(*const c_char) -> *mut c_char;
@@ -81,6 +160,11 @@ impl WakeHearingDylib {
             unsafe {
                 let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
                 if handle.is_null() {
+                    eprintln!(
+                        "xdive-daemon: dlopen failed for {}: {}",
+                        path.display(),
+                        last_dlerror()
+                    );
                     continue;
                 }
                 let s_mailbox = dlsym(handle, c"wake_mailbox_op_json".as_ptr());
@@ -160,6 +244,11 @@ impl TurnRouterDylib {
             unsafe {
                 let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
                 if handle.is_null() {
+                    eprintln!(
+                        "xdive-daemon: dlopen failed for {}: {}",
+                        path.display(),
+                        last_dlerror()
+                    );
                     continue;
                 }
                 let s_route = dlsym(handle, c"turn_router_route_json".as_ptr());
@@ -255,6 +344,11 @@ impl ActionGateDylib {
             unsafe {
                 let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
                 if handle.is_null() {
+                    eprintln!(
+                        "xdive-daemon: dlopen failed for {}: {}",
+                        path.display(),
+                        last_dlerror()
+                    );
                     continue;
                 }
                 let s_op = {
@@ -296,10 +390,122 @@ impl ActionGateDylib {
     }
 }
 
+struct SpaceLayerDylib {
+    handle: *mut c_void,
+    path: PathBuf,
+    member_now_json: JsonFfiFn,
+    filter_layers_json: JsonFfiFn,
+    merge_lww_json: JsonFfiFn,
+    cursor_algebra_json: JsonFfiFn,
+    algebra_json: JsonFfiFn,
+    free_string: FreeStringFn,
+}
+
+// SAFETY: SpaceLayerDylib C-ABI functions are stateless pure JSON transforms.
+unsafe impl Send for SpaceLayerDylib {}
+unsafe impl Sync for SpaceLayerDylib {}
+
+impl Drop for SpaceLayerDylib {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                dlclose(self.handle);
+            }
+        }
+    }
+}
+
+impl SpaceLayerDylib {
+    fn try_load(candidates: &[PathBuf]) -> Option<Self> {
+        for path in candidates {
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+                continue;
+            };
+            unsafe {
+                let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+                if handle.is_null() {
+                    eprintln!(
+                        "xdive-daemon: dlopen failed for {}: {}",
+                        path.display(),
+                        last_dlerror()
+                    );
+                    continue;
+                }
+                let s_member = dlsym(handle, c"space_layer_member_now_json".as_ptr());
+                let s_filter = dlsym(handle, c"space_layer_filter_layers_json".as_ptr());
+                let s_merge = dlsym(handle, c"space_layer_merge_lww_json".as_ptr());
+                let s_cursor = dlsym(handle, c"space_layer_cursor_algebra_json".as_ptr());
+                let s_algebra = dlsym(handle, c"space_layer_algebra_json".as_ptr());
+                let s_free = dlsym(handle, c"space_layer_free_string".as_ptr());
+                if s_member.is_null()
+                    || s_filter.is_null()
+                    || s_merge.is_null()
+                    || s_cursor.is_null()
+                    || s_algebra.is_null()
+                    || s_free.is_null()
+                {
+                    dlclose(handle);
+                    continue;
+                }
+                return Some(Self {
+                    handle,
+                    path: path.clone(),
+                    member_now_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_member),
+                    filter_layers_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_filter),
+                    merge_lww_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_merge),
+                    cursor_algebra_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_cursor),
+                    algebra_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_algebra),
+                    free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
+                });
+            }
+        }
+        None
+    }
+
+    fn call_json(&self, func: JsonFfiFn, req: &Value) -> Result<Value, String> {
+        let payload =
+            serde_json::to_string(req).map_err(|e| format!("serialize space_layer req: {e}"))?;
+        let c_in = CString::new(payload).map_err(|e| format!("nul byte in space_layer req: {e}"))?;
+        unsafe {
+            let out_ptr = func(c_in.as_ptr());
+            if out_ptr.is_null() {
+                return Err("space_layer_engine returned null pointer".to_string());
+            }
+            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
+            (self.free_string)(out_ptr);
+            serde_json::from_str::<Value>(&raw).map_err(|e| format!("parse space_layer resp: {e}"))
+        }
+    }
+
+    fn member_now(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.member_now_json, req)
+    }
+
+    fn filter_layers(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.filter_layers_json, req)
+    }
+
+    fn merge_lww(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.merge_lww_json, req)
+    }
+
+    fn cursor_algebra(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.cursor_algebra_json, req)
+    }
+
+    fn layer_algebra(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.algebra_json, req)
+    }
+}
+
 pub struct NativeEngines {
     wake_hearing: Option<WakeHearingDylib>,
     turn_router: Option<TurnRouterDylib>,
     action_gate: Option<ActionGateDylib>,
+    space_layer: Option<SpaceLayerDylib>,
 }
 
 impl NativeEngines {
@@ -307,6 +513,7 @@ impl NativeEngines {
         wake_override: Option<&Path>,
         turn_router_override: Option<&Path>,
         action_gate_override: Option<&Path>,
+        space_layer_override: Option<&Path>,
         enable_native: bool,
     ) -> Self {
         if !enable_native {
@@ -314,6 +521,7 @@ impl NativeEngines {
                 wake_hearing: None,
                 turn_router: None,
                 action_gate: None,
+                space_layer: None,
             };
         }
         let mut wake_candidates = Vec::new();
@@ -325,6 +533,12 @@ impl NativeEngines {
                 wake_candidates.push(PathBuf::from(env_p));
             }
         }
+        push_dylib_candidates(
+            &mut wake_candidates,
+            "libwake_hearing_engine.dylib",
+            "keep-and-wake-ai-sessions-on-this-computer",
+        );
+
         let mut router_candidates = Vec::new();
         if let Some(p) = turn_router_override {
             router_candidates.push(p.to_path_buf());
@@ -334,6 +548,12 @@ impl NativeEngines {
                 router_candidates.push(PathBuf::from(env_p));
             }
         }
+        push_dylib_candidates(
+            &mut router_candidates,
+            "libturn_router.dylib",
+            "talk-to-my-ais-by-voice",
+        );
+
         let mut gate_candidates = Vec::new();
         if let Some(p) = action_gate_override {
             gate_candidates.push(p.to_path_buf());
@@ -343,49 +563,32 @@ impl NativeEngines {
                 gate_candidates.push(PathBuf::from(env_p));
             }
         }
+        push_dylib_candidates(
+            &mut gate_candidates,
+            "libaction_gate.dylib",
+            "check-an-action-before-an-ai-takes-it",
+        );
 
-        // Standard xdive repo paths relative to CARGO_MANIFEST_DIR, cwd, and current_exe
-        let mut roots = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            for anc in exe.ancestors().take(6) {
-                roots.push(anc.to_path_buf());
+        let mut space_candidates = Vec::new();
+        if let Some(p) = space_layer_override {
+            space_candidates.push(p.to_path_buf());
+        }
+        if let Ok(env_p) = std::env::var("XDIVE_SPACE_LAYER_DYLIB") {
+            if !env_p.trim().is_empty() {
+                space_candidates.push(PathBuf::from(env_p));
             }
         }
-        if let Ok(cwd) = std::env::current_dir() {
-            for anc in cwd.ancestors().take(5) {
-                roots.push(anc.to_path_buf());
-            }
-        }
-        let manifest_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        for anc in manifest_root.ancestors().take(4) {
-            roots.push(anc.to_path_buf());
-        }
-
-        for root in roots {
-            wake_candidates.push(
-                root.join("tools/keep-and-wake-ai-sessions-on-this-computer/do-work/rust/target/release/libwake_hearing_engine.dylib"),
-            );
-            wake_candidates.push(
-                root.join("tools/keep-and-wake-ai-sessions-on-this-computer/do-work/rust/target/debug/libwake_hearing_engine.dylib"),
-            );
-            router_candidates.push(
-                root.join("tools/talk-to-my-ais-by-voice/do-work/rust/target/release/libturn_router.dylib"),
-            );
-            router_candidates.push(
-                root.join("tools/talk-to-my-ais-by-voice/do-work/rust/target/debug/libturn_router.dylib"),
-            );
-            gate_candidates.push(
-                root.join("tools/check-an-action-before-an-ai-takes-it/do-work/rust/target/release/libaction_gate.dylib"),
-            );
-            gate_candidates.push(
-                root.join("tools/check-an-action-before-an-ai-takes-it/do-work/rust/target/debug/libaction_gate.dylib"),
-            );
-        }
+        push_dylib_candidates(
+            &mut space_candidates,
+            "libspace_layer_engine.dylib",
+            "share-cursors-between-people-and-computers",
+        );
 
         Self {
             wake_hearing: WakeHearingDylib::try_load(&wake_candidates),
             turn_router: TurnRouterDylib::try_load(&router_candidates),
             action_gate: ActionGateDylib::try_load(&gate_candidates),
+            space_layer: SpaceLayerDylib::try_load(&space_candidates),
         }
     }
 
@@ -396,6 +599,8 @@ impl NativeEngines {
             "turn_router": self.turn_router.is_some(),
             "turn_router_path": self.turn_router.as_ref().map(|d| d.path.display().to_string()),
             "placed_items_engine": self.turn_router.as_ref().map_or(false, |d| d.has_placed_items()),
+            "space_layer_engine": self.space_layer.is_some(),
+            "space_layer_engine_path": self.space_layer.as_ref().map(|d| d.path.display().to_string()),
             "action_gate": self.action_gate.is_some(),
             "action_gate_path": self.action_gate.as_ref().map(|d| d.path.display().to_string()),
         })
@@ -930,6 +1135,7 @@ pub struct DaemonConfig {
     pub wake_engine_dylib: Option<PathBuf>,
     pub turn_router_dylib: Option<PathBuf>,
     pub action_gate_dylib: Option<PathBuf>,
+    pub space_layer_dylib: Option<PathBuf>,
     pub token: Option<String>,
     pub owner_token: Option<String>,
     pub app_provider: Option<String>,
@@ -957,6 +1163,7 @@ impl Default for DaemonConfig {
             wake_engine_dylib: None,
             turn_router_dylib: None,
             action_gate_dylib: None,
+            space_layer_dylib: None,
             token: None,
             owner_token: None,
             app_provider: None,
@@ -1004,6 +1211,21 @@ struct InnerState {
     fallback_mailbox: FallbackMailboxStore,
     known_chats: HashSet<String>,
     compiled_policy_id: Option<String>,
+    layers: Vec<Value>,
+    active_layer_path: String,
+    links: Vec<crate::screen_layer::BoardLink>,
+    comments_by_item: BTreeMap<String, Vec<crate::screen_layer::BoardComment>>,
+    clutter_budget: Value,
+    speech_focus: Value,
+    lead_mode: Value,
+    targeted_actor_ids: Vec<String>,
+    actor_filter: Option<Value>,
+    profiles: Map<String, Value>,
+    active_profile_id: Option<String>,
+    voice_gate_enabled: bool,
+    dynamic_tours: Map<String, Value>,
+    byo_models_store: Value,
+    tour_state: Option<Value>,
 }
 
 pub struct DaemonState {
@@ -1040,9 +1262,45 @@ impl DaemonState {
             config.wake_engine_dylib.as_deref(),
             config.turn_router_dylib.as_deref(),
             config.action_gate_dylib.as_deref(),
+            config.space_layer_dylib.as_deref(),
             config.enable_native_engines,
         );
         let initial_port = config.http_port;
+        let clutter_budget =
+            crate::screen_layer::load_clutter_budget_from_roots(&discovery_roots());
+        let data_dir = config
+            .auto_approve_rules_path
+            .parent()
+            .map(Path::to_path_buf);
+        let (init_profiles, init_active_profile, init_voice_gate) = data_dir
+            .as_deref()
+            .and_then(|d| crate::profiles::load_profiles_file(&d.join("actor-profiles.json")).ok())
+            .map(|loaded| {
+                let p = loaded
+                    .get("profiles")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                let a = loaded
+                    .get("active_profile_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let vg = loaded
+                    .get("voice_gate_enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                (p, a, vg)
+            })
+            .unwrap_or_else(|| (Map::new(), None, true));
+        let init_dynamic_tours = data_dir
+            .as_deref()
+            .and_then(|d| crate::profiles::load_dynamic_tours_file(&d.join("moment-tours.json")).ok())
+            .and_then(|v| v.get("tours").and_then(|t| t.as_object()).cloned())
+            .unwrap_or_default();
+        let init_byo_store = data_dir
+            .as_deref()
+            .and_then(|d| crate::hub_ops::byo_models_load_file(&d.join("byo-models.json")).ok())
+            .unwrap_or_else(|| json!({ "schema_version": 1, "models": [] }));
         let state = Self {
             instance_id,
             started_at: Instant::now(),
@@ -1058,6 +1316,30 @@ impl DaemonState {
                 fallback_mailbox: FallbackMailboxStore::default(),
                 known_chats: HashSet::new(),
                 compiled_policy_id: None,
+                layers: crate::screen_layer::default_layers_vec(),
+                active_layer_path: DEFAULT_ACTIVE_LAYER.to_string(),
+                links: Vec::new(),
+                comments_by_item: BTreeMap::new(),
+                clutter_budget,
+                speech_focus: json!({
+                    "utterance": "",
+                    "keywords": [],
+                    "actor": "actor:person",
+                    "updated_at_ms": 0,
+                }),
+                lead_mode: json!({
+                    "enabled": false,
+                    "leader_actor_id": Value::Null,
+                    "active_focus_target": Value::Null,
+                }),
+                targeted_actor_ids: Vec::new(),
+                actor_filter: None,
+                profiles: init_profiles,
+                active_profile_id: init_active_profile,
+                voice_gate_enabled: init_voice_gate,
+                dynamic_tours: init_dynamic_tours,
+                byo_models_store: init_byo_store,
+                tour_state: None,
             }),
             rules_io_lock: Mutex::new(()),
             ws_subscribers: Mutex::new(Vec::new()),
@@ -1130,21 +1412,7 @@ impl DaemonState {
         if let Some(d) = &self.config.screen_layer_dir {
             dirs.push(d.clone());
         }
-        let mut roots = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            for anc in exe.ancestors().take(6) {
-                roots.push(anc.to_path_buf());
-            }
-        }
-        if let Ok(cwd) = std::env::current_dir() {
-            for anc in cwd.ancestors().take(5) {
-                roots.push(anc.to_path_buf());
-            }
-        }
-        let manifest_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        for anc in manifest_root.ancestors().take(4) {
-            roots.push(anc.to_path_buf());
-        }
+        let roots = discovery_roots();
         for root in roots {
             dirs.push(root.join("tools/screens/show/built"));
             dirs.push(root.join("app/Sources/XdiveClient/Resources/ScreenLayer"));
@@ -3000,14 +3268,546 @@ impl DaemonState {
         }
     }
 
+    // ---------------------------------------------------------------- Space Layer Engine (libspace_layer_engine.dylib)
+
+    pub fn space_layer_filter(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(sl) = &self.engines.space_layer else {
+            return Err(DaemonError::Internal(
+                "libspace_layer_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        sl.filter_layers(req)
+            .map_err(|e| DaemonError::Internal(format!("space_layer_engine ffi error: {e}")))
+    }
+
+    pub fn space_layer_algebra(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(sl) = &self.engines.space_layer else {
+            return Err(DaemonError::Internal(
+                "libspace_layer_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        sl.layer_algebra(req)
+            .map_err(|e| DaemonError::Internal(format!("space_layer_engine ffi error: {e}")))
+    }
+
+    pub fn space_layer_merge(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(sl) = &self.engines.space_layer else {
+            return Err(DaemonError::Internal(
+                "libspace_layer_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        sl.merge_lww(req)
+            .map_err(|e| DaemonError::Internal(format!("space_layer_engine ffi error: {e}")))
+    }
+
+    pub fn space_layer_member(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(sl) = &self.engines.space_layer else {
+            return Err(DaemonError::Internal(
+                "libspace_layer_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        sl.member_now(req)
+            .map_err(|e| DaemonError::Internal(format!("space_layer_engine ffi error: {e}")))
+    }
+
+    pub fn space_layer_cursors(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(sl) = &self.engines.space_layer else {
+            return Err(DaemonError::Internal(
+                "libspace_layer_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        sl.cursor_algebra(req)
+            .map_err(|e| DaemonError::Internal(format!("space_layer_engine ffi error: {e}")))
+    }
+
+    pub fn get_lead_mode(&self) -> Value {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "ok": true,
+            "lead_mode": guard.lead_mode.clone(),
+        })
+    }
+
+    pub fn get_targeted_actors(&self) -> Value {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        crate::hub_ops::targeted_actors_payload(&guard.targeted_actor_ids)
+    }
+
+    pub fn set_targeted_actors(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let raw = req.get("targeted_actor_ids").or_else(|| req.get("actor_ids"));
+        let cleaned = crate::hub_ops::normalize_targeted_actor_ids(raw)
+            .map_err(DaemonError::BadRequest)?;
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.targeted_actor_ids = cleaned.clone();
+        Ok(crate::hub_ops::targeted_actors_payload(&cleaned))
+    }
+
+    pub fn get_actor_filter(&self) -> Value {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let visible = crate::flow_dispatch::visible_placed_items(
+            &guard.placed_items,
+            guard.actor_filter.as_ref(),
+        );
+        json!({
+            "filter": guard.actor_filter.clone(),
+            "visible_count": visible.len(),
+        })
+    }
+
+    pub fn set_actor_filter(&self, req: &Map<String, Value>) -> Value {
+        let next = crate::flow_dispatch::normalize_actor_filter(&Value::Object(req.clone()));
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.actor_filter = next.clone();
+        let visible = crate::flow_dispatch::visible_placed_items(
+            &guard.placed_items,
+            guard.actor_filter.as_ref(),
+        );
+        json!({
+            "filter": next,
+            "visible_count": visible.len(),
+        })
+    }
+
+    pub fn set_lead_mode(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let now_s = (now_epoch_ms() as f64) / 1000.0;
+        let updated = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let next = crate::screen_layer::normalize_lead_mode(
+                req,
+                guard.lead_mode.as_object(),
+                now_s,
+            )
+            .map_err(DaemonError::BadRequest)?;
+            guard.lead_mode = next.clone();
+            next
+        };
+        self.broadcast_ws(&json!({
+            "type": "lead_mode",
+            "lead_mode": updated,
+        }));
+        Ok(json!({
+            "ok": true,
+            "lead_mode": updated,
+        }))
+    }
+
+    // ---------------------------------------------------------------- Screen-Layer Hot-Path State (Layers, Links, Comments, Speech Focus, Captions)
+
+    pub fn list_layers(&self) -> Value {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "ok": true,
+            "layers": guard.layers,
+            "activeLayerPath": guard.active_layer_path,
+            "active_layer": guard.active_layer_path,
+        })
+    }
+
+    pub fn mutate_layers(&self, body: &Map<String, Value>, default_action: &str) -> Value {
+        let (resp, broadcast_msg) = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let inner = &mut *guard;
+            let (_pub_layer, resp) = crate::screen_layer::apply_layers_op(
+                &mut inner.layers,
+                &mut inner.active_layer_path,
+                body,
+                default_action,
+            );
+            let bmsg = json!({
+                "type": "layers",
+                "layers": inner.layers,
+                "activeLayerPath": inner.active_layer_path,
+            });
+            (resp, bmsg)
+        };
+        self.broadcast_ws(&broadcast_msg);
+        resp
+    }
+
+    pub fn list_links(&self, item_id: Option<&str>) -> Value {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let links: Vec<&crate::screen_layer::BoardLink> = match item_id.filter(|s| !s.is_empty()) {
+            Some(iid) => guard
+                .links
+                .iter()
+                .filter(|l| l.from_id == iid || l.to_id == iid)
+                .collect(),
+            None => guard.links.iter().collect(),
+        };
+        json!({
+            "ok": true,
+            "links": links,
+        })
+    }
+
+    pub fn create_link(&self, body: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let from_id = body
+            .get("from_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let to_id = body
+            .get("to_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if from_id.is_empty() || to_id.is_empty() {
+            return Err(DaemonError::BadRequest(
+                "from_id and to_id are required".to_string(),
+            ));
+        }
+        if from_id == to_id {
+            return Err(DaemonError::BadRequest(
+                "cannot link an item to itself".to_string(),
+            ));
+        }
+        let label = body
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let made_by = body
+            .get("made_by")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("actor:local")
+            .trim()
+            .to_string();
+        let id = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| {
+                let seq = NEXT_ITEM_SEQ.fetch_add(1, Ordering::Relaxed);
+                format!("link:{:08x}", (now_epoch_ms() as u64).wrapping_add(seq) & 0xffff_ffff)
+            });
+
+        let link = crate::screen_layer::BoardLink {
+            id: id.clone(),
+            from_id: from_id.to_string(),
+            to_id: to_id.to_string(),
+            label,
+            made_by,
+            created_at: now_iso_utc(),
+        };
+        {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            guard.links.retain(|l| l.id != id);
+            guard.links.push(link.clone());
+        }
+        let link_val = serde_json::to_value(&link).unwrap_or(Value::Null);
+        self.broadcast_ws(&json!({
+            "type": "link:created",
+            "link": link_val,
+        }));
+        Ok(json!({
+            "ok": true,
+            "link": link,
+        }))
+    }
+
+    pub fn delete_link(&self, link_id: &str) -> Result<Value, DaemonError> {
+        let lid = link_id.trim();
+        if lid.is_empty() {
+            return Err(DaemonError::NotFound("unknown link: ".to_string()));
+        }
+        let removed = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let before = guard.links.len();
+            guard.links.retain(|l| l.id != lid);
+            guard.links.len() < before
+        };
+        if !removed {
+            return Err(DaemonError::NotFound(format!("unknown link: {lid}")));
+        }
+        self.broadcast_ws(&json!({
+            "type": "link:deleted",
+            "id": lid,
+        }));
+        Ok(json!({
+            "ok": true,
+            "removed": true,
+            "id": lid,
+        }))
+    }
+
+    pub fn list_item_comments(&self, item_id: &str) -> Value {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let comments = guard
+            .comments_by_item
+            .get(item_id)
+            .cloned()
+            .unwrap_or_default();
+        json!({
+            "ok": true,
+            "item_id": item_id,
+            "comments": comments,
+        })
+    }
+
+    pub fn add_item_comment(
+        &self,
+        item_id: &str,
+        body: &Map<String, Value>,
+    ) -> Result<Value, DaemonError> {
+        let iid = item_id.trim();
+        if iid.is_empty() {
+            return Err(DaemonError::NotFound("unknown item: ".to_string()));
+        }
+        let text = body
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if text.is_empty() {
+            return Err(DaemonError::BadRequest(
+                "comment text must be non-empty".to_string(),
+            ));
+        }
+        let made_by = body
+            .get("made_by")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("actor:local")
+            .trim()
+            .to_string();
+        let parent_comment_id = body
+            .get("parent_comment_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let id = body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| {
+                let seq = NEXT_ITEM_SEQ.fetch_add(1, Ordering::Relaxed);
+                format!("comment:{:08x}", (now_epoch_ms() as u64).wrapping_add(seq) & 0xffff_ffff)
+            });
+
+        let comment = crate::screen_layer::BoardComment {
+            id,
+            item_id: iid.to_string(),
+            text: text.to_string(),
+            made_by,
+            parent_comment_id,
+            created_at: now_iso_utc(),
+        };
+        let all_for_item = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.comments_by_item.entry(iid.to_string()).or_default();
+            entry.push(comment.clone());
+            entry.clone()
+        };
+        let comment_val = serde_json::to_value(&comment).unwrap_or(Value::Null);
+        self.broadcast_ws(&json!({
+            "type": "comment:added",
+            "item_id": iid,
+            "comment": comment_val,
+        }));
+        Ok(json!({
+            "ok": true,
+            "comment": comment,
+            "comments": all_for_item,
+        }))
+    }
+
+    pub fn get_speech_focus(&self) -> Value {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "ok": true,
+            "speech_focus": guard.speech_focus,
+            "clutter_budget": guard.clutter_budget,
+        })
+    }
+
+    pub fn update_speech_focus(&self, body: &Map<String, Value>) -> Value {
+        let utterance = body
+            .get("utterance")
+            .or_else(|| body.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let actor = body
+            .get("actor")
+            .and_then(|v| v.as_str())
+            .unwrap_or("actor:person");
+        let keywords: Option<Vec<String>> = body
+            .get("keywords")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            });
+        let now_ms = body.get("now_ms").and_then(|v| v.as_i64());
+
+        let (focus, budget) = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let min_len = guard
+                .clutter_budget
+                .get("min_keyword_length")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(3) as usize;
+            let focus = crate::screen_layer::extract_speech_focus(
+                utterance,
+                actor,
+                keywords.as_deref(),
+                min_len,
+                now_ms,
+            );
+            guard.speech_focus = focus.clone();
+            (focus, guard.clutter_budget.clone())
+        };
+        self.broadcast_ws(&json!({
+            "type": "speech:focus",
+            "speech_focus": focus,
+            "clutter_budget": budget,
+        }));
+        json!({
+            "ok": true,
+            "speech_focus": focus,
+            "clutter_budget": budget,
+        })
+    }
+
+    pub fn add_room_caption(&self, body: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let clean_text = body
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if clean_text.is_empty() {
+            return Err(DaemonError::BadRequest("text is required".to_string()));
+        }
+        let sid = body
+            .get("speaker_id")
+            .or_else(|| body.get("made_by"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("actor:unknown");
+        let display = body
+            .get("speaker")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(sid);
+        let layer_path = body
+            .get("layer_path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("/workspace/captions");
+        let ts = body
+            .get("timestamp")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(now_iso_utc);
+
+        let existing_count = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            crate::screen_layer::ensure_layer_in(&mut guard.layers, layer_path, sid, Some("Captions"));
+            guard
+                .placed_items
+                .iter()
+                .filter(|it| {
+                    it.get("kind").and_then(|v| v.as_str()) == Some("voice-line")
+                        && it.get("layer_path").and_then(|v| v.as_str()) == Some(layer_path)
+                })
+                .count()
+        };
+
+        let px = body.get("x").and_then(|v| v.as_f64()).unwrap_or(80.0);
+        let py = body
+            .get("y")
+            .and_then(|v| v.as_f64())
+            .unwrap_or_else(|| 80.0 + (existing_count as f64) * 140.0);
+        let word_count = clean_text.split_whitespace().count();
+        let duration_s = ((word_count as f64) / 2.5).round().max(1.0) as i64;
+        let seq = NEXT_ITEM_SEQ.fetch_add(1, Ordering::Relaxed);
+        let item_id = format!("caption:{seq}");
+
+        let item = json!({
+            "id": item_id,
+            "item_id": item_id,
+            "kind": "voice-line",
+            "title": format!("{display} caption"),
+            "x": px,
+            "y": py,
+            "width": 440.0,
+            "height": 190.0,
+            "layer_path": layer_path,
+            "made_by": sid,
+            "data": {
+                "speaker": display,
+                "madeBy": sid,
+                "text": clean_text,
+                "transcript": clean_text,
+                "timestamp": ts,
+                "durationSeconds": duration_s,
+                "segments": [{"start": 0, "end": duration_s, "text": clean_text}],
+            },
+        });
+        {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            guard.placed_items.push(item.clone());
+        }
+        self.broadcast_ws(&json!({ "type": "item:put", "item": item }));
+        self.broadcast_ws(&json!({ "type": "caption:added", "item": item }));
+        Ok(json!({
+            "ok": true,
+            "item": item,
+        }))
+    }
+
+    pub fn parse_unified_diff_op(&self, body: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let diff_text = body
+            .get("diff")
+            .or_else(|| body.get("diff_text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if diff_text.is_empty() {
+            return Err(DaemonError::BadRequest("diff is required".to_string()));
+        }
+        let files = crate::screen_layer::parse_unified_diff(diff_text);
+        Ok(json!({
+            "ok": true,
+            "count": files.len(),
+            "files": files,
+        }))
+    }
+
     // ---------------------------------------------------------------- Full HTTP State Snapshot
 
     pub fn http_state_snapshot(&self) -> Value {
-        let (placed_items, desk_events): (Vec<Value>, Vec<DeskEvent>) = {
+        let (
+            placed_items,
+            desk_events,
+            layers,
+            active_layer_path,
+            links,
+            comments_by_item,
+            clutter_budget,
+            speech_focus,
+            lead_mode,
+        ) = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             (
                 guard.placed_items.clone(),
-                guard.desk_events.iter().cloned().collect(),
+                guard.desk_events.iter().cloned().collect::<Vec<DeskEvent>>(),
+                guard.layers.clone(),
+                guard.active_layer_path.clone(),
+                guard.links.clone(),
+                guard.comments_by_item.clone(),
+                guard.clutter_budget.clone(),
+                guard.speech_focus.clone(),
+                guard.lead_mode.clone(),
             )
         };
         let decisions_val = self.list_decisions(None);
@@ -3022,22 +3822,196 @@ impl DaemonState {
             "uptime_ms": self.uptime_ms(),
             "items": placed_items,
             "placed_items": placed_items,
+            "links": links,
+            "comments_by_item": comments_by_item,
             "desk_events": desk_events,
             "actors": actors_val.get("actors").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
             "decisions": decisions_val.get("decisions").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
             "auto_approve_rules": rules,
             "mailbox": mailbox,
-            "layers": [{
-                "path": DEFAULT_ACTIVE_LAYER,
-                "name": "Default",
-                "visible": true,
-                "locked": false,
-                "opacity": 1.0,
-            }],
-            "activeLayerPath": DEFAULT_ACTIVE_LAYER,
-            "active_layer": DEFAULT_ACTIVE_LAYER,
+            "layers": layers,
+            "activeLayerPath": active_layer_path,
+            "active_layer": active_layer_path,
+            "clutter_budget": clutter_budget,
+            "speech_focus": speech_focus,
+            "lead_mode": lead_mode,
             "native_engines": self.engines.summary(),
         })
+    }
+
+    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, BYO, Dynamic Tours, Tour Session)
+
+    fn data_dir_path(&self) -> Option<PathBuf> {
+        self.config
+            .auto_approve_rules_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    }
+
+    fn persist_profiles_unlocked(&self, profiles: &Map<String, Value>, active_id: Option<&str>, voice_gate: bool) {
+        if let Some(dir) = self.data_dir_path() {
+            let path = dir.join("actor-profiles.json");
+            let _ = crate::profiles::save_profiles_file(
+                &path,
+                &Value::Object(profiles.clone()),
+                active_id,
+                Some(voice_gate),
+            );
+        }
+    }
+
+    pub fn profiles_list_stateful(&self) -> Value {
+        let guard = self.inner.read().unwrap();
+        let profiles_vec: Vec<Value> = guard.profiles.values().cloned().collect();
+        let empty = Map::new();
+        crate::hub_ops::profiles_list_summary(
+            &profiles_vec,
+            guard.active_profile_id.as_deref(),
+            guard.voice_gate_enabled,
+            &empty,
+            &empty,
+        )
+    }
+
+    pub fn profile_stateful_op(
+        &self,
+        action: &str,
+        req: &Map<String, Value>,
+        fallback_kind: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let mut guard = self.inner.write().unwrap();
+        let out = crate::hub_lifecycle::profile_state_op(
+            action,
+            guard.profiles.clone(),
+            guard.active_profile_id.clone(),
+            req,
+            fallback_kind,
+            None,
+        )
+        .map_err(DaemonError::BadRequest)?;
+        if out.get("changed").and_then(|v| v.as_bool()) == Some(true) {
+            if let Some(m) = out.get("profiles").and_then(|v| v.as_object()) {
+                guard.profiles = m.clone();
+            }
+            guard.active_profile_id = out
+                .get("active_profile_id")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            self.persist_profiles_unlocked(
+                &guard.profiles,
+                guard.active_profile_id.as_deref(),
+                guard.voice_gate_enabled,
+            );
+        }
+        Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
+    }
+
+    pub fn get_voice_gate(&self) -> Value {
+        let guard = self.inner.read().unwrap();
+        json!({
+            "ok": true,
+            "enabled": guard.voice_gate_enabled,
+            "voice_gate_enabled": guard.voice_gate_enabled,
+        })
+    }
+
+    pub fn set_voice_gate(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let enabled =
+            crate::hub_lifecycle::voice_gate_validate(req).map_err(DaemonError::BadRequest)?;
+        let mut guard = self.inner.write().unwrap();
+        guard.voice_gate_enabled = enabled;
+        self.persist_profiles_unlocked(
+            &guard.profiles,
+            guard.active_profile_id.as_deref(),
+            guard.voice_gate_enabled,
+        );
+        Ok(json!({
+            "ok": true,
+            "enabled": enabled,
+            "voice_gate_enabled": enabled,
+            "updated_sessions": 0,
+        }))
+    }
+
+    pub fn moment_tour_publish_stateful(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let mut guard = self.inner.write().unwrap();
+        let out = crate::hub_lifecycle::moment_tour_publish_op(
+            req,
+            guard.dynamic_tours.clone(),
+            None,
+        )
+        .map_err(DaemonError::BadRequest)?;
+        if let Some(m) = out.get("dynamic_tours").and_then(|v| v.as_object()) {
+            guard.dynamic_tours = m.clone();
+            if let Some(dir) = self.data_dir_path() {
+                let _ = crate::profiles::save_dynamic_tours_file(
+                    &dir.join("moment-tours.json"),
+                    &Value::Object(guard.dynamic_tours.clone()),
+                );
+            }
+        }
+        Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
+    }
+
+    pub fn byo_models_stateful_op(
+        &self,
+        action: &str,
+        req: &Map<String, Value>,
+    ) -> Result<Value, DaemonError> {
+        let mut guard = self.inner.write().unwrap();
+        let out = crate::hub_lifecycle::byo_state_op(action, &guard.byo_models_store, req, None)
+            .map_err(DaemonError::BadRequest)?;
+        if out.get("changed").and_then(|v| v.as_bool()) == Some(true) {
+            if let Some(next_store) = out.get("store") {
+                guard.byo_models_store = next_store.clone();
+                if let Some(dir) = self.data_dir_path() {
+                    let _ = crate::hub_ops::byo_models_save_file(
+                        &dir.join("byo-models.json"),
+                        &guard.byo_models_store,
+                    );
+                }
+            }
+        }
+        Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
+    }
+
+    pub fn tour_stateful_op(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let mut guard = self.inner.write().unwrap();
+        let static_tours: Vec<Value> = req
+            .get("static_tours")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let out = crate::hub_lifecycle::tour_state_op(
+            req,
+            guard.tour_state.as_ref(),
+            &static_tours,
+            &guard.dynamic_tours,
+        )
+        .map_err(DaemonError::BadRequest)?;
+        let kind = out.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        match kind {
+            "stop" | "finished" => {
+                guard.tour_state = None;
+                Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
+            }
+            "active" => {
+                guard.tour_state = out.get("tour_state").cloned().filter(|v| v.is_object());
+                Ok(json!({
+                    "ok": true,
+                    "tour_id": out.get("tour_id").cloned().unwrap_or(Value::Null),
+                    "cursor": out.get("cursor").cloned().unwrap_or(Value::Null),
+                    "step": out.get("step").cloned().unwrap_or(Value::Null),
+                    "finished": false,
+                }))
+            }
+            "demonstrate" => Ok(json!({
+                "ok": true,
+                "step": out.get("step").cloned().unwrap_or(Value::Null),
+            })),
+            _ => Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true }))),
+        }
     }
 }
 

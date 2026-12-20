@@ -45,6 +45,7 @@ fn print_usage() {
            --wake-engine-dylib <path>    Optional explicit path to libwake_hearing_engine.dylib\n\
            --turn-router-dylib <path>    Optional explicit path to libturn_router.dylib\n\
            --action-gate-dylib <path>    Optional explicit path to libaction_gate.dylib\n\
+           --space-layer-dylib <path>    Optional explicit path to libspace_layer_engine.dylib\n\
            --no-native-engines           Disable dynamic dylib loading and use minimal fallback state machines\n\
            --token <secret>              Optional shared control-socket auth token\n\
            --version                     Print version and exit\n\
@@ -156,6 +157,12 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                     .next()
                     .ok_or_else(|| "--action-gate-dylib requires a path".to_string())?;
                 cfg.action_gate_dylib = Some(PathBuf::from(val));
+            }
+            "--space-layer-dylib" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--space-layer-dylib requires a path".to_string())?;
+                cfg.space_layer_dylib = Some(PathBuf::from(val));
             }
             "--no-native-engines" => {
                 cfg.enable_native_engines = false;

@@ -94,9 +94,10 @@ APP="$STAGE/xdive.app"
 # strip them before signing. check_dmg.sh greps the result for the build root.
 strip -S "$APP/Contents/MacOS/xdive"
 
-# ---------------------------------------------------------------- brain
-step "Bundled brain (pinned runtime and dependencies)"
+# ---------------------------------------------------------------- brain & native engines
+step "Bundled brain + native Rust engines (Contents/Frameworks + xdive-daemon)"
 "$HOST_PY" "$HELPER" stage --app "$APP" --cache "$WORK/cache"
+[ ! -f "$APP/Contents/MacOS/xdive-daemon" ] || strip -S "$APP/Contents/MacOS/xdive-daemon"
 
 step "Signature"
 LOCAL_FLAG=""
