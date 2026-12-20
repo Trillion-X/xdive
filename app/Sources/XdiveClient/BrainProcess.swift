@@ -246,7 +246,28 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
         let token = BrainLaunch.newOwnerToken()
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
+        var env = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
+        if cmd.isRustDaemon, env["XDIVE_UPSTREAM_HTTP"] == nil {
+            let upstreamPort = Self.nextFreePort(after: port, count: 30) { !Self.listening(host: host, port: $0) } ?? (port + 1)
+            let upstreamSLPort = Self.nextFreePort(after: upstreamPort, count: 30) { !Self.listening(host: host, port: $0) } ?? (upstreamPort + 1)
+            let pyServe = ["-m", "xdive.cli", "serve", "--host", host, "--port", String(upstreamPort),
+                           "--app-provider", providerSpec] + arguments
+            if let pyCmd = try? BrainLaunch.pythonCommand(
+                pyServe, install: install ?? Self.readInstall(), bundlePath: bundlePath,
+                uvCandidates: Self.uvCandidates, exists: { FileManager.default.fileExists(atPath: $0) }
+            ) {
+                let home = FileManager.default.homeDirectoryForCurrentUser.path
+                env["XDIVE_UPSTREAM_HTTP"] = "\(host):\(upstreamPort)"
+                env["XDIVE_UPSTREAM_SOCKET"] = "\(home)/.xdive/control-\(upstreamPort).sock"
+                env["XDIVE_UPSTREAM_SCREEN_LAYER_HTTP"] = "\(host):\(upstreamSLPort)"
+                if let encoded = try? JSONSerialization.data(
+                    withJSONObject: ["executable": pyCmd.executable, "arguments": pyCmd.arguments]
+                ), let jsonStr = String(data: encoded, encoding: .utf8) {
+                    env["XDIVE_UPSTREAM_CMD_JSON"] = jsonStr
+                }
+            }
+        }
+        p.environment = env
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         // The last run's log moves to brain.1.log first, so a restart after the

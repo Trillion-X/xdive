@@ -158,12 +158,40 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         .to_string();
 
     if op == "present" {
-        handle_present(stream, state, shutdown, client, &req);
+        handle_present(stream, state, shutdown, client, &req, &line);
         return;
     }
 
+    if matches!(op.as_str(), "actors" | "actors_live") {
+        if let Some(ref upstream_sock) = state.config().upstream_socket {
+            if let Some(raw_reply) = forward_socket_line(upstream_sock, &line) {
+                let _ = stream.write_all(raw_reply.as_bytes());
+                if !raw_reply.ends_with('\n') {
+                    let _ = stream.write_all(b"\n");
+                }
+                let _ = stream.flush();
+                return;
+            }
+        }
+    }
+
     let response = match dispatch_op(&state, &op, &req, client.as_deref(), kind.as_deref()) {
-        Ok(val) => json!({ "value": val }),
+        Ok(val) => {
+            if matches!(
+                op.as_str(),
+                "put" | "clear_placed" | "decision_put" | "proactive_suggest" | "decision_respond"
+            ) {
+                if let Some(upstream_sock) = state.config().upstream_socket.clone() {
+                    let mirror_line = line.clone();
+                    let _ = thread::Builder::new()
+                        .name("xdive-sock-mirror".to_string())
+                        .spawn(move || {
+                            let _ = forward_socket_line(&upstream_sock, &mirror_line);
+                        });
+                }
+            }
+            json!({ "value": val })
+        }
         Err(err) => {
             if err.message().starts_with("unknown op:") {
                 if let Some(ref upstream_sock) = state.config().upstream_socket {
@@ -206,6 +234,7 @@ fn handle_present(
     shutdown: Arc<AtomicBool>,
     client: Option<String>,
     req: &Map<String, Value>,
+    raw_line: &str,
 ) {
     let Some(client_id) = client.filter(|c| !c.trim().is_empty()) else {
         write_json_line(&mut stream, &json!({ "error": "present needs a client" }));
@@ -221,6 +250,45 @@ fn handle_present(
         state: Arc::clone(&state),
         client: client_id,
     };
+
+    // Async non-blocking coherence mirror so upstream Python hearing.py sees present MCP actors.
+    let mirror_stop = Arc::new(AtomicBool::new(false));
+    if let Some(upstream_sock) = state.config().upstream_socket.clone() {
+        let stop_flag = Arc::clone(&mirror_stop);
+        let global_stop = Arc::clone(&shutdown);
+        let mirror_line = raw_line.to_string();
+        let _ = thread::Builder::new()
+            .name("xdive-present-mirror".to_string())
+            .spawn(move || {
+                while !stop_flag.load(Ordering::Acquire) && !global_stop.load(Ordering::Acquire) {
+                    if let Ok(mut up) = UnixStream::connect(&upstream_sock) {
+                        let _ = up.set_write_timeout(Some(READ_TIMEOUT));
+                        let _ = up.set_read_timeout(Some(PRESENT_POLL_TIMEOUT));
+                        if up.write_all(mirror_line.as_bytes()).is_ok() {
+                            if !mirror_line.ends_with('\n') {
+                                let _ = up.write_all(b"\n");
+                            }
+                            let _ = up.flush();
+                            let mut b = [0u8; 256];
+                            while !stop_flag.load(Ordering::Acquire) && !global_stop.load(Ordering::Acquire) {
+                                match up.read(&mut b) {
+                                    Ok(0) => break,
+                                    Ok(_) => continue,
+                                    Err(ref e)
+                                        if e.kind() == io::ErrorKind::WouldBlock
+                                            || e.kind() == io::ErrorKind::TimedOut =>
+                                    {
+                                        continue;
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(500));
+                }
+            });
+    }
 
     write_json_line(&mut stream, &json!({ "value": "present" }));
     let _ = stream.set_read_timeout(Some(PRESENT_POLL_TIMEOUT));
@@ -239,6 +307,7 @@ fn handle_present(
             Err(_) => break,
         }
     }
+    mirror_stop.store(true, Ordering::Release);
 }
 
 pub fn dispatch_op(

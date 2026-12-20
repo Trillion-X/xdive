@@ -300,6 +300,15 @@ pub fn handle_websocket(
     path: &str,
     sec_ws_key: &str,
 ) {
+    // Full-duplex zero-copy RFC 6455 TCP tunnel for /v1/session when upstream Python worker is configured
+    // (preserves 16 MB binary MediaFrame screen/mic/TTS + mutual HMAC owner_proof with zero regressions).
+    if path == "/v1/session" {
+        if let Some(ref upstream_addr) = state.config().upstream_http {
+            proxy_ws_to_upstream(stream, upstream_addr, path, sec_ws_key);
+            return;
+        }
+    }
+
     let accept = ws_accept_key(sec_ws_key);
     let resp = format!(
         "HTTP/1.1 101 Switching Protocols\r\n\
@@ -321,6 +330,96 @@ pub fn handle_websocket(
             // Exact BrainProcess.probe() contract: Close 1008 with "expected /v1/session"
             let _ = send_ws_close(&mut stream, 1008, "expected /v1/session");
         }
+    }
+}
+
+fn proxy_ws_to_upstream(mut client: TcpStream, upstream_addr: &str, path: &str, sec_ws_key: &str) {
+    use std::net::Shutdown;
+    use std::thread;
+    use std::time::Instant;
+
+    let target = upstream_addr
+        .strip_prefix("http://")
+        .or_else(|| upstream_addr.strip_prefix("ws://"))
+        .unwrap_or(upstream_addr)
+        .trim_end_matches('/');
+
+    // Wait up to 15s for supervised upstream Python worker to finish cold import and bind its port.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut upstream = loop {
+        match TcpStream::connect(target) {
+            Ok(s) => break s,
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            Err(_) => {
+                let _ = client.write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = client.flush();
+                return;
+            }
+        }
+    };
+    let _ = upstream.set_nodelay(true);
+    let _ = client.set_nodelay(true);
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = upstream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    // Intentionally omit Origin header (Python websockets enforces origins=[None]).
+    let upgrade_req = format!(
+        "GET {path} HTTP/1.1\r\n\
+         Host: {target}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: {sec_ws_key}\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    if upstream.write_all(upgrade_req.as_bytes()).is_err() || upstream.flush().is_err() {
+        return;
+    }
+
+    // Relay upstream HTTP 101 response headers + any trailing bytes verbatim.
+    let mut resp_buf = Vec::with_capacity(512);
+    let mut tmp = [0u8; 2048];
+    loop {
+        match upstream.read(&mut tmp) {
+            Ok(0) => return,
+            Ok(n) => {
+                resp_buf.extend_from_slice(&tmp[..n]);
+                if resp_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+                if resp_buf.len() > 16384 {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    }
+    if client.write_all(&resp_buf).is_err() || client.flush().is_err() {
+        return;
+    }
+
+    // Clear short read timeouts so long-lived idle sessions stay open indefinitely.
+    let _ = client.set_read_timeout(None);
+    let _ = client.set_write_timeout(None);
+    let _ = upstream.set_read_timeout(None);
+    let _ = upstream.set_write_timeout(None);
+
+    let Ok(mut client_r) = client.try_clone() else { return };
+    let Ok(mut upstream_w) = upstream.try_clone() else { return };
+
+    let c2u = thread::Builder::new()
+        .name("xdive-ws-c2u".to_string())
+        .spawn(move || {
+            let _ = io::copy(&mut client_r, &mut upstream_w);
+            let _ = upstream_w.shutdown(Shutdown::Both);
+        });
+
+    let _ = io::copy(&mut upstream, &mut client);
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = upstream.shutdown(Shutdown::Both);
+    if let Ok(h) = c2u {
+        let _ = h.join();
     }
 }
 

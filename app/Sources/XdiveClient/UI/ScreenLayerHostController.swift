@@ -98,7 +98,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     /// Posted by Settings > Layers ("Drawing tools ⌘⇧D") or other UI surfaces to toggle interactive mode.
     public static let toggleDrawingToolsNotification = Notification.Name("xdive.toggleDrawingTools")
     /// Default live screen-layer daemon URL serving WebSocket `/ws` + REST `/api/*`.
-    public static let defaultDaemonURL = URL(string: "http://127.0.0.1:8766/")!
+    public static let defaultDaemonURL = URL(string: "http://127.0.0.1:8765/")!
     /// Message handler name registered on `window.webkit.messageHandlers`.
     public static let messageHandlerName = "xdiveLayer"
 

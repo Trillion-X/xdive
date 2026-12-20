@@ -1170,9 +1170,10 @@ struct PersonalSignatureOrb: View {
         let paused = reduceMotion || staticFrame
         let palette = geometry.spectrumTones.map(\.color)
 
-        // Keep outer radial aura strictly inside the Canvas + SwiftUI List row bounds so
-        // List cell clipping can never slice the glow into a hard square.
-        let canvasSize = size * 1.32
+        // Keep the orb at its full original large size (`radiusScale: 0.74`, `canvasSize = size * 1.68`)
+        // while feathering the outer aura cleanly to 0 alpha inside a circular mask so SwiftUI List row
+        // bounds can never clip the halo into a hard square.
+        let canvasSize = size * 1.68
 
         TimelineView(.animation(paused: paused)) { ctx in
             let t = paused ? 1.65 : ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600.0)
@@ -1185,11 +1186,24 @@ struct PersonalSignatureOrb: View {
                 strength: geometry.glowStrength,
                 reduceMotion: reduceMotion,
                 motionSpeed: 0.32,
-                radiusScale: 0.56
+                radiusScale: 0.74
             )
             .frame(width: canvasSize, height: canvasSize)
+            .mask(
+                RadialGradient(
+                    stops: [
+                        .init(color: .white, location: 0.0),
+                        .init(color: .white, location: 0.54),
+                        .init(color: .white.opacity(0.45), location: 0.74),
+                        .init(color: .clear, location: 0.96),
+                    ],
+                    center: .center,
+                    startRadius: 0,
+                    endRadius: canvasSize * 0.5
+                )
+            )
         }
-        .frame(width: canvasSize, height: canvasSize)
+        .frame(width: size, height: size)
         .transaction { $0.animation = nil }
         .accessibilityHidden(true)
     }

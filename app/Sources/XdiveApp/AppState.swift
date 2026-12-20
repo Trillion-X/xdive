@@ -2167,14 +2167,9 @@ final class AppState: ObservableObject {
         _ event: VoiceGateRejectedEvent = VoiceGateRejectedEvent(),
         clearAfter: Duration = .milliseconds(2000)
     ) {
-        let custom = event.message?.trimmingCharacters(in: .whitespacesAndNewlines)
-        voiceGateNotice = (custom?.isEmpty == false) ? custom : "Ignored background voice"
+        // Silently filter background voice without cluttering the popover waveform.
         voiceGateNoticeTask?.cancel()
-        voiceGateNoticeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: clearAfter)
-            guard !Task.isCancelled else { return }
-            self?.voiceGateNotice = nil
-        }
+        voiceGateNotice = nil
     }
 
     /// Invokes V80-3 AI-conjured live moment tour (`moment_tour_brief` → `moment_tour_publish` with `start_now: true`),

@@ -803,8 +803,12 @@ class Hub:
                 data_dir = self.board_path.parent
             else:
                 data_dir = Path.home() / ".xdive"
+            preferred_port = int(os.environ.get("XDIVE_SCREEN_LAYER_PORT") or screen_layer_bridge.DEFAULT_PORT)
+            skip_url_file = os.environ.get("XDIVE_SCREEN_LAYER_SKIP_URL_FILE") == "1"
             self._screen_layer_bridge = screen_layer_bridge.ScreenLayerBridge(
                 data_dir=data_dir,
+                port=preferred_port,
+                write_url_file=not skip_url_file,
                 space_store=self.space_layer_store(),
             )
             for existing in self.placed_items:

@@ -257,6 +257,7 @@ class ScreenLayerBridge:
         host: str = DEFAULT_HOST,
         port: int = DEFAULT_PORT,
         url_file: str | Path | None = None,
+        write_url_file: bool = True,
         space_store: Any | None = None,
         tools_roots: list[str | Path] | None = None,
         approved_screen_files_path: str | Path | None = None,
@@ -269,6 +270,7 @@ class ScreenLayerBridge:
         self.preferred_port = int(port)
         self.port: int = 0
         self.url_file = Path(url_file).expanduser() if url_file is not None else (base / "screen-layer-url")
+        self.write_url_file = bool(write_url_file)
 
         # Tool roots for Level 1 (/pages/tool:<name>/<path>) and Level 3 (/pages/level3/<tool>/<path>)
         roots: list[Path] = []
@@ -1898,8 +1900,9 @@ class ScreenLayerBridge:
                 raise RuntimeError(f"screen-layer bridge failed to start: {exc}")
             await asyncio.sleep(0.02)
 
-        self.url_file.parent.mkdir(parents=True, exist_ok=True)
-        self.url_file.write_text(self.url + "\n", encoding="utf-8")
+        if self.write_url_file:
+            self.url_file.parent.mkdir(parents=True, exist_ok=True)
+            self.url_file.write_text(self.url + "\n", encoding="utf-8")
         return self.url
 
     async def stop(self) -> None:
@@ -1913,8 +1916,9 @@ class ScreenLayerBridge:
                 self._server_task.cancel()
             self._server_task = None
         self._server = None
-        try:
-            if self.url_file.is_file():
-                self.url_file.unlink()
-        except OSError:
-            pass
+        if self.write_url_file:
+            try:
+                if self.url_file.is_file():
+                    self.url_file.unlink()
+            except OSError:
+                pass

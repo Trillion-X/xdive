@@ -3,11 +3,14 @@
 pub mod http;
 pub mod socket;
 pub mod state;
+pub mod upstream;
 pub mod ws;
 
 use crate::http::HttpServer;
 use crate::socket::SocketServer;
 use crate::state::{DaemonConfig, DaemonState};
+use crate::upstream::UpstreamSupervisor;
+use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -20,6 +23,9 @@ pub struct DaemonHandle {
     shutdown: Arc<AtomicBool>,
     socket_path: PathBuf,
     http_addr: SocketAddr,
+    url_file: Option<PathBuf>,
+    written_url: Option<String>,
+    upstream: Option<UpstreamSupervisor>,
     socket_thread: Option<JoinHandle<()>>,
     http_thread: Option<JoinHandle<()>>,
 }
@@ -29,6 +35,14 @@ impl DaemonHandle {
         let socket_path = config.socket_path.clone();
         let http_host = config.http_host.clone();
         let http_port = config.http_port;
+        let url_file = config.screen_layer_url_file.clone();
+        let upstream_cmd_json = config.upstream_cmd_json.clone();
+        let owner_token = config.owner_token.clone();
+        let sl_port = config
+            .upstream_screen_layer_http
+            .as_deref()
+            .and_then(|s| s.rsplit_once(':'))
+            .and_then(|(_, p)| p.parse::<u16>().ok());
 
         let state = Arc::new(DaemonState::new(config));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -51,11 +65,37 @@ impl DaemonHandle {
             .name("xdive-http-accept".to_string())
             .spawn(move || http_server.run(st_http, sd_http))?;
 
+        let mut written_url = None;
+        if let Some(ref uf) = url_file {
+            if let Some(parent) = uf.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let u = format!("http://{http_addr}\n");
+            if fs::write(uf, &u).is_ok() {
+                written_url = Some(u);
+            }
+        }
+
+        let upstream = if let Some(ref raw_cmd) = upstream_cmd_json {
+            match UpstreamSupervisor::spawn_from_json(raw_cmd, owner_token.as_deref(), sl_port) {
+                Ok(sup) => Some(sup),
+                Err(e) => {
+                    eprintln!("xdive-daemon upstream spawn warning: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         Ok(Self {
             state,
             shutdown,
             socket_path,
             http_addr,
+            url_file,
+            written_url,
+            upstream,
             socket_thread: Some(socket_thread),
             http_thread: Some(http_thread),
         })
@@ -82,6 +122,14 @@ impl DaemonHandle {
     }
 
     pub fn stop(&mut self) {
+        if let Some(mut sup) = self.upstream.take() {
+            sup.stop();
+        }
+        if let (Some(ref uf), Some(ref ours)) = (&self.url_file, &self.written_url) {
+            if fs::read_to_string(uf).ok().as_deref() == Some(ours.as_str()) {
+                let _ = fs::remove_file(uf);
+            }
+        }
         self.shutdown.store(true, Ordering::Release);
         // Unblock blocking accept() calls immediately on shutdown
         let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);

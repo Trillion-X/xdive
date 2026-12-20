@@ -934,6 +934,9 @@ pub struct DaemonConfig {
     pub screen_layer_dir: Option<PathBuf>,
     pub upstream_http: Option<String>,
     pub upstream_socket: Option<PathBuf>,
+    pub upstream_screen_layer_http: Option<String>,
+    pub upstream_cmd_json: Option<String>,
+    pub screen_layer_url_file: Option<PathBuf>,
     pub enable_native_engines: bool,
     pub listener_ttl_s: f64,
 }
@@ -958,6 +961,9 @@ impl Default for DaemonConfig {
             screen_layer_dir: None,
             upstream_http: None,
             upstream_socket: None,
+            upstream_screen_layer_http: None,
+            upstream_cmd_json: None,
+            screen_layer_url_file: None,
             enable_native_engines: true,
             listener_ttl_s: DEFAULT_LISTENER_TTL_S,
         }

@@ -331,6 +331,8 @@ public enum BrainLaunch {
         public var arguments: [String]
         /// True for the brain shipped inside xdive.app (the DMG build).
         public var bundled = false
+        /// True when `executable` is the native arm64 Rust `xdive-daemon` front-door.
+        public var isRustDaemon = false
     }
 
     /// The brain shipped inside xdive.app by scripts/build_dmg.sh: a
@@ -616,18 +618,16 @@ public enum BrainLaunch {
         guard let bin = candidates.first(where: exists) else { return nil }
         let args = ["serve", "--host", host, "--port", String(port), "--app-provider", providerSpec] + extraArguments
         let isBundled = bin.hasPrefix(bundlePath + "/Contents/")
-        return Command(executable: bin, arguments: args, bundled: isBundled)
+        return Command(executable: bin, arguments: args, bundled: isBundled, isRustDaemon: true)
     }
 
-    /// Pick the command: native arm64 Rust `xdive-daemon` when `XDIVE_ENGINE=rust` is enabled
-    /// and a binary is present, otherwise the brain bundled in the app (DMG build), then the
-    /// recorded venv Python, then the venv next to the app, then `uv run` in the repo.
+    /// Pick the command: native arm64 Rust `xdive-daemon` front-door by default whenever a binary
+    /// is installed (with `XDIVE_ENGINE=python` escape hatch), otherwise Python direct.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
                                environment: [String: String] = ProcessInfo.processInfo.environment,
                                exists: (String) -> Bool) throws -> Command {
-        if environment["XDIVE_ENGINE"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "rust",
-           let rust = rustCommand(install: install, bundlePath: bundlePath, host: host, port: port,
+        if let rust = rustCommand(install: install, bundlePath: bundlePath, host: host, port: port,
                                   providerSpec: providerSpec, extraArguments: extraArguments,
                                   environment: environment, exists: exists) {
             return rust

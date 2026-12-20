@@ -170,6 +170,16 @@ struct TeammatesView: View {
                     },
                     onHoverActor: { actor, avatarKey, isHovering, anchorRect in
                         guard !shotStatic else { return }
+                        hoverGlance.onLoadHarnesses = onLoadHarnesses
+                        hoverGlance.onOpenIn = onOpenIn
+                        hoverGlance.onSendMessage = onSendMessage
+                        hoverGlance.onInvite = onInvite
+                        hoverGlance.onLeave = onLeave
+                        hoverGlance.onRename = onRename
+                        hoverGlance.onViewSurface = onViewSurface
+                        hoverGlance.state.installedHarnesses = installedHarnesses
+                        hoverGlance.state.loadingHarnesses = loadingHarnesses
+                        hoverGlance.state.inviteCopied = inviteCopied
                         if isHovering {
                             hoverGlance.beginHover(
                                 actor: actor,
@@ -257,6 +267,21 @@ struct TeammatesView: View {
                         onLeave: onLeave,
                         onRename: onRename
                     )
+                }
+            }
+            .onChange(of: installedHarnesses) { _, next in
+                hoverGlance.state.installedHarnesses = next
+            }
+            .onChange(of: loadingHarnesses) { _, next in
+                hoverGlance.state.loadingHarnesses = next
+            }
+            .onChange(of: inviteCopied) { _, next in
+                hoverGlance.state.inviteCopied = next
+            }
+            .onChange(of: actors) { _, next in
+                if let currentID = hoverGlance.state.actor?.id,
+                   let updated = next.first(where: { $0.id == currentID }) {
+                    hoverGlance.state.actor = updated
                 }
             }
             .onDisappear {

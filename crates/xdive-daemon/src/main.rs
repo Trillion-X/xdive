@@ -127,6 +127,12 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                     .ok_or_else(|| "--upstream-socket requires a path".to_string())?;
                 cfg.upstream_socket = Some(PathBuf::from(val));
             }
+            "--upstream-screen-layer-http" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--upstream-screen-layer-http requires host:port".to_string())?;
+                cfg.upstream_screen_layer_http = Some(val);
+            }
             "--auto-approve-rules" => {
                 let val = args
                     .next()
@@ -189,6 +195,33 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                 }
             }
         }
+    }
+
+    if cfg.upstream_screen_layer_http.is_none() {
+        if let Ok(val) = std::env::var("XDIVE_UPSTREAM_SCREEN_LAYER_HTTP") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                cfg.upstream_screen_layer_http = Some(trimmed.to_string());
+            }
+        }
+    }
+    if cfg.upstream_cmd_json.is_none() {
+        if let Ok(val) = std::env::var("XDIVE_UPSTREAM_CMD_JSON") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                cfg.upstream_cmd_json = Some(trimmed.to_string());
+            }
+            std::env::remove_var("XDIVE_UPSTREAM_CMD_JSON");
+        }
+    }
+    if cfg.screen_layer_url_file.is_none()
+        && cfg.http_port > 0
+        && std::env::var("XDIVE_SKIP_URL_FILE").as_deref() != Ok("1")
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        cfg.screen_layer_url_file = Some(home.join(".xdive").join("screen-layer-url"));
     }
 
     // Pop owner token from env once at start (never logged or echoed)

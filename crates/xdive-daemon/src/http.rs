@@ -302,8 +302,8 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>) {
         return;
     }
 
-    // Static Screen-Layer Host bundle assets
-    if req.method == "GET"
+    // Static Screen-Layer Host bundle assets (GET + HEAD probe for ScreenLayerHostController)
+    if matches!(req.method.as_str(), "GET" | "HEAD")
         && matches!(
             req.path.as_str(),
             "/" | "/screen-layer-host.html" | "/screen-layer-host.js" | "/screen-layer-host.css"
@@ -311,6 +311,16 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>) {
     {
         let asset = req.path.trim_start_matches('/');
         if let Some((bytes, ctype)) = state.load_screen_layer_asset(asset) {
+            if req.method == "HEAD" {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                    ctype,
+                    bytes.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.flush();
+                return;
+            }
             write_raw_response(&mut stream, 200, ctype, &bytes);
             return;
         }
@@ -322,8 +332,20 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>) {
         return;
     }
 
+    if req.method == "HEAD" && req.path == "/health" {
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(header.as_bytes());
+        let _ = stream.flush();
+        return;
+    }
+
     let (status, payload) = route_http(&state, &req);
     if status == 404 {
+        if let Some(ref sl_upstream) = state.config().upstream_screen_layer_http {
+            if proxy_http_to_upstream(sl_upstream, &req, &mut stream) {
+                return;
+            }
+        }
         if let Some(ref upstream) = state.config().upstream_http {
             if proxy_http_to_upstream(upstream, &req, &mut stream) {
                 return;

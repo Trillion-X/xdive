@@ -998,8 +998,8 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
 /// Displays the actor's live identity & status, a real live window thumbnail (when available) OR
 /// a clean native Live Activity Projection (never a blank/black rectangle), and a quiet focus hint.
 public struct ActorHoverGlanceCard: View {
-    public static let fixedWidth: CGFloat = 268
-    public static let previewHeight: CGFloat = 136
+    public static let fixedWidth: CGFloat = 300
+    public static let previewHeight: CGFloat = 128
 
     public let actor: ActorSeen
     public var avatarKey: String?
@@ -1011,8 +1011,22 @@ public struct ActorHoverGlanceCard: View {
     public var windowTitle: String?
     public var hasVirtualDisplay: Bool
     public var registry: ActorSurfaceProviderRegistry
+    public var installedHarnesses: [InstalledHarnessItem]
+    public var loadingHarnesses: Bool
+    public var inviteCopied: Bool
+    public var openInPresented: Binding<Bool>?
+    public var messageExpanded: Binding<Bool>?
+    public var onLoadHarnesses: (() -> Void)?
+    public var onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)?
+    public var onSendMessage: ((ActorSeen, String) async -> Bool)?
+    public var onInvite: ((ActorSeen) -> Void)?
+    public var onLeave: ((ActorSeen) -> Void)?
+    public var onRename: ((ActorSeen) -> Void)?
+    public var onViewSurface: ((ActorSeen) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var fallbackOpenIn = false
+    @State private var fallbackMessage = false
 
     public init(
         actor: ActorSeen,
@@ -1024,7 +1038,19 @@ public struct ActorHoverGlanceCard: View {
         windowAppName: String? = nil,
         windowTitle: String? = nil,
         hasVirtualDisplay: Bool = false,
-        registry: ActorSurfaceProviderRegistry = .shared
+        registry: ActorSurfaceProviderRegistry = .shared,
+        installedHarnesses: [InstalledHarnessItem] = [],
+        loadingHarnesses: Bool = false,
+        inviteCopied: Bool = false,
+        openInPresented: Binding<Bool>? = nil,
+        messageExpanded: Binding<Bool>? = nil,
+        onLoadHarnesses: (() -> Void)? = nil,
+        onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)? = nil,
+        onSendMessage: ((ActorSeen, String) async -> Bool)? = nil,
+        onInvite: ((ActorSeen) -> Void)? = nil,
+        onLeave: ((ActorSeen) -> Void)? = nil,
+        onRename: ((ActorSeen) -> Void)? = nil,
+        onViewSurface: ((ActorSeen) -> Void)? = nil
     ) {
         self.actor = actor
         self.avatarKey = avatarKey
@@ -1036,6 +1062,22 @@ public struct ActorHoverGlanceCard: View {
         self.windowTitle = windowTitle
         self.hasVirtualDisplay = hasVirtualDisplay
         self.registry = registry
+        self.installedHarnesses = installedHarnesses
+        self.loadingHarnesses = loadingHarnesses
+        self.inviteCopied = inviteCopied
+        self.openInPresented = openInPresented
+        self.messageExpanded = messageExpanded
+        self.onLoadHarnesses = onLoadHarnesses
+        self.onOpenIn = onOpenIn
+        self.onSendMessage = onSendMessage
+        self.onInvite = onInvite
+        self.onLeave = onLeave
+        self.onRename = onRename
+        self.onViewSurface = onViewSurface
+    }
+
+    private var hasInteractiveActions: Bool {
+        onOpenIn != nil || onSendMessage != nil || onInvite != nil || onLeave != nil || onViewSurface != nil
     }
 
     public var projection: ActorHoverGlanceProjection {
@@ -1182,6 +1224,33 @@ public struct ActorHoverGlanceCard: View {
                     .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
                 }
             }
+
+            // 3. 0-click integrated action row (Open in / Surface / Chat / Leave) directly inside hover popover
+            if hasInteractiveActions {
+                Rectangle()
+                    .fill(Theme.Palette.hairline)
+                    .frame(height: 0.5)
+                    .padding(.top, 1)
+
+                FocusedActorDetailStrip(
+                    actor: actor,
+                    connectedNames: connectedNames,
+                    installedHarnesses: installedHarnesses,
+                    loadingHarnesses: loadingHarnesses,
+                    inviteCopied: inviteCopied,
+                    openInPresented: openInPresented ?? $fallbackOpenIn,
+                    messageExpanded: messageExpanded ?? $fallbackMessage,
+                    showActorNameInRow: false,
+                    embeddedInCard: true,
+                    onLoadHarnesses: onLoadHarnesses,
+                    onOpenIn: onOpenIn,
+                    onSendMessage: onSendMessage,
+                    onInvite: onInvite,
+                    onLeave: onLeave,
+                    onRename: onRename,
+                    onViewSurface: onViewSurface
+                )
+            }
         }
         .padding(10)
         .frame(width: Self.fixedWidth, alignment: .leading)
@@ -1220,7 +1289,7 @@ public struct ActorHoverGlancePlacement: Equatable, Sendable {
     public static let shadowHorizontal: CGFloat = 20
     public static let shadowTop: CGFloat = 10
     public static let shadowBottom: CGFloat = 26
-    public static let anchorGap: CGFloat = 10
+    public static let anchorGap: CGFloat = 4
     public static let screenEdgeMargin: CGFloat = 10
 
     public let cardFrameQuartz: CGRect
@@ -1290,6 +1359,13 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var windowTitle: String?
     @Published public var hasVirtualDisplay: Bool = false
     @Published public var isPresented: Bool = false
+    @Published public var installedHarnesses: [InstalledHarnessItem] = []
+    @Published public var loadingHarnesses: Bool = false
+    @Published public var inviteCopied: Bool = false
+    @Published public var openInPresented: Bool = false
+    @Published public var messageExpanded: Bool = false
+
+    public var isInteracting: Bool { openInPresented || messageExpanded }
 
     public init() {}
 
@@ -1303,10 +1379,14 @@ public final class ActorHoverGlanceState: ObservableObject {
         hasVirtualDisplay = false
         needsAttention = false
         speechLevel = 0
+        openInPresented = false
+        messageExpanded = false
     }
 }
 
 final class ActorHoverGlancePanel: NSPanel {
+    var allowKeyWindow: Bool = false
+
     init(contentRect: CGRect) {
         super.init(
             contentRect: contentRect,
@@ -1325,7 +1405,7 @@ final class ActorHoverGlancePanel: NSPanel {
         sharingType = .readOnly
     }
 
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { allowKeyWindow }
     override var canBecomeMain: Bool { false }
 }
 
@@ -1334,6 +1414,14 @@ private struct ActorHoverGlanceHostView: View {
     let registry: ActorSurfaceProviderRegistry
     let onCardSizeChange: (CGSize) -> Void
     let onCardHoverChanged: (Bool) -> Void
+    let onInteractionChanged: (Bool) -> Void
+    let onLoadHarnesses: ((ActorSeen) -> Void)?
+    let onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)?
+    let onSendMessage: ((ActorSeen, String) async -> Bool)?
+    let onInvite: ((ActorSeen) -> Void)?
+    let onLeave: ((ActorSeen) -> Void)?
+    let onRename: ((ActorSeen) -> Void)?
+    let onViewSurface: ((ActorSeen) -> Void)?
 
     var body: some View {
         Group {
@@ -1348,10 +1436,28 @@ private struct ActorHoverGlanceHostView: View {
                     windowAppName: state.windowAppName,
                     windowTitle: state.windowTitle,
                     hasVirtualDisplay: state.hasVirtualDisplay,
-                    registry: registry
+                    registry: registry,
+                    installedHarnesses: state.installedHarnesses,
+                    loadingHarnesses: state.loadingHarnesses,
+                    inviteCopied: state.inviteCopied,
+                    openInPresented: $state.openInPresented,
+                    messageExpanded: $state.messageExpanded,
+                    onLoadHarnesses: { onLoadHarnesses?(actor) },
+                    onOpenIn: onOpenIn,
+                    onSendMessage: onSendMessage,
+                    onInvite: onInvite,
+                    onLeave: onLeave,
+                    onRename: onRename,
+                    onViewSurface: onViewSurface
                 )
                 .onHover { hovering in
                     onCardHoverChanged(hovering)
+                }
+                .onChange(of: state.openInPresented) { _, _ in
+                    onInteractionChanged(state.isInteracting)
+                }
+                .onChange(of: state.messageExpanded) { _, _ in
+                    onInteractionChanged(state.isInteracting)
                 }
                 .background(GeometryReader { g in
                     Color.clear.preference(key: HoverGlanceCardSizeKey.self, value: g.size)
@@ -1386,10 +1492,18 @@ public final class ActorHoverGlanceController: ObservableObject {
     public var dismissGraceMs: Int
     /// Injectable thumbnail capturer (defaults to `ActorSurfaceGlanceCapturer.captureThumbnail`).
     public var captureSnapshot: @Sendable (ActorSeen, Int) async -> ActorGlanceSnapshot?
+    /// Optional 0-click interactive action handlers embedded right inside the hover popover.
+    public var onLoadHarnesses: ((ActorSeen) -> Void)?
+    public var onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)?
+    public var onSendMessage: ((ActorSeen, String) async -> Bool)?
+    public var onInvite: ((ActorSeen) -> Void)?
+    public var onLeave: ((ActorSeen) -> Void)?
+    public var onRename: ((ActorSeen) -> Void)?
+    public var onViewSurface: ((ActorSeen) -> Void)?
 
     private var panel: ActorHoverGlancePanel?
     private var anchorRect: CGRect?
-    private var lastCardSize = CGSize(width: ActorHoverGlanceCard.fixedWidth, height: 214)
+    private var lastCardSize = CGSize(width: ActorHoverGlanceCard.fixedWidth, height: 248)
     private var pendingHoverActorID: String?
     private var isPointerInsideCard: Bool = false
     private var dwellTask: Task<Void, Never>?
@@ -1406,7 +1520,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     ) {
         self.registry = registry
         self.hoverDelayMs = hoverDelayMs ?? registry.hoverDelayMs
-        self.dismissGraceMs = dismissGraceMs ?? max(250, registry.dismissGraceMs)
+        self.dismissGraceMs = dismissGraceMs ?? max(450, registry.dismissGraceMs)
         self.captureSnapshot = captureSnapshot ?? { actor, maxEdge in
             await ActorSurfaceGlanceCapturer.captureThumbnail(for: actor, maxEdgePx: maxEdge)
         }
@@ -1486,7 +1600,20 @@ public final class ActorHoverGlanceController: ObservableObject {
         if hovering {
             dismissTask?.cancel()
             dismissTask = nil
-        } else if state.isPresented, pendingHoverActorID == nil {
+        } else if state.isPresented, pendingHoverActorID == nil, !state.isInteracting {
+            scheduleDismissIfUnfocused()
+        }
+    }
+
+    public func interactionChanged(_ interacting: Bool) {
+        panel?.allowKeyWindow = state.messageExpanded
+        if state.messageExpanded {
+            panel?.makeKeyAndOrderFront(nil)
+        }
+        if interacting {
+            dismissTask?.cancel()
+            dismissTask = nil
+        } else if state.isPresented, pendingHoverActorID == nil, !isPointerInsideCard {
             scheduleDismissIfUnfocused()
         }
     }
@@ -1501,7 +1628,8 @@ public final class ActorHoverGlanceController: ObservableObject {
             guard let self,
                   !Task.isCancelled,
                   self.pendingHoverActorID == nil,
-                  !self.isPointerInsideCard else { return }
+                  !self.isPointerInsideCard,
+                  !self.state.isInteracting else { return }
             self.dismissImmediately()
         }
     }
@@ -1546,6 +1674,9 @@ public final class ActorHoverGlanceController: ObservableObject {
             state.windowAppName = nil
             state.windowTitle = nil
             state.hasVirtualDisplay = false
+            state.openInPresented = false
+            state.messageExpanded = false
+            onLoadHarnesses?(actor)
         }
         state.isPresented = true
 
@@ -1616,6 +1747,35 @@ public final class ActorHoverGlanceController: ObservableObject {
             },
             onCardHoverChanged: { [weak self] hovering in
                 self?.cardHoverChanged(hovering)
+            },
+            onInteractionChanged: { [weak self] interacting in
+                self?.interactionChanged(interacting)
+            },
+            onLoadHarnesses: { [weak self] actor in
+                self?.onLoadHarnesses?(actor)
+            },
+            onOpenIn: { [weak self] actor, harness in
+                self?.onOpenIn?(actor, harness)
+                self?.dismissImmediately()
+            },
+            onSendMessage: { [weak self] actor, text in
+                guard let handler = self?.onSendMessage else { return false }
+                return await handler(actor, text)
+            },
+            onInvite: { [weak self] actor in
+                self?.onInvite?(actor)
+            },
+            onLeave: { [weak self] actor in
+                self?.onLeave?(actor)
+                self?.dismissImmediately()
+            },
+            onRename: { [weak self] actor in
+                self?.onRename?(actor)
+                self?.dismissImmediately()
+            },
+            onViewSurface: { [weak self] actor in
+                self?.onViewSurface?(actor)
+                self?.dismissImmediately()
             }
         )
         let hosting = NSHostingView(rootView: hostView)
