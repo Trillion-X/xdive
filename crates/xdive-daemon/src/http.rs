@@ -67,6 +67,7 @@ impl HttpServer {
 
 struct HttpRequest {
     method: String,
+    raw_target: String,
     path: String,
     query: HashMap<String, String>,
     headers: HashMap<String, String>,
@@ -151,6 +152,7 @@ fn parse_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, Strin
 
     Ok(HttpRequest {
         method,
+        raw_target: raw_target.to_string(),
         path,
         query,
         headers,
@@ -321,7 +323,72 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>) {
     }
 
     let (status, payload) = route_http(&state, &req);
+    if status == 404 {
+        if let Some(ref upstream) = state.config().upstream_http {
+            if proxy_http_to_upstream(upstream, &req, &mut stream) {
+                return;
+            }
+        }
+    }
     write_json_response(&mut stream, status, &payload);
+}
+
+fn proxy_http_to_upstream(upstream_addr: &str, req: &HttpRequest, client: &mut TcpStream) -> bool {
+    let target = upstream_addr
+        .strip_prefix("http://")
+        .unwrap_or(upstream_addr)
+        .trim_end_matches('/');
+    let Ok(mut upstream) = TcpStream::connect(target) else {
+        return false;
+    };
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = upstream.set_write_timeout(Some(IO_TIMEOUT));
+    let _ = upstream.set_nodelay(true);
+
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        req.method,
+        req.raw_target,
+        target,
+        req.body.len()
+    );
+    for (k, v) in &req.headers {
+        if matches!(
+            k.as_str(),
+            "host" | "connection" | "content-length" | "transfer-encoding"
+        ) {
+            continue;
+        }
+        head.push_str(k);
+        head.push_str(": ");
+        head.push_str(v);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    if upstream.write_all(head.as_bytes()).is_err() {
+        return false;
+    }
+    if !req.body.is_empty() && upstream.write_all(&req.body).is_err() {
+        return false;
+    }
+    let _ = upstream.flush();
+
+    let mut buf = [0u8; 8192];
+    let mut forwarded_any = false;
+    loop {
+        match upstream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                forwarded_any = true;
+                if client.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = client.flush();
+    forwarded_any
 }
 
 fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {

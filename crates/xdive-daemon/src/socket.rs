@@ -18,6 +18,7 @@ use std::time::Duration;
 
 const MAX_CONTROL_LINE_BYTES: usize = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 const PRESENT_POLL_TIMEOUT: Duration = Duration::from_millis(50);
 
 pub struct SocketServer {
@@ -163,9 +164,40 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
 
     let response = match dispatch_op(&state, &op, &req, client.as_deref(), kind.as_deref()) {
         Ok(val) => json!({ "value": val }),
-        Err(err) => json!({ "error": err.message() }),
+        Err(err) => {
+            if err.message().starts_with("unknown op:") {
+                if let Some(ref upstream_sock) = state.config().upstream_socket {
+                    if let Some(raw_reply) = forward_socket_line(upstream_sock, &line) {
+                        let _ = stream.write_all(raw_reply.as_bytes());
+                        if !raw_reply.ends_with('\n') {
+                            let _ = stream.write_all(b"\n");
+                        }
+                        let _ = stream.flush();
+                        return;
+                    }
+                }
+            }
+            json!({ "error": err.message() })
+        }
     };
     write_json_line(&mut stream, &response);
+}
+
+fn forward_socket_line(upstream_path: &std::path::Path, raw_line: &str) -> Option<String> {
+    let mut upstream = UnixStream::connect(upstream_path).ok()?;
+    let _ = upstream.set_read_timeout(Some(UPSTREAM_TIMEOUT));
+    let _ = upstream.set_write_timeout(Some(READ_TIMEOUT));
+    upstream.write_all(raw_line.as_bytes()).ok()?;
+    if !raw_line.ends_with('\n') {
+        upstream.write_all(b"\n").ok()?;
+    }
+    upstream.flush().ok()?;
+    let mut reader = BufReader::new(upstream.take(MAX_CONTROL_LINE_BYTES as u64));
+    let mut reply = String::new();
+    match reader.read_line(&mut reply) {
+        Ok(n) if n > 0 => Some(reply),
+        _ => None,
+    }
 }
 
 fn handle_present(

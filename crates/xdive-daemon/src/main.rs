@@ -40,6 +40,8 @@ fn print_usage() {
            --http-host <addr>            Loopback HTTP bind host (default: 127.0.0.1)\n\
            --http-port <port>            Loopback HTTP bind port, 0 for ephemeral (default: 8766)\n\
            --auto-approve-rules <path>   Path to auto-approve-rules.json (default: ~/.xdive/auto-approve-rules.json)\n\
+           --upstream-http <host:port>   Optional upstream HTTP backend for unported routes\n\
+           --upstream-socket <path>      Optional upstream Unix control socket for unported ops\n\
            --wake-engine-dylib <path>    Optional explicit path to libwake_hearing_engine.dylib\n\
            --turn-router-dylib <path>    Optional explicit path to libturn_router.dylib\n\
            --action-gate-dylib <path>    Optional explicit path to libaction_gate.dylib\n\
@@ -113,6 +115,18 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                     .ok_or_else(|| "--screen-layer-dir requires a path".to_string())?;
                 cfg.screen_layer_dir = Some(PathBuf::from(val));
             }
+            "--upstream-http" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--upstream-http requires host:port".to_string())?;
+                cfg.upstream_http = Some(val);
+            }
+            "--upstream-socket" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--upstream-socket requires a path".to_string())?;
+                cfg.upstream_socket = Some(PathBuf::from(val));
+            }
             "--auto-approve-rules" => {
                 let val = args
                     .next()
@@ -147,6 +161,33 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                 cfg.token = Some(val);
             }
             other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+
+    if cfg.upstream_http.is_none() {
+        if let Ok(val) = std::env::var("XDIVE_UPSTREAM_HTTP") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                cfg.upstream_http = Some(trimmed.to_string());
+            }
+        }
+    }
+    if cfg.upstream_socket.is_none() {
+        if let Ok(val) = std::env::var("XDIVE_UPSTREAM_SOCKET") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                cfg.upstream_socket = Some(PathBuf::from(trimmed));
+            }
+        } else if let Some(ref http_addr) = cfg.upstream_http {
+            if let Some((_, port_str)) = http_addr.rsplit_once(':') {
+                if let Ok(port) = port_str.parse::<u16>() {
+                    let home = std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| PathBuf::from("/tmp"));
+                    cfg.upstream_socket =
+                        Some(home.join(".xdive").join(format!("control-{port}.sock")));
+                }
+            }
         }
     }
 

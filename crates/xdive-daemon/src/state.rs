@@ -932,6 +932,8 @@ pub struct DaemonConfig {
     pub owner_token: Option<String>,
     pub app_provider: Option<String>,
     pub screen_layer_dir: Option<PathBuf>,
+    pub upstream_http: Option<String>,
+    pub upstream_socket: Option<PathBuf>,
     pub enable_native_engines: bool,
     pub listener_ttl_s: f64,
 }
@@ -954,6 +956,8 @@ impl Default for DaemonConfig {
             owner_token: None,
             app_provider: None,
             screen_layer_dir: None,
+            upstream_http: None,
+            upstream_socket: None,
             enable_native_engines: true,
             listener_ttl_s: DEFAULT_LISTENER_TTL_S,
         }
@@ -1180,6 +1184,8 @@ impl DaemonState {
             "http_url": self.http_url(),
             "http_port": self.http_port(),
             "socket_path": self.config.socket_path.display().to_string(),
+            "upstream_http": self.config.upstream_http,
+            "upstream_socket": self.config.upstream_socket.as_ref().map(|p| p.display().to_string()),
             "native_engines": self.engines.summary(),
         })
     }
