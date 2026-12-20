@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "policy_id": "v75a-avatar-vrm-export-compatibility-gate",
+  "required_vrm_extensions": [
+    "VRMC_vrm",
+    "VRM"
+  ],
+  "required_humanoid_bones": [
+    "hips",
+    "spine",
+    "head",
+    "leftUpperArm",
+    "rightUpperArm"
+  ],
+  "allowed_direct_intake_formats": [
+    "vrm_1_0",
+    "vrm_0_x"
+  ],
+  "convertible_intermediate_formats": [
+    "glb_rigged",
+    "gltf_rigged"
+  ],
+  "rejected_static_formats": [
+    "obj_static",
+    "csv_measurements",
+    "native_project_save"
+  ],
+  "reason_codes": {
+    "no_native_vrm_export": "Character generator does not natively export VRM; external GLB-to-VRM humanoid retargeting is required before avatar intake.",
+    "missing_vrm_extension": "Avatar container lacks a VRMC_vrm (1.0) or VRM (0.x) glTF extension block.",
+    "missing_humanoid_bones": "VRM asset is missing required humanoid skeleton bones for live rig animation.",
+    "unsupported_static_format": "Static mesh or non-rigged export format cannot drive a live speaking avatar.",
+    "unknown_generator": "Avatar generator candidate is not registered in the verified export ledger."
+  },
+  "generators": [
+    {
+      "generator_id": "humanoit-character-editor",
+      "source_repo": "github.com/azakhary/humanoit",
+      "licence": "MIT",
+      "verified_on": "2026-12-20",
+      "native_export_formats": [
+        "glb_rigged",
+        "obj_static",
+        "csv_measurements",
+        "native_project_save"
+      ],
+      "exports_vrm_natively": false,
+      "intake_verdict": "requires_glb_to_vrm_conversion",
+      "conversion_bridge": "Import rigged GLB into VRM authoring pipeline to attach humanoid bone map and expression blendshapes before avatar tool intake.",
+      "notes": "Verified export set: rigged GLB, static OBJ, CSV measurements, native save file. Does NOT export VRM natively."
+    },
+    {
+      "generator_id": "standard-vrm-exporter",
+      "source_repo": "vrm-consortium/vrm-specification",
+      "licence": "MIT",
+      "verified_on": "2026-12-20",
+      "native_export_formats": [
+        "vrm_1_0",
+        "vrm_0_x"
+      ],
+      "exports_vrm_natively": true,
+      "intake_verdict": "direct_vrm_ready",
+      "conversion_bridge": "",
+      "notes": "Native VRM 1.0 / 0.x export with VRMC_vrm humanoid bone mapping."
+    }
+  ]
+}

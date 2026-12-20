@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "policy_id": "v76-2-verbatim-dictation-20-clip-benchmark",
+  "required_case_count": 20,
+  "max_streaming_vs_fullfile_wer_delta": 0.02,
+  "filler_tokens": [
+    "um",
+    "uh",
+    "er",
+    "ah",
+    "like",
+    "basically"
+  ],
+  "reason_codes": {
+    "insufficient_benchmark_cases": "Benchmark corpus must hold at least 20 dictation clips covering fillers, self-corrections, and reversals.",
+    "unknown_case_id": "Dictation clip identifier is not present in the 20-clip benchmark corpus.",
+    "streaming_parity_failed": "Streaming WER exceeded full-file WER beyond the allowed parity tolerance.",
+    "empty_transcript": "Hypothesis transcript cannot be empty for a non-empty reference clip."
+  },
+  "clips": [
+    {"clip_id": "dict-01", "category": "filler", "raw_spoken": "um send the report to the design lead", "clean_reference": "send the report to the design lead", "expected_fillers": ["um"], "reversal_expected_target": null},
+    {"clip_id": "dict-02", "category": "filler", "raw_spoken": "uh please open the latest draft now", "clean_reference": "please open the latest draft now", "expected_fillers": ["uh"], "reversal_expected_target": null},
+    {"clip_id": "dict-03", "category": "filler", "raw_spoken": "we should er check the latency logs", "clean_reference": "we should check the latency logs", "expected_fillers": ["er"], "reversal_expected_target": null},
+    {"clip_id": "dict-04", "category": "filler", "raw_spoken": "ah make sure the timeline stays locked", "clean_reference": "make sure the timeline stays locked", "expected_fillers": ["ah"], "reversal_expected_target": null},
+    {"clip_id": "dict-05", "category": "filler", "raw_spoken": "like move the slider to the left", "clean_reference": "move the slider to the left", "expected_fillers": ["like"], "reversal_expected_target": null},
+    {"clip_id": "dict-06", "category": "filler", "raw_spoken": "basically keep every pause untouched", "clean_reference": "keep every pause untouched", "expected_fillers": ["basically"], "reversal_expected_target": null},
+    {"clip_id": "dict-07", "category": "filler", "raw_spoken": "um uh export the preview at half scale", "clean_reference": "export the preview at half scale", "expected_fillers": ["um", "uh"], "reversal_expected_target": null},
+    {"clip_id": "dict-08", "category": "self_correction", "raw_spoken": "schedule it for tuesday wait no wednesday", "clean_reference": "schedule it for wednesday", "expected_fillers": [], "reversal_expected_target": "wednesday"},
+    {"clip_id": "dict-09", "category": "self_correction", "raw_spoken": "set the margin to eight sorry twelve pixels", "clean_reference": "set the margin to twelve pixels", "expected_fillers": [], "reversal_expected_target": "twelve"},
+    {"clip_id": "dict-10", "category": "self_correction", "raw_spoken": "archive the folder actually pin it instead", "clean_reference": "pin it instead", "expected_fillers": [], "reversal_expected_target": "pin"},
+    {"clip_id": "dict-11", "category": "self_correction", "raw_spoken": "book room four no make that room seven", "clean_reference": "book room seven", "expected_fillers": [], "reversal_expected_target": "seven"},
+    {"clip_id": "dict-12", "category": "self_correction", "raw_spoken": "ship at three pm scratch that five pm", "clean_reference": "ship at five pm", "expected_fillers": [], "reversal_expected_target": "five"},
+    {"clip_id": "dict-13", "category": "self_correction", "raw_spoken": "assign to marketing i mean engineering", "clean_reference": "assign to engineering", "expected_fillers": [], "reversal_expected_target": "engineering"},
+    {"clip_id": "dict-14", "category": "reversal", "raw_spoken": "delete that paragraph never mind keep it", "clean_reference": "keep it", "expected_fillers": [], "reversal_expected_target": "keep"},
+    {"clip_id": "dict-15", "category": "reversal", "raw_spoken": "mute the channel cancel that unmute it", "clean_reference": "unmute it", "expected_fillers": [], "reversal_expected_target": "unmute"},
+    {"clip_id": "dict-16", "category": "reversal", "raw_spoken": "turn off dark mode wait leave it on", "clean_reference": "leave it on", "expected_fillers": [], "reversal_expected_target": "on"},
+    {"clip_id": "dict-17", "category": "reversal", "raw_spoken": "publish now hold on save as draft", "clean_reference": "save as draft", "expected_fillers": [], "reversal_expected_target": "draft"},
+    {"clip_id": "dict-18", "category": "mixed", "raw_spoken": "um send to alice actually no send to bob", "clean_reference": "send to bob", "expected_fillers": ["um"], "reversal_expected_target": "bob"},
+    {"clip_id": "dict-19", "category": "mixed", "raw_spoken": "uh uh set volume to forty sorry twenty", "clean_reference": "set volume to twenty", "expected_fillers": ["uh", "uh"], "reversal_expected_target": "twenty"},
+    {"clip_id": "dict-20", "category": "mixed", "raw_spoken": "basically er crop at two seconds wait four seconds", "clean_reference": "crop at four seconds", "expected_fillers": ["basically", "er"], "reversal_expected_target": "four"}
+  ]
+}

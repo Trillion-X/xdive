@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "policy_id": "retired-endpoints-egress-policy-v1",
+  "canonical_replacement_host": "app.trillionxpursuits.com",
+  "block_mode": "fail_closed",
+  "retired_exact_hosts": [
+    "app.gettrillion.ai",
+    "gettrillion.ai"
+  ],
+  "retired_wildcard_suffixes": [
+    ".app.gettrillion.ai"
+  ],
+  "covered_transports": [
+    "http",
+    "https",
+    "ws",
+    "wss",
+    "mcp",
+    "dns"
+  ],
+  "reason_codes": {
+    "retired_host_blocked": "Outbound traffic or config reference targets a retired host that must receive zero requests",
+    "invalid_endpoint_url": "Endpoint target could not be parsed to a valid host",
+    "unknown_transport": "Transport kind is not registered in egress policy"
+  }
+}

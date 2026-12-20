@@ -1,0 +1,52 @@
+{
+  "_what": "V14: Open BUDAG DATA definitions for non-verbal / without-speaking signals. Every signal writes the exact same pause_resume row schema to one shared append-only log, and mouthed words + live lip motion run on the same live path.",
+  "schema_version": "1.0",
+  "row_kind": "pause_resume",
+  "log_filename": "pause-resume-rows.jsonl",
+  "speed_budget_ms": 1.0,
+  "signals": {
+    "head_nod": {
+      "modality": "head_motion",
+      "min_pitch_delta_deg": 12.0,
+      "min_cycles": 1,
+      "max_window_ms": 900.0,
+      "action": "toggle_pause"
+    },
+    "stem_press": {
+      "modality": "hardware_button",
+      "source_row_id": "input:button:earpiece-stem",
+      "action": "toggle_pause"
+    },
+    "watch_double_tap": {
+      "modality": "wearable_gesture",
+      "source_row_id": "input:button:wrist-double-tap",
+      "action": "toggle_pause"
+    },
+    "camera_fist": {
+      "modality": "camera_hand",
+      "min_hold_ms": 180.0,
+      "min_confidence": 0.70,
+      "action": "pause"
+    },
+    "camera_palm": {
+      "modality": "camera_hand",
+      "min_hold_ms": 180.0,
+      "min_confidence": 0.70,
+      "action": "toggle_pause"
+    },
+    "mouthed_word": {
+      "modality": "silent_speech_motion",
+      "pause_words": ["pause", "stop", "hold", "wait", "quiet"],
+      "resume_words": ["resume", "go", "continue", "unpause"],
+      "min_confidence": 0.85,
+      "action": "word_directed"
+    },
+    "lip_motion": {
+      "modality": "camera_lips_live",
+      "min_aperture_delta": 0.06,
+      "min_active_frames": 3,
+      "max_frame_gap_ms": 250.0,
+      "action": "live_lip_cue"
+    }
+  }
+}

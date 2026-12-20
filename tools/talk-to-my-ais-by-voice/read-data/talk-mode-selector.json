@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "policy_id": "talk-mode-selector",
+  "default_mode_id": "press_once",
+  "default_quoted_source_confirmed": false,
+  "default_quoted_words": "",
+  "allowed_actor_kinds": [
+    "person",
+    "ai",
+    "script",
+    "service"
+  ],
+  "modes": [
+    {
+      "mode_id": "press_once",
+      "menu_label": "Press once",
+      "description": "Press once to start listening; press again to stop.",
+      "closes_on_release": false,
+      "closes_on_end_of_speech": false
+    },
+    {
+      "mode_id": "hold_to_talk",
+      "menu_label": "Hold",
+      "description": "Hold while speaking; release to stop and send.",
+      "closes_on_release": true,
+      "closes_on_end_of_speech": false
+    },
+    {
+      "mode_id": "per_press",
+      "menu_label": "Per press",
+      "description": "Press once for one spoken turn; closes automatically after end of speech.",
+      "closes_on_release": false,
+      "closes_on_end_of_speech": true
+    }
+  ],
+  "allowed_events": [
+    "button_down",
+    "button_up",
+    "end_of_speech",
+    "cancel"
+  ],
+  "reason_codes": {
+    "unknown_talk_mode": "Requested talk mode is not one of the three declared open-DATA modes.",
+    "unknown_event": "Input event is not declared in open talk-mode policy.",
+    "missing_quoted_words": "Confirming an actor default requires the actor's quoted words and source reference."
+  }
+}

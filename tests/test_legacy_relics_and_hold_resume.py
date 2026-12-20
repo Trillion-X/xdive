@@ -203,8 +203,9 @@ def test_playback_data_defaults_to_coreaudio_and_never_hard_requires_afplay():
     assert "/v1/audio/resume" in playback["hold_resume"]["endpoints"]
 
     serve_src = (VOICE_SERVER_DIR / "serve.mjs").read_text(encoding="utf-8")
-    # Ensure afplay is strictly gated behind explicit opt-in backend === 'afplay', never unconditional
-    assert "if (backend === 'afplay')" in serve_src
+    # V8.3: Ensure legacy blocking /usr/bin/afplay subprocess path is deleted and CoreAudio is default
+    assert "/usr/bin/afplay" not in serve_src
+    assert "if (backend === 'afplay')" not in serve_src
     assert "if (backend === 'coreaudio')" in serve_src
     assert "/v1/audio/hold" in serve_src
     assert "/v1/audio/resume" in serve_src

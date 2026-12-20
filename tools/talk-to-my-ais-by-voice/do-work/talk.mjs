@@ -48,6 +48,11 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileS
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeHashCodeHexFromBytes } from '../../content-identity/read-data/identity.mjs';
+import {
+  isSpokenCorrection,
+  mayRelay,
+  recordSeedAndStartCorrection,
+} from '../../keep-and-wake-ai-sessions-on-this-computer/harness/line-routing.mjs';
 
 export const SETTINGS = JSON.parse(readFileSync(new URL('../read-data/talk.json', import.meta.url), 'utf8'));
 
@@ -175,10 +180,35 @@ export async function talk(request, settings = SETTINGS) {
   const times = {};
   const began = Date.now();
 
+  // V30: enforce cause-chain hop cap before waking an AI relay.
+  const cause = request.cause ?? { cause_id: null, hop: 0 };
+  const relayCheck = mayRelay(cause.hop);
+  if (!relayCheck.allowed) {
+    throw Object.assign(new Error(relayCheck.why), { cause, refused: relayCheck });
+  }
+
   let mark = Date.now();
   const heard = await hear(audio, hearUrl, settings);
   times.hear_ms = Date.now() - mark;
   if (!heard) throw said('heard_nothing', { audio, url: hearUrl }, settings);
+
+  // V30: a spoken correction from the person starts workflow:make-a-correction-hold-everywhere
+  // and keeps correction_run_id beside the seeds row (AI answer rows are refused by self-reference guard).
+  const spokenRow = {
+    by: request.by ?? 'person',
+    speaker: request.speaker ?? 'person',
+    text: heard,
+    cause_id: cause.cause_id,
+    hop: cause.hop,
+    is_correction: request.is_correction === true,
+  };
+  let correction = null;
+  if (isSpokenCorrection(spokenRow)) {
+    correction = await recordSeedAndStartCorrection(spokenRow, {
+      startWorkflow: request.start_correction_workflow,
+      writeSeed: request.write_seed,
+    });
+  }
 
   const { ai, words, by } = addressed(heard, ais, last, settings);
   const call = routeCall(ai, words, { wait, last, settings });
@@ -196,9 +226,8 @@ export async function talk(request, settings = SETTINGS) {
   times.speak_ms = Date.now() - mark;
   times.whole_ms = Date.now() - began;
   // V30: the answer is also a row, by=answer_by (DATA), one hop on from the line that asked it (request.cause) in the same chain.
-  const cause = request.cause ?? { cause_id: null, hop: 0 };
   const row = { by: SETTINGS.answer_by, cause_id: cause.cause_id, hop: cause.hop + 1, to: ai.name, text: reply };
-  return { heard, to: ai.name, by, route: call.route, words, reply, sound, voice: ai.voice ?? null, next: { name: ai.name, ...next }, times, row };
+  return { heard, to: ai.name, by, route: call.route, words, reply, sound, voice: ai.voice ?? null, next: { name: ai.name, ...next }, times, row, correction };
 }
 
 const isMain = process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));

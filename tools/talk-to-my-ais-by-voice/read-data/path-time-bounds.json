@@ -1,0 +1,52 @@
+{
+  "_what": "V37: Open BUDAG DATA time bounds for every voice/act path. Every measured row is checked against these bounds and every miss explicitly names its stage.",
+  "schema_version": "1.0",
+  "paths": {
+    "direct-fixed-command": {
+      "about": "Direct fixed command / control route: grade_rule:speed-one-ms-or-less (<= 1.0 ms).",
+      "total_budget_ms": 1.0,
+      "stage_budgets_ms": {
+        "parse_ms": 0.4,
+        "route_ms": 0.4,
+        "dispatch_ms": 0.4,
+        "first_sound_ms": 1.0
+      }
+    },
+    "answer-a-persons-message": {
+      "about": "End-of-speech to first sound on spoken answer path (no silent wait beyond real work).",
+      "total_budget_ms": 800.0,
+      "stage_budgets_ms": {
+        "turn_ms": 250.0,
+        "words_ms": 180.0,
+        "routed_ms": 120.0,
+        "first_sentence_ready_ms": 350.0,
+        "say_request_ms": 150.0,
+        "route_latency_ms": 60.0,
+        "first_sound_ms": 800.0
+      }
+    },
+    "known-click-act": {
+      "about": "V12 known click / AX ref press with no model call (<= 16.0 ms).",
+      "total_budget_ms": 16.0,
+      "stage_budgets_ms": {
+        "resolve_ref_ms": 6.0,
+        "press_ms": 10.0
+      }
+    },
+    "barge-in-hold": {
+      "about": "V4 hold within 60 ms of first voiced frame on one clock.",
+      "total_budget_ms": 60.0,
+      "stage_budgets_ms": {
+        "hold_latency_ms": 60.0
+      }
+    },
+    "realtime-visual": {
+      "about": "V69 spoken line to visual cue dispatch (<= 1.0 ms).",
+      "total_budget_ms": 1.0,
+      "stage_budgets_ms": {
+        "condense_ms": 0.5,
+        "dispatch_ms": 0.5
+      }
+    }
+  }
+}

@@ -1,22 +1,21 @@
-"""xdive MCP tools. The app is the only live input backend."""
+"""xdive MCP tools. Thin L101 FastMCP shell delegating auth/framing/validation to Rust `xdive-daemon`."""
 
 import asyncio
-import hmac
 import json
 import os
 import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Settings
 from mcp.types import ImageContent, TextContent
-from starlette.responses import Response
 from pydantic import BaseModel, Field
+from starlette.responses import Response
 
+from .._budag import rust_daemon_op
 from ..config import load_config
 from ..server import NOT_RUNNING, Session, socket_path
 from ..server.wake import where_of
@@ -28,20 +27,15 @@ VOICE = os.environ.get("XDIVE_VOICE", "").strip() or None
 
 class LocalHTTP(FastMCP):
     def streamable_http_app(self):
-        token = os.environ.get("XDIVE_MCP_TOKEN", "")
-        if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
-            raise ValueError("Set XDIVE_MCP_TOKEN to a random token (32+ printable ASCII characters, no spaces)")
-        expected = ("Bearer " + token).encode()
+        expected = rust_daemon_op("mcp_validate_token", token=os.environ.get("XDIVE_MCP_TOKEN", ""))["expected"]
         app = super().streamable_http_app()
 
         def authenticate(next_app):
             async def handle(scope, receive, send):
                 if scope["type"] == "http":
-                    values = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
-                    if len(values) != 1 or not hmac.compare_digest(values[0], expected):
-                        return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(
-                            scope, receive, send
-                        )
+                    vals = [v.decode("latin-1") for k, v in scope["headers"] if k.lower() == b"authorization"]
+                    if not rust_daemon_op("mcp_check_bearer_auth", values=vals, expected=expected)["authorized"]:
+                        return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
                 await next_app(scope, receive, send)
 
             return handle
@@ -81,18 +75,16 @@ class Bridge:
 
     @staticmethod
     async def _open_windows(path):
-        """(reader, writer, token) for the brain's loopback control port, or
-        None when no brain is running (missing, stale or malformed endpoint)."""
-        try:
-            endpoint = json.loads(Path(path).read_text(encoding="utf-8"))
-            port, token = int(endpoint["port"]), endpoint["token"]
-            if not isinstance(token, str):
-                return None
-            async with asyncio.timeout(5):
-                reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=16 << 20)
-        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+        """(reader, writer, token) for the brain's loopback control port, or None when no brain is running."""
+        ep = rust_daemon_op("mcp_read_windows_endpoint", path=str(path)).get("endpoint")
+        if not isinstance(ep, dict):
             return None
-        return reader, writer, token
+        try:
+            async with asyncio.timeout(5):
+                reader, writer = await asyncio.open_connection("127.0.0.1", int(ep["port"]), limit=16 << 20)
+        except (OSError, ValueError, TimeoutError):
+            return None
+        return reader, writer, str(ep["token"])
 
     async def _open(self):
         """(reader, writer, token) for the brain's control channel, or None when no brain is running."""
@@ -106,31 +98,27 @@ class Bridge:
         return reader, writer, None
 
     async def stay_present(self, retry_s: float = 0.1, max_retry_s: float = 2.0):
-        """Hold one `present` connection to the brain while this MCP server runs, so the brain knows this chat is
-        open and wakes it when the person speaks to it; opened again whenever the brain (re)starts. The first retry
-        comes `retry_s` after a connection ends (a restarted brain is found at once); while no brain answers, the
-        wait doubles up to `max_retry_s`."""
+        """Hold one `present` connection to the brain while this MCP server runs, with Rust-computed backoff."""
         delay = retry_s
         while True:
             conn = await self._open()
             if conn is None:
                 await asyncio.sleep(delay)
-                delay = min(max_retry_s, delay * 2)
+                delay = float(rust_daemon_op("mcp_next_backoff", delay=delay, max_retry_s=max_retry_s)["delay"])
                 continue
             delay = retry_s
             reader, writer, token = conn
-            request = dict(
-                op="present",
+            payload = rust_daemon_op(
+                "mcp_build_control_request",
+                req_op="present",
                 client=self.client,
                 kind=self.last_kind,
                 where=self.where,
-                name=self.last_name,
-                ago_s=time.monotonic() - self.last_call,
-            )
-            if token is not None:
-                request["token"] = token
+                extra={"name": self.last_name, "ago_s": time.monotonic() - self.last_call},
+                token=token,
+            )["line"].encode()
             try:
-                writer.write(json.dumps(request).encode() + b"\n")
+                writer.write(payload)
                 await writer.drain()
                 while await reader.read(1024):
                     pass  # the brain keeps it open until it exits
@@ -148,22 +136,25 @@ class Bridge:
         conn = await self._open()
         if conn is not None:
             reader, writer, token = conn
-            request = dict(op=op, client=self.client, kind=self.kind(), where=self.where, **args)
-            if token is not None:
-                request["token"] = token
+            payload = rust_daemon_op(
+                "mcp_build_control_request",
+                req_op=op,
+                client=self.client,
+                kind=self.kind(),
+                where=self.where,
+                extra=args,
+                token=token,
+            )["line"].encode()
             try:
-                writer.write(json.dumps(request).encode() + b"\n")
+                writer.write(payload)
                 await writer.drain()
-                response = json.loads(await reader.readline())
+                raw_reply = (await reader.readline()).decode("utf-8", errors="replace")
             finally:
                 writer.close()
-            if token is not None and response.get("error") == "unauthorized":
-                response = {}  # endpoint file from an older run: use the local session
-            if "error" in response:
-                raise ValueError(response["error"])
-            if "value" in response:
+            unwrapped = rust_daemon_op("mcp_unwrap_control_response", raw_line=raw_reply, has_token=(token is not None))
+            if unwrapped["handled"]:
                 await self.close()
-                return response["value"]
+                return unwrapped["value"]
         if op in ("listen", "whoami"):
             raise ValueError(NOT_RUNNING)  # only the app hears push to talk and names agents
         if not self.local:
@@ -201,7 +192,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, present=False
             info = m.get_context().session.client_params.clientInfo
         except (AttributeError, LookupError, ValueError):
             return None
-        return info.name[:64] if info and info.name else None
+        return rust_daemon_op("mcp_sanitize_client_kind", name=getattr(info, "name", None)).get("kind")
 
     bridge.kind = kind
 
@@ -259,13 +250,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, present=False
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs XDIVE_POINTER
         and a client capturing one target app."""
-        instruction = instruction.strip()
-        if not instruction:
-            # Otherwise the empty line reaches the command parser and comes back
-            # as "invalid command batch", which names neither the tool nor the argument.
-            raise ValueError("point needs an instruction, e.g. 'Click the \"Apply\" button'")
-        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
-        return await bridge.call("act", lines=[f'point "{quoted}"'], voice=VOICE)
+        line = rust_daemon_op("mcp_format_point", instruction=instruction)["line"]
+        return await bridge.call("act", lines=[line], voice=VOICE)
 
     @m.tool()
     async def xdive_decide(questions: list[Decision]) -> list[dict]:
@@ -288,11 +274,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, present=False
         With background=true it returns at once: you stay listening, your chat is never held, and
         speech for you arrives as your chat's next turn (or waits for your next listen). Use it so
         the person can type in this chat while xdive listens."""
-        if background:
-            await bridge.call("listen", timeout_s=timeout_s, name=name, background=True)
-            return {"heard": False, "background": True}
-        heard = await bridge.call("listen", timeout_s=timeout_s, name=name)
-        return {"heard": True, **heard} if heard else {"heard": False}
+        heard = await bridge.call("listen", timeout_s=timeout_s, name=name, **({"background": True} if background else {}))
+        return dict(rust_daemon_op("mcp_format_listen_result", heard=heard, background=bool(background))["result"])
 
     @m.tool()
     async def xdive_set_mode(mode: Mode) -> dict:
@@ -330,16 +313,15 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, present=False
 def run(http):
     if not http:
         return build(present=True).run()
-    host, port = http.rsplit(":", 1)
-    if host != "127.0.0.1":
-        raise ValueError("MCP HTTP requires 127.0.0.1")
+    parsed = rust_daemon_op("mcp_parse_http_bind", http=http)
+    host, port = str(parsed["host"]), int(parsed["port"])
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
         bridge = Bridge()
         present = asyncio.create_task(bridge.stay_present())
         try:
-            await build(bridge, host, int(port), http=True).run_streamable_http_async()
+            await build(bridge, host, port, http=True).run_streamable_http_async()
         finally:
             present.cancel()
             await bridge.close()

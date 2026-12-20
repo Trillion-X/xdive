@@ -8,11 +8,14 @@ centre lies outside the frame are dropped so off-screen content never leaks into
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 MAX_ELEMENTS = 150
@@ -140,6 +143,24 @@ async def _timeout_ctx(seconds: float):
         handle.cancel()
 
 
+@dataclass(frozen=True)
+class FilteredReadResult:
+    """V76-18b filtered accessibility read result + saved full-table path."""
+
+    query: str
+    lines: list[str]
+    matched_ids: list[int]
+    total_elements: int
+    saved_full_path: Path | None = None
+
+    def format_output(self) -> str:
+        header = f"[filtered elements: {len(self.lines)}/{self.total_elements} matched {self.query!r}]"
+        body = "\n".join(self.lines)
+        footer = f"[full table saved: {self.saved_full_path}]" if self.saved_full_path is not None else ""
+        parts = [p for p in (header, body, footer) if p]
+        return "\n".join(parts)
+
+
 @dataclass
 class ElementTable:
     table: str
@@ -149,9 +170,18 @@ class ElementTable:
     elements: dict[int, dict]
     truncated: bool = False
     t: float = field(default_factory=time.monotonic)
+    full_elements: dict[int, dict] | None = None
+
+    @property
+    def all_elements(self) -> dict[int, dict]:
+        """Full untruncated element map when available, else the capped `elements` map."""
+        return self.full_elements if self.full_elements is not None else self.elements
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
+
+    def get_any(self, n: int) -> dict | None:
+        return self.all_elements.get(n)
 
     def __len__(self) -> int:
         return len(self.elements)
@@ -159,26 +189,93 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
+    def _format_line(self, n: int, el: dict, space: str = "pixels") -> str:
+        cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
+        if space == "norm1000":
+            cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
+        name = element_name(el)
+        line = f"#{n} {element_role(el)}"
+        if name:
+            line += " " + quote(name[:PROMPT_VALUE_CHARS])
+        value = el.get("value")
+        if value and value != name:
+            line += " = " + quote(value[:PROMPT_VALUE_CHARS])
+        if el.get("enabled") is False:
+            line += " (disabled)"
+        if el.get("layer"):
+            line += f" (in open {el['layer']})"
+        return f"{line} @{cx},{cy}"
+
     def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`."""
-        out = []
-        for n, el in list(self.elements.items())[:limit]:
-            cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
-            if space == "norm1000":
-                cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
-            name = element_name(el)
-            line = f"#{n} {element_role(el)}"
-            if name:
-                line += " " + quote(name[:PROMPT_VALUE_CHARS])
-            value = el.get("value")
-            if value and value != name:
-                line += " = " + quote(value[:PROMPT_VALUE_CHARS])
-            if el.get("enabled") is False:
-                line += " (disabled)"
-            if el.get("layer"):
-                line += f" (in open {el['layer']})"
-            out.append(f"{line} @{cx},{cy}")
-        return out
+        return [self._format_line(n, el, space=space) for n, el in list(self.elements.items())[:limit]]
+
+    def save_full_table(self, path: str | Path, *, space: str = "pixels") -> Path:
+        """Atomically save the complete untruncated element table (JSON + formatted lines) to `path`."""
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        full = self.all_elements
+        payload = {
+            "table": self.table,
+            "frame_seq": self.frame_seq,
+            "frame": [self.width, self.height],
+            "total_elements": len(full),
+            "truncated": self.truncated,
+            "lines": [self._format_line(n, el, space=space) for n, el in full.items()],
+            "elements": [{"n": n, **el} for n, el in full.items()],
+        }
+        tmp = dest.with_suffix(dest.suffix + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(dest)
+        return dest
+
+    def filtered_lines(
+        self,
+        query: str | Sequence[str] | None = None,
+        *,
+        space: str = "pixels",
+        limit: int = MAX_ELEMENTS,
+        save_full_to: str | Path | None = None,
+    ) -> FilteredReadResult:
+        """V76-18b: Filter accessibility elements by substring(s) and save the full table to a file."""
+        saved_path = self.save_full_table(save_full_to, space=space) if save_full_to is not None else None
+        full = self.all_elements
+        if query is None:
+            terms: list[str] = []
+            query_label = ""
+        elif isinstance(query, str):
+            terms = [query.strip().lower()] if query.strip() else []
+            query_label = query.strip()
+        else:
+            terms = [str(q).strip().lower() for q in query if str(q).strip()]
+            query_label = " | ".join(terms)
+
+        matched_lines: list[str] = []
+        matched_ids: list[int] = []
+        for n, el in full.items():
+            line = self._format_line(n, el, space=space)
+            if terms:
+                haystack = " ".join(
+                    [
+                        line,
+                        str(el.get("role") or ""),
+                        *(str(el.get(k) or "") for k in TEXT_KEYS),
+                    ]
+                ).lower()
+                if not any(term in haystack for term in terms):
+                    continue
+            matched_ids.append(n)
+            matched_lines.append(line)
+            if len(matched_lines) >= limit:
+                break
+
+        return FilteredReadResult(
+            query=query_label,
+            lines=matched_lines,
+            matched_ids=matched_ids,
+            total_elements=len(full),
+            saved_full_path=saved_path,
+        )
 
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question."""
@@ -207,6 +304,7 @@ def parse_table(data: dict) -> ElementTable:
         raise ValueError("invalid or oversized element list")
     w, h = frame
     out: dict[int, dict] = {}
+    full_out: dict[int, dict] = {}
     seen: set[int] = set()
     for e in els:
         if not isinstance(e, dict):
@@ -228,11 +326,32 @@ def parse_table(data: dict) -> ElementTable:
             el["enabled"] = False
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
-        out[n] = el
-        if len(out) >= MAX_ELEMENTS:
-            break
-    capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+        full_out[n] = el
+        if len(out) < MAX_ELEMENTS:
+            out[n] = el
+    capped = len(full_out) > MAX_ELEMENTS
+    return ElementTable(
+        table,
+        seq,
+        w,
+        h,
+        out,
+        truncated=data.get("truncated") is True or capped,
+        full_elements=full_out,
+    )
+
+
+def filtered_read(
+    table_or_data: ElementTable | dict[str, Any],
+    query: str | Sequence[str] | None = None,
+    *,
+    save_full_to: str | Path | None = None,
+    space: str = "pixels",
+    limit: int = MAX_ELEMENTS,
+) -> FilteredReadResult:
+    """Parse (if needed) and run a V76-18b filtered accessibility read while saving the full table."""
+    tbl = table_or_data if isinstance(table_or_data, ElementTable) else parse_table(table_or_data)
+    return tbl.filtered_lines(query, space=space, limit=limit, save_full_to=save_full_to)
 
 
 class ElementStore:

@@ -1,5 +1,5 @@
 {
-  "_what": "Finger cursors from the Mac camera and the cursor rows they write (do-work/fingers.py, rows.py, sync.py). The model row is the same gesture recognizer the tool act-on-what-any-device-sees keeps: its settings row read-data/settings.json gestures.models.gesture (registry commit 49c817dc69, Dec 18 2026), kept once in the person's cache folder by BLAKE3 and refused when the file is not that model. Pinch is the thumb-to-finger distance divided by the hand's size (wrist to middle knuckle): a finger closer than pinch.close is pinched, and stays pinched until it is farther than pinch.open.",
+  "_what": "Finger cursors from the Mac camera and the cursor rows they write (do-work/fingers.py, rows.py, sync.py). The model row is the same gesture recognizer the tool act-on-what-any-device-sees keeps: its settings row read-data/settings.json gestures.models.gesture (registry commit 49c817dc69, Dec 18 2026), kept once in the person's cache folder by BLAKE3 and refused when the file is not that model. Pinch is the thumb-to-finger distance divided by the hand's size (wrist to middle knuckle): a finger closer than pinch.close is pinched, and stays pinched until it is farther than pinch.open. app_targeted_gestures configures V72-1a/1b/1c (scroll, palm pause, palm drag routed strictly via app-targeted PID delivery, never _post_system or kCGHIDEventTap). verbs_3d declares V73 2g 3D hand cursor verbs (point, target, path, volume) as open BUDAG DATA rows.",
   "model": {
     "file": "gesture_recognizer.task",
     "blake3": "e757a3d89fc4014bff7b102d72276ad085d8911bec853df2f3981691e9b385cd",
@@ -29,5 +29,67 @@
   },
   "smooth": 0.5,
   "grab_radius_points": 90,
-  "mode": "virtual"
+  "mode": "virtual",
+  "app_targeted_gestures": {
+    "delivery_path": "app_targeted_pid",
+    "forbid_hid_event_tap": true,
+    "scroll": {
+      "extension_ratio": 1.35,
+      "curl_ratio": 1.15,
+      "deadzone_px": 4.0,
+      "gain": 1.2,
+      "max_delta_per_frame": 48.0,
+      "invert": false
+    },
+    "palm_pause": {
+      "open_fingers_min": 4,
+      "extension_ratio": 1.35,
+      "dwell_seconds": 0.65,
+      "cooldown_seconds": 0.8
+    },
+    "palm_drag": {
+      "closed_fingers_min": 4,
+      "curl_ratio": 0.95,
+      "min_move_px": 2.5
+    }
+  },
+  "verbs_3d": [
+    {
+      "id": "verb:3d:point",
+      "verb": "point",
+      "hands": 1,
+      "ray_from_landmark": 5,
+      "ray_to_landmark": 8,
+      "index_extension_min": 1.35,
+      "other_curled_max": 1.15,
+      "description": "Single-hand 3D ray cast from index MCP to index tip"
+    },
+    {
+      "id": "verb:3d:target",
+      "verb": "target",
+      "hands": 1,
+      "anchor_landmark": 8,
+      "dwell_seconds": 0.35,
+      "max_jitter_norm": 0.035,
+      "pinch_confirm": true,
+      "description": "Lock onto a 3D target point via stable dwell or pinch confirmation"
+    },
+    {
+      "id": "verb:3d:path",
+      "verb": "path",
+      "hands": 1,
+      "trace_landmark": 8,
+      "min_step_norm": 0.015,
+      "max_points": 256,
+      "description": "Trace a continuous 3D polyline while pinching or moving in trace mode"
+    },
+    {
+      "id": "verb:3d:volume",
+      "verb": "volume",
+      "hands": 2,
+      "corner_landmark": 8,
+      "min_extent_norm": 0.04,
+      "description": "Two-hand 3D bounding volume spanned by left and right hand anchor corners"
+    }
+  ]
 }

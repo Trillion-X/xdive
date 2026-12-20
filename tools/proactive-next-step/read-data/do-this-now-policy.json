@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "screen_id": "do_this_now",
+  "max_primary_tasks": 1,
+  "max_prompts": 5,
+  "require_non_empty_script": true,
+  "require_camera_target": true,
+  "camera_action_kind": "start_camera",
+  "required_slots": [
+    "todays_prompts",
+    "script",
+    "start_camera_action"
+  ],
+  "allowed_actor_kinds": [
+    "human",
+    "agent",
+    "script",
+    "device"
+  ],
+  "allowed_camera_states": [
+    "ready",
+    "recording",
+    "stopped"
+  ],
+  "reason_codes": {
+    "multiple_primary_tasks_blocked": "Do-this-now screen shows exactly one next task at a time; multi-task lists are blocked",
+    "missing_required_slot": "Do-this-now screen must join today's prompts, script, and start-camera action together",
+    "empty_prompts": "Today's prompts must include at least one non-empty prompt",
+    "too_many_prompts": "Today's prompts exceed max_prompts limit for focused display",
+    "empty_script": "Script must contain at least one non-empty line",
+    "camera_action_invalid": "Start-camera action requires a valid camera_target and action kind",
+    "unknown_actor_kind": "Actor kind is not registered in the uniform actor policy",
+    "actor_not_found": "No active do-this-now screen has been compiled for this actor"
+  }
+}

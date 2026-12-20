@@ -9,37 +9,27 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 import threading
 import urllib.request
 from pathlib import Path
 
-from .._budag import load_tool_file
+from .._budag import load_tool_file, rust_daemon_op
 
 NAMES_PATH = Path(os.path.expanduser("~/.xdive/seat-names.json"))
 SEATS_PATH = Path(os.path.expanduser("~/.xdive/seats.json"))
 _LEGACY_NAMES_PATH = Path(os.path.expanduser("~/.config/freefall/seat-names.json"))
 
 
-def _migrate_legacy_names(target: Path) -> None:
-    if not target.exists() and _LEGACY_NAMES_PATH.is_file():
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(_LEGACY_NAMES_PATH, target)
-
-
 def load_names(path: Path = NAMES_PATH) -> list[dict]:
-    p = Path(path)
-    if p == NAMES_PATH:
-        _migrate_legacy_names(p)
-    if not p.is_file():
-        return []
-    data = json.loads(p.read_text(encoding="utf-8"))
-    return [
-        {"name": str(n["name"]).strip(), "sex": n.get("sex")}
-        for n in (data.get("names") or [])
-        if isinstance(n, dict) and str(n.get("name", "")).strip()
-    ]
+    return list(
+        rust_daemon_op(
+            "seats_load_names",
+            path=str(Path(path)),
+            default_path=str(NAMES_PATH),
+            legacy_path=str(_LEGACY_NAMES_PATH),
+        )["names"]
+    )
 
 
 def load_voices(base_url: str) -> list[dict]:

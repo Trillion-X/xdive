@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "description": "Open DATA policy for reaching a computer with its foreground app closed, waking a sleeping computer via an awake LAN helper (Wake-on-LAN), and refusing wrong-computer delivery.",
+  "allowed_actor_kinds": ["person", "agent", "script", "device", "system"],
+  "computer_states": ["awake_app_open", "awake_app_closed", "sleeping", "offline"],
+  "allow_fallback_to_wrong_computer": false,
+  "wol_magic_packet": {
+    "sync_bytes_hex": "ffffffffffff",
+    "mac_repetitions": 16,
+    "expected_length_bytes": 102,
+    "default_udp_port": 9
+  },
+  "wake_timeout_ms": 12000,
+  "max_queued_lines_per_computer": 128,
+  "reason_codes": {
+    "unknown_computer_pin": "Requested computer '{computer_id}' is unknown or unregistered; refused without rerouting.",
+    "missing_capability": "Computer '{computer_id}' cannot run required capability '{capability}'; refused without rerouting.",
+    "computer_offline_no_wake": "Computer '{computer_id}' is offline and cannot be woken.",
+    "no_awake_wake_helper": "Sleeping computer '{computer_id}' has no awake LAN helper on segment '{lan_segment}' to send Wake-on-LAN.",
+    "invalid_mac_address": "Computer MAC address must be 6 hex octets to build a Wake-on-LAN magic packet.",
+    "empty_line_text": "Spoken or typed line payload cannot be empty."
+  }
+}

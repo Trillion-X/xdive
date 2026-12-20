@@ -1,0 +1,32 @@
+{
+  "_what": "Open BUDAG DATA rules for V46-tl751: every factual claim must name concrete file path + line number, database row ID, and timestamp, and must reject vague unnamed nouns.",
+  "schema_version": "1.0.0",
+  "hooks_independent": true,
+  "exempt_backtick_code_spans": true,
+  "banned_vague_terms": [
+    "engine",
+    "worker",
+    "helper",
+    "small model",
+    "background job",
+    "some script",
+    "the system",
+    "the backend"
+  ],
+  "required_citations": [
+    "file_path_line",
+    "database_row_id",
+    "timestamp"
+  ],
+  "patterns": {
+    "file_path_line": "(?:[A-Za-z0-9_./-]+\\.[A-Za-z0-9]{1,8}(?::\\d+(?:-\\d+)?|#L\\d+(?:-L?\\d+)?))",
+    "database_row_id": "(?:record:[a-z0-9:_-]+|[a-z_]+\\.[a-z_]+#[a-zA-Z0-9:_-]+|row(?:_id)?=[A-Za-z0-9:_-]+)",
+    "timestamp": "(?:\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?(?:Z|[+-]\\d{2}:?\\d{2}|\\s?(?:UTC|CST|CDT|EST|EDT|PST|PDT))|\\d{1,2}:\\d{2}\\s?(?:AM|PM)\\s+(?:UTC|CST|CDT|EST|EDT|PST|PDT))"
+  },
+  "reason_codes": {
+    "vague_term_used": "Claim used a banned vague noun instead of naming the concrete file, tool, or model.",
+    "missing_file_path_line": "Claim did not name a file path and line number.",
+    "missing_database_row_id": "Claim did not cite a database row identifier.",
+    "missing_timestamp": "Claim did not include a concrete date/time stamp."
+  }
+}

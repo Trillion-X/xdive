@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "policy_id": "v71-fault-to-patch-and-live-oracle-rl-v53",
+  "target_plan_step": "V53",
+  "source_provenance": {
+    "source_step": "V71",
+    "reference_repo": "alesha-pro/llm.asm",
+    "reference_commit": "3aa1d9f",
+    "licence": "MIT",
+    "adoption_decision": "ideas_carried_no_code_adoption",
+    "claimed_footprint_kb": 113,
+    "measured_footprint_kb": 1638,
+    "footprint_claim_confirmed": false,
+    "carried_ideas": [
+      "bounded_fault_to_patch_loop",
+      "live_oracle_deterministic_reward_scoring"
+    ]
+  },
+  "max_patch_attempts": 3,
+  "max_footprint_ratio_tolerance": 1.25,
+  "reward_weights": {
+    "oracle_pass": 1.0,
+    "regression_penalty": -2.0,
+    "attempt_step_penalty": -0.1
+  },
+  "allowed_fault_classes": [
+    "selector_miss",
+    "timing_race",
+    "focus_drift",
+    "bounds_clip",
+    "schema_mismatch"
+  ],
+  "reason_codes": {
+    "code_adoption_forbidden": "Reference source is marked ideas_carried_no_code_adoption; direct code copy is refused.",
+    "unconfirmed_footprint_claim": "Claimed binary/bundle footprint diverges from measured footprint beyond tolerance.",
+    "unknown_fault_class": "Fault class is not declared in the fault-to-patch policy.",
+    "patch_attempt_budget_exhausted": "Bounded fault-to-patch attempt limit exceeded; halting loop fail-closed.",
+    "missing_oracle_verdict": "Every patch attempt must be scored against a live deterministic oracle verdict."
+  }
+}

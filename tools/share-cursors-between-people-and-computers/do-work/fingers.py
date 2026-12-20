@@ -111,6 +111,330 @@ def _dist(a, b, aspect: float) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
+def _lm_xyz(lm) -> tuple[float, float, float]:
+    """Extract mirrored 3D normalized coordinates ``(1 - x, y, z)`` from a hand landmark."""
+    return (
+        1.0 - float(getattr(lm, "x", 0.0)),
+        float(getattr(lm, "y", 0.0)),
+        float(getattr(lm, "z", 0.0)),
+    )
+
+
+def _dist3(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    dx = a[0] - b[0]
+    dy = a[1] - b[1]
+    dz = a[2] - b[2]
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+
+# Finger (tip, mcp) MediaPipe landmark pairs for the four non-thumb fingers.
+_NON_THUMB_PAIRS: tuple[tuple[str, int, int], ...] = (
+    ("index", 8, 5),
+    ("middle", 12, 9),
+    ("ring", 16, 13),
+    ("pinky", 20, 17),
+)
+
+
+def _finger_extension_ratios(lms, aspect: float) -> dict[str, float]:
+    """Return ``tip_to_wrist / mcp_to_wrist`` for index, middle, ring, and pinky."""
+    if len(lms) <= 20:
+        return {}
+    wrist = lms[0]
+    ratios: dict[str, float] = {}
+    for name, tip_idx, mcp_idx in _NON_THUMB_PAIRS:
+        mcp_d = max(_dist(wrist, lms[mcp_idx], aspect), 1e-6)
+        tip_d = _dist(wrist, lms[tip_idx], aspect)
+        ratios[name] = tip_d / mcp_d
+    return ratios
+
+
+def _palm_center_lm(lms):
+    """Return a synthetic landmark at the average of wrist (0) and middle MCP (9)."""
+    class _Pt:
+        __slots__ = ("x", "y", "z")
+
+        def __init__(self, x: float, y: float, z: float) -> None:
+            self.x = x
+            self.y = y
+            self.z = z
+
+    return _Pt(
+        (float(lms[0].x) + float(lms[9].x)) * 0.5,
+        (float(lms[0].y) + float(lms[9].y)) * 0.5,
+        (float(getattr(lms[0], "z", 0.0)) + float(getattr(lms[9], "z", 0.0))) * 0.5,
+    )
+
+
+class AppTargetedSink:
+    """V72-1a/1b/1c app-targeted input delivery sink (scroll, palm pause, palm drag).
+
+    Delivers events ONLY through an explicit callback or macOS ``CGEventPostToPid`` with a
+    private event source (``kCGEventSourceStatePrivate``). NEVER calls ``_post_system`` and
+    NEVER posts to a global HID tap.
+    """
+
+    def __init__(
+        self,
+        *,
+        target_pid: int | None = None,
+        dispatch=None,
+    ) -> None:
+        if target_pid is not None and int(target_pid) <= 0:
+            raise ValueError(f"target_pid must be a positive OS PID, got {target_pid!r}")
+        self.target_pid = int(target_pid) if target_pid is not None else None
+        self._dispatch = dispatch
+        self.events: list[dict] = []
+
+    def emit(self, event: dict) -> dict:
+        payload = dict(event)
+        payload.setdefault("delivery_path", "app_targeted_pid")
+        if self.target_pid is not None:
+            payload.setdefault("target_pid", self.target_pid)
+        self.events.append(payload)
+        if self._dispatch is not None:
+            self._dispatch(payload)
+            return payload
+        if self.target_pid is not None:
+            self._post_to_pid(payload)
+        return payload
+
+    def _post_to_pid(self, payload: dict) -> None:
+        """Deliver scroll or drag events directly to ``self.target_pid`` via ``CGEventPostToPid``."""
+        kind = payload.get("kind")
+        if kind == "palm_pause":
+            # Pause/resume is an internal control state event, no OS mouse event needed.
+            return
+        import Quartz as Q
+
+        src = Q.CGEventSourceCreate(Q.kCGEventSourceStatePrivate)
+        x = float(payload.get("x", 0.0))
+        y = float(payload.get("y", 0.0))
+        if kind == "scroll":
+            dy = int(round(float(payload.get("dy", 0.0))))
+            dx = int(round(float(payload.get("dx", 0.0))))
+            ev = Q.CGEventCreateScrollWheelEvent(src, Q.kCGScrollEventUnitPixel, 2, dy, dx)
+        elif kind == "palm_drag_start":
+            ev = Q.CGEventCreateMouseEvent(src, Q.kCGEventLeftMouseDown, (x, y), Q.kCGMouseButtonLeft)
+        elif kind == "palm_drag_move":
+            ev = Q.CGEventCreateMouseEvent(src, Q.kCGEventLeftMouseDragged, (x, y), Q.kCGMouseButtonLeft)
+        elif kind == "palm_drag_end":
+            ev = Q.CGEventCreateMouseEvent(src, Q.kCGEventLeftMouseUp, (x, y), Q.kCGMouseButtonLeft)
+        else:
+            return
+        if ev is not None:
+            Q.CGEventPostToPid(self.target_pid, ev)
+
+
+def load_3d_verb_rows(settings: dict | None = None) -> list[dict]:
+    """Return V73 2g 3D hand cursor verb rows from ``read-data/settings.json``."""
+    cfg = settings if settings is not None else SETTINGS
+    rows_3d = cfg.get("verbs_3d")
+    return [dict(r) for r in rows_3d] if isinstance(rows_3d, list) else []
+
+
+class HandVerb3DEvaluator:
+    """V73 2g deterministic evaluator for 3D hand cursor verbs: ``point``, ``target``, ``path``, ``volume``."""
+
+    def __init__(self, verb_rows: list[dict] | None = None) -> None:
+        rows_list = verb_rows if verb_rows is not None else load_3d_verb_rows()
+        self.rows_by_verb: dict[str, dict] = {
+            str(r["verb"]): dict(r) for r in rows_list if isinstance(r, dict) and r.get("verb")
+        }
+        self._dwell_anchor: dict[str, tuple[tuple[float, float, float], float]] = {}
+        self._target_locked: dict[str, bool] = {}
+        self._path_points: dict[str, list[list[float]]] = {}
+        self.events: list[dict] = []
+
+    def evaluate(
+        self,
+        hand_landmarks_list,
+        handedness_list,
+        *,
+        aspect: float,
+        now: float,
+        pinched_by_hand: dict[str, bool] | None = None,
+    ) -> list[dict]:
+        """Evaluate all configured 3D verbs for one frame and return emitted verb events."""
+        frame_events: list[dict] = []
+        pinched_map = pinched_by_hand or {}
+        hands_data: list[tuple[str, Any, dict[str, float]]] = []
+        for hi, lms in enumerate(hand_landmarks_list or ()):
+            if len(lms) <= 20:
+                continue
+            hand = handedness_list[hi][0].category_name[0] if hi < len(handedness_list) else ("R" if hi == 0 else "L")
+            ratios = _finger_extension_ratios(lms, aspect)
+            hands_data.append((hand, lms, ratios))
+
+        # 1. Single-hand verbs: point, target, path
+        point_cfg = self.rows_by_verb.get("point")
+        target_cfg = self.rows_by_verb.get("target")
+        path_cfg = self.rows_by_verb.get("path")
+
+        seen_hands: set[str] = set()
+        for hand, lms, ratios in hands_data:
+            seen_hands.add(hand)
+            is_pinched = bool(pinched_map.get(hand, False))
+
+            # Verb: point (index extended, middle/ring/pinky curled -> 3D unit ray)
+            is_pointing = False
+            if point_cfg is not None and ratios:
+                idx_min = float(point_cfg.get("index_extension_min", 1.35))
+                other_max = float(point_cfg.get("other_curled_max", 1.15))
+                if (
+                    ratios.get("index", 0.0) >= idx_min
+                    and ratios.get("middle", 9.0) <= other_max
+                    and ratios.get("ring", 9.0) <= other_max
+                    and ratios.get("pinky", 9.0) <= other_max
+                ):
+                    is_pointing = True
+                    from_i = int(point_cfg.get("ray_from_landmark", 5))
+                    to_i = int(point_cfg.get("ray_to_landmark", 8))
+                    origin = _lm_xyz(lms[from_i])
+                    tip = _lm_xyz(lms[to_i])
+                    dx, dy, dz = tip[0] - origin[0], tip[1] - origin[1], tip[2] - origin[2]
+                    norm = math.sqrt(dx * dx + dy * dy + dz * dz) or 1.0
+                    direction = [round(dx / norm, 6), round(dy / norm, 6), round(dz / norm, 6)]
+                    frame_events.append(
+                        {
+                            "verb_id": point_cfg.get("id", "verb:3d:point"),
+                            "verb": "point",
+                            "hand": hand,
+                            "timestamp": now,
+                            "origin": [round(origin[0], 6), round(origin[1], 6), round(origin[2], 6)],
+                            "tip": [round(tip[0], 6), round(tip[1], 6), round(tip[2], 6)],
+                            "direction": direction,
+                        }
+                    )
+
+            # Verb: target (3D anchor lock by dwell or pinch confirmation)
+            if target_cfg is not None:
+                anchor_i = int(target_cfg.get("anchor_landmark", 8))
+                pt = _lm_xyz(lms[anchor_i])
+                max_jitter = float(target_cfg.get("max_jitter_norm", 0.035))
+                dwell_req = float(target_cfg.get("dwell_seconds", 0.35))
+                pinch_ok = bool(target_cfg.get("pinch_confirm", True))
+
+                if pinch_ok and is_pinched:
+                    self._dwell_anchor[hand] = (pt, now)
+                    self._target_locked[hand] = True
+                    frame_events.append(
+                        {
+                            "verb_id": target_cfg.get("id", "verb:3d:target"),
+                            "verb": "target",
+                            "hand": hand,
+                            "timestamp": now,
+                            "point": [round(pt[0], 6), round(pt[1], 6), round(pt[2], 6)],
+                            "locked_by": "pinch",
+                            "dwell_s": 0.0,
+                        }
+                    )
+                elif is_pointing:
+                    prev = self._dwell_anchor.get(hand)
+                    if prev is None or _dist3(prev[0], pt) > max_jitter:
+                        self._dwell_anchor[hand] = (pt, now)
+                        self._target_locked[hand] = False
+                    else:
+                        elapsed = now - prev[1]
+                        if elapsed >= dwell_req:
+                            self._target_locked[hand] = True
+                            frame_events.append(
+                                {
+                                    "verb_id": target_cfg.get("id", "verb:3d:target"),
+                                    "verb": "target",
+                                    "hand": hand,
+                                    "timestamp": now,
+                                    "point": [round(pt[0], 6), round(pt[1], 6), round(pt[2], 6)],
+                                    "locked_by": "dwell",
+                                    "dwell_s": round(elapsed, 4),
+                                }
+                            )
+                else:
+                    self._dwell_anchor.pop(hand, None)
+                    self._target_locked[hand] = False
+
+            # Verb: path (3D polyline trail while pinching or moving in point trace)
+            if path_cfg is not None:
+                trace_i = int(path_cfg.get("trace_landmark", 8))
+                min_step = float(path_cfg.get("min_step_norm", 0.015))
+                max_pts = int(path_cfg.get("max_points", 256))
+                if is_pinched or is_pointing:
+                    pt = _lm_xyz(lms[trace_i])
+                    pts = self._path_points.setdefault(hand, [])
+                    if not pts or _dist3(tuple(pts[-1]), pt) >= min_step:
+                        if len(pts) < max_pts:
+                            pts.append([round(pt[0], 6), round(pt[1], 6), round(pt[2], 6)])
+                    if len(pts) >= 2:
+                        total_len = sum(_dist3(tuple(pts[i - 1]), tuple(pts[i])) for i in range(1, len(pts)))
+                        frame_events.append(
+                            {
+                                "verb_id": path_cfg.get("id", "verb:3d:path"),
+                                "verb": "path",
+                                "hand": hand,
+                                "timestamp": now,
+                                "points": [list(p) for p in pts],
+                                "point_count": len(pts),
+                                "length_3d": round(total_len, 6),
+                                "closed": False,
+                            }
+                        )
+                elif hand in self._path_points:
+                    pts = self._path_points.pop(hand)
+                    if len(pts) >= 2:
+                        total_len = sum(_dist3(tuple(pts[i - 1]), tuple(pts[i])) for i in range(1, len(pts)))
+                        frame_events.append(
+                            {
+                                "verb_id": path_cfg.get("id", "verb:3d:path"),
+                                "verb": "path",
+                                "hand": hand,
+                                "timestamp": now,
+                                "points": [list(p) for p in pts],
+                                "point_count": len(pts),
+                                "length_3d": round(total_len, 6),
+                                "closed": True,
+                            }
+                        )
+
+        # Clean up tracking state for vanished hands
+        for stale in list(self._dwell_anchor):
+            if stale not in seen_hands:
+                self._dwell_anchor.pop(stale, None)
+                self._target_locked.pop(stale, None)
+        for stale in list(self._path_points):
+            if stale not in seen_hands:
+                self._path_points.pop(stale, None)
+
+        # 2. Two-hand verb: volume (3D bounding box across two tracked hands)
+        volume_cfg = self.rows_by_verb.get("volume")
+        if volume_cfg is not None and len(hands_data) >= 2:
+            corner_i = int(volume_cfg.get("corner_landmark", 8))
+            min_ext = float(volume_cfg.get("min_extent_norm", 0.04))
+            a = _lm_xyz(hands_data[0][1][corner_i])
+            b = _lm_xyz(hands_data[1][1][corner_i])
+            mn = [round(min(a[i], b[i]), 6) for i in range(3)]
+            mx = [round(max(a[i], b[i]), 6) for i in range(3)]
+            ext = [round(mx[i] - mn[i], 6) for i in range(3)]
+            if max(ext) >= min_ext:
+                center = [round((mn[i] + mx[i]) * 0.5, 6) for i in range(3)]
+                vol = round(ext[0] * ext[1] * ext[2], 8)
+                frame_events.append(
+                    {
+                        "verb_id": volume_cfg.get("id", "verb:3d:volume"),
+                        "verb": "volume",
+                        "hands": [hands_data[0][0], hands_data[1][0]],
+                        "timestamp": now,
+                        "min": mn,
+                        "max": mx,
+                        "center": center,
+                        "extent": ext,
+                        "volume_units": vol,
+                    }
+                )
+
+        self.events.extend(frame_events)
+        return frame_events
+
+
 def _post_system(kind: str, x: float, y: float, *, fixture_only: bool = False) -> None:
     if fixture_only or is_fixture_only_env():
         raise GlobalInputRefusedError(
@@ -137,12 +461,16 @@ class FingerTracker:
         db_path: str | None,
         *,
         fixture_only: bool = False,
+        target_pid: int | None = None,
+        app_sink: AppTargetedSink | None = None,
+        settings: dict | None = None,
     ):
         self.fixture_only = bool(fixture_only or is_fixture_only_env() or mode == "fixture")
         if self.fixture_only and mode == "system":
             raise GlobalInputRefusedError(
                 "fixture-only fence: FingerTracker refuses mode='system' when fixture_only is active"
             )
+        self.settings = settings if settings is not None else SETTINGS
         self.person = person
         self.mode = mode
         self.overlay = overlay
@@ -153,10 +481,10 @@ class FingerTracker:
         self.pinched: dict[str, bool] = {}
         self.clicks: dict[str, int] = {}
         self.grabs: dict[str, str] = {}  # person cursor id -> AI row id it holds
-        self.grab_radius = SETTINGS["grab_radius_points"]
-        self.alpha = SETTINGS["smooth"]
-        self.close = SETTINGS["pinch"]["close"]
-        self.open = SETTINGS["pinch"]["open"]
+        self.grab_radius = self.settings["grab_radius_points"]
+        self.alpha = self.settings["smooth"]
+        self.close = self.settings["pinch"]["close"]
+        self.open = self.settings["pinch"]["open"]
         self.system_down = False
         self.last_plate_angle_deg: float | None = None
         self.frame_ms: list[float] = []
@@ -164,6 +492,19 @@ class FingerTracker:
         self.frames = 0
         self.rows_written = 0
         self.grab_events: list[dict] = []
+        # V72-1a/1b/1c: app-targeted scroll, palm pause, palm drag (never _post_system or HID tap)
+        self.app_sink = app_sink if app_sink is not None else (
+            AppTargetedSink(target_pid=target_pid) if target_pid is not None else None
+        )
+        self.paused = False
+        self._palm_open_since: dict[str, float] = {}
+        self._palm_pause_cooldown_until: dict[str, float] = {}
+        self._scroll_prev: dict[str, tuple[float, float]] = {}
+        self._palm_drag_active: dict[str, tuple[float, float]] = {}
+        self.gesture_events: list[dict] = []
+        # V73 2g: 3D hand cursor verbs (point, target, path, volume) from DATA rows
+        self.verb_3d = HandVerb3DEvaluator(load_3d_verb_rows(self.settings))
+        self.last_3d_verbs: list[dict] = []
 
     def cursor_id(self, hand: str, finger: str) -> str:
         return f"{self.person}:{hand}-{finger}"
@@ -185,14 +526,171 @@ class FingerTracker:
                 found.append((d, r))
         return [r for _, r in sorted(found, key=lambda t: t[0])]
 
+    def _step_app_targeted_gestures(self, hand: str, lms, aspect: float, now: float) -> None:
+        """V72-1a/1b/1c: evaluate palm pause, two-finger scroll, and palm drag through ``self.app_sink``.
+
+        NEVER calls ``_post_system`` or global HID taps.
+        """
+        if len(lms) <= 20:
+            return
+        gcfg = self.settings.get("app_targeted_gestures") or {}
+        pause_cfg = gcfg.get("palm_pause") or {}
+        scroll_cfg = gcfg.get("scroll") or {}
+        drag_cfg = gcfg.get("palm_drag") or {}
+
+        ratios = _finger_extension_ratios(lms, aspect)
+        if not ratios:
+            return
+        palm_x, palm_y = self._to_screen(_palm_center_lm(lms))
+
+        # 1. V72-1b Palm Pause (open palm dwell toggles pause/resume)
+        pause_ext = float(pause_cfg.get("extension_ratio", 1.35))
+        open_min = int(pause_cfg.get("open_fingers_min", 4))
+        dwell_s = float(pause_cfg.get("dwell_seconds", 0.65))
+        cooldown_s = float(pause_cfg.get("cooldown_seconds", 0.8))
+        extended_count = sum(1 for r in ratios.values() if r >= pause_ext)
+        is_open_palm = extended_count >= open_min
+
+        if is_open_palm:
+            if now >= self._palm_pause_cooldown_until.get(hand, 0.0):
+                started = self._palm_open_since.setdefault(hand, now)
+                if now - started >= dwell_s:
+                    self.paused = not self.paused
+                    self._palm_open_since.pop(hand, None)
+                    self._palm_pause_cooldown_until[hand] = now + cooldown_s
+                    ev = {
+                        "kind": "palm_pause",
+                        "paused": self.paused,
+                        "hand": hand,
+                        "x": round(palm_x, 2),
+                        "y": round(palm_y, 2),
+                        "timestamp": now,
+                    }
+                    self.gesture_events.append(ev)
+                    if self.app_sink is not None:
+                        self.app_sink.emit(ev)
+            # Clear active drag/scroll tracking while palm is open
+            self._scroll_prev.pop(hand, None)
+            if hand in self._palm_drag_active:
+                self._end_palm_drag(hand, palm_x, palm_y, now)
+            return
+        else:
+            self._palm_open_since.pop(hand, None)
+
+        # While paused, suppress scroll and palm drag delivery
+        if self.paused:
+            self._scroll_prev.pop(hand, None)
+            if hand in self._palm_drag_active:
+                self._end_palm_drag(hand, palm_x, palm_y, now)
+            return
+
+        # 2. V72-1a App-targeted two-finger scroll (index + middle extended, ring + pinky curled)
+        sc_ext = float(scroll_cfg.get("extension_ratio", 1.35))
+        sc_curl = float(scroll_cfg.get("curl_ratio", 1.15))
+        is_scroll_pose = (
+            ratios.get("index", 0.0) >= sc_ext
+            and ratios.get("middle", 0.0) >= sc_ext
+            and ratios.get("ring", 9.0) <= sc_curl
+            and ratios.get("pinky", 9.0) <= sc_curl
+        )
+        if is_scroll_pose:
+            ix, iy = self._to_screen(lms[8])
+            mx, my = self._to_screen(lms[12])
+            mid_x, mid_y = (ix + mx) * 0.5, (iy + my) * 0.5
+            prev = self._scroll_prev.get(hand)
+            self._scroll_prev[hand] = (mid_x, mid_y)
+            if prev is not None:
+                raw_dx = mid_x - prev[0]
+                raw_dy = mid_y - prev[1]
+                deadzone = float(scroll_cfg.get("deadzone_px", 4.0))
+                gain = float(scroll_cfg.get("gain", 1.2))
+                max_d = float(scroll_cfg.get("max_delta_per_frame", 48.0))
+                sign = -1.0 if bool(scroll_cfg.get("invert", False)) else 1.0
+                if abs(raw_dy) >= deadzone or abs(raw_dx) >= deadzone:
+                    dy = max(-max_d, min(max_d, raw_dy * gain * sign))
+                    dx = max(-max_d, min(max_d, raw_dx * gain * sign))
+                    ev = {
+                        "kind": "scroll",
+                        "hand": hand,
+                        "x": round(mid_x, 2),
+                        "y": round(mid_y, 2),
+                        "dx": round(dx, 3),
+                        "dy": round(dy, 3),
+                        "timestamp": now,
+                    }
+                    self.gesture_events.append(ev)
+                    if self.app_sink is not None:
+                        self.app_sink.emit(ev)
+            if hand in self._palm_drag_active:
+                self._end_palm_drag(hand, palm_x, palm_y, now)
+            return
+        else:
+            self._scroll_prev.pop(hand, None)
+
+        # 3. V72-1c App-targeted palm drag (closed fist/palm drags without _post_system)
+        drag_curl = float(drag_cfg.get("curl_ratio", 0.95))
+        closed_min = int(drag_cfg.get("closed_fingers_min", 4))
+        min_move = float(drag_cfg.get("min_move_px", 2.5))
+        curled_count = sum(1 for r in ratios.values() if r <= drag_curl)
+        is_closed_palm = curled_count >= closed_min
+
+        if is_closed_palm:
+            if hand not in self._palm_drag_active:
+                self._palm_drag_active[hand] = (palm_x, palm_y)
+                ev = {
+                    "kind": "palm_drag_start",
+                    "hand": hand,
+                    "x": round(palm_x, 2),
+                    "y": round(palm_y, 2),
+                    "timestamp": now,
+                }
+                self.gesture_events.append(ev)
+                if self.app_sink is not None:
+                    self.app_sink.emit(ev)
+            else:
+                ox, oy = self._palm_drag_active[hand]
+                if math.hypot(palm_x - ox, palm_y - oy) >= min_move:
+                    self._palm_drag_active[hand] = (palm_x, palm_y)
+                    ev = {
+                        "kind": "palm_drag_move",
+                        "hand": hand,
+                        "x": round(palm_x, 2),
+                        "y": round(palm_y, 2),
+                        "dx": round(palm_x - ox, 2),
+                        "dy": round(palm_y - oy, 2),
+                        "timestamp": now,
+                    }
+                    self.gesture_events.append(ev)
+                    if self.app_sink is not None:
+                        self.app_sink.emit(ev)
+        elif hand in self._palm_drag_active:
+            self._end_palm_drag(hand, palm_x, palm_y, now)
+
+    def _end_palm_drag(self, hand: str, x: float, y: float, now: float) -> None:
+        self._palm_drag_active.pop(hand, None)
+        ev = {
+            "kind": "palm_drag_end",
+            "hand": hand,
+            "x": round(x, 2),
+            "y": round(y, 2),
+            "timestamp": now,
+        }
+        self.gesture_events.append(ev)
+        if self.app_sink is not None:
+            self.app_sink.emit(ev)
+
     def step(self, result, aspect: float, now: float) -> None:
         batch: list[dict] = []
         seen_ids: set[str] = set()
+        seen_hands: set[str] = set()
+        pinched_by_hand: dict[str, bool] = {}
         self.last_plate_angle_deg = hand_plate_angle_deg(result.hand_landmarks, aspect=aspect)
         for hi, lms in enumerate(result.hand_landmarks):
             self.hands_seen += 1
             hand = result.handedness[hi][0].category_name[0]  # 'L' or 'R' (camera's view, mirrored)
+            seen_hands.add(hand)
             scale = max(_dist(lms[0], lms[9], aspect), 1e-6)  # wrist to middle knuckle
+            hand_pinched = False
             for finger, idx in FINGERS.items():
                 cid = self.cursor_id(hand, finger)
                 seen_ids.add(cid)
@@ -208,6 +706,8 @@ class FingerTracker:
                 if finger != "thumb":
                     ratio = _dist(lms[THUMB], tip, aspect) / scale
                     pinch_now = ratio < self.close or (was and ratio < self.open)
+                if finger == "index" and pinch_now:
+                    hand_pinched = True
                 self.pinched[cid] = pinch_now
                 if pinch_now and not was:
                     self.clicks[cid] = self.clicks.get(cid, 0) + 1
@@ -231,6 +731,27 @@ class FingerTracker:
                 })
                 if self.mode == "system" and hand == "R" and finger == "index":
                     self._system_pointer(sx, sy, pinch_now, was)
+            pinched_by_hand[hand] = hand_pinched
+            self._step_app_targeted_gestures(hand, lms, aspect, now)
+        # Release any active palm drags for hands that left frame
+        for stale_hand in list(self._palm_drag_active):
+            if stale_hand not in seen_hands:
+                ox, oy = self._palm_drag_active[stale_hand]
+                self._end_palm_drag(stale_hand, ox, oy, now)
+        for stale_hand in list(self._scroll_prev):
+            if stale_hand not in seen_hands:
+                self._scroll_prev.pop(stale_hand, None)
+        for stale_hand in list(self._palm_open_since):
+            if stale_hand not in seen_hands:
+                self._palm_open_since.pop(stale_hand, None)
+        # V73 2g: evaluate 3D hand cursor verbs (point, target, path, volume)
+        self.last_3d_verbs = self.verb_3d.evaluate(
+            result.hand_landmarks,
+            result.handedness,
+            aspect=aspect,
+            now=now,
+            pinched_by_hand=pinched_by_hand,
+        )
         # A finger no longer tracked stops being a pointer: its pinch ends with it.
         for cid in list(self.pinched):
             if cid not in seen_ids and self.pinched[cid]:

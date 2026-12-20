@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "description": "Open DATA policy enforcing reuse of existing asset libraries before creating net-new assets and filing every new asset into its library.",
+  "allowed_actor_kinds": ["person", "agent", "script", "device", "system"],
+  "asset_kinds": {
+    "sound_effect": {"min_reuse_score": 0.50, "max_duration_diff_sec": 3.0},
+    "music_track": {"min_reuse_score": 0.50, "max_duration_diff_sec": 30.0},
+    "motion_template": {"min_reuse_score": 0.55, "max_duration_diff_sec": 10.0},
+    "b_roll_clip": {"min_reuse_score": 0.50, "max_duration_diff_sec": 15.0},
+    "graphic_pack": {"min_reuse_score": 0.55, "max_duration_diff_sec": 10.0}
+  },
+  "require_filing_on_new_asset": true,
+  "required_filing_fields": ["asset_id", "kind", "tags", "content_sha256", "source_provenance"],
+  "allowed_override_sources": ["person_explicit_request"],
+  "reason_codes": {
+    "unknown_asset_kind": "Requested asset kind is not declared in open asset_kinds policy.",
+    "existing_asset_must_be_reused": "Matching assets already exist in the library; reuse them before generating a new asset.",
+    "unfiled_new_asset": "Every net-new or extracted asset must include required filing metadata and be registered in its library.",
+    "duplicate_content_hash": "An asset with this exact content_sha256 is already filed in the library.",
+    "invalid_override_source": "Override to bypass an existing library match requires an allowed person_explicit_request source."
+  }
+}

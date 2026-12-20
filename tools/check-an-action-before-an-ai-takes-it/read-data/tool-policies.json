@@ -131,5 +131,42 @@
       "device-in-hand",
       "write_secret"
     ]
+  },
+  "payment_approval": {
+    "_what": "V72-2d: Every purchase or billing action by any AI/agent sits behind approval_kind 'payment', which only the owner may grant. Open glob patterns; never hardcoded in code.",
+    "approval_kind": "payment",
+    "required_grantor_roles": [
+      "owner"
+    ],
+    "forbid_self_grant": true,
+    "default_max_ttl_seconds": 300,
+    "purchase_tool_patterns": [
+      "tool:open-the-billing-page-for-one-purchase-and-show-the-card",
+      "tool:show-one-purchase-plan-card-and-receipts",
+      "*purchase*",
+      "*billing*",
+      "*checkout*",
+      "*payment*"
+    ],
+    "purchase_verb_patterns": [
+      "pay*",
+      "buy*",
+      "purchase*",
+      "checkout*",
+      "charge*",
+      "subscribe*",
+      "order*",
+      "place_order*",
+      "open_billing*"
+    ],
+    "refusal_reasons": {
+      "missing_grant": "Purchase refused: agent buying requires explicit owner approval with approval_kind='payment'.",
+      "wrong_approval_kind": "Purchase refused: grant approval_kind does not match required 'payment'.",
+      "unauthorized_grantor": "Purchase refused: approval_kind='payment' may only be granted by the owner.",
+      "self_grant": "Purchase refused: an actor cannot self-grant approval_kind='payment'.",
+      "expired_grant": "Purchase refused: payment approval grant has expired.",
+      "amount_exceeded": "Purchase refused: requested purchase amount exceeds the approved payment cap.",
+      "target_mismatch": "Purchase refused: payment approval grant does not cover this tool or merchant."
+    }
   }
 }

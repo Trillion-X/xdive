@@ -33,6 +33,100 @@ from typing import Any, Callable, Iterable
 _TOOL_ROOT = Path(__file__).resolve().parents[1]
 _NAMING_STYLES_PATH = _TOOL_ROOT / "read-data" / "naming-styles.json"
 _NAMING_STYLES_CACHE: tuple[float, dict[str, Any]] | None = None
+_VOICE_TIERS_PATH = _TOOL_ROOT / "read-data" / "voice-tiers.json"
+_VOICE_TIERS_CACHE: tuple[float, dict[str, Any]] | None = None
+
+
+class PaidVoiceNotPickedError(PermissionError):
+    """Raised when a paid voice is requested without explicit user selection (V25)."""
+
+
+def load_voice_tiers(path: Path | None = None) -> dict[str, Any]:
+    """Load open BUDAG DATA from ``read-data/voice-tiers.json`` (mtime-cached)."""
+    global _VOICE_TIERS_CACHE
+    target = path or _VOICE_TIERS_PATH
+    if not target.is_file():
+        return {
+            "free_prefixes": ["record:voice:kokoro-", "local:", "macos:"],
+            "paid_prefixes": ["record:voice:elevenlabs-", "elevenlabs:", "paid:"],
+            "paid_providers": ["elevenlabs", "openai", "cartesia"],
+            "default_local_fallback": "record:voice:kokoro-af_alloy",
+            "refusal_message": "Paid voice '{voice}' is only allowed when explicitly picked by the person; falling back to local voice '{fallback}'.",
+        }
+    mtime = target.stat().st_mtime
+    if path is None and _VOICE_TIERS_CACHE is not None and _VOICE_TIERS_CACHE[0] == mtime:
+        return _VOICE_TIERS_CACHE[1]
+    data = json.loads(target.read_text(encoding="utf-8"))
+    if path is None:
+        _VOICE_TIERS_CACHE = (mtime, data)
+    return data
+
+
+def is_paid_voice(
+    voice_id: str | None,
+    voice_meta: dict[str, Any] | None = None,
+    tiers: dict[str, Any] | None = None,
+) -> bool:
+    """True when ``voice_id`` (or its metadata) belongs to a paid TTS tier per ``voice-tiers.json``."""
+    if isinstance(voice_meta, dict):
+        if voice_meta.get("paid") is True:
+            return True
+        if str(voice_meta.get("tier") or "").strip().lower() == "paid":
+            return True
+        prov = str(voice_meta.get("provider") or "").strip().lower()
+        if prov:
+            cfg = tiers if tiers is not None else load_voice_tiers()
+            if prov in {str(p).strip().lower() for p in cfg.get("paid_providers", ())}:
+                return True
+    vid = str(voice_id or "").strip().lower()
+    if not vid:
+        return False
+    cfg = tiers if tiers is not None else load_voice_tiers()
+    for prefix in cfg.get("paid_prefixes", ()):
+        p = str(prefix).strip().lower()
+        if p and vid.startswith(p):
+            return True
+    return False
+
+
+def voice_tier(
+    voice_id: str | None,
+    voice_meta: dict[str, Any] | None = None,
+    tiers: dict[str, Any] | None = None,
+) -> str:
+    """Return ``'paid'`` or ``'free'`` for ``voice_id``."""
+    return "paid" if is_paid_voice(voice_id, voice_meta=voice_meta, tiers=tiers) else "free"
+
+
+def enforce_paid_voice_policy(
+    voice_id: str | None,
+    *,
+    picked_by_user: bool = False,
+    voice_meta: dict[str, Any] | None = None,
+    fallback_voice: str | None = None,
+    strict: bool = False,
+    tiers: dict[str, Any] | None = None,
+) -> tuple[str, bool, str | None]:
+    """Enforce V25: a paid voice may speak ONLY when explicitly picked by the person.
+
+    Returns ``(effective_voice_id, allowed, refusal_reason_or_none)``.
+    If ``strict=True`` and an unpicked paid voice is requested, raises ``PaidVoiceNotPickedError``.
+    """
+    cfg = tiers if tiers is not None else load_voice_tiers()
+    vid = str(voice_id or "").strip()
+    if not vid or not is_paid_voice(vid, voice_meta=voice_meta, tiers=cfg):
+        return vid, True, None
+    if picked_by_user:
+        return vid, True, None
+    fb = str(fallback_voice or cfg.get("default_local_fallback") or "record:voice:kokoro-af_alloy")
+    tmpl = str(
+        cfg.get("refusal_message")
+        or "Paid voice '{voice}' is only allowed when explicitly picked by the person; falling back to local voice '{fallback}'."
+    )
+    reason = tmpl.format(voice=vid, fallback=fb)
+    if strict:
+        raise PaidVoiceNotPickedError(reason)
+    return fb, False, reason
 
 _RUST_SEATS_DIR = Path(__file__).resolve().parent / "rust" / "target" / "release"
 _RUST_LIB_EXT = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
@@ -650,13 +744,18 @@ class Seats:
         tmp.write_text(json.dumps(dict(self.seats), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(tmp, self.store)
 
+    def _free_voices(self) -> list[dict]:
+        """Return only free/local voices eligible for automatic assignment (V25)."""
+        return [v for v in self.voices if not is_paid_voice(str(v.get("id", "")), v)]
+
     def _pick_voice(self, live: Iterable[str], preferred_sex: str | None = None, *, key: str = "") -> str:
-        """Pick a voice balanced by least-used count across live seats (preferring matching sex),
+        """Pick a FREE local voice balanced by least-used count across live seats (preferring matching sex),
         with a deterministic per-key tie-breaker so the same client never drifts across restarts.
 
+        V25: Auto-assignment NEVER selects a paid voice; a paid voice is used only when explicitly picked.
         Never raises even when live seats vastly outnumber available voices.
         """
-        voices = self.voices
+        voices = self._free_voices()
         if not voices:
             return ""
         res = _rust_seats_call(
@@ -669,7 +768,7 @@ class Seats:
                 "key": str(key or ""),
             },
         )
-        if res is not None and isinstance(res.get("voice"), str):
+        if res is not None and isinstance(res.get("voice"), str) and not is_paid_voice(res["voice"]):
             return res["voice"]
         live_keys = {
             resolved
@@ -727,7 +826,7 @@ class Seats:
                 for n in self.names
                 if isinstance(n, dict)
             ],
-            "voices": [{"id": str(v["id"]), "sex": v.get("sex")} for v in self.voices],
+            "voices": [{"id": str(v["id"]), "sex": v.get("sex")} for v in self._free_voices()],
             "live": [str(k) for k in live],
             "provider": str(provider or ""),
             "hint": str(hint or ""),
@@ -871,6 +970,34 @@ class Seats:
         entry = dict.__getitem__(self.seats, resolved)
         entry["name"] = clean
         entry["name_source"] = "renamed"
+        self.save()
+        return entry
+
+    def pick_voice(
+        self,
+        key: str,
+        voice_id: str,
+        *,
+        picked_by_user: bool = True,
+        voice_meta: dict[str, Any] | None = None,
+    ) -> dict:
+        """Per-AI voice picker (V25). Persists the seat's voice and enforces paid-voice-only-when-picked."""
+        resolved = self.seats.resolve_key(key)
+        if resolved is None:
+            raise KeyError(f"unknown seat key: {key!r}")
+        clean = str(voice_id or "").strip()
+        if not clean:
+            raise ValueError("voice_id must not be empty")
+        enforce_paid_voice_policy(
+            clean,
+            picked_by_user=bool(picked_by_user),
+            voice_meta=voice_meta,
+            strict=True,
+        )
+        entry = dict.__getitem__(self.seats, resolved)
+        entry["voice"] = clean
+        entry["voice_picked_by_user"] = bool(picked_by_user)
+        entry["voice_tier"] = voice_tier(clean, voice_meta=voice_meta)
         self.save()
         return entry
 

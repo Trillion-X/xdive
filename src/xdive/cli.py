@@ -10,21 +10,23 @@ import os
 import shutil
 import socket
 import sys
-import textwrap
 import time
 from contextlib import aclosing
 from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status, cli_platform
+from ._budag import rust_daemon_op
 
 
 def _os() -> cli_platform.CliPlatformAdapter:
     return cli_platform.adapter_for(sys.platform)
 from .config import Config, ConfigError, load_config, split_spec
-from .vendors import app_name_table, cli_key_env_table, key_vendor_of, live_default, ping_table
+from . import vendors as _vendors
+from .vendors import app_name_table, cli_key_env_table, live_default, ping_table
 
 DEFAULT_PING_MODELS = ping_table()
+_KEY_VENDOR_MAP = {name: row["key_vendor"] for name, row in _vendors.TABLE.items() if "key_vendor" in row}
 
 
 # --------------------------------------------------------------------- helpers
@@ -44,32 +46,10 @@ def report_width() -> int:
 
 
 def report_lines(text: str, first: str = "", rest: str | None = None) -> list[str]:
-    """`text` broken into lines that fit the terminal, with the continuation
-    indented under `first`. A numbered fix keeps its number on the first line
-    and its words under each other, instead of running back to the margin and
-    losing the list on a narrow window."""
-    width = report_width()
-    if first.strip() and len(first) > width - 8:
-        # The columns in front of the text are already wider than the window:
-        # put the text under them instead of letting it hang off the edge.
-        indent = "    "
-        return [first.rstrip()] + textwrap.wrap(
-            text,
-            width=width,
-            initial_indent=indent,
-            subsequent_indent=indent,
-            break_long_words=False,
-            break_on_hyphens=False,
-        )
-    out = textwrap.wrap(
-        text,
-        width=width,
-        initial_indent=first,
-        subsequent_indent=rest if rest is not None else " " * len(first),
-        break_long_words=False,
-        break_on_hyphens=False,
+    """Wrap report text to terminal width via Rust `xdive-daemon` (`doctor.rs`)."""
+    return list(
+        rust_daemon_op("doctor_report_lines", text=text, first=first, rest=rest, width=report_width())["lines"]
     )
-    return out or [first]
 
 
 def print_report(text: str, first: str = "", rest: str | None = None) -> None:
@@ -78,28 +58,20 @@ def print_report(text: str, first: str = "", rest: str | None = None) -> None:
 
 
 def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
-    for pair in pairs or []:
-        vendor, sep, env = pair.partition("=")
-        if not sep or not env:
-            raise SystemExit(f"--key-env expects VENDOR=ENV_NAME, got {pair!r}")
-        cfg.set_key_env(vendor.strip().lower(), env.strip())
+    if not pairs:
+        return
+    try:
+        parsed = rust_daemon_op("cli_parse_key_envs", pairs=list(pairs))["pairs"]
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    for vendor, env in parsed:
+        cfg.set_key_env(vendor, env)
 
 
 def _config_from_args(args) -> Config:
-    overrides = {
-        "provider": getattr(args, "provider", None),
-        "decider": getattr(args, "decider", None),
-        "max_turns": getattr(args, "max_turns", None),
-        "fps": getattr(args, "fps", None),
-        "display": getattr(args, "display", None),
-        "stt": getattr(args, "stt", None),
-        "stt_language": getattr(args, "stt_language", None),
-        "answer_routes": getattr(args, "answer_routes", None),
-        "runs_dir": getattr(args, "runs_dir", None),
-        "pointer": getattr(args, "pointer", None),
-    }
-    extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
-    cfg = load_config(getattr(args, "config", None), overrides, **extra)
+    raw_args = {k: getattr(args, k, None) for k in ("provider", "decider", "max_turns", "fps", "display", "stt", "stt_language", "answer_routes", "runs_dir", "pointer", "app_provider")}
+    ext = rust_daemon_op("cli_extract_config_overrides", args=raw_args)
+    cfg = load_config(getattr(args, "config", None), ext["overrides"], **ext["extra"])
     from .audio.stt import normalize_language
 
     try:
@@ -113,15 +85,8 @@ def _config_from_args(args) -> Config:
 
 
 def _key_vendor(spec: str) -> str | None:
-    """The vendor whose key a spec needs (None = no key needed; each alias's key_vendor in vendors.json)."""
-    vendor, rest = split_spec(spec)
-    if vendor in ("", "off", "none"):
-        return None
-    if vendor == "structured":
-        return _key_vendor(rest)
-    if vendor in {"jev", "typesafe"} and rest.startswith("openrouter:"):
-        return "openrouter"
-    return key_vendor_of(vendor)
+    """The vendor whose key a spec needs (None = no key needed; delegated to Rust `doctor.rs`)."""
+    return rust_daemon_op("doctor_key_vendor", spec=spec, key_vendor_map=_KEY_VENDOR_MAP).get("vendor")
 
 
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
@@ -132,48 +97,28 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
 # ---------------------------------------------------------------------- doctor
 def _perm_checks_windows() -> list[tuple[str, str, str]]:
     """Windows has no TCC-style permission prompts; report what applies."""
-    rows = []
     try:
         import ctypes
 
         elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         elevated = False
-    rows.append(("Screen capture", "ok", "capture (no permission prompt on Windows)"))
-    rows.append(
-        (
-            "Input injection",
-            "ok" if elevated else "limited",
-            "--live" + ("" if elevated else " (elevated targets need running as administrator)"),
-        )
-    )
+    mic_state = "ok"
     try:
         import sounddevice
     except ImportError:
-        rows.append(("Microphone", "not checked", "--voice needs pip install 'xdive[voice]'"))
-    except Exception:  # PortAudio missing or broken; doctor must still finish.
-        rows.append(("Microphone", "unavailable", "--voice could not load PortAudio"))
+        mic_state = "import_error"
+    except Exception:
+        mic_state = "portaudio_error"
     else:
         try:
-            # Query the same format as mic_chunks without starting a recording.
-            _call_with_timeout(
-                lambda: sounddevice.check_input_settings(samplerate=16000, channels=1, dtype="int16"),
-                _MIC_QUERY_TIMEOUT_S,
-            )
+            _call_with_timeout(lambda: sounddevice.check_input_settings(samplerate=16000, channels=1, dtype="int16"), _MIC_QUERY_TIMEOUT_S)
         except TimeoutError:
-            rows.append(
-                (
-                    "Microphone",
-                    "unverified",
-                    f"--voice: the default input did not answer the 16 kHz mono PCM16 query"
-                    f" within {_MIC_QUERY_TIMEOUT_S:g} s (audio driver stuck?)",
-                )
-            )
+            mic_state = "timeout"
         except Exception:
-            rows.append(("Microphone", "unavailable", "--voice needs a default input supporting 16 kHz mono PCM16"))
-        else:
-            rows.append(("Microphone", "ok", "--voice (default input supports 16 kHz mono PCM16)"))
-    return rows
+            mic_state = "unsupported"
+    rows = rust_daemon_op("cli_format_windows_perms", elevated=elevated, mic_state=mic_state, timeout_s=_MIC_QUERY_TIMEOUT_S)["rows"]
+    return [(str(a), str(b), str(c)) for a, b, c in rows]
 
 
 # A stuck audio driver can block PortAudio's format query forever; doctor gives up after this.
@@ -207,33 +152,28 @@ def _call_with_timeout(fn, timeout_s: float) -> None:
 
 
 def _perm_checks_macos() -> list[tuple[str, str, str]]:
-    rows = []
+    payload: dict = {}
     try:
         import Quartz as Q
 
-        rows.append(("Screen Recording", "ok" if Q.CGPreflightScreenCaptureAccess() else "MISSING", "capture"))
-        rows.append(
-            (
-                "Input Monitoring",
-                "ok" if Q.CGPreflightListenEventAccess() else "MISSING",
-                "user-input interrupt, Esc x2",
-            )
+        payload.update(
+            screen_ok=bool(Q.CGPreflightScreenCaptureAccess()),
+            input_ok=bool(Q.CGPreflightListenEventAccess()),
+            post_ok=bool(Q.CGPreflightPostEventAccess()),
         )
-        rows.append(("Post events", "ok" if Q.CGPreflightPostEventAccess() else "MISSING", "--live injection"))
     except Exception as exc:
-        rows.append(("Quartz", f"ERROR {exc}", ""))
+        payload["quartz_error"] = str(exc)
     from .act.ax import is_trusted
 
-    rows.append(("Accessibility", "ok" if is_trusted() else "MISSING", "AX inspect, --live injection"))
+    payload["ax_ok"] = bool(is_trusted())
     try:
         import AVFoundation as AV
 
-        status = AV.AVCaptureDevice.authorizationStatusForMediaType_(AV.AVMediaTypeAudio)
-        names = {0: "not asked yet", 1: "restricted", 2: "DENIED", 3: "ok"}
-        rows.append(("Microphone", names.get(int(status), str(status)), "--voice"))
+        payload["mic_status"] = int(AV.AVCaptureDevice.authorizationStatusForMediaType_(AV.AVMediaTypeAudio))
     except Exception as exc:
-        rows.append(("Microphone", f"unknown ({type(exc).__name__})", "--voice"))
-    return rows
+        payload["mic_error_type"] = type(exc).__name__
+    rows = rust_daemon_op("cli_format_macos_perms", **payload)["rows"]
+    return [(str(a), str(b), str(c)) for a, b, c in rows]
 
 
 def _perm_checks() -> list[tuple[str, str, str]]:
@@ -243,13 +183,17 @@ def _perm_checks() -> list[tuple[str, str, str]]:
 def _ping_specs(cfg: Config) -> list[str]:
     from .providers import VENDORS
 
-    # Match adapters, not keys: Gemini Live shares a key with the text adapter.
     selected, _ = split_spec(cfg.provider)
-    return [
-        cfg.provider if VENDORS.get(selected) == VENDORS[vendor] else default
-        for vendor, default in DEFAULT_PING_MODELS.items()
-        if cfg.api_key(vendor)
-    ]
+    return list(
+        rust_daemon_op(
+            "cli_ping_specs",
+            provider=cfg.provider,
+            selected_adapter=VENDORS.get(selected),
+            vendor_adapters=VENDORS,
+            default_ping_models=[[v, d] for v, d in DEFAULT_PING_MODELS.items()],
+            active_key_vendors=[v for v in DEFAULT_PING_MODELS if cfg.api_key(v)],
+        )["specs"]
+    )
 
 
 async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
@@ -258,49 +202,24 @@ async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
 
     try:
         p = get_provider(spec, cfg)
-        t0 = time.perf_counter()
-        first = None
-        text = ""
+        t0, first, text = time.perf_counter(), None, ""
         async for chunk in p.stream([Message("user", "Reply with the single word: ok")], max_tokens=20):
             if first is None:
                 first = (time.perf_counter() - t0) * 1000
             text += chunk
-        total = (time.perf_counter() - t0) * 1000
-        if not text.strip():
-            return False, "FAIL no text returned within the 20-token ping limit"
-        return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
+        res = rust_daemon_op("cli_format_ping_result", text=text, first_ms=first or 0.0, total_ms=(time.perf_counter() - t0) * 1000)
     except Exception as exc:
-        return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        res = rust_daemon_op("cli_format_ping_result", exc_type=type(exc).__name__, exc_msg=str(exc))
+    return bool(res["ping_ok"]), str(res["message"])
 
 
 def _is_loopback(url: str) -> bool:
-    import ipaddress
-    from urllib.parse import urlparse
-
-    host = (urlparse(url).hostname or "").strip().lower()
-    if host in {"localhost", "::1"} or host.endswith(".localhost"):
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return bool(rust_daemon_op("doctor_is_loopback", url=url)["loopback"])
 
 
 def _local_server_status(r, url: str) -> str:
-    if r.status_code != 200:
-        return f"HTTP {r.status_code} ({url})"
-    try:
-        payload = r.json()
-    except Exception:
-        return f"unexpected response ({url})"
-    if not isinstance(payload, dict) or "data" not in payload:
-        return f"unexpected response ({url})"
-    data = payload["data"]
-    if data is None:
-        return f"reachable at {url} (0 models)"
-    if not isinstance(data, list):
-        return f"unexpected response ({url})"
-    return f"reachable at {url} ({len(data)} models)"
+    body = r.text if getattr(r, "status_code", 0) == 200 else ""
+    return str(rust_daemon_op("doctor_local_server_status", status_code=int(r.status_code), body=body, url=url)["status"])
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
@@ -331,16 +250,9 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     return out
 
 
-LOCAL_SERVERS = {
-    "ollama": ("Ollama", "ollama serve"),
-    "lmstudio": ("LM Studio", "start the server in LM Studio"),
-    "vllm": ("vLLM", "vllm serve <model>"),
-}
-
-
 def _local_up(local: list[tuple[str, str]]) -> set[str]:
-    """Local servers that answered with at least one model: a server with none cannot run a turn."""
-    return {v for v, s in local if s.startswith("reachable") and not s.endswith("(0 models)")}
+    """Local servers that answered with at least one model (delegated to Rust `doctor.rs`)."""
+    return set(rust_daemon_op("doctor_local_up", local=[[v, s] for v, s in local])["up"])
 
 
 KEY_ENV_FOR = cli_key_env_table()
@@ -369,17 +281,17 @@ def _run_quiet(argv: list[str]):
 
 
 def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
-    """(provider picked in xdive.app, is its key saved in the Keychain).
-
-    Reads the app's settings and asks the Keychain whether an item exists
-    (`security find-generic-password` without -g/-w: attributes only, the key
-    is never read or printed, and there is no prompt)."""
+    """(provider picked in xdive.app, is its key saved in the Keychain)."""
     r = run(["/usr/bin/defaults", "read", APP_ID, "provider"])
-    if r is None or r.returncode != 0 or not r.stdout.strip():
-        return None, None
-    name = r.stdout.strip()
-    account = KEY_ENV_FOR.get(APP_PROVIDERS.get(name.lower(), ""))
-    if account is None:
+    parsed = rust_daemon_op(
+        "cli_parse_app_selection",
+        returncode=None if r is None else int(r.returncode),
+        stdout="" if r is None else r.stdout,
+        app_providers=APP_PROVIDERS,
+        key_env_for=KEY_ENV_FOR,
+    )
+    name, account = parsed.get("name"), parsed.get("account")
+    if name is None or account is None:
         return name, None
     k = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
     return name, (None if k is None else k.returncode == 0)
@@ -387,65 +299,25 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
 
 def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bool | None) -> list[str]:
     """Plain words: the selected model, and whether its key is available. Never a key value."""
-    lines = []
-    key_vendor = _key_vendor(cfg.provider)
-    if key_vendor is None:
-        lines.append(f"Selected model: {cfg.provider} (needs no key)")
-    else:
-        env = " or ".join(cfg.key_envs.get(key_vendor, [])) or f"a {key_vendor} key"
-        src = cfg.api_key_source(key_vendor)
-        lines.append(
-            f"Selected model: {cfg.provider}. Its key {env} is available here (from ${src})."
-            if src
-            else f"Selected model: {cfg.provider}. FAIL: its key {env} is NOT set in this terminal, so every "
-            "request to a brain started here fails."
-        )
-    if app_provider:
-        account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
-        if account is None:
-            lines.append(f"xdive.app uses {app_provider}, which needs no key.")
-        elif app_key_saved:
-            lines.append(
-                f"xdive.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
-                "only to the brain the app starts. A brain you start here reads this terminal instead."
-            )
-        elif app_key_saved is False:
-            lines.append(
-                f"FAIL: xdive.app uses {app_provider}, but no {account} is saved in the app yet, so every "
-                "request in the app fails. Paste it in xdive > Settings > Models."
-            )
-        else:
-            lines.append(f"xdive.app uses {app_provider}; could not check the Keychain for {account}.")
-    return lines
-
-
-PERM_PANES = {
-    "Screen Recording": (
-        "Privacy_ScreenCapture",
-        "Screen & System Audio Recording",
-        "xdive cannot see the screen, so the model gets no frames.",
-    ),
-    "Accessibility": ("Privacy_Accessibility", "Accessibility", "xdive cannot press buttons or type in live mode."),
-    "Input Monitoring": (
-        "Privacy_ListenEvent",
-        "Input Monitoring",
-        "Esc twice (the stop key) and stop-on-touch do not work.",
-    ),
-    "Post events": ("Privacy_Accessibility", "Accessibility", "live mode cannot post clicks or keys."),
-}
+    kv = _key_vendor(cfg.provider)
+    return list(
+        rust_daemon_op(
+            "doctor_selected_key_report",
+            provider=cfg.provider,
+            key_vendor=kv,
+            key_envs=list(cfg.key_envs.get(kv, [])) if kv else [],
+            api_key_source=cfg.api_key_source(kv) if kv else None,
+            app_provider=app_provider,
+            app_key_saved=app_key_saved,
+            app_providers=APP_PROVIDERS,
+            key_env_for=KEY_ENV_FOR,
+        )["lines"]
+    )
 
 
 def _host_app() -> str:
     """Plain name of the app that owns this terminal's permissions."""
-    term = os.environ.get("TERM_PROGRAM", "")
-    return {
-        "Apple_Terminal": "Terminal",
-        "iTerm.app": "iTerm",
-        "vscode": "Visual Studio Code (or Cursor)",
-        "WezTerm": "WezTerm",
-        "ghostty": "Ghostty",
-        "WarpTerminal": "Warp",
-    }.get(term, term or "your terminal app")
+    return str(rust_daemon_op("doctor_host_app", term_program=os.environ.get("TERM_PROGRAM", ""))["host_app"])
 
 
 def doctor_fixes(
@@ -457,148 +329,91 @@ def doctor_fixes(
     app: tuple[str | None, bool | None] = (None, None),
     app_installed: bool = False,
 ) -> list[str]:
-    """Plain-word fixes for what `doctor` found. Empty list = nothing to fix.
-
-    `app` is app_selection(): the provider picked in xdive.app and whether
-    its key is saved. A keyed provider with no key fails every request, so it
-    is always a fix, never "All good".
-
-    `app_installed`: xdive.app is on this Mac. The terminal's permissions
-    are then not fixes (they only matter for `xdive run` in this terminal, and
-    turning them on does nothing for the app); see terminal_permission_fixes."""
-    fixes: list[str] = [] if app_installed else terminal_permission_fixes(perms, host_app)
-    _model_fixes(fixes, key_vendors, local_up, cfg, app)
-    return fixes
+    """Plain-word fixes for what `doctor` found (delegated to Rust `doctor.rs`)."""
+    vendor, _ = split_spec(cfg.provider)
+    try:
+        base_url = cfg.base_url(vendor) if vendor in ("ollama", "lmstudio", "vllm") else None
+    except ValueError:
+        base_url = None
+    return list(
+        rust_daemon_op(
+            "doctor_fixes",
+            perms=[[n, s, w] for n, s, w in perms],
+            key_vendors=sorted(key_vendors),
+            local_up=sorted(local_up),
+            provider=cfg.provider,
+            provider_key_vendor=_key_vendor(cfg.provider),
+            provider_has_key=_vendor_has_key(cfg, cfg.provider),
+            provider_base_url=base_url,
+            host_app=host_app,
+            app_name=app[0],
+            app_key_saved=app[1],
+            app_installed=bool(app_installed),
+            no_model_fix=_os().no_model_fix(),
+            key_env_for=KEY_ENV_FOR,
+            default_ping_models=[[k, v] for k, v in DEFAULT_PING_MODELS.items()],
+            app_providers=APP_PROVIDERS,
+        )["fixes"]
+    )
 
 
 CLI_TRY = 'xdive run --text "open the Downloads folder"'
 
 
 def all_good_line(has_app: bool, terminal_ready: bool) -> str:
-    """What to try when nothing needs fixing. With xdive.app installed the
-    terminal's grants are notes, not fixes, so `xdive run` is suggested only
-    when this terminal has them: otherwise it fails here and sends people
-    back to granting the terminal."""
-    if not has_app:
-        return f"All good. Try a safe dry run: {CLI_TRY}"
-    line = "All good. Try a request in xdive.app: hold the talk shortcut, or click its menu bar icon and type."
-    if terminal_ready:
-        line += f" From this terminal: {CLI_TRY}"
-    return line
+    return str(rust_daemon_op("doctor_all_good_line", has_app=bool(has_app), terminal_ready=bool(terminal_ready))["line"])
 
 
 def terminal_permission_fixes(perms: list[tuple[str, str, str]], host_app: str) -> list[str]:
-    """Fixes for the permissions of the app that runs this terminal."""
-    fixes: list[str] = []
-    for name, status, _why in perms:
-        if name == "Microphone":
-            if status == "DENIED":
-                fixes.append(
-                    f"Microphone is blocked for {host_app}. Only needed for --voice. Turn it on in "
-                    "System Settings > Privacy & Security > Microphone, then restart the app."
-                )
-            continue
-        if status == "ok" or name not in PERM_PANES:
-            continue
-        pane, label, effect = PERM_PANES[name]
-        fixes.append(
-            f"{name} is off, so {effect} Open System Settings > Privacy & Security > {label}, turn on "
-            f"{host_app}, then quit and reopen it. Shortcut: "
-            f"open 'x-apple.systempreferences:com.apple.preference.security?{pane}'"
-        )
-    return fixes
-
-
-def _model_fixes(
-    fixes: list[str],
-    key_vendors: set[str],
-    local_up: set[str],
-    cfg: Config,
-    app: tuple[str | None, bool | None],
-) -> None:
-    vendor, _ = split_spec(cfg.provider)
-    usable = bool(key_vendors) or bool(local_up)
-    if not usable:
-        fixes.append(_os().no_model_fix())
-    elif not _vendor_has_key(cfg, cfg.provider):
-        # The key's vendor, not the spec's: claude:... and openai-responses:...
-        # need the Anthropic and OpenAI keys the app's providers use.
-        key_vendor = _key_vendor(cfg.provider) or vendor
-        env = KEY_ENV_FOR.get(key_vendor, f"the {key_vendor} key")
-        alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
-        hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
-        fix = f"The configured model {cfg.provider} needs {env}, which is not set. Set {env} in your environment{hint}."
-        app_name = app[0]
-        if app_name and APP_PROVIDERS.get(app_name.lower()) != key_vendor:
-            fix += f" This is only for a brain you start in this terminal: xdive.app uses {app_name}."
-        fixes.append(fix)
-    elif vendor in LOCAL_SERVERS and vendor not in local_up:
-        name, start = LOCAL_SERVERS[vendor]
-        try:
-            where = f" at {cfg.base_url(vendor)}"
-        except ValueError:
-            where = ""
-        alt = next((f"--provider {v}:<model>" for v in LOCAL_SERVERS if v in local_up), None)
-        alt = alt or next(
-            (f"--provider {DEFAULT_PING_MODELS[v]}" for v in DEFAULT_PING_MODELS if v in key_vendors), None
-        )
-        hint = f", or use a model that is ready: {alt}" if alt else ""
-        fixes.append(
-            f"The configured model {cfg.provider} runs on {name}, which is not serving any model{where}. "
-            f"Start it ({start}) and load a model{hint}."
-        )
-    app_name, app_key_saved = app
-    app_account = KEY_ENV_FOR.get(APP_PROVIDERS.get((app_name or "").lower(), ""))
-    if app_name and app_account and app_key_saved is False:
-        fixes.append(
-            f"xdive.app uses {app_name}, which needs {app_account}, but none is saved in the app, so "
-            f"every request in the app fails. Paste the key in xdive > Settings > Models, or pick "
-            "Local there to use Ollama on this Mac with no key."
-        )
+    return list(
+        rust_daemon_op("doctor_terminal_permission_fixes", perms=[[n, s, w] for n, s, w in perms], host_app=host_app)[
+            "fixes"
+        ]
+    )
 
 
 def doctor_notes(cfg: Config) -> list[str]:
     """Things that work but could be better. Not problems."""
-    notes = []
-    if not _vendor_has_key(cfg, cfg.decider):
-        # The variable this checker reads (GEMINI_API_KEY for gemini-decision).
-        vendor = _key_vendor(cfg.decider) or "openai"
-        env = (cfg.key_envs.get(vendor) or [KEY_ENV_FOR.get(vendor, "OPENAI_API_KEY")])[0]
-        notes.append(
-            f"The safety checker {cfg.decider} has no key, so xdive uses the offline 'local' checker. "
-            f"That works; set {env} for a smarter one."
-        )
-    return notes
+    kv = _key_vendor(cfg.decider)
+    return list(
+        rust_daemon_op(
+            "doctor_notes",
+            decider=cfg.decider,
+            decider_has_key=_vendor_has_key(cfg, cfg.decider),
+            decider_key_vendor=kv,
+            decider_key_envs=list(cfg.key_envs.get(kv or "openai", [])),
+            key_env_for=KEY_ENV_FOR,
+        )["notes"]
+    )
 
 
 def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for the pointer lane. Sends no frames."""
     if not cfg.pointer or cfg.pointer.strip().lower() in ("off", "none"):
-        return "off (optional: XDIVE_POINTER=dexter and XDIVE_DEXTER_URL=ws://host:port/ws)", None
+        out = rust_daemon_op("cli_pointer_check_format", pointer=cfg.pointer or "")
+        return str(out["line"]), out.get("fix")
     from .cursors import PointerError, cleartext_remote, pointer_url
     from .cursors import probe as dexter_probe
 
+    url = url_error = probe_error = status = None
     try:
         url = pointer_url(cfg.pointer, cfg)
-    except PointerError as exc:
-        return f"MISCONFIGURED: {exc}", f"The pointer lane is on but {exc}."
-    try:
         status = asyncio.run((probe or dexter_probe)(url, cfg.api_key("dexter")))
     except PointerError as exc:
-        return f"NOT REACHABLE: {exc}", (
-            f"The pointer lane is on but no dexter-server answers at {url}. Start one (on a Mac: "
-            "dexter-server serve --host 127.0.0.1 --port 8770 --device mlx), fix XDIVE_DEXTER_URL, "
-            "or unset XDIVE_POINTER."
-        )
-    line = f"{url} ok, {status}"
-    if cleartext_remote(url):
-        line += " (WARNING: ws:// to another host sends app frames unencrypted; use wss:// or an SSH tunnel)"
-    return line + ". Frames flow only from a client with a target app.", None
-
-
-LOCAL_STT_START = (
-    "whisper-server --host 127.0.0.1 --port 8178 --inference-path /v1/audio/transcriptions -l auto -m <model.bin>"
-)
+        if url is None:
+            url_error = str(exc)
+        else:
+            probe_error = str(exc)
+    out = rust_daemon_op(
+        "cli_pointer_check_format",
+        pointer=cfg.pointer,
+        url=url,
+        url_error=url_error,
+        probe_error=probe_error,
+        status=status,
+        cleartext_remote=bool(url and probe_error is None and cleartext_remote(url)),
+    )
+    return str(out["line"]), out.get("fix")
 
 
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
@@ -607,78 +422,49 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     from .audio.stt import LOCAL_VENDOR, language_name, probe_local
 
     vendor, _ = split_spec(cfg.stt)
-    lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
-    if vendor == "fake":
-        return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
-    if vendor == "off":
-        # Not a problem to fix: typing works, and no audio goes anywhere.
-        return (
-            "off (your model runs on this computer; pick a speech model here with --stt parakeet:v3 "
-            "or Settings > Voice, or set stt to choose a hosted one)",
-            None,
-        )
-    if local_speech.is_local(cfg.stt):
-        # Built-in on-device model: check the runtime and the weights, nothing is sent.
-        issue = local_speech.problem(cfg.stt)
-        status = "ready" if issue is None else "not ready"
-        return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
-    if vendor != LOCAL_VENDOR:
-        where = "sent to " + (cfg.base_url(vendor) or vendor)
-        key = _key_vendor(cfg.stt)
-        missing = key is not None and cfg.api_key(key) is None
-        line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")
-        fix = None
-        if missing:
-            fix = (
-                f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
-                "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
-            )
-        return line, fix
-    base = cfg.base_url_unchecked(LOCAL_VENDOR)
-    status = asyncio.run((probe or probe_local)(base))
-    line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
-    if status.startswith("answers"):
-        return line, None
-    if status.startswith("REFUSED"):
-        return line, (
-            f"The local speech-to-text URL is not on this Mac ({base}). Set "
-            "XDIVE_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1."
-        )
-    return line, (
-        f"Voice is set to stay on this Mac, but no local Whisper server answers at {base}. "
-        f"Start one (README: Voice that stays on your Mac): {LOCAL_STT_START}"
+    is_local = vendor not in ("fake", "off") and local_speech.is_local(cfg.stt)
+    local_issue = local_speech.problem(cfg.stt) if is_local else None
+    stt_kv = _key_vendor(cfg.stt) if (vendor not in ("fake", "off", LOCAL_VENDOR) and not is_local) else None
+    base = (
+        cfg.base_url_unchecked(LOCAL_VENDOR)
+        if (vendor == LOCAL_VENDOR and not is_local)
+        else (cfg.base_url(vendor) if (vendor not in ("fake", "off") and not is_local) else None)
     )
+    local_probe = asyncio.run((probe or probe_local)(base)) if (vendor == LOCAL_VENDOR and not is_local) else None
+    out = rust_daemon_op(
+        "doctor_voice_check_format",
+        stt=cfg.stt,
+        vendor=vendor,
+        stt_language=cfg.stt_language,
+        language_name=language_name(cfg.stt_language) if cfg.stt_language else None,
+        is_local_speech=is_local,
+        local_speech_issue=local_issue,
+        base_url=base,
+        stt_key_vendor=stt_kv,
+        stt_key_missing=bool(stt_kv is not None and cfg.api_key(stt_kv) is None),
+        local_probe_status=local_probe,
+        local_vendor=LOCAL_VENDOR,
+        key_env_for=KEY_ENV_FOR,
+    )
+    return str(out["line"]), out.get("fix")
 
 
 def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
-    """(status line, fix or None) for "Use my ChatGPT plan". Runs only
-    `codex login status` and reports its category: never a token, never the
-    CLI's own output, and Codex's credential files are never opened."""
+    """(status line, fix or None) for "Use my ChatGPT plan"."""
     from .providers import chatgpt
 
     codex = (find or chatgpt.find_codex)(cfg)
     selected = split_spec(cfg.provider)[0] in ("chatgpt", "codex")
-    if not codex:
-        if chatgpt.ownership_issue():
-            line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
-            fix = "xdive cannot verify Codex CLI file ownership. Choose another provider."
-            return line, fix if selected else None
-        return (
-            "Codex CLI not found (optional: lets xdive use your ChatGPT plan, provider chatgpt:)",
-            chatgpt.INSTALL_HINT if selected else None,
-        )
-    state = (status or chatgpt.login_status)(codex)
-    words = {
-        "chatgpt": "signed in with ChatGPT",
-        "api-key": "signed in with an API key (not a ChatGPT plan)",
-        "signed-out": "not signed in",
-        "unknown": "sign-in state unknown",
-    }[state]
-    line = f"Codex CLI at {codex}, {words}" + ("; selected" if selected else "; use it with --provider chatgpt:")
-    fix = None
-    if selected and state in ("signed-out", "unknown"):
-        fix = f"The ChatGPT plan is selected but the Codex CLI is {words}. {chatgpt.SIGN_IN_HINT}"
-    return line, fix
+    out = rust_daemon_op(
+        "doctor_chatgpt_plan_format",
+        codex=str(codex) if codex else None,
+        selected=selected,
+        ownership_issue=bool(not codex and chatgpt.ownership_issue()),
+        state=(status or chatgpt.login_status)(codex) if codex else None,
+        install_hint=chatgpt.INSTALL_HINT,
+        sign_in_hint=chatgpt.SIGN_IN_HINT,
+    )
+    return str(out["line"]), out.get("fix")
 
 
 def agent_accounts_check(detect=None) -> list[str]:
@@ -698,114 +484,73 @@ def _port_open(host: str, port: int) -> bool:
 
 
 def cmd_doctor(args) -> int:
+    from .datadir import report as data_folder_report
+
     cfg = _config_from_args(args)
-    print(f"xdive {__version__} doctor\n")
-    print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for xdive run here):")
+    host_app = _host_app()
     perms = _perm_checks()
-    for name, status, why in perms:
-        print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)
     app_lines, app_fixes, has_app = _os().app_status_check(app_status.check)
-    if app_lines:
-        print()
-        for line in app_lines:
-            lead = line[: len(line) - len(line.lstrip())]
-            print_report(line.lstrip(), first=lead, rest=lead + "    ")
+    disp_rows, cx, cy, disp_err = [], 0.0, 0.0, None
     try:
         from .screen import displays
 
-        print("\nDisplays:")
-        unit = _os().display_unit
-        for d in displays.list_displays():
-            main = " main" if d.is_main else ""
-            print(
-                f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
-            )
+        disp_rows = [{"display_id": d.display_id, "is_main": d.is_main, "x": d.x, "y": d.y, "width_pt": d.width_pt, "height_pt": d.height_pt, "scale": d.scale} for d in displays.list_displays()]
         cx, cy = displays.cursor_position()
-        print(f"  cursor at ({cx:.0f},{cy:.0f})")
     except Exception as exc:
-        print(f"\nDisplays: error {exc}")
-    print()
-    print_report("Provider keys (env var names only, values never printed):")
-    for vendor in (
-        "openai",
-        "anthropic",
-        "gemini",
-        "openrouter",
-        "deepseek",
-        "vercel",
-        "openai-compatible",
-        "typesafe",
-        "deepgram",
-    ):
-        src = cfg.api_key_source(vendor)
-        status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
-        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
-    print("\nLocal OpenAI-compatible servers:")
+        disp_err = str(exc)
+    key_rows = [{"vendor": v, "source": cfg.api_key_source(v), "key_envs": list(cfg.key_envs.get(v, []))} for v in ("openai", "anthropic", "gemini", "openrouter", "deepseek", "vercel", "openai-compatible", "typesafe", "deepgram")]
     local = asyncio.run(_local_servers(cfg))
-    for vendor, status in local:
-        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
-    from .datadir import report as data_folder_report
-
-    for line in data_folder_report(cfg.data_dir):
-        if line.startswith("\n"):
-            print()
-        if line.startswith("  "):
-            # A store row: its columns stay, its last words wrap under them.
-            print_report(line.strip(), first="  ", rest="    ")
-        else:
-            print_report(line.strip(), rest="  ")
-    print()
-    print_report(f"Configured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}", rest="  ")
     selection = _os().app_selection(app_selection)
-    for line in selected_key_report(cfg, *selection):
-        print_report(line, rest="  ")
-    brain_up = _port_open("127.0.0.1", 8765)
-    how = _os().brain_start_hint
-    print_report("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"), rest="  ")
-    failed_pings = []
+    ping_results, failed_pings = [], []
     if args.ping:
-        print("\nPing (tiny text requests, provider charges may apply):")
-        specs = args.ping_spec or _ping_specs(cfg)
-        for spec in specs:
+        for spec in args.ping_spec or _ping_specs(cfg):
             ok, message = asyncio.run(_ping(spec, cfg))
-            print(f"  {spec:<40} {message}")
+            ping_results.append({"spec": spec, "message": message})
             if not ok:
                 failed_pings.append(spec)
     point_line, point_fix = pointer_check(cfg)
-    print_report(f"Pointer lane: {point_line}", rest="  ")
     voice_line, voice_fix = voice_check(cfg)
-    print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
-    print_report(f"ChatGPT plan: {plan_line}", rest="  ")
-    print_report("Agent CLIs signed in on this Mac (their own status command only):")
-    for line in agent_accounts_check():
-        print_report(line, first="  ", rest="    ")
+    up = _local_up(local) | ({"chatgpt"} if "signed in with ChatGPT" in plan_line else set())
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
-    up = _local_up(local)
-    if "signed in with ChatGPT" in plan_line:
-        up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
-    fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
-    if has_app:
-        # Not fixes: turning these on helps only `xdive run` in this terminal, never xdive.app.
-        for fix in terminal_permission_fixes(perms, _host_app()):
-            print(f"\nNote (only for xdive run in this terminal, xdive.app does not need it): {fix}")
-    if failed_pings:
-        fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
-    if point_fix:
-        fixes.append(point_fix)
-    if voice_fix:
-        fixes.append(voice_fix)
-    if plan_fix:
-        fixes.append(plan_fix)
-    for note in doctor_notes(cfg):
-        print()
-        print_report(f"Note: {note}", rest="  ")
-    if not fixes:
-        print("\n" + all_good_line(has_app, terminal_ready=not terminal_permission_fixes(perms, _host_app())))
-    else:
-        print(f"\nTo fix ({len(fixes)}):")
-        for i, fix in enumerate(fixes, 1):
-            print_report(fix, first=f"  {i}. ")
+    base_fixes = doctor_fixes(perms, keys, up, cfg, host_app, selection, app_installed=has_app)
+    term_fixes = terminal_permission_fixes(perms, host_app)
+    fixes = list(rust_daemon_op("cli_assemble_doctor_fixes", app_fixes=app_fixes, base_fixes=base_fixes, failed_pings=failed_pings, point_fix=point_fix, voice_fix=voice_fix, plan_fix=plan_fix)["fixes"])
+    lines = rust_daemon_op(
+        "cli_render_doctor_report",
+        version=__version__,
+        host_app=host_app,
+        perms=[[n, s, w] for n, s, w in perms],
+        app_lines=list(app_lines),
+        displays=disp_rows,
+        cursor_x=cx,
+        cursor_y=cy,
+        unit=_os().display_unit,
+        display_error=disp_err,
+        key_rows=key_rows,
+        local=[[v, s] for v, s in local],
+        data_lines=list(data_folder_report(cfg.data_dir)),
+        provider=cfg.provider,
+        decider=cfg.decider,
+        stt=cfg.stt,
+        selected_key_lines=selected_key_report(cfg, *selection),
+        brain_up=_port_open("127.0.0.1", 8765),
+        brain_start_hint=_os().brain_start_hint,
+        ping_enabled=bool(args.ping),
+        ping_results=ping_results,
+        point_line=point_line,
+        voice_line=voice_line,
+        plan_line=plan_line,
+        agent_account_lines=agent_accounts_check(),
+        has_app=bool(has_app),
+        terminal_perm_fixes=term_fixes,
+        doctor_notes=doctor_notes(cfg),
+        fixes=fixes,
+        all_good_line=all_good_line(has_app, terminal_ready=not term_fixes),
+        width=report_width(),
+    )["lines"]
+    for ln in lines:
+        print(ln)
     return 0
 
 
@@ -904,10 +649,18 @@ async def _run_async(args, cfg: Config) -> int:
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
         on_capture_lost=capture_lost,
     )
-    unit = _os().display_unit
     out(
-        f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
-        f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated"
+        rust_daemon_op(
+            "cli_format_capture_banner",
+            backend_name=backend.name,
+            display_id=display.display_id,
+            width_pt=display.width_pt,
+            height_pt=display.height_pt,
+            unit=_os().display_unit,
+            scale=display.scale,
+            max_edge=cfg.max_edge,
+            fps=cfg.fps,
+        )["line"]
     )
     capturer.start()
 
@@ -990,23 +743,15 @@ async def _run_async(args, cfg: Config) -> int:
 
             try:
                 task_text = await _voice_start(args, cfg, decider, brain, out)
-            except TranscriptionFailed as exc:
-                out(
-                    f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
-                )
-                return 3
-            except VoiceDecisionFailed:
-                out(
-                    "voice decision failed. Speech was transcribed, but the model could not tell "
-                    "whether you were addressing xdive. Check --decider and try again."
-                )
-                return 3
             except Exception as exc:
-                out(f"voice input unavailable: {exc}")
-                return 2
+                kind = "transcription_failed" if isinstance(exc, TranscriptionFailed) else ("voice_decision_failed" if isinstance(exc, VoiceDecisionFailed) else "generic")
+                vr = rust_daemon_op("cli_format_voice_run_error", kind=kind, exc=str(exc))
+                out(vr["message"])
+                return int(vr["exit_code"])
             if task_text is None:
-                out("no utterance addressed to the agent; nothing to do")
-                return 1
+                vr = rust_daemon_op("cli_format_voice_run_error", kind="empty_utterance")
+                out(vr["message"])
+                return int(vr["exit_code"])
             voice_task = brain._voice_task  # type: ignore[attr-defined]
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
@@ -1033,33 +778,31 @@ async def _run_async(args, cfg: Config) -> int:
             voice_task.cancel()
         await aclose_all()
 
-    if result.status == "unverified":
-        out(
-            f"result: unverified after {result.turns} turn(s), {result.commands} command(s); "
-            f"model claimed: {result.summary}"
-        )
-        out(f"  why: {result.error}")
-    else:
-        out(
-            f"result: {result.status} after {result.turns} turn(s), {result.commands} command(s)"
-            + (f": {result.summary}" if result.summary else "")
-            + (f" [{result.error}]" if result.error else "")
-        )
-    print(
-        "\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
-        "disp=dispatch app=app response fb=feedback"
-    )
-    print(timing_table(result.timings))
     cs = capturer.stats
-    print(
-        f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
-        f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
+    fmt = rust_daemon_op(
+        "cli_format_run_result",
+        status=result.status,
+        turns=result.turns,
+        commands=result.commands,
+        summary=result.summary or "",
+        error=result.error or "",
+        live=live,
+        grabs=cs["grabs"],
+        kept=cs["kept"],
+        grab_ms=cs["grab_ms"],
+        encode_ms=cs["encode_ms"],
+        errors=cs["errors"],
+        last_error=capturer.last_error,
     )
+    for ln in fmt["result_lines"]:
+        out(ln)
+    print("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line disp=dispatch app=app response fb=feedback")
+    print(timing_table(result.timings))
+    print(fmt["capture_line"])
     print(f"log: {tele.path}")
     tele.close()
     tasks.close()
-    ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
-    return 0 if result.status in ok else 1
+    return int(fmt["exit_code"])
 
 
 async def _voice_start(args, cfg: Config, decider, brain, out):
@@ -1071,22 +814,15 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     from .audio.early import early_enabled
 
     if split_spec(cfg.stt)[0] == "off":
-        # public #1220: refuse before recording anything.
-        raise SystemExit(
-            f"speech-to-text: your model {cfg.provider} runs on this computer, so voice is not sent to a hosted "
-            "service. Pass --stt with a speech model on this computer (parakeet:v3) or the hosted one you want."
-        )
+        raise SystemExit(rust_daemon_op("cli_format_voice_start_error", kind="off", provider=cfg.provider)["message"])
     try:
         stt = make_stt(cfg.stt, cfg)
     except ValueError as exc:  # unknown spec, or a local STT URL that is not loopback
         raise SystemExit(f"speech-to-text: {exc}") from None
     if missing_key(stt):
-        # Listening without a key turns every utterance into a failure that a
-        # live microphone never reports: refuse before recording anything.
         vendor = split_spec(stt.name)[0]
         raise SystemExit(
-            f"No key for speech to text {stt.name}, so nothing was recorded. Set "
-            f"{KEY_ENV_FOR.get(vendor, 'an API key for ' + vendor)}, pick another --stt, or run xdive doctor."
+            rust_daemon_op("cli_format_voice_start_error", kind="missing_key", stt_name=stt.name, vendor=vendor, env_hint=KEY_ENV_FOR.get(vendor))["message"]
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 
@@ -1144,14 +880,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         else:
             if not first.done():
                 if pipe.stt_failures:
-                    # Speech was heard and could not be transcribed: not the
-                    # same as silence (public issue #166).
-                    n, reasons = len(pipe.stt_failures), ", ".join(dict.fromkeys(pipe.stt_failures))
-                    first.set_exception(
-                        TranscriptionFailed(
-                            f"{stt.name} could not transcribe {n} utterance{'s' if n > 1 else ''} ({reasons})"
-                        )
-                    )
+                    msg = rust_daemon_op("cli_format_voice_start_error", kind="transcription_failed", stt_name=stt.name, failures=list(pipe.stt_failures))["message"]
+                    first.set_exception(TranscriptionFailed(msg))
                 elif pipe.had_final_decision_failure:
                     first.set_exception(VoiceDecisionFailed())
                 else:
@@ -1169,31 +899,32 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
-    # A blank path is falsy below and would quietly fall back to the mic or --text.
-    if args.voice_file is not None and not args.voice_file.strip():
-        print("error: --voice-file requires a nonblank WAV path", file=sys.stderr)
-        return 2
-    if args.voice or args.voice_file:
+    local_problem = None
+    if args.voice or (args.voice_file and args.voice_file.strip()):
         from .audio import local_speech
 
-        if local_speech.is_local(cfg.stt) and (why := local_speech.problem(cfg.stt)):
-            print(f"error: {why}", file=sys.stderr)
-            return 2
-    if args.live:
-        if split_spec(cfg.provider)[0] == "fake":
-            print(
-                f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
-                "so it runs in dry-run only. Pick a real model for --live."
-            )
-            return 2
-        tap_msg = _os().live_requires_tap_message
-        if tap_msg and args.no_tap:
-            print(tap_msg)
-            return 2
+        if local_speech.is_local(cfg.stt):
+            local_problem = local_speech.problem(cfg.stt)
+    val = rust_daemon_op(
+        "cli_validate_run_args",
+        voice=bool(args.voice),
+        voice_file=args.voice_file,
+        local_speech_problem=local_problem,
+        live=bool(args.live),
+        provider=cfg.provider,
+        no_tap=bool(args.no_tap),
+        tap_msg=_os().live_requires_tap_message,
+        silent_model=getattr(args, "silent_model", None),
+        text=args.text,
+    )
+    if val["error"] is not None:
+        err = val["error"]
+        if err["stream"] == "stderr":
+            print(err["message"], file=sys.stderr)
+        else:
+            print(err["message"])
+        return int(err["exit_code"])
     if getattr(args, "silent_model", None):
-        if args.voice or args.voice_file or (args.text or "").strip():
-            print("pass one of --silent-model, --text or --voice/--voice-file", file=sys.stderr)
-            return 2
         from .audio.silent_words import SilentWordsFailed, read_silent_words
 
         print(f"mouth your task with no sound ({args.silent_seconds:g} s from your first movement)")
@@ -1203,10 +934,9 @@ def cmd_run(args) -> int:
             print(f"error: silent words: {exc}", file=sys.stderr)
             return 2
         print(f"heard: {args.text}")
-    # Before the live confirmation and before capture starts.
-    if not (args.voice or args.voice_file or (args.text or "").strip()):
-        print("nothing to do: pass --text, --voice/--voice-file or --silent-model")
-        return 2
+        if not (args.text or "").strip():
+            print("nothing to do: pass --text, --voice/--voice-file or --silent-model")
+            return 2
     if args.live:
         cfg.dry_run = False
         if not args.yes_live:
@@ -1214,16 +944,14 @@ def cmd_run(args) -> int:
             from .safety.gate import ask_line
 
             try:
-                answer = ask_line("Type 'live' to continue: ")
+                chk = rust_daemon_op("cli_check_live_confirm", kind="answer", answer=ask_line("Type 'live' to continue: "))
             except EOFError:
-                print("aborted: no terminal to type the confirmation in; use --yes-live to skip it")
-                return 2
-            except Exception as exc:  # the flush failed: never read keys typed earlier
-                print(f"aborted: could not clear the keys typed before the prompt ({exc})")
-                return 2
-            if answer.strip() != "live":
-                print("aborted")
-                return 2
+                chk = rust_daemon_op("cli_check_live_confirm", kind="eof")
+            except Exception as exc:
+                chk = rust_daemon_op("cli_check_live_confirm", kind="flush_error", exc=str(exc))
+            if not chk["approved"]:
+                print(chk["message"])
+                return int(chk["exit_code"])
     from .safety.acting import AgentActing
 
     try:
@@ -1240,67 +968,23 @@ def cmd_run(args) -> int:
 def cmd_replay(args) -> int:
     from .brain import timing_table
     from .clock import ActionTiming
-    from .telemetry import RunRecordError, iter_run
 
     def emit(text: str, *, file: TextIO = sys.stdout) -> None:
-        # Redirected Windows streams may use a code page that can't represent the log.
         try:
             print(text, file=file)
         except UnicodeEncodeError:
             safe = text.encode(file.encoding, errors="backslashreplace").decode(file.encoding)
             print(safe, file=file)
 
-    path = Path(args.run)
-    if path.exists() and not path.is_dir() and not path.is_file():
-        emit(f"cannot replay {path}: not a regular file", file=sys.stderr)
-        return 1
-    if path.is_dir():
-        latest = max(
-            (entry for entry in path.glob("*.jsonl") if entry.is_file()),
-            key=lambda entry: (entry.stat().st_mtime_ns, entry.name),
-            default=None,
-        )
-        if latest is None:
-            emit(f"no runs in {path}")
-            return 1
-        path = latest
-    events = []
-    incomplete = False
-    try:
-        for event in iter_run(path):
-            events.append(event)
-    except RunRecordError as exc:
-        if not exc.unterminated or not events:
-            emit(f"cannot replay {path}: {exc}", file=sys.stderr)
-            return 1
-        incomplete = True
-        emit(
-            f"warning: {path}: {exc} at the end of the log; showing complete records only",
-            file=sys.stderr,
-        )
-    except OSError as exc:
-        emit(f"cannot replay {path}: {exc.strerror}", file=sys.stderr)
-        return 1
-    timings = []
-    emit(f"replay {path}")
-    for ev in events:
-        kind = ev["type"]
-        if kind == "session":
-            emit(f"session: provider={ev.get('provider')} decider={ev.get('decider')} live={ev.get('live')}")
-        elif kind == "turn":
-            emit(f"[{ev['t']:7.3f}] turn {ev['turn']} frame #{ev['frame_seq']}")
-        elif kind == "turn_done":
-            for line in (ev.get("text") or "").splitlines():
-                if line.strip():
-                    emit(f"           | {line}")
-        elif kind == "timing":
-            fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
-            timings.append(ActionTiming(**fields))
-        elif kind == "run_done":
-            emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
+    res = rust_daemon_op("cli_replay", path=str(args.run))
+    for ln in res["stderr_lines"]:
+        emit(ln, file=sys.stderr)
+    for ln in res["stdout_lines"]:
+        emit(ln)
+    timings = [ActionTiming(**{k: ev.get(k) for k in ActionTiming.__dataclass_fields__}) for ev in res["timings"]]
     if timings:
         emit("\n" + timing_table(timings))
-    return 1 if incomplete else 0
+    return int(res["exit_code"])
 
 
 # ----------------------------------------------------------------------- bench
@@ -1327,10 +1011,17 @@ def cmd_bench(args) -> int:
         grabs.append((t1 - t0) * 1000)
         encs.append((t2 - t1) * 1000)
         sizes.append(len(jpeg))
-    med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
     print(
-        f"capture {backend.name}: {img.width}x{img.height}, grab median {med(grabs):.1f} ms, "
-        f"jpeg q{cfg.jpeg_quality} median {med(encs):.1f} ms, {med(sizes) // 1024} KB"
+        rust_daemon_op(
+            "cli_format_bench",
+            backend_name=backend.name,
+            width=img.width,
+            height=img.height,
+            jpeg_quality=cfg.jpeg_quality,
+            grabs=grabs,
+            encs=encs,
+            sizes=sizes,
+        )["line"]
     )
     if args.provider:
         for _ in range(args.provider_n):
@@ -1354,17 +1045,17 @@ def cmd_models(args) -> int:
     if args.json:
         print(json.dumps(catalog.to_json(cat, models), indent=1))
         return 0
-    wants = " and ".join(w for w, on in (("take images", args.vision), ("call tools", args.tools)) if on)
-    print(
-        f"{cat.vendor} models{' that ' + wants if wants else ''}: {len(models)} of {len(cat.models)} "
-        f"(catalog from {cat.date}, {cat.source})"
-    )
-    for m in models:
-        mark = "  tested with xdive" if m.tested else ""
-        caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
-        print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
-    if not args.vision or not args.tools:
-        print(f"xdive needs both: xdive models --provider {cat.vendor} --vision --tools")
+    for ln in rust_daemon_op(
+        "cli_format_models",
+        vendor=cat.vendor,
+        date=cat.date,
+        source=cat.source,
+        total_count=len(cat.models),
+        models=[{"id": m.id, "vision": m.vision, "tools": m.tools, "tested": m.tested} for m in models],
+        vision=bool(args.vision),
+        tools=bool(args.tools),
+    )["lines"]:
+        print(ln)
     return 0
 
 
@@ -1590,11 +1281,8 @@ def cmd_actors(args) -> int:
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
-    fields = ("name", "chat", "session", "computer", "model", "provider", "working_on", "last_active")
-    print("\t".join(fields))
-    for row in rows:
-        print("\t".join(str(row[f] if row[f] is not None else "") for f in fields))
-    print(f"{len(rows)} actor rows")
+    for ln in rust_daemon_op("cli_format_actors_tsv", rows=rows)["lines"]:
+        print(ln)
     return 0
 
 
@@ -1606,154 +1294,113 @@ def cmd_notes(args) -> int:
     except ConfigError as exc:
         if not getattr(args, "json", False):
             raise
-        # xdive.app shows this line in Settings instead of a silent failure.
-        message = f"The brain's config file has an error, so notes cannot be read or changed until it is fixed: {exc}"
-        print(json.dumps({"ok": False, "error": message, "app": None, "apps": {}, "enabled": True}))
-        return 2
+        res = rust_daemon_op("cli_notes_config_error_json", exc=str(exc))
+        print(res["json_line"])
+        return int(res["exit_code"])
     store = AppNotes.in_data_dir(cfg.data_dir)
     if getattr(args, "json", False):
         return _notes_json(args, cfg, store)
     try:
-        match args.notes_cmd or "list":
-            case "add":
-                app, lines = store.add(args.app, args.text)
-                print(f"{app}: {len(lines)} of {MAX_LINES} notes")
-                if shown := shown_name_hint(app, _running_apps()):
-                    print(
-                        f'note: macOS shows this app as "{shown}" here, and notes are matched by that name, '
-                        f'so these will not be used. Add them under it: xdive notes add "{shown}" "..."',
-                        file=sys.stderr,
-                    )
-            case "remove":
-                app = store.remove(args.app)
-                if app is None:
-                    print(f"no notes for {args.app.strip()}")
-                    return 1
-                print(f"removed the notes for {app}")
-            case "clear":
-                store.clear()
-                print("removed all app notes")
-            case _:
-                notes = store.all()
-                if not notes:
-                    print('no app notes yet: xdive notes add <App> "<note>"')
-                for app, lines in notes.items():
-                    print(f"{app}:")
-                    for line in lines:
-                        print(f"  - {line}")
-                print(
-                    f"(up to {MAX_APPS} apps, {MAX_LINES} notes each, {MAX_CHARS} characters per note; "
-                    f"stored in {store.path})"
-                )
-                if not cfg.app_notes:
-                    print("note: app_notes is off in the config, so these are not sent to the model")
+        action = args.notes_cmd or "list"
+        if action == "add":
+            app, lines = store.add(args.app, args.text)
+            fmt = rust_daemon_op("cli_format_notes_action", action="add", app=app, count=len(lines), max_lines=MAX_LINES, shown_hint=shown_name_hint(app, _running_apps()))
+        elif action == "remove":
+            fmt = rust_daemon_op("cli_format_notes_action", action="remove", app=store.remove(args.app), app_arg=args.app)
+        elif action == "clear":
+            store.clear()
+            fmt = rust_daemon_op("cli_format_notes_action", action="clear")
+        else:
+            fmt = {"stdout_lines": rust_daemon_op("cli_format_notes_list", notes=store.all(), max_apps=MAX_APPS, max_lines=MAX_LINES, max_chars=MAX_CHARS, store_path=str(store.path), app_notes_enabled=bool(cfg.app_notes))["lines"], "stderr_lines": [], "exit_code": 0}
+        for ln in fmt["stdout_lines"]:
+            print(ln)
+        for ln in fmt["stderr_lines"]:
+            print(ln, file=sys.stderr)
+        return int(fmt["exit_code"])
     except AppNotesError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    return 0
 
 
 def _notes_json(args, cfg, store) -> int:
-    """One JSON object for xdive.app (Settings > Privacy): the outcome, the
-    app name the notes are stored under, every app's notes, and whether notes
-    are sent at all. Exit 0 when the action worked. ASCII only (\\u escapes,
-    which Swift decodes): the output survives any locale's stdout encoding."""
+    """One ASCII-only JSON object for xdive.app (Settings > Privacy) via Rust `cli_ops.rs`."""
     from .app_notes import AppNotesError
 
-    out = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
+    ok_flag, err, app, apps = True, None, None, {}
     try:
         match args.notes_cmd or "list":
             case "add":
-                out["app"], _ = store.add(args.app, args.text)
+                app, _ = store.add(args.app, args.text)
             case "remove":
-                out["app"] = store.remove(args.app)
-                if out["app"] is None:
-                    out.update(ok=False, error=f"no notes for {args.app.strip()}")
+                app = store.remove(args.app)
+                if app is None:
+                    ok_flag, err = False, f"no notes for {args.app.strip()}"
             case "clear":
                 store.clear()
     except AppNotesError as exc:
-        out.update(ok=False, error=str(exc))
+        ok_flag, err = False, str(exc)
     try:
-        out["apps"] = store.all()  # what is stored now, also after a refused change
+        apps = store.all()
     except AppNotesError as exc:
-        out.update(ok=False, error=out["error"] or str(exc))
-    print(json.dumps(out, ensure_ascii=True))
-    return 0 if out["ok"] else 1
+        ok_flag, err = False, (err or str(exc))
+    res = rust_daemon_op("cli_format_notes_json", ok_flag=ok_flag, error=err, app=app, apps=apps, enabled=bool(cfg.app_notes))
+    print(res["json_line"])
+    return int(res["exit_code"])
 
 
 def serve_notes(cfg: Config) -> list[str]:
-    """Adjust cfg for an unattended brain and say what changed, in plain words."""
-    notes = list(cfg.kept_local)  # public #1220, applied by load_config
-    if not _vendor_has_key(cfg, cfg.decider):
-        notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
-        cfg.decider = "local"
-    if (
-        not _vendor_has_key(cfg, cfg.stt)
-        and _key_vendor(cfg.provider) == "deepseek"
-        and _vendor_has_key(cfg, cfg.provider)
-    ):
-        # Only when DeepSeek is the planner: it already gets the screen, so
-        # voice never goes to a company the app did not name.
-        notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
-        cfg.stt = "deepseek:asr"
-    if not _vendor_has_key(cfg, cfg.stt):
-        # As the checker above: a speech-to-text without its key is never
-        # reported in session.created as a company the app must name (public
-        # #1250), and push to talk says to pick a speech model instead.
-        notes.append(
-            f"speech-to-text {cfg.stt} has no key, so push to talk is off until you pick a speech model "
-            "on this computer or give it its key"
-        )
-        cfg.stt = "off"
-    from_app = os.environ.get(APP_KEYS_ENV)
-    key_vendor = _key_vendor(cfg.provider)
-    if not _vendor_has_key(cfg, cfg.provider):
-        env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
-        if from_app is not None:
-            notes.append(
-                f"model {cfg.provider} needs {env}, which is not saved in xdive.app: tasks will fail "
-                "until you paste it in Settings > Models or pick another model"
-            )
-        else:
-            notes.append(_os().missing_key_note(cfg.provider, env))
-    elif key_vendor is not None:
-        src = cfg.api_key_source(key_vendor)
-        supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from xdive.app (Keychain)" if src in supplied else "from this environment"
-        notes.append(f"model {cfg.provider} uses {src}, {where}")
+    """Adjust cfg for an unattended brain and say what changed (delegated to Rust `doctor.rs`)."""
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
+    prov_kv = _key_vendor(cfg.provider)
+    prov_has_key = _vendor_has_key(cfg, cfg.provider)
+    env_name = KEY_ENV_FOR.get(prov_kv or "", f"a {prov_kv} key")
+    stt_local_url = stt_local_err = None
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:
         try:
-            notes.append(
-                f"speech-to-text {cfg.stt} at {loopback_url(cfg.base_url_unchecked(LOCAL_VENDOR))}: "
-                "audio stays on this Mac"
-            )
+            stt_local_url = loopback_url(cfg.base_url_unchecked(LOCAL_VENDOR))
         except LocalURLError as exc:
-            notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")
-    if cfg.stt_language:
-        notes.append(f"spoken language: {language_name(cfg.stt_language)} ({cfg.stt_language})")
-    return notes
+            stt_local_err = str(exc)
+    out = rust_daemon_op(
+        "doctor_serve_notes",
+        kept_local=list(cfg.kept_local),
+        provider=cfg.provider,
+        provider_key_vendor=prov_kv,
+        provider_has_key=prov_has_key,
+        provider_key_source=cfg.api_key_source(prov_kv) if (prov_has_key and prov_kv) else None,
+        decider=cfg.decider,
+        decider_has_key=_vendor_has_key(cfg, cfg.decider),
+        stt=cfg.stt,
+        stt_has_key=_vendor_has_key(cfg, cfg.stt),
+        stt_language=cfg.stt_language,
+        stt_language_name=language_name(cfg.stt_language) if cfg.stt_language else None,
+        stt_local_vendor=LOCAL_VENDOR,
+        stt_local_loopback_url=stt_local_url,
+        stt_local_error=stt_local_err,
+        from_app=os.environ.get(APP_KEYS_ENV),
+        missing_key_note=_os().missing_key_note(cfg.provider, env_name),
+        key_env_for=KEY_ENV_FOR,
+    )
+    if out.get("new_decider") is not None:
+        cfg.decider = str(out["new_decider"])
+    if out.get("new_stt") is not None:
+        cfg.stt = str(out["new_stt"])
+    return list(out["notes"])
 
 
 def interpreter_line(executable: str | None = None, prefix: str | None = None, base_prefix: str | None = None) -> str:
-    """One startup line naming the Python that runs this brain, so a log shows
-    whether the app used its bundled runtime, a venv, or another Python."""
+    """One startup line naming the Python that runs this brain (delegated to Rust `doctor.rs`)."""
     import platform
 
-    exe = executable or sys.executable
-    prefix = prefix or sys.prefix
-    base_prefix = base_prefix or sys.base_prefix
-    p = Path(prefix)
-    if p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
-        origin = "bundled in xdive.app"
-    elif prefix != base_prefix:
-        origin = f"venv {prefix}"
-    elif p.name == "python" and (p.parent / "AppRun").is_file() and (p.parent / "usr/bin/xdive-linux").is_file():
-        origin = "bundled in xdive AppImage"
-    else:
-        origin = "not bundled"
-    return f"brain python: {exe} (Python {platform.python_version()}, {origin})"
+    return str(
+        rust_daemon_op(
+            "doctor_interpreter_line",
+            executable=executable or sys.executable,
+            prefix=prefix or sys.prefix,
+            base_prefix=base_prefix or sys.base_prefix,
+            python_version=platform.python_version(),
+        )["line"]
+    )
 
 
 def exit_with_app(stdin=None) -> None:
@@ -1786,55 +1433,46 @@ def cmd_serve(args):
         from .safety.egress import keep_unnamed_local
 
         cfg.kept_local += keep_unnamed_local(cfg, "this brain sends data only to hosted services you named")
-    print(interpreter_line(), flush=True)
-    if cfg.provider_note:
-        print(f"note: {cfg.provider_note}", flush=True)
-    for note in serve_notes(cfg):
-        print(f"note: {note}", flush=True)
-    if os.environ.get("XDIVE_EXIT_WITH_APP") == "1":
-        exit_with_app()
+    local_why = None
     from .audio import local_speech
 
     if local_speech.is_local(cfg.stt):
-        if why := local_speech.problem(cfg.stt):
-            print(f"note: push to talk will not work yet. {why}", flush=True)
+        local_why = local_speech.problem(cfg.stt)
+    for ln in rust_daemon_op("cli_format_serve_startup", interpreter_line=interpreter_line(), provider_note=cfg.provider_note, serve_notes=serve_notes(cfg), local_speech_problem=local_why)["lines"]:
+        print(ln, flush=True)
+    if os.environ.get("XDIVE_EXIT_WITH_APP") == "1":
+        exit_with_app()
+    if local_speech.is_local(cfg.stt):
         local_speech.preload(cfg.stt)
+    ptr_url = None
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .cursors import PointerError, pointer_url
 
         try:
-            print(
-                f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
-                "(used only by clients with a target app)",
-                flush=True,
-            )
+            ptr_url = pointer_url(cfg.pointer, cfg)
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    # A port outside 0-65535 reaches bind() as an OverflowError traceback, and
-    # a host that cannot be resolved reaches it as socket.gaierror: both are
-    # values the user typed, so say which one is wrong instead of crashing.
-    if not 0 <= args.port <= 65535:
-        print(f"error: port must be 0-65535, got {args.port}", file=sys.stderr)
+    vp = rust_daemon_op("cli_validate_serve_port", port=int(args.port))
+    if not vp["valid"]:
+        print(vp["error"], file=sys.stderr)
         return 2
-    print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
-        flush=True,
-    )
+    for ln in rust_daemon_op("cli_format_serve_startup", pointer=cfg.pointer if ptr_url else None, pointer_url=ptr_url, host=str(args.host), port=int(args.port), provider=cfg.provider, decider=cfg.decider)["lines"]:
+        print(ln, flush=True)
     try:
         asyncio.run(serve(args.host, args.port, cfg))
     except OSError as exc:
-        # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
-        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
-            check = _os().port_in_use_command(args.port)
-            print(
-                f"error: port {args.port} is already in use. Another brain may be running "
-                f"(check with: {check}), or pass --port.",
-                file=sys.stderr,
-            )
-            return 2
-        if isinstance(exc, socket.gaierror):
-            print(f"error: cannot listen on {args.host}:{args.port}: {exc.strerror or exc}", file=sys.stderr)
+        addr_in_use = exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None))
+        msg = rust_daemon_op(
+            "cli_format_serve_bind_error",
+            host=str(args.host),
+            port=int(args.port),
+            addr_in_use=addr_in_use,
+            check_cmd=_os().port_in_use_command(args.port) if addr_in_use else "",
+            gai_msg=(exc.strerror or str(exc)) if isinstance(exc, socket.gaierror) else None,
+        )["message"]
+        if msg is not None:
+            print(msg, file=sys.stderr)
             return 2
         raise
     except KeyboardInterrupt:
@@ -1862,14 +1500,13 @@ def cmd_speech_model(args):
         return 0
     runtime = local_speech.runtime_available()
     if args.action == "status":
-        if not local_speech.python_supported():
-            print("unavailable", flush=True)
-            print(local_speech.UNSUPPORTED, file=sys.stderr)
-            return 0
-        if not runtime:
-            print("needs-runtime", flush=True)
-        for spec in local_speech.MODELS:
-            print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
+        py_ok = local_speech.python_supported()
+        models_info = [{"spec": spec, "installed": bool(runtime and local_speech.installed(spec))} for spec in local_speech.MODELS] if py_ok else []
+        st = rust_daemon_op("cli_format_speech_model_status", python_supported=py_ok, runtime=bool(runtime), models=models_info, unsupported=local_speech.UNSUPPORTED)
+        for ln in st["stdout_lines"]:
+            print(ln, flush=True)
+        for ln in st["stderr_lines"]:
+            print(ln, file=sys.stderr)
         return 0
     # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes
     # the partial file.
@@ -1942,18 +1579,8 @@ def cmd_attach_all(args) -> int:
     if getattr(args, "json", False):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    prefix = "[dry-run] " if result["dry_run"] else ""
-    print(f"{prefix}xdive MCP command: {result['command']} {' '.join(result['args'])}")
-    if result["attached"]:
-        print(f"  attached ({len(result['attached'])}): {', '.join(result['attached'])}")
-    if result["already_attached"]:
-        print(f"  already attached ({len(result['already_attached'])}): {', '.join(result['already_attached'])}")
-    if result["skipped"]:
-        reasons = [
-            f"{hid} ({(result['details'].get(hid) or {}).get('reason', 'skipped')})" for hid in result["skipped"]
-        ]
-        print(f"  skipped ({len(result['skipped'])}): {', '.join(reasons)}")
-    print(f"\n1-line chat invite:\n  {invite_chat_line()}")
+    for ln in rust_daemon_op("cli_format_attach_all", result=result, invite_line=invite_chat_line())["lines"]:
+        print(ln)
     return 0
 
 
@@ -1962,52 +1589,38 @@ def cmd_share_surface(args) -> int:
     import subprocess
     from .server import shared_surfaces
 
-    signal_script = shared_surfaces.signal_server_path()
-    argv = [
-        "node",
-        str(signal_script),
-        "--host",
-        args.host,
-        "--port",
-        str(args.port),
-        "--create-room",
-        "--host-actor",
-        args.host_actor,
-        "--peer-actor",
-        args.peer_actor,
-        "--peer-acl",
-        args.peer_acl,
-    ]
-    if args.public_url:
-        argv.extend(["--public-url", args.public_url])
+    argv = rust_daemon_op(
+        "cli_build_share_surface_argv",
+        signal_script=str(shared_surfaces.signal_server_path()),
+        host=args.host,
+        port=int(args.port),
+        host_actor=args.host_actor,
+        peer_actor=args.peer_actor,
+        peer_acl=args.peer_acl,
+        public_url=args.public_url,
+    )["argv"]
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True)
     bridge_proc = None
     try:
         assert proc.stdout is not None
         lines: list[str] = []
-        depth = 0
+        boot_obj = None
         for line in proc.stdout:
             print(line, end="", flush=True)
             lines.append(line)
-            depth += line.count("{") - line.count("}")
-            if depth == 0 and lines:
+            parsed = rust_daemon_op("cli_extract_boot_json", lines=lines)
+            if parsed["complete"]:
+                boot_obj = parsed["boot"]
                 break
-        if args.bridge and lines:
-            boot = json.loads("".join(lines))
-            bridge_script = (shared_surfaces.surface_tool_root() / "do-work" / "capture_bridge.py").resolve()
-            b_argv = [
-                sys.executable,
-                str(bridge_script),
-                "--signal-url",
-                boot["listening"]["url"],
-                "--room-id",
-                boot["room_id"],
-                "--token",
-                boot["host_token"],
-            ]
-            if args.socket:
-                b_argv.extend(["--socket", args.socket])
-            bridge_proc = subprocess.Popen(b_argv)
+        if args.bridge and boot_obj is not None:
+            b_argv = rust_daemon_op(
+                "cli_build_share_bridge_argv",
+                py_exe=sys.executable,
+                bridge_script=str((shared_surfaces.surface_tool_root() / "do-work" / "capture_bridge.py").resolve()),
+                boot=boot_obj,
+                socket=args.socket,
+            )["argv"]
+            bridge_proc = subprocess.Popen(b_argv, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         return proc.wait()
     except KeyboardInterrupt:
         return 0
@@ -2019,6 +1632,8 @@ def cmd_share_surface(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    sys.dont_write_bytecode = True
+    os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     from .migrate import migrate_home_dirs
     migrate_home_dirs()
     args = build_parser().parse_args(argv)

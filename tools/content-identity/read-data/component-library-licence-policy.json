@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "policy_id": "v75b-component-library-licence-intake",
+  "description": "Pre-copy licence intake ledger for component libraries. Unresolved or commercial-paid libraries fail closed until their primary LICENSE or terms URL is read and recorded.",
+  "allowed_statuses": [
+    "unresolved",
+    "permissive_verified",
+    "mixed_partial",
+    "copyleft_restricted",
+    "commercial_paid"
+  ],
+  "copyable_statuses": [
+    "permissive_verified",
+    "mixed_partial"
+  ],
+  "permissive_spdx_allowlist": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Unlicense"
+  ],
+  "reason_codes": {
+    "unknown_library": "Component library is not registered in the licence intake catalog.",
+    "unresolved_licence_blocked": "Library licence_status is unresolved; read primary LICENSE or site terms before any copy.",
+    "commercial_paid_blocked": "Library or requested item is under a commercial/paid licence and cannot be copied.",
+    "copyleft_restricted_blocked": "Library is under a copyleft licence and requires an explicit owner waiver before copy.",
+    "mixed_item_not_in_free_subset": "Requested item is outside the verified permissive subset of a mixed-licence library.",
+    "missing_licence_proof": "Verifying a licence requires non-empty spdx_expression, licence_source_url, and verified_at.",
+    "invalid_status": "Requested licence_status is not in allowed_statuses.",
+    "non_permissive_spdx": "Status permissive_verified requires an SPDX identifier from permissive_spdx_allowlist."
+  },
+  "seed_libraries": [
+    {
+      "library_id": "shadcn-ui",
+      "host": "ui.shadcn.com",
+      "batch": "baseline",
+      "license_status": "permissive_verified",
+      "spdx_expression": "MIT",
+      "licence_source_url": "https://github.com/shadcn-ui/ui/blob/main/LICENSE.md",
+      "verified_at": "2026-12-18T05:00:00Z",
+      "free_subset_items": [],
+      "notes": "Full registry components MIT-licensed."
+    },
+    {
+      "library_id": "evilcharts",
+      "host": "evilcharts.com",
+      "batch": "baseline",
+      "license_status": "permissive_verified",
+      "spdx_expression": "MIT",
+      "licence_source_url": "https://github.com/Legions-Developer/evilcharts/blob/main/LICENSE",
+      "verified_at": "2026-12-18T05:00:00Z",
+      "free_subset_items": [],
+      "notes": "MIT chart components."
+    },
+    {
+      "library_id": "mebius-design",
+      "host": "mebius.design",
+      "batch": "added_2026_12_18",
+      "license_status": "mixed_partial",
+      "spdx_expression": "MIT AND Commercial",
+      "licence_source_url": "https://mebius.design/license",
+      "verified_at": "2026-12-18T05:02:00Z",
+      "free_subset_items": [
+        "area-chart-basic",
+        "area-chart-stacked",
+        "bar-chart-vertical",
+        "bar-chart-horizontal",
+        "line-chart-basic",
+        "line-chart-multi",
+        "pie-chart-basic",
+        "donut-chart-summary",
+        "radar-chart-basic",
+        "radial-progress-chart"
+      ],
+      "notes": "Section 6 grants MIT for 10 free charts and 10 forms only; remaining 52 charts are paid commercial; Figma sample is CC BY 4.0."
+    },
+    {
+      "library_id": "new-catalog-entry-01",
+      "host": "example-components.invalid",
+      "batch": "added_2026_12_18",
+      "license_status": "unresolved",
+      "spdx_expression": "",
+      "licence_source_url": "",
+      "verified_at": "",
+      "free_subset_items": [],
+      "notes": "Unresolved entry awaiting primary LICENSE read before any copy."
+    }
+  ]
+}

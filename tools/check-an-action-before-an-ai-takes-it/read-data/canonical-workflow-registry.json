@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "owner_tool": "check-an-action-before-an-ai-takes-it",
+  "intent_similarity_threshold": 0.65,
+  "step_overlap_threshold": 0.70,
+  "stop_words": [
+    "a",
+    "an",
+    "and",
+    "by",
+    "for",
+    "from",
+    "in",
+    "into",
+    "of",
+    "on",
+    "or",
+    "the",
+    "to",
+    "with",
+    "workflow",
+    "job",
+    "task",
+    "run",
+    "step"
+  ],
+  "canonical_job_aliases": {
+    "ingest-media": "keep-a-thing",
+    "store-upload": "keep-a-thing",
+    "save-file-item": "keep-a-thing",
+    "publish-short-video": "make-one-piece-of-content-from-audience-to-publish",
+    "edit-clip-standalone": "make-one-piece-of-content-from-audience-to-publish",
+    "sync-tool-copy": "offer-changes-between-a-copied-tool-and-its-source",
+    "deploy-machine-config": "start-a-computer"
+  },
+  "reason_codes": {
+    "exact_job_collision": "A canonical workflow already owns this job; extend the canonical owner instead of adding a splinter copy.",
+    "alias_job_collision": "This job slug maps to an existing canonical workflow alias.",
+    "intent_splinter_detected": "Workflow intent overlaps an existing canonical workflow above threshold.",
+    "step_fingerprint_splinter_detected": "Workflow step sequence duplicates an existing canonical workflow above threshold.",
+    "missing_canonical_id": "Every registered workflow must declare a non-empty workflow_id and job_slug."
+  }
+}

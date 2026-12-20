@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "policy_id": "v75c-security-audit-phase-comparison",
+  "description": "Structured phase-by-phase comparison between external multi-phase security audit methodology (cloudflare/security-audit-skill, MIT) and local skill:security phases, plus deterministic static rule checks.",
+  "reason_codes": {
+    "unknown_method": "Audit methodology ID is not defined in the comparison policy.",
+    "missing_target_path": "Repository or directory target path does not exist.",
+    "unrecognized_severity": "Rule severity must be one of critical, high, medium, low."
+  },
+  "methods": {
+    "cloudflare-security-audit-skill": {
+      "source_repository": "cloudflare/security-audit-skill",
+      "spdx_licence": "MIT",
+      "phases": [
+        "threat_model_and_attack_surface",
+        "auth_and_access_control",
+        "input_validation_and_injection",
+        "secrets_and_egress_boundaries",
+        "supply_chain_and_dependencies",
+        "runtime_isolation_and_sandboxing",
+        "verification_and_remediation_proof"
+      ]
+    },
+    "skill:security": {
+      "source_repository": "local/skills/security",
+      "spdx_licence": "internal",
+      "phases": [
+        "input_validation_and_injection",
+        "auth_and_access_control",
+        "secrets_and_egress_boundaries",
+        "data_scoping_and_ownership"
+      ]
+    }
+  },
+  "static_detectors": [
+    {
+      "rule_id": "sec-hardcoded-secret-literal",
+      "phase": "secrets_and_egress_boundaries",
+      "severity": "critical",
+      "pattern": "(?i)(api[_-]?key|secret[_-]?key|access[_-]?token)\\s*[:=]\\s*['\"][A-Za-z0-9_\\-]{20,}['\"]",
+      "description": "Hardcoded credential literal in source."
+    },
+    {
+      "rule_id": "sec-shell-true-interpolation",
+      "phase": "input_validation_and_injection",
+      "severity": "high",
+      "pattern": "subprocess\\.(run|Popen|call)\\([^\\n]*shell\\s*=\\s*True",
+      "description": "Subprocess invocation with shell=True risks shell injection."
+    },
+    {
+      "rule_id": "sec-sql-fstring-interpolation",
+      "phase": "input_validation_and_injection",
+      "severity": "high",
+      "pattern": "execute\\(\\s*f['\"][^'\"]*\\{",
+      "description": "SQL query built via f-string interpolation instead of bound parameters."
+    },
+    {
+      "rule_id": "sec-unsafe-eval-exec",
+      "phase": "runtime_isolation_and_sandboxing",
+      "severity": "high",
+      "pattern": "\\b(eval|exec)\\s*\\(",
+      "description": "Dynamic eval/exec call bypasses static sandboxing."
+    }
+  ]
+}

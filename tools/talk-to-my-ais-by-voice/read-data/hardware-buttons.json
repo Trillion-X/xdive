@@ -1,0 +1,70 @@
+{
+  "_what": "V72-4a: Open BUDAG DATA input rows for hardware buttons. Every physical button, wearable trigger, or remote clicker is declared here as a generic input row; zero hardware/vendor/product names appear in router code.",
+  "schema_version": "1.0",
+  "defaults": {
+    "debounce_ms": 35.0,
+    "double_press_window_ms": 320.0,
+    "long_press_ms": 550.0,
+    "speed_budget_ms": 1.0
+  },
+  "input_rows": [
+    {
+      "row_id": "input:button:wearable-ptt-primary",
+      "input_kind": "hardware_button",
+      "transport_class": "ble_gatt_button",
+      "signal_code": "btn_primary",
+      "debounce_ms": 35.0,
+      "double_press_window_ms": 320.0,
+      "long_press_ms": 550.0,
+      "gestures": {
+        "press": { "action": "talk_toggle", "target": "active_session" },
+        "double_press": { "action": "pause_resume", "target": "active_session", "signal_kind": "stem_press" },
+        "long_press": { "action": "stop_all", "target": "kill_switch" },
+        "hold_start": { "action": "ptt_start", "target": "active_session" },
+        "hold_end": { "action": "ptt_stop", "target": "active_session" }
+      }
+    },
+    {
+      "row_id": "input:button:earpiece-stem",
+      "input_kind": "hardware_button",
+      "transport_class": "wearable_stem",
+      "signal_code": "stem_click",
+      "debounce_ms": 40.0,
+      "double_press_window_ms": 350.0,
+      "long_press_ms": 600.0,
+      "gestures": {
+        "press": { "action": "pause_resume", "target": "active_session", "signal_kind": "stem_press" },
+        "double_press": { "action": "attention_claim", "target": "device_attention" },
+        "long_press": { "action": "stop_all", "target": "kill_switch" }
+      }
+    },
+    {
+      "row_id": "input:button:wrist-double-tap",
+      "input_kind": "hardware_button",
+      "transport_class": "wearable_tap",
+      "signal_code": "wrist_tap",
+      "debounce_ms": 40.0,
+      "double_press_window_ms": 350.0,
+      "long_press_ms": 600.0,
+      "gestures": {
+        "press": { "action": "pause_resume", "target": "active_session", "signal_kind": "watch_double_tap" },
+        "double_press": { "action": "pause_resume", "target": "active_session", "signal_kind": "watch_double_tap" },
+        "long_press": { "action": "stop_all", "target": "kill_switch" }
+      }
+    },
+    {
+      "row_id": "input:button:desk-hid-key",
+      "input_kind": "hardware_button",
+      "transport_class": "hid_consumer",
+      "signal_code": "hid_trigger_1",
+      "debounce_ms": 25.0,
+      "double_press_window_ms": 300.0,
+      "long_press_ms": 500.0,
+      "gestures": {
+        "press": { "action": "talk_toggle", "target": "active_session" },
+        "double_press": { "action": "pause_resume", "target": "active_session", "signal_kind": "hardware_button" },
+        "long_press": { "action": "stop_all", "target": "kill_switch" }
+      }
+    }
+  ]
+}

@@ -12,6 +12,7 @@ from . import (
     local,
     nemotron,
     openai_decisions,
+    pre_action,
     registry,
     rlcd,
     structured,
@@ -30,15 +31,29 @@ from .base import (
 )
 from .gate import SafetyGate, TypedLine, Verdict, terminal_confirm
 from .local import LocalDecider, risky
+from .pre_action import ActionConstraints, PreActionVerdict, parse_stated_constraints, pre_action_check
 from .registry import DECIDERS, get_decider
-from .tool_policy import SpendLedger, ToolPolicyDecision, ToolPolicyGate, evaluate_tool_policy
+from .tool_policy import (
+    PaymentApprovalGrant,
+    PaymentApprovalResult,
+    SpendLedger,
+    ToolPolicyDecision,
+    ToolPolicyGate,
+    check_payment_approval,
+    evaluate_tool_policy,
+    is_purchase_action,
+)
 
 __all__ = [
+    "ActionConstraints",
     "Answer",
     "DECIDERS",
     "Decider",
     "LocalDecider",
     "MalformedDecision",
+    "PaymentApprovalGrant",
+    "PaymentApprovalResult",
+    "PreActionVerdict",
     "Question",
     "SafetyGate",
     "SpendLedger",
@@ -49,6 +64,7 @@ __all__ = [
     "_http",
     "addressed_to_agent",
     "base",
+    "check_payment_approval",
     "egress",
     "elements",
     "evaluate_tool_policy",
@@ -56,11 +72,15 @@ __all__ = [
     "gate",
     "gemini_decisions",
     "get_decider",
+    "is_purchase_action",
     "jev",
     "local",
     "needs_replan",
     "nemotron",
     "openai_decisions",
+    "parse_stated_constraints",
+    "pre_action",
+    "pre_action_check",
     "registry",
     "risk",
     "risky",

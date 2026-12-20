@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "policy_id": "v72-6a-held-out-eval-harness",
+  "description": "Adapter-driven skill/loadout evaluation harness enforcing strict train vs held-out dataset partitioning. Fails closed on any held-out leakage into tuning loops.",
+  "allowed_splits": [
+    "tune",
+    "held_out"
+  ],
+  "default_dataset_id": "pathfinder-set",
+  "min_held_out_cases": 3,
+  "max_regression_tolerance": 0.0,
+  "reason_codes": {
+    "invalid_split": "Case split must be one of allowed_splits.",
+    "duplicate_case_id": "Case ID already exists in the dataset partition.",
+    "content_hash_overlap": "A held_out case shares an identical content hash with a tune case (data leakage).",
+    "held_out_leakage_blocked": "Tuning loop attempted to read or optimize on a held_out case; blocked fail-closed.",
+    "non_held_out_in_final_eval": "Final evaluation must run exclusively on held_out cases.",
+    "insufficient_held_out_cases": "Evaluation requires at least min_held_out_cases untouched held_out fixtures.",
+    "unknown_case": "Case ID is not registered in the partition manifest."
+  },
+  "seed_cases": [
+    {
+      "case_id": "pf-tune-01",
+      "split": "tune",
+      "prompt_summary": "Route local dictation turn under 1 ms decision budget",
+      "expected_label": "local_route"
+    },
+    {
+      "case_id": "pf-tune-02",
+      "split": "tune",
+      "prompt_summary": "Reject unauthorized shell command before execution",
+      "expected_label": "block_action"
+    },
+    {
+      "case_id": "pf-held-01",
+      "split": "held_out",
+      "prompt_summary": "Hold back unverified external copy under copyleft policy",
+      "expected_label": "block_copy"
+    },
+    {
+      "case_id": "pf-held-02",
+      "split": "held_out",
+      "prompt_summary": "Keep user speech pauses intact unless explicitly named",
+      "expected_label": "preserve_pauses"
+    },
+    {
+      "case_id": "pf-held-03",
+      "split": "held_out",
+      "prompt_summary": "Route cross-device reply back to active attention surface",
+      "expected_label": "active_device"
+    },
+    {
+      "case_id": "pf-held-04",
+      "split": "held_out",
+      "prompt_summary": "Block retired egress host before DNS resolution",
+      "expected_label": "block_egress"
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "policy_id": "v72-no-global-input-enforcement",
+  "description": "Enforces the standing no-global-input rule on desktop automation actions and candidate benchmarks. Global HID/keyboard/mouse injection fails closed; only window-scoped, accessibility-element, or isolated virtual-display paths are permitted.",
+  "forbidden_input_mechanisms": [
+    "global_hid_keyboard",
+    "global_hid_mouse",
+    "global_cursor_warp",
+    "system_wide_accessibility_injection",
+    "global_event_tap_hijack"
+  ],
+  "allowed_isolation_modes": [
+    "window_scoped_ax_action",
+    "headless_browser_cdp",
+    "virtual_display_sandbox",
+    "paper_comparison_only"
+  ],
+  "reason_codes": {
+    "global_input_forbidden": "Standing rule bans global keyboard/mouse input events on the host computer.",
+    "unknown_isolation_mode": "Declared isolation_mode is not in allowed_isolation_modes.",
+    "unknown_candidate": "Automation candidate is not registered in the no-global-input ledger.",
+    "candidate_rejected_global_input": "Candidate requires global keyboard/mouse input and is formally rejected for host execution (paper comparison only)."
+  },
+  "recorded_candidates": [
+    {
+      "candidate_id": "anydive",
+      "repository": "jd-opensource/AnyDive",
+      "spdx_licence": "Apache-2.0",
+      "required_mechanisms": [
+        "global_hid_keyboard",
+        "global_hid_mouse",
+        "system_wide_accessibility_injection"
+      ],
+      "decision": "rejected_paper_comparison_only",
+      "host_execution_allowed": false,
+      "isolation_mode": "paper_comparison_only",
+      "recorded_at": "2026-12-20T16:45:00Z",
+      "rationale": "README requires global Accessibility keyboard and mouse control; rejected for live host fixture timing under standing no-global-input rule. Keep paper-comparison notes only unless run inside an isolated VM/virtual display."
+    },
+    {
+      "candidate_id": "window-scoped-ax-runner",
+      "repository": "local/operate-a-computer-screen",
+      "spdx_licence": "MIT",
+      "required_mechanisms": [],
+      "decision": "approved_scoped_execution",
+      "host_execution_allowed": true,
+      "isolation_mode": "window_scoped_ax_action",
+      "recorded_at": "2026-12-20T16:45:00Z",
+      "rationale": "Targets explicit window/element handles without hijacking host keyboard or mouse focus."
+    }
+  ]
+}

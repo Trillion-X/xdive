@@ -18,7 +18,10 @@ _lock = module_from_spec(_spec)
 _spec.loader.exec_module(_lock)
 
 AgentActing = _lock.AgentActing
+AppNotAllowed = _lock.AppNotAllowed
 LockUnavailable = _lock.LockUnavailable
+check_app_allowed = _lock.check_app_allowed
+load_app_allow_list = _lock.load_app_allow_list
 FILE_NAME = "acting.lock"
 MESSAGE = _lock._texts()["busy"]
 UNAVAILABLE = _lock._texts()["unavailable"]
@@ -29,7 +32,15 @@ def lock_path() -> Path:
     return Path.home() / ".xdive" / FILE_NAME
 
 
-def acting():
+def acting(*, app: str | None = None, actor: str = "default", allow_list=None, killswitch=None):
     """Hold the acting lock for the block; AgentActing at once if another run holds it, LockUnavailable if the lock
-    file cannot be opened."""
-    return _lock.acting(lock_path(), MESSAGE, UNAVAILABLE)
+    file cannot be opened, AppNotAllowed if `app` is outside `actor`'s per-app allow list (V72-10a)."""
+    return _lock.acting(
+        lock_path(),
+        MESSAGE,
+        UNAVAILABLE,
+        app=app,
+        actor=actor,
+        allow_list=allow_list,
+        killswitch=killswitch,
+    )

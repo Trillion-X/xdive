@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "policy_id": "sonic-identity-policy",
+  "require_existing_library_source": true,
+  "allow_external_unsourced_audio": false,
+  "allowed_library_kinds": [
+    "sound_effect",
+    "music_track"
+  ],
+  "allowed_actor_kinds": [
+    "person",
+    "ai",
+    "script",
+    "service"
+  ],
+  "required_cue_slots": {
+    "signature_sting": {
+      "asset_kind": "sound_effect",
+      "min_duration_sec": 0.4,
+      "max_duration_sec": 3.5,
+      "target_lufs_range": [-16.0, -10.0],
+      "preferred_tags": ["sting", "signature", "brand"]
+    },
+    "opener_bed": {
+      "asset_kind": "music_track",
+      "min_duration_sec": 15.0,
+      "max_duration_sec": 240.0,
+      "target_lufs_range": [-24.0, -16.0],
+      "preferred_tags": ["opener", "instrumental", "driving"]
+    },
+    "transition_whoosh": {
+      "asset_kind": "sound_effect",
+      "min_duration_sec": 0.2,
+      "max_duration_sec": 2.0,
+      "target_lufs_range": [-18.0, -10.0],
+      "preferred_tags": ["whoosh", "transition", "clean"]
+    },
+    "tension_riser": {
+      "asset_kind": "sound_effect",
+      "min_duration_sec": 0.8,
+      "max_duration_sec": 5.0,
+      "target_lufs_range": [-18.0, -11.0],
+      "preferred_tags": ["riser", "tension", "build"]
+    },
+    "outro_resolve": {
+      "asset_kind": "music_track",
+      "min_duration_sec": 8.0,
+      "max_duration_sec": 180.0,
+      "target_lufs_range": [-22.0, -14.0],
+      "preferred_tags": ["outro", "resolve", "warm"]
+    }
+  },
+  "max_bpm_spread_across_beds": 20.0,
+  "reason_codes": {
+    "external_audio_blocked": "Audio asset must come from an indexed kept library source.",
+    "missing_cue_slot": "Sonic identity palette is missing a required cue slot.",
+    "slot_kind_mismatch": "Asset kind does not match the cue slot requirement.",
+    "duration_out_of_bounds": "Asset duration falls outside the cue slot bounds.",
+    "loudness_out_of_bounds": "Asset LUFS loudness falls outside the cue slot range.",
+    "bpm_spread_exceeded": "Music beds exceed maximum BPM cohesion spread.",
+    "unknown_asset_kind": "Asset kind is not declared in open sonic identity policy."
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "owner_tool": "keep-a-step-log",
+  "target_table": "action_audit_log",
+  "genesis_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "allow_local_only_journal": false,
+  "required_columns": [
+    "action_id",
+    "actor_id",
+    "actor_kind",
+    "action_kind",
+    "target_resource",
+    "decision",
+    "occurred_at",
+    "payload_sha256",
+    "prev_entry_sha256",
+    "entry_sha256"
+  ],
+  "allowed_actor_kinds": [
+    "person",
+    "agent",
+    "script",
+    "device",
+    "system"
+  ],
+  "allowed_decisions": [
+    "allowed",
+    "denied",
+    "recorded",
+    "rolled_back",
+    "pending_consent"
+  ],
+  "forbidden_local_journal_prefixes": [
+    ".local/state/wf",
+    "/tmp/untracked-journal"
+  ],
+  "sql_insert_template": "INSERT INTO action_audit_log (action_id, actor_id, actor_kind, action_kind, target_resource, decision, occurred_at, metadata_json, payload_sha256, prev_entry_sha256, entry_sha256) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (action_id) DO NOTHING;",
+  "reason_codes": {
+    "local_only_forbidden": "Local-only untabled action journals are refused; every action must emit a canonical database table row.",
+    "missing_required_field": "Audit entry is missing one or more required relational columns.",
+    "invalid_actor_kind": "Actor kind is not in the open policy allowed_actor_kinds list.",
+    "invalid_decision": "Decision is not in the open policy allowed_decisions list.",
+    "chain_mismatch": "Tamper-evident hash chain verification failed."
+  }
+}

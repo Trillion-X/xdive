@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "policy_id": "v75b-taste-skill-rule-diff-and-gap-merger",
+  "permissive_spdx_ids": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC"
+  ],
+  "reason_codes": {
+    "non_permissive_source": "Candidate rule source does not hold a verified permissive SPDX licence.",
+    "duplicate_rule_signature": "Rule signature already exists in the owner baseline; duplicate merge refused.",
+    "conflicting_rule_directive": "Candidate rule contradicts a locked owner baseline rule.",
+    "empty_rule_signature": "Every candidate rule must declare a canonical normalized signature."
+  },
+  "owner_baseline_skills": [
+    "pull-ui-components-from-design-sources",
+    "web-ui-taste"
+  ],
+  "baseline_rules": [
+    {
+      "signature": "interaction.latency.sub_100ms_direct_feedback",
+      "owner": "web-ui-taste",
+      "locked": true,
+      "summary": "Direct manipulation feedback within 0-100ms; optimistic UI 100-300ms."
+    },
+    {
+      "signature": "onboarding.no_product_tours_inline_help_first",
+      "owner": "web-ui-taste",
+      "locked": true,
+      "summary": "No product tours; empty state acts as onboarding."
+    },
+    {
+      "signature": "routing.short_readable_urls_state_in_params",
+      "owner": "web-ui-taste",
+      "locked": true,
+      "summary": "Short readable slugs and shareable filter/tab state in URL parameters."
+    },
+    {
+      "signature": "sourcing.local_library_then_licensed_catalog_first",
+      "owner": "pull-ui-components-from-design-sources",
+      "locked": true,
+      "summary": "Search local shared UI/screen-look library and licensed catalogs before writing custom primitives."
+    },
+    {
+      "signature": "provenance.record_upstream_commit_licence_and_hashes",
+      "owner": "pull-ui-components-from-design-sources",
+      "locked": true,
+      "summary": "Resolve licence and record upstream commit/hashes before copying any component code."
+    },
+    {
+      "signature": "tokens.shared_screen_look_single_visual_system",
+      "owner": "pull-ui-components-from-design-sources",
+      "locked": true,
+      "summary": "Colors, typography, radii, and motion come from shared screen-look tokens; never paste a second look."
+    }
+  ],
+  "candidate_sources": [
+    {
+      "source_id": "leonxlnx-taste-skill",
+      "repo": "Leonxlnx/taste-skill",
+      "spdx_licence": "MIT",
+      "rules": [
+        {
+          "signature": "interaction.latency.sub_100ms_direct_feedback",
+          "summary": "Keep hover/press interaction feedback immediate."
+        },
+        {
+          "signature": "typography.optical_scale_and_tabular_numerals",
+          "summary": "Use tabular-nums for live counters/tables and enforce optical display tracking."
+        },
+        {
+          "signature": "surfaces.concentric_nested_border_radius",
+          "summary": "Compute inner border radius as outer_radius minus padding to keep corners concentric."
+        }
+      ]
+    },
+    {
+      "source_id": "jakubkrehel-skills",
+      "repo": "jakubkrehel/skills",
+      "spdx_licence": "MIT",
+      "rules": [
+        {
+          "signature": "tokens.shared_screen_look_single_visual_system",
+          "summary": "Keep a single coherent visual token system."
+        },
+        {
+          "signature": "motion.interruptible_spring_press_detent",
+          "summary": "All interactive transitions must be interruptible mid-flight with subtle press scale detent."
+        }
+      ]
+    },
+    {
+      "source_id": "elayadesign-ai-design-skills",
+      "repo": "elayadesign/ai-design-skills",
+      "spdx_licence": "MIT",
+      "rules": [
+        {
+          "signature": "onboarding.no_product_tours_inline_help_first",
+          "summary": "Prefer inline clarity over modal onboarding tours."
+        },
+        {
+          "signature": "states.four_density_matrix_empty_sparse_dense_error",
+          "summary": "Audit every view across empty, sparse, dense, and error states before shipping."
+        }
+      ]
+    },
+    {
+      "source_id": "atharvsinh-codez-skills",
+      "repo": "Atharvsinh-codez/skills",
+      "spdx_licence": "MIT",
+      "rules": [
+        {
+          "signature": "typography.optical_scale_and_tabular_numerals",
+          "summary": "Duplicate across candidates: enforce tabular numerals in metrics."
+        },
+        {
+          "signature": "a11y.hit_target_min_44px_and_focus_ring_contrast",
+          "summary": "Maintain >= 44px touch hit area and >= 3:1 focus ring contrast."
+        }
+      ]
+    }
+  ]
+}

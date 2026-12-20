@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "policy_id": "video-model-catalogue",
+  "recorded_at": "2026-12-18T11:15:00Z",
+  "allow_weight_download": false,
+  "permissive_code_licences": [
+    "Apache-2.0",
+    "MIT"
+  ],
+  "required_entry_fields": [
+    "model_id",
+    "code_licence",
+    "weights_terms",
+    "local_accelerator_status",
+    "weights_downloaded",
+    "recorded_at"
+  ],
+  "reason_codes": {
+    "weight_download_blocked": "Policy forbids downloading video model weights automatically.",
+    "unknown_model_id": "Video model identifier is not present in the durable open-DATA catalogue.",
+    "missing_entry_field": "Video model record is missing required licence or hardware fields.",
+    "weights_downloaded_violation": "Catalogue entry cannot claim weights_downloaded=true while downloads are forbidden.",
+    "jurisdiction_excluded": "Model weights licence excludes the requested deployment jurisdiction.",
+    "revenue_threshold_exceeded": "Annual revenue exceeds the model community weights licence threshold.",
+    "hardware_unsupported": "Model does not declare support for the requested local hardware backend.",
+    "unverified_licence": "Model code or weights licence is NOASSERTION or unverified for commercial shipping."
+  },
+  "models": [
+    {
+      "model_id": "wan-2.1",
+      "repo_ref": "Wan-Video/Wan2.1",
+      "code_licence": "Apache-2.0",
+      "weights_terms": "Apache-2.0",
+      "weights_commercial_ok": true,
+      "excluded_jurisdictions": [],
+      "revenue_threshold_usd": null,
+      "local_accelerator_status": "unverified_on_unified_memory_mac",
+      "supported_backends": ["cuda"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    },
+    {
+      "model_id": "hunyuan-video",
+      "repo_ref": "tencent/HunyuanVideo",
+      "code_licence": "NOASSERTION",
+      "weights_terms": "Tencent Hunyuan Community License (excludes EU, UK, South Korea)",
+      "weights_commercial_ok": false,
+      "excluded_jurisdictions": ["EU", "UK", "KR"],
+      "revenue_threshold_usd": null,
+      "local_accelerator_status": "unverified_on_unified_memory_mac",
+      "supported_backends": ["cuda"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    },
+    {
+      "model_id": "ltx-video-2x",
+      "repo_ref": "Lightricks/LTX-2",
+      "code_licence": "Apache-2.0",
+      "weights_terms": "LTX-2.x Community License ($10M annual revenue threshold)",
+      "weights_commercial_ok": true,
+      "excluded_jurisdictions": [],
+      "revenue_threshold_usd": 10000000,
+      "local_accelerator_status": "mps_and_macos_documented",
+      "supported_backends": ["mps", "cuda"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    },
+    {
+      "model_id": "framepack",
+      "repo_ref": "lllyasviel/FramePack",
+      "code_licence": "Apache-2.0",
+      "weights_terms": "Apache-2.0 (upstream base weights separate)",
+      "weights_commercial_ok": true,
+      "excluded_jurisdictions": [],
+      "revenue_threshold_usd": null,
+      "local_accelerator_status": "nvidia_cuda_only",
+      "supported_backends": ["cuda"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    },
+    {
+      "model_id": "open-sora",
+      "repo_ref": "hpcaitech/Open-Sora",
+      "code_licence": "Apache-2.0",
+      "weights_terms": "Apache-2.0",
+      "weights_commercial_ok": true,
+      "excluded_jurisdictions": [],
+      "revenue_threshold_usd": null,
+      "local_accelerator_status": "unverified_on_unified_memory_mac",
+      "supported_backends": ["cuda"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    },
+    {
+      "model_id": "cogvideox-5b",
+      "repo_ref": "THUDM/CogVideo",
+      "code_licence": "Apache-2.0",
+      "weights_terms": "CogVideoX LICENSE (separate weights terms)",
+      "weights_commercial_ok": false,
+      "excluded_jurisdictions": [],
+      "revenue_threshold_usd": null,
+      "local_accelerator_status": "unverified_on_unified_memory_mac",
+      "supported_backends": ["cuda"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    },
+    {
+      "model_id": "wangp",
+      "repo_ref": "deepbeepmeep/Wan2GP",
+      "code_licence": "NOASSERTION",
+      "weights_terms": "Free locally; code licence unasserted",
+      "weights_commercial_ok": false,
+      "excluded_jurisdictions": [],
+      "revenue_threshold_usd": null,
+      "local_accelerator_status": "local_wrapper_cuda_primary",
+      "supported_backends": ["cuda"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    },
+    {
+      "model_id": "animatediff",
+      "repo_ref": "guoyww/AnimateDiff",
+      "code_licence": "Apache-2.0",
+      "weights_terms": "Apache-2.0",
+      "weights_commercial_ok": true,
+      "excluded_jurisdictions": [],
+      "revenue_threshold_usd": null,
+      "local_accelerator_status": "unverified_on_unified_memory_mac",
+      "supported_backends": ["cuda", "mps"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    },
+    {
+      "model_id": "open-sora-plan",
+      "repo_ref": "PKU-YuanGroup/Open-Sora-Plan",
+      "code_licence": "MIT",
+      "weights_terms": "MIT",
+      "weights_commercial_ok": true,
+      "excluded_jurisdictions": [],
+      "revenue_threshold_usd": null,
+      "local_accelerator_status": "unverified_on_unified_memory_mac",
+      "supported_backends": ["cuda"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    },
+    {
+      "model_id": "stability-generative-models",
+      "repo_ref": "Stability-AI/generative-models",
+      "code_licence": "MIT",
+      "weights_terms": "Separate per-model weights licences",
+      "weights_commercial_ok": false,
+      "excluded_jurisdictions": [],
+      "revenue_threshold_usd": 1000000,
+      "local_accelerator_status": "unverified_on_unified_memory_mac",
+      "supported_backends": ["cuda"],
+      "weights_downloaded": false,
+      "recorded_at": "2026-12-18T11:15:00Z"
+    }
+  ]
+}

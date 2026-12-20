@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "what_this_is": "Open BUDAG DATA for V46-tl770: every actor (human, AI, script, across any harness, even with hooks off) reads the newest seeds from every chat before stating or acting.",
+  "require_seeds_read_before_act": true,
+  "fail_closed_on_missing_read": true,
+  "applies_to_all_actors": true,
+  "citation_prefix": "SEEDS-READ:",
+  "max_receipt_age_s": 120.0,
+  "speed_budget_ms": 1.0,
+  "chat_sources": ["voice", "desktop_chat", "web_chat", "mobile_chat", "room_comment"],
+  "refusals": {
+    "missing_receipt": "Action refused: no SEEDS-READ receipt was provided before acting.",
+    "stale_receipt": "Action refused: newer messages arrived since the actor last read seeds.",
+    "expired_receipt": "Action refused: seed read receipt expired; re-read newest seeds before acting.",
+    "invalid_citation": "Action refused: SEEDS-READ citation failed validation."
+  }
+}

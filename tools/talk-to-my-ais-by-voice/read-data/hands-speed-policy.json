@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "what_this_is": "Open BUDAG DATA policy for V12 hands-at-skydive-speed: human-wins idle window, stale-frame drop rule, known-click zero-model budget, and new-screen action-model baseline comparison.",
+  "his_hands_win": {
+    "busy_s": 1.5,
+    "wait_poll_s": 0.05,
+    "refusal_code": "user_hands_on",
+    "cursor_holder_label": "person-cursor",
+    "drop_old_screen_plans": true
+  },
+  "latency_budgets_ms": {
+    "known_click_max_ms": 179.0,
+    "known_click_target_ms": 16.0,
+    "sub_ms_gate_ms": 1.0,
+    "new_screen_action_model_baseline_ms": 274.0
+  },
+  "action_times_log": {
+    "filename": "action-times.jsonl",
+    "required_fields": [
+      "line",
+      "path_kind",
+      "model_calls",
+      "frame_t",
+      "decided_t",
+      "posted_t",
+      "acked_t",
+      "action_ms",
+      "budget_ms",
+      "within_budget"
+    ]
+  }
+}

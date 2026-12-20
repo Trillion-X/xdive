@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "owner_tool": "share-cursors-between-people-and-computers",
+  "supported_surface_kinds": [
+    "board",
+    "document",
+    "code_editor",
+    "browser",
+    "terminal",
+    "timeline",
+    "screen_layer",
+    "file_grid"
+  ],
+  "allowed_actor_kinds": [
+    "person",
+    "agent",
+    "device"
+  ],
+  "coordinate_modes": {
+    "normalized_0_1": {
+      "min_x": 0.0,
+      "max_x": 1.0,
+      "min_y": 0.0,
+      "max_y": 1.0
+    },
+    "viewport_px": {
+      "min_x": 0.0,
+      "max_x": 16384.0,
+      "min_y": 0.0,
+      "max_y": 16384.0
+    },
+    "line_col": {
+      "min_x": 0.0,
+      "max_x": 1000000.0,
+      "min_y": 0.0,
+      "max_y": 1000000.0
+    }
+  },
+  "stale_ttl_ms": 15000.0,
+  "coalesce_epsilon": 0.0005,
+  "max_cursors_per_surface": 128,
+  "reason_codes": {
+    "unsupported_surface_kind": "Surface kind is not listed in supported_surface_kinds.",
+    "invalid_actor_kind": "Actor kind is not listed in allowed_actor_kinds.",
+    "invalid_coordinate_mode": "Coordinate mode is not listed in coordinate_modes.",
+    "coordinates_out_of_bounds": "Cursor coordinates are outside the declared bounds for their coordinate mode."
+  }
+}

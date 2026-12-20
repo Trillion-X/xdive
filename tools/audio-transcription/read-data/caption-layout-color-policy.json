@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "description": "Open DATA policy for deterministic caption centering, black-bar placement, occlusion avoidance, and neutral color-pipeline cast guard.",
+  "caption_geometry": {
+    "max_horizontal_drift_px": 0.5,
+    "preferred_anchor": "center",
+    "safe_margin_x_ratio": 0.06,
+    "safe_margin_bottom_ratio": 0.08,
+    "min_black_bar_height_px": 80,
+    "bar_padding_px": 12,
+    "prefer_bottom_bar_over_top": true
+  },
+  "color_pipeline": {
+    "required_color_primaries": "bt709",
+    "required_transfer": "bt709",
+    "required_matrix": "bt709",
+    "required_range": "tv",
+    "max_warm_cast_rb_ratio": 1.06,
+    "min_warm_cast_rb_ratio": 0.94,
+    "max_channel_delta_8bit": 10.0,
+    "disallow_double_gamma_tag": true
+  },
+  "reason_codes": {
+    "caption_horizontal_drift": "Caption box center drifts from the horizontal frame center beyond max_horizontal_drift_px.",
+    "caption_missed_black_bar": "Frame has a usable letterbox black bar, so captions must sit inside the black bar instead of over active footage.",
+    "caption_occludes_subject": "Caption bounding box overlaps a protected foreground subject or action region.",
+    "color_tag_mismatch": "Output video color primaries, transfer, or matrix tags do not match required neutral pipeline tags.",
+    "orange_warm_cast_detected": "Measured neutral white patch shows warm/orange R-to-B cast exceeding tolerance."
+  }
+}

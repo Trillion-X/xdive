@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "target_open_ms": 1.0,
+  "warn_open_ms": 0.5,
+  "require_prebaked_snapshot": true,
+  "allow_read_time_recomputation": false,
+  "max_payload_bytes": 262144,
+  "allowed_surfaces": [
+    "loading",
+    "canvas",
+    "media",
+    "files",
+    "history",
+    "progress",
+    "settings",
+    "do_this_now"
+  ],
+  "reason_codes": {
+    "unknown_surface": "Requested surface is not registered in the instant-load budget policy",
+    "snapshot_not_prebaked": "Surface has no pre-baked read snapshot; uncached cold reads are blocked",
+    "read_time_recomputation_blocked": "Read-time recomputation is forbidden; decide once on write and read the pre-baked snapshot",
+    "load_budget_exceeded": "Measured surface open latency exceeded the sub-millisecond load budget",
+    "payload_too_large": "Pre-baked surface snapshot exceeds max_payload_bytes budget",
+    "invalid_revision": "Snapshot revision must monotonically increase on update"
+  }
+}

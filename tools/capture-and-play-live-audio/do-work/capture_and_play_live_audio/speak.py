@@ -23,7 +23,7 @@ import httpx
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import _runtime, voice_tool
+from . import _runtime, output_device, voice_tool
 from .reply_playback import ReplyPlayback
 from .stt import LocalURLError, loopback_url
 
@@ -124,6 +124,9 @@ class Speaker:
         self.playback = playback  # keyed parts and attention rows (V22): a keyed part plays here only while this Mac holds attention
         self.acoustic_metadata: dict | None = dict(acoustic_metadata) if acoustic_metadata else None
         self.last_echo_result: dict | None = None
+        self.last_output_route: dict | None = None
+        self.last_voice_policy_event: dict | None = None
+        self.spoken_answer_rows: list[dict] = []
         self._replies: set[str] = set()  # replies with keyed parts this Mac has been given
         self._chains: set[str] = set()  # replies whose keyed parts are playing here now
         self._chain_tasks: set[asyncio.Task] = set()
@@ -264,25 +267,98 @@ class Speaker:
             for reply in self._replies:
                 self._start_chain(reply)
 
+    def _load_voice_tiers_data(self) -> dict:
+        """Load canonical V25 voice-tiers.json from sibling tool `give-each-ai-a-name-and-voice`."""
+        candidates = (
+            _runtime.tools_root() / "give-each-ai-a-name-and-voice" / "read-data" / "voice-tiers.json",
+            Path(__file__).resolve().parents[3] / "give-each-ai-a-name-and-voice" / "read-data" / "voice-tiers.json",
+        )
+        for path in candidates:
+            if path.is_file():
+                return json.loads(path.read_text(encoding="utf-8"))
+        return {
+            "paid_prefixes": ["record:voice:elevenlabs-", "elevenlabs:", "openai:", "cartesia:", "deepgram:", "playht:", "paid:"],
+            "default_local_fallback": "record:voice:kokoro-af_alloy",
+            "refusal_message": "Paid voice '{voice}' is only allowed when explicitly picked by the person; falling back to local voice '{fallback}'.",
+        }
+
+    def _is_paid_voice_id(self, voice_id: str, tiers: dict) -> bool:
+        vid = str(voice_id or "").strip().lower()
+        if not vid:
+            return False
+        return any(
+            str(prefix).strip().lower() and vid.startswith(str(prefix).strip().lower())
+            for prefix in tiers.get("paid_prefixes", ())
+        )
+
+    def _enforce_voice_policy(self, voice: str, *, picked_by_user: bool = False) -> str:
+        """V25: Enforce paid-voice-only-when-picked using canonical read-data/voice-tiers.json."""
+        req = str(voice or "").strip()
+        if not req:
+            return ""
+        tiers = self._load_voice_tiers_data()
+        is_paid = self._is_paid_voice_id(req, tiers)
+        if not is_paid or picked_by_user:
+            self.last_voice_policy_event = {
+                "requested_voice": req,
+                "effective_voice": req,
+                "allowed": True,
+                "picked_by_user": bool(picked_by_user),
+                "voice_tier": "paid" if is_paid else "free",
+                "reason": None,
+            }
+            return req
+        fallback = (
+            self.voice
+            if self.voice and not self._is_paid_voice_id(self.voice, tiers)
+            else str(tiers.get("default_local_fallback") or "record:voice:kokoro-af_alloy")
+        )
+        tmpl = str(
+            tiers.get("refusal_message")
+            or "Paid voice '{voice}' is only allowed when explicitly picked by the person; falling back to local voice '{fallback}'."
+        )
+        reason = tmpl.format(voice=req, fallback=fallback)
+        self.last_voice_policy_event = {
+            "requested_voice": req,
+            "effective_voice": fallback,
+            "allowed": False,
+            "picked_by_user": False,
+            "voice_tier": "free",
+            "reason": reason,
+        }
+        return fallback
+
     def say(
-        self, text: str, voice: str | None = None, clock: LineClock | None = None, reply: str | None = None
+        self,
+        text: str,
+        voice: str | None = None,
+        clock: LineClock | None = None,
+        reply: str | None = None,
+        *,
+        voice_picked_by_user: bool = False,
+        actor: str | None = None,
     ) -> None:
         """Speak `text` after every line said before it; returns at once. Held: the line is kept for release().
         `clock` is the spoken line's LineClock (V11.1). `reply` keys the line as the next part of that reply (V22): the
         part is kept in the playback row and plays on whichever device holds attention, from the next unplayed key."""
+        chosen_voice = self._enforce_voice_policy(voice or self.voice, picked_by_user=voice_picked_by_user)
         if reply is not None and self.playback is not None:
-            self.playback.add_part(reply, text, voice or self.voice)
+            self.playback.add_part(reply, text, chosen_voice)
             self._replies.add(reply)
             self._start_chain(reply)
             return
         if self.held:
-            self._kept.append((text, voice or self.voice, clock))
+            self._kept.append((text, chosen_voice, clock))
             return
         line = {"text": text, "ended": None}
         self._lines.append(line)
-        task = asyncio.get_running_loop().create_task(self._say(text, voice or self.voice, clock))
+        if voice_picked_by_user or actor is not None:
+            coro = self._say(text, chosen_voice, clock, voice_picked_by_user=voice_picked_by_user, actor=actor)
+        else:
+            coro = self._say(text, chosen_voice, clock)
+        task = asyncio.get_running_loop().create_task(coro)
         self._tasks.add(task)
-        self._queue.append({"text": text, "voice": voice or self.voice, "task": task, "clock": clock})
+        self._queue.append({"text": text, "voice": chosen_voice, "task": task, "clock": clock})
 
         def done(task: asyncio.Task) -> None:
             self._tasks.discard(task)
@@ -379,23 +455,54 @@ class Speaker:
         part = self.playback.next_part(reply)
         return not self.held and self.playback.holder() == "mac" and part is not None and part["key"] == key
 
-    async def _say(self, text: str, voice: str, clock: LineClock | None = None, keyed: tuple[str, int] | None = None) -> bool:
+    async def _say(
+        self,
+        text: str,
+        voice: str,
+        clock: LineClock | None = None,
+        keyed: tuple[str, int] | None = None,
+        *,
+        voice_picked_by_user: bool = False,
+        actor: str | None = None,
+    ) -> bool:
+        effective_voice = self._enforce_voice_policy(voice, picked_by_user=voice_picked_by_user)
         async with self._lock:
             if keyed is not None and not self._my_turn(*keyed):
                 return False
 
             def headers() -> None:
+                # V8.1: Capture live CoreAudio output route + hardware latency on every spoken reply.
+                route = output_device.output_route_info()
+                self.last_output_route = route
                 # The voice server has the sound; its device time is not seen here (G-V11-1). One row per spoken reply:
                 # the reply's later sentences share this clock and do not write again.
                 if clock is not None and "say_headers" not in clock.marks:
                     clock.mark("say_headers")
+                    if route is not None:
+                        try:
+                            clock.output_route = route  # type: ignore[attr-defined]
+                            clock.output_latency_ms = route.get("output_latency_ms")  # type: ignore[attr-defined]
+                        except Exception:
+                            pass
                     if self.timing_dir is not None:
                         keep_row(self.timing_dir, clock, self.offset)
 
             try:
                 if clock is not None:
                     clock.mark("say_sent")
-                spoken, detail = await voice_tool.load("speak_client").say(self.base_url, text, voice or None, on_headers=headers)
+                spoken, detail = await voice_tool.load("speak_client").say(
+                    self.base_url, text, effective_voice or None, on_headers=headers
+                )
+                self.spoken_answer_rows.append(
+                    {
+                        "actor": actor,
+                        "requested_voice": voice or None,
+                        "voice": effective_voice or None,
+                        "voice_picked_by_user": bool(voice_picked_by_user),
+                        "spoken": bool(spoken),
+                        "text_len": len(text),
+                    }
+                )
                 if not spoken:
                     print(f"{_runtime.get('log_prefix')} say not spoken: {detail}", file=sys.stderr, flush=True)
                     return False

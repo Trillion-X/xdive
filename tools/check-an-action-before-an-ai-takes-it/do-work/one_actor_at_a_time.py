@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator, Mapping, Sequence
 
 try:
     import fcntl
@@ -49,6 +50,98 @@ class LockUnavailable(AgentActing):
         super().__init__(text.format(why=why))
 
 
+class AppNotAllowed(AgentActing):
+    """V72-10a: AI actor tried to act in an app outside its per-app allow list."""
+
+    def __init__(
+        self,
+        app: str,
+        actor: str = "default",
+        allowed: Sequence[str] = (),
+        *,
+        data_path: Path = DATA,
+    ):
+        texts = json.loads(Path(data_path).read_text(encoding="utf-8"))
+        self.app = app
+        self.actor = actor
+        self.allowed = tuple(allowed)
+        if self.allowed:
+            tpl = texts["app_not_allowed"]
+            msg = tpl.format(actor=actor, app=app, allowed=", ".join(self.allowed))
+        else:
+            tpl = texts["app_allow_list_empty"]
+            msg = tpl.format(actor=actor, app=app)
+        super().__init__(msg)
+
+
+def _norm_app_token(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.strip().lower())
+
+
+def _app_matches_entry(app: str, entry: str) -> bool:
+    a = app.strip().lower()
+    e = entry.strip().lower()
+    if not a or not e:
+        return False
+    if e == "*":
+        return True
+    if a == e:
+        return True
+    a_tail = a.rsplit(".", 1)[-1]
+    e_tail = e.rsplit(".", 1)[-1]
+    an, en = _norm_app_token(a), _norm_app_token(e)
+    atn, etn = _norm_app_token(a_tail), _norm_app_token(e_tail)
+    if an == en or atn == etn:
+        return True
+    if "." in a and "." not in e and len(en) >= 4 and atn.startswith(en):
+        return True
+    if "." in e and "." not in a and len(an) >= 4 and etn.startswith(an):
+        return True
+    return False
+
+
+def load_app_allow_list(data_path: Path = DATA) -> dict[str, list[str]]:
+    """Read per-actor app allow lists from DATA (`read-data/acting-lock.json`)."""
+    raw = json.loads(Path(data_path).read_text(encoding="utf-8")).get("per_app_allow_list") or {}
+    out: dict[str, list[str]] = {}
+    if isinstance(raw, Mapping):
+        for k, v in raw.items():
+            if str(k).startswith("_"):
+                continue
+            if isinstance(v, list):
+                out[str(k)] = [str(item).strip() for item in v if str(item).strip()]
+    return out
+
+
+def check_app_allowed(
+    app: str,
+    actor: str = "default",
+    *,
+    allow_list: Mapping[str, Sequence[str]] | Sequence[str] | None = None,
+    data_path: Path = DATA,
+    killswitch: Any | None = None,
+) -> bool:
+    """V72-10a: Verify kill switch is clear and `app` is in `actor`'s per-app allow list.
+
+    Raises AgentActing if `killswitch.stopped` is True, or AppNotAllowed (with words from
+    `read-data/acting-lock.json`) if `app` is not permitted for `actor`.
+    """
+    if killswitch is not None and getattr(killswitch, "stopped", False):
+        texts = json.loads(Path(data_path).read_text(encoding="utf-8"))
+        raise AgentActing(texts.get("stopped", "Stopped by kill switch"))
+    if allow_list is None:
+        table = load_app_allow_list(data_path)
+        allowed = list(table.get(actor, table.get("default", ())))
+    elif isinstance(allow_list, Mapping):
+        allowed = [str(x).strip() for x in allow_list.get(actor, allow_list.get("default", ())) if str(x).strip()]
+    else:
+        allowed = [str(x).strip() for x in allow_list if str(x).strip()]
+
+    if any(_app_matches_entry(app, entry) for entry in allowed):
+        return True
+    raise AppNotAllowed(app, actor=actor, allowed=allowed, data_path=data_path)
+
+
 def _try_lock(fd: int) -> bool:
     if fcntl is not None:
         try:
@@ -67,9 +160,25 @@ def _try_lock(fd: int) -> bool:
 
 
 @contextmanager
-def acting(path: Path, busy: str | None = None, unavailable: str | None = None) -> Iterator[None]:
+def acting(
+    path: Path,
+    busy: str | None = None,
+    unavailable: str | None = None,
+    *,
+    app: str | None = None,
+    actor: str = "default",
+    allow_list: Mapping[str, Sequence[str]] | Sequence[str] | None = None,
+    data_path: Path = DATA,
+    killswitch: Any | None = None,
+) -> Iterator[None]:
     """Hold the lock at `path` for the block; AgentActing at once if another holder has it, LockUnavailable if the
-    file cannot be opened. `busy` and `unavailable` override the texts of read-data/acting-lock.json."""
+    file cannot be opened. When `app` is given (or `killswitch` is active), enforces V72-10a per-app allow list
+    and stop-everything kill switch before taking the lock."""
+    if killswitch is not None and getattr(killswitch, "stopped", False):
+        texts = json.loads(Path(data_path).read_text(encoding="utf-8"))
+        raise AgentActing(texts.get("stopped", "Stopped by kill switch"))
+    if app is not None:
+        check_app_allowed(app, actor=actor, allow_list=allow_list, data_path=data_path, killswitch=killswitch)
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)

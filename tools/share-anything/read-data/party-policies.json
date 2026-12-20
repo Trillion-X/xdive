@@ -92,5 +92,20 @@
     "away": { "online": true, "label": "Away", "rank": 40 },
     "dnd": { "online": true, "label": "Do Not Disturb", "rank": 50 },
     "offline": { "online": false, "label": "Offline", "rank": 100 }
+  },
+  "identity_team_grant": {
+    "_what": "V72-2c: Team and agent sharing grants bind strictly to verified identity (issuer + subject + person_id / actor_id). Never join people or grant access by email.",
+    "require_verified_identity": true,
+    "forbid_email_grants": true,
+    "required_identity_fields": ["issuer", "subject", "person_id"],
+    "forbidden_grant_fields": ["email", "email_address", "user_email", "invite_email"],
+    "email_regex": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+    "allowed_team_scopes": ["view", "use_agent", "co_edit", "admin"],
+    "refusal_reasons": {
+      "email_forbidden": "Grant refused: team and agent shares must use verified identity (issuer + subject + person_id), never email.",
+      "missing_identity": "Grant refused: missing required verified identity fields (issuer, subject, person_id).",
+      "invalid_scope": "Grant refused: requested team share scope is not in allowed_team_scopes.",
+      "unverified_identity": "Grant refused: identity record is not marked verified."
+    }
   }
 }

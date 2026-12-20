@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "policy_id": "embedded-workspace-screens-v1",
+  "canonical_workspace_origin": "https://app.trillionxpursuits.com",
+  "allow_separate_site_redirect": false,
+  "allow_cross_origin_iframe": false,
+  "require_shared_session_cookie": true,
+  "embedded_screens": {
+    "review": {
+      "internal_path": "/review",
+      "mount_mode": "in_workspace_panel",
+      "sidebar_visible": true
+    },
+    "teleprompter": {
+      "internal_path": "/teleprompter",
+      "mount_mode": "in_workspace_panel",
+      "sidebar_visible": true
+    },
+    "progress": {
+      "internal_path": "/progress",
+      "mount_mode": "in_workspace_panel",
+      "sidebar_visible": true
+    }
+  },
+  "reason_codes": {
+    "external_site_forbidden": "Workspace screen must stay inside the canonical workspace origin and never jump to a separate site",
+    "cross_origin_iframe_forbidden": "Embedding a required workspace screen from another origin is forbidden",
+    "missing_embedded_screen": "Required workspace screen is missing from the embedded screen mount table",
+    "separate_session_forbidden": "Embedded workspace screens must reuse the single workspace session",
+    "unknown_screen": "Requested embedded screen id is not registered in policy"
+  }
+}

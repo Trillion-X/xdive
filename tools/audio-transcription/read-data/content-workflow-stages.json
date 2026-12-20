@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "owner_tool": "audio-transcription",
+  "ordered_stages": [
+    "audience",
+    "idea",
+    "hook",
+    "script",
+    "packaging",
+    "edit"
+  ],
+  "required_fields_per_stage": {
+    "audience": ["audience_segment_id", "pain_or_desire"],
+    "idea": ["idea_id", "angle"],
+    "hook": ["hook_id", "hook_library_candidate_ids", "chosen_hook_text", "score"],
+    "script": ["script_id", "beats"],
+    "packaging": ["title", "thumbnail_concept"],
+    "edit": ["edit_run_id", "recipe_head_id", "source_media_ids"]
+  },
+  "min_hook_library_candidates": 2,
+  "min_hook_score": 0.70,
+  "allow_raw_aroll_as_finished": false,
+  "allow_standalone_stage_start": false,
+  "reason_codes": {
+    "missing_predecessor_stage": "Cannot enter stage before every predecessor stage has a verified receipt.",
+    "missing_stage_fields": "Stage receipt is missing required fields defined in policy.",
+    "hook_not_scored_against_library": "Opening hook must be scored against the hook library rather than defaulting to raw A-roll.",
+    "raw_aroll_finished_forbidden": "Raw A-roll cannot be marked finished or published; it must pass through the full content pipeline and edit stage.",
+    "unknown_stage": "Requested stage is not in the canonical ordered_stages list."
+  }
+}

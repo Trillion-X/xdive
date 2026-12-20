@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "policy_id": "account-lifecycle-reachability-v1",
+  "root_node": "workspace_home",
+  "required_actions": {
+    "open_settings": {
+      "max_depth": 1,
+      "require_in_app_flow": true,
+      "require_confirmation": false,
+      "category": "preferences"
+    },
+    "log_out": {
+      "max_depth": 2,
+      "require_in_app_flow": true,
+      "require_confirmation": false,
+      "category": "session"
+    },
+    "delete_account": {
+      "max_depth": 2,
+      "require_in_app_flow": true,
+      "require_confirmation": true,
+      "forbid_external_web_only": true,
+      "category": "store_review_mandatory"
+    }
+  },
+  "required_viewports": [
+    "desktop",
+    "tablet",
+    "phone"
+  ],
+  "allowed_actor_kinds": [
+    "human",
+    "agent",
+    "script",
+    "device"
+  ],
+  "canonical_navigation_graph": {
+    "desktop": {
+      "workspace_home": ["open_settings", "account_screen"],
+      "account_screen": ["log_out", "delete_account"],
+      "open_settings": ["log_out", "delete_account"]
+    },
+    "tablet": {
+      "workspace_home": ["open_settings", "account_screen"],
+      "account_screen": ["log_out", "delete_account"],
+      "open_settings": ["log_out", "delete_account"]
+    },
+    "phone": {
+      "workspace_home": ["open_settings", "account_screen"],
+      "account_screen": ["log_out", "delete_account"],
+      "open_settings": ["log_out", "delete_account"]
+    }
+  },
+  "reason_codes": {
+    "unknown_viewport": "Viewport profile is not registered in reachability policy",
+    "action_unreachable": "Required account lifecycle action is unreachable from workspace root",
+    "action_too_deep": "Required account lifecycle action exceeds maximum click/tap depth",
+    "external_web_only_forbidden": "Account deletion must complete in-app without forcing an external browser dead-end",
+    "confirmation_required": "Destructive account deletion requires an explicit in-app confirmation step",
+    "missing_viewport_coverage": "Navigation manifest does not cover all required viewports",
+    "unknown_actor_kind": "Actor kind is not registered in the uniform actor policy"
+  }
+}

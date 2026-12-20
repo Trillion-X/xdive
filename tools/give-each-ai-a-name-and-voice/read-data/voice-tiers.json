@@ -1,0 +1,42 @@
+{
+  "_what": "Open BUDAG DATA for V25 paid-voice-only-when-picked policy. Auto-assignment chooses only free local voices; a paid cloud voice may speak ONLY when explicitly picked by the person (voice_picked_by_user=true).",
+  "version": 1,
+  "free_prefixes": [
+    "record:voice:kokoro-",
+    "kokoro:",
+    "kokoro/",
+    "local:",
+    "macos:",
+    "say:",
+    "record:voice:am_",
+    "record:voice:af_",
+    "record:voice:bm_",
+    "record:voice:bf_",
+    "record:voice:clive"
+  ],
+  "paid_prefixes": [
+    "record:voice:elevenlabs-",
+    "elevenlabs:",
+    "elevenlabs/",
+    "record:voice:openai-",
+    "openai:",
+    "record:voice:cartesia-",
+    "cartesia:",
+    "record:voice:deepgram-",
+    "deepgram:",
+    "record:voice:playht-",
+    "playht:",
+    "paid:"
+  ],
+  "paid_providers": [
+    "elevenlabs",
+    "openai",
+    "cartesia",
+    "deepgram",
+    "playht",
+    "azure",
+    "google-cloud"
+  ],
+  "default_local_fallback": "record:voice:kokoro-af_alloy",
+  "refusal_message": "Paid voice '{voice}' is only allowed when explicitly picked by the person; falling back to local voice '{fallback}'."
+}

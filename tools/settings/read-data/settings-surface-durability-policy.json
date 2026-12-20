@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "policy_id": "settings-surface-durability-policy",
+  "max_tabs": 1,
+  "allow_extra_unregistered_options": false,
+  "allow_silent_wipe": false,
+  "require_explicit_reset_token_for_wipe": true,
+  "max_rollback_snapshots": 8,
+  "allowed_actor_kinds": [
+    "person",
+    "ai",
+    "script",
+    "service"
+  ],
+  "allowed_option_keys": {
+    "talk_mode": {
+      "type": "string",
+      "enum": ["press_once", "hold_to_talk", "per_press"],
+      "default": "press_once"
+    },
+    "voice_output_enabled": {
+      "type": "boolean",
+      "default": true
+    },
+    "preferred_input_device": {
+      "type": "string",
+      "default": "system_default"
+    },
+    "preferred_output_device": {
+      "type": "string",
+      "default": "system_default"
+    },
+    "theme": {
+      "type": "string",
+      "enum": ["system", "light", "dark"],
+      "default": "system"
+    },
+    "notifications_enabled": {
+      "type": "boolean",
+      "default": true
+    }
+  },
+  "reason_codes": {
+    "multiple_tabs_blocked": "Settings surface must stay on a single view; extra tabs are blocked.",
+    "extra_option_blocked": "Option key is not declared in the open settings schema.",
+    "invalid_option_value": "Option value violates the open settings schema type or enum.",
+    "silent_wipe_blocked": "Overwriting saved settings with fewer/empty keys is blocked without an explicit reset token.",
+    "integrity_mismatch": "Stored settings digest does not match payload; recovered from last valid snapshot.",
+    "invalid_actor_kind": "Actor kind is not permitted by open policy data."
+  }
+}

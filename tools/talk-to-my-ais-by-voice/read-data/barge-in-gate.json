@@ -1,0 +1,16 @@
+{
+  "_what": "V4: Open BUDAG DATA policy for the canonical barge-in gate (hold within 60 ms on first voiced frame + route latency on one clock, carry on after a cough on the same epoch, stop and increment epoch on sustained speech).",
+  "schema_version": "1.0",
+  "hold_budget_ms": 60.0,
+  "frame_ms": 20.0,
+  "sample_rate": 24000,
+  "hold_onset_frames": 1,
+  "confirm_ms": 200.0,
+  "min_speech_share": 0.60,
+  "speech_threshold": 0.70,
+  "rms_floor": 0.015,
+  "cough_max_voiced_ms": 140.0,
+  "preroll_frames": 2,
+  "loudspeaker_transports": ["bltn"],
+  "aec_allows_loudspeaker": true
+}

@@ -91,3 +91,26 @@ def answer(question: str, rows: list[dict], *, item: dict | None = None) -> dict
         out["step_id"] = item.get("step_id")
         out["reason"] = last.get("reason")
     return out
+
+
+def ask_live_cursor(
+    question: str,
+    rows: list[dict],
+    *,
+    cursor=None,
+    agent: str | None = None,
+    item: dict | None = None,
+) -> dict:
+    """V44: Answer a spoken question to the agent cursor and glide the cursor onto the step's point."""
+    res = answer(question, rows, item=item)
+    point = res.get("point")
+    last_agent = agent or (rows[-1].get("agent") if rows and isinstance(rows[-1], dict) else None) or "assistant"
+    cursor_moved = False
+    if cursor is not None and point is not None:
+        x, y = float(point[0]), float(point[1])
+        if hasattr(cursor, "move"):
+            cursor.move(str(last_agent), x, y, res["text"][:80])
+            cursor_moved = True
+    res["agent"] = str(last_agent)
+    res["cursor_moved"] = cursor_moved
+    return res

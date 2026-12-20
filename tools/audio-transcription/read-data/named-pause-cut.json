@@ -1,0 +1,27 @@
+{
+  "_what": "V75-A: Open BUDAG DATA policy for Auto-Editor style dead-air cutting. Enforces standing rules grade_rule:the-persons-pauses-and-breaths-stay-at-their-recorded-length and grade_rule:speech-the-person-said-stays-unless-they-name-it.",
+  "schema_version": "1.0",
+  "allow_automatic_dead_air_cut": false,
+  "require_person_citation": true,
+  "forbidden_citation_sources": [
+    "builder_brief",
+    "lead_message",
+    "ai_auto_trim",
+    "auto_editor_default"
+  ],
+  "allowed_citation_sources": [
+    "person_prompt",
+    "seed_row",
+    "live_room_comment"
+  ],
+  "min_pause_span_ms": 10.0,
+  "max_crossfade_ms": 15.0,
+  "provenance_suffix": ".made-from.json",
+  "refusal_reasons": {
+    "auto_cut_forbidden": "Refused: automatic dead-air cutting is forbidden; the person's pauses and breaths stay at their recorded length unless the person names the pause.",
+    "missing_named_pauses": "Refused: no person-named pause spans were supplied.",
+    "missing_citation": "Refused: every cut pause must cite the person's own words row (citation_row_id + allowed citation_source).",
+    "forbidden_citation_source": "Refused: a builder brief, lead message, or AI auto-trim cannot authorize cutting the person's pause.",
+    "invalid_span": "Refused: named pause span [start_ms, end_ms] is out of bounds or empty."
+  }
+}

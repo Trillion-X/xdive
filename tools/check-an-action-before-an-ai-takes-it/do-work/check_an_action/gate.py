@@ -52,6 +52,7 @@ from .elements import (
     resolve_platform,
 )
 from .local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from .pre_action import ActionConstraints, PreActionVerdict, parse_stated_constraints, pre_action_check
 
 
 def _find_shell_tool_dir() -> Path:
@@ -633,9 +634,13 @@ class SafetyGate:
         fast_path: bool = True,
         require_known_focus: bool | None = None,
         tool_policy_gate: Any | None = None,
+        constraints: Any = None,
+        pre_action_enabled: bool = True,
     ):
         self.fast_path = fast_path
         self.tool_policy_gate = tool_policy_gate
+        self.constraints = constraints
+        self.pre_action_enabled = pre_action_enabled
         self.require_known_focus = (
             _load_require_known_focus() if require_known_focus is None else bool(require_known_focus)
         )
@@ -933,6 +938,36 @@ class SafetyGate:
             score = max(score, decided)
         return score, ms, backend
 
+    def pre_action_rule(
+        self,
+        cmd: Any,
+        *,
+        element_table: Any = None,
+        constraints: Any = None,
+        app: str | None = None,
+        under: str = "",
+        targets: Sequence[dict] = (),
+    ) -> Verdict | None:
+        """Rule 2.5 (V76-1 VeriSafe method): deterministic pre-action check against observed UI table & stated constraints."""
+        if not self.pre_action_enabled:
+            return None
+        eff_constraints = constraints if constraints is not None else self.constraints
+        if element_table is None and eff_constraints is None:
+            return None
+        t0 = time.perf_counter()
+        hit = pre_action_check(
+            cmd,
+            element_table=element_table,
+            constraints=eff_constraints,
+            app=app,
+            under=under,
+            targets=targets,
+        )
+        if hit is None:
+            return None
+        ms = (time.perf_counter() - t0) * 1000.0
+        return Verdict(hit.action, hit.reason, None, ms, f"pre-action:{hit.rule}")
+
     async def assess(
         self,
         cmd: Any,
@@ -943,8 +978,10 @@ class SafetyGate:
         held: Iterable[str] = (),
         allow_fast: bool = True,
         app: str | None = None,
+        element_table: Any = None,
+        constraints: Any = None,
     ) -> Verdict:
-        """Rules + risk score, no user interaction."""
+        """Rules + deterministic pre-action check (V76-1) + risk score, no user interaction."""
         rust_res = self._rust_eval_payload(
             cmd,
             context=context,
@@ -960,6 +997,16 @@ class SafetyGate:
                 v = self.text_rules(cmd.args["text"])
             if v is not None and v.action == "deny":
                 return v
+            pa = self.pre_action_rule(
+                cmd,
+                element_table=element_table,
+                constraints=constraints,
+                app=app,
+                under=under,
+                targets=targets,
+            )
+            if pa is not None and (pa.action == "deny" or v is None):
+                return pa
             if v is None and rust_res.get("needs_risk_check"):
                 why = rust_res.get("fast_allow_reason")
                 if why is not None:
@@ -991,6 +1038,16 @@ class SafetyGate:
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        pa = self.pre_action_rule(
+            cmd,
+            element_table=element_table,
+            constraints=constraints,
+            app=app,
+            under=under,
+            targets=targets,
+        )
+        if pa is not None and (pa.action == "deny" or v is None):
+            return pa
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
@@ -1024,8 +1081,27 @@ class SafetyGate:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
 
-    async def check(self, cmd: Any, frame: Frame | None = None, context: str = "") -> Verdict:
-        return await self.finalize(cmd, await self.assess(cmd, frame, context))
+    async def check(
+        self,
+        cmd: Any,
+        frame: Frame | None = None,
+        context: str = "",
+        *,
+        element_table: Any = None,
+        constraints: Any = None,
+        app: str | None = None,
+    ) -> Verdict:
+        return await self.finalize(
+            cmd,
+            await self.assess(
+                cmd,
+                frame,
+                context,
+                app=app,
+                element_table=element_table,
+                constraints=constraints,
+            ),
+        )
 
     def check_action(
         self,

@@ -1,4 +1,7 @@
-"""OS-specific CLI platform adapter so `xdive.cli` stays OS-agnostic."""
+"""Thin L101 glue delegating OS-specific CLI platform specs & diagnostic hints to Rust `xdive-daemon`.
+
+Single authority: `crates/xdive-daemon/src/platform.rs` (`libxdive_daemon.dylib`).
+"""
 
 from __future__ import annotations
 
@@ -7,10 +10,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ._budag import rust_daemon_op
+
 
 @dataclass(frozen=True)
 class CliPlatformAdapter:
-    """Encapsulates OS-specific display units, permissions, hints, and host queries."""
+    """Thin OS adapter populated from native Rust `xdive-daemon` platform specs."""
 
     name: str
     display_unit: str
@@ -19,6 +24,7 @@ class CliPlatformAdapter:
     supports_ax_chain: bool
     supports_app_bundle: bool
     supports_app_selection: bool
+    _no_model_fix: str
 
     def perm_checks(
         self,
@@ -31,55 +37,38 @@ class CliPlatformAdapter:
         self,
         check_fn: Callable[[], tuple[list[str], list[str], bool]],
     ) -> tuple[list[str], list[str], bool]:
-        if not self.supports_app_bundle:
-            return [], [], False
-        return check_fn()
+        return check_fn() if self.supports_app_bundle else ([], [], False)
 
     def app_selection(
         self,
         selection_fn: Callable[[], tuple[str | None, bool | None]],
     ) -> tuple[str | None, bool | None]:
-        if not self.supports_app_selection:
-            return None, None
-        return selection_fn()
+        return selection_fn() if self.supports_app_selection else (None, None)
 
     def ax_chain(self, chain_fn: Any) -> Any:
         return chain_fn if self.supports_ax_chain else None
 
     def no_model_fix(self) -> str:
-        if self.name == "win32":
-            return (
-                "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
-                "For an offline demo run xdive run --provider fake:demo --text hi"
-            )
-        return (
-            "No model is reachable: no API key in the environment and no local server running. Pick one: "
-            "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
-            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
-            "Using the app instead? Paste the key in xdive.app > Settings > Models; the app hands it "
-            "only to the brain it starts, not to this terminal. To try it with no model at all: "
-            "xdive run --provider fake:demo --text hi"
-        )
+        return self._no_model_fix
 
     def missing_key_note(self, provider: str, env: str) -> str:
-        if self.name == "win32":
-            return (
-                f"model {provider} needs {env}, which is not set. Tasks will fail until you add "
-                f"{env} to your user environment variables and restart both the brain and xdive, "
-                "or pick another model."
-            )
-        note = (
-            f"model {provider} needs {env}, which is not set: tasks will fail until you export "
-            f"{env}=... before starting this brain, or pick another model."
+        return str(
+            rust_daemon_op(
+                "cli_platform_missing_key_note",
+                platform=self.name,
+                provider=provider,
+                env=env,
+            )["note"]
         )
-        if self.supports_app_bundle:
-            note += " Keys saved in xdive.app reach only the brain the app starts"
-        return note
 
     def port_in_use_command(self, port: int) -> str:
-        if self.name == "win32":
-            return f"netstat -ano | findstr :{port}"
-        return f"lsof -i :{port}"
+        return str(
+            rust_daemon_op(
+                "cli_platform_port_in_use_command",
+                platform=self.name,
+                port=int(port),
+            )["command"]
+        )
 
     def running_apps(self) -> list[tuple[str, str]]:
         """(bundle file name, name macOS shows) for each running app; empty off macOS or without AppKit."""
@@ -97,45 +86,20 @@ class CliPlatformAdapter:
         return out
 
 
-_WINDOWS = CliPlatformAdapter(
-    name="win32",
-    display_unit="px",
-    brain_start_hint="start with xdive serve",
-    live_requires_tap_message="Windows live input requires the Esc and user-input hooks. Remove --no-tap.",
-    supports_ax_chain=False,
-    supports_app_bundle=False,
-    supports_app_selection=False,
-)
-
-_MACOS = CliPlatformAdapter(
-    name="darwin",
-    display_unit="pt",
-    brain_start_hint="xdive.app starts one by itself; by hand: xdive serve",
-    live_requires_tap_message=None,
-    supports_ax_chain=True,
-    supports_app_bundle=True,
-    supports_app_selection=True,
-)
-
-_POSIX = CliPlatformAdapter(
-    name="posix",
-    display_unit="pt",
-    brain_start_hint="xdive.app starts one by itself; by hand: xdive serve",
-    live_requires_tap_message=None,
-    supports_ax_chain=True,
-    supports_app_bundle=False,
-    supports_app_selection=True,
-)
-
-
 def adapter_for(platform: str | None = None) -> CliPlatformAdapter:
-    """Return the platform adapter for `platform` (defaults to `sys.platform`)."""
+    """Return the platform adapter for `platform` (defaults to `sys.platform`) via Rust `xdive-daemon`."""
     p = sys.platform if platform is None else platform
-    if p == "win32":
-        return _WINDOWS
-    if p == "darwin":
-        return _MACOS
-    return _POSIX
+    spec = rust_daemon_op("cli_platform_adapter", platform=p)
+    return CliPlatformAdapter(
+        name=str(spec["name"]),
+        display_unit=str(spec["display_unit"]),
+        brain_start_hint=str(spec["brain_start_hint"]),
+        live_requires_tap_message=spec.get("live_requires_tap_message"),
+        supports_ax_chain=bool(spec["supports_ax_chain"]),
+        supports_app_bundle=bool(spec["supports_app_bundle"]),
+        supports_app_selection=bool(spec["supports_app_selection"]),
+        _no_model_fix=str(spec["no_model_fix"]),
+    )
 
 
 __all__ = ["CliPlatformAdapter", "adapter_for"]

@@ -1,0 +1,58 @@
+{
+  "_what": "Open BUDAG DATA policy for V46-tl744: require searching existing workflows, skills, and tools before authoring new code, independent of client hooks.",
+  "schema_version": "1.0.0",
+  "actor_symmetry": true,
+  "hooks_independent": true,
+  "search_receipt_ttl_seconds": 900,
+  "min_queries_required": 1,
+  "min_catalog_scopes_required": [
+    "tools",
+    "skills",
+    "workflows"
+  ],
+  "duplicate_overlap_threshold": 0.55,
+  "min_token_length": 3,
+  "stop_words": [
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "into",
+    "that",
+    "this",
+    "tool",
+    "script",
+    "file",
+    "code",
+    "new",
+    "add",
+    "run",
+    "use",
+    "make",
+    "build",
+    "create"
+  ],
+  "write_target_extensions": [
+    ".py",
+    ".mjs",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".rs",
+    ".swift",
+    ".sh",
+    ".go"
+  ],
+  "allowed_override_fields": [
+    "owner_id",
+    "gap_reason",
+    "extends_existing"
+  ],
+  "fail_closed_reason_codes": {
+    "missing_search_receipt": "No verified search over existing tools, skills, and workflows was recorded before writing new code.",
+    "stale_search_receipt": "The prior search receipt expired; run a fresh search over existing owners before writing.",
+    "incomplete_search_scope": "The prior search did not cover all required owner catalogs (tools, skills, workflows).",
+    "duplicate_existing_owner": "An existing workflow, skill, or tool already owns this capability; extend or reuse it instead of writing a parallel copy."
+  }
+}

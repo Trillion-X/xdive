@@ -1,20 +1,13 @@
-"""What xdive.app itself is missing, for `xdive doctor`.
+"""Thin L101 glue delegating `xdive.app` readiness & permission diagnostics to Rust `xdive-daemon`.
 
-`xdive doctor` runs in a terminal, and macOS gives that terminal its own
-permissions. After an install done by an AI agent, the grants often end up
-on the terminal while xdive.app has none, and the app "does not take
-input". The app records its own grants in
-~/Library/Application Support/xdive/readiness.json (written by
-XdiveCore/InputReadiness.swift at launch and on each request: no keys, no
-request text). This module reads that file and words the fixes for the app,
-not for the terminal.
+Single authority: `crates/xdive-daemon/src/app_status.rs` (`libxdive_daemon.dylib`).
 """
 
 from __future__ import annotations
 
-import json
-from datetime import datetime, timezone
 from pathlib import Path
+
+from ._budag import rust_daemon_op
 
 STATUS_FILE = Path("Library/Application Support/xdive/readiness.json")
 APP_PLACES = (Path("/Applications/xdive.app"), Path("Applications/xdive.app"))
@@ -27,97 +20,40 @@ def status_path(home: Path | None = None) -> Path:
 
 def installed_app(home: Path | None = None) -> Path | None:
     """xdive.app in /Applications or ~/Applications, else None."""
-    home = home or Path.home()
-    for place in APP_PLACES:
-        path = place if place.is_absolute() else home / place
-        if path.is_dir():
-            return path
-    return None
+    out = rust_daemon_op(
+        "app_status_installed_app",
+        home=str(home or Path.home()),
+        app_places=[str(p) for p in APP_PLACES],
+    )
+    return Path(out["app_path"]) if out.get("app_path") else None
 
 
 def read_status(path: Path) -> dict | None:
     """The app's last check, or None when missing or not readable as one."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict) or data.get("version") != 1:
-        return None
-    needed = {"checked_at": str, "screen_recording": bool, "accessibility": bool, "microphone": str}
-    if any(not isinstance(data.get(k), t) for k, t in needed.items()):
-        return None
-    return data
+    return rust_daemon_op("app_status_read", path=str(path)).get("status")
 
 
 def _age(checked_at: str, now: float) -> str:
-    try:
-        then = datetime.fromisoformat(checked_at.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return "at an unknown time"
-    s = max(0, int(now - then))
-    if s < 90:
-        return "just now"
-    if s < 90 * 60:
-        return f"{round(s / 60)} min ago"
-    if s < 36 * 3600:
-        return f"{round(s / 3600)} h ago"
-    return f"{round(s / 86400)} days ago"
-
-
-MIC_WORDS = {
-    "allowed": "ok",
-    "not-asked": "not asked yet (asked when you first hold the talk key)",
-    "denied": "DENIED",
-    "restricted": "restricted",
-}
+    return str(rust_daemon_op("app_status_age", checked_at=checked_at, now=now)["age"])
 
 
 def report(status: dict | None, app: Path | None, now: float | None = None) -> tuple[list[str], list[str]]:
     """(lines to print, fixes) for xdive.app's own permissions."""
-    now = datetime.now(timezone.utc).timestamp() if now is None else now
-    if status is None:
-        if app is None:
-            return ["xdive.app: not found in /Applications or ~/Applications (CLI only)."], []
-        return [f"xdive.app at {app}: no check recorded yet."], [
-            "Open xdive.app once (open -a xdive) so it records its own permissions, then run xdive doctor again. "
-            "The permissions listed at the top belong to this terminal, not to xdive.app."
-        ]
-    where = status.get("app_path") or (str(app) if app else "xdive.app")
-    lines = [f"xdive.app's own permissions (recorded by the app {_age(status['checked_at'], now)}, {where}):"]
-    lines.append(f"  {'Screen Recording':<17} {'ok' if status['screen_recording'] else 'MISSING'}")
-    lines.append(f"  {'Accessibility':<17} {'ok' if status['accessibility'] else 'MISSING'}")
-    lines.append(f"  {'Microphone':<17} {MIC_WORDS.get(status['microphone'], status['microphone'])}")
-    talk = status.get("talk_shortcut_problem")
-    lines.append(f"  {'Talk shortcut':<17} {'ok' if not talk else 'NOT WORKING: ' + str(talk)}")
-
-    fixes = []
-    tail = "turn on xdive (not this terminal), then quit and reopen xdive."
-    if not status["screen_recording"]:
-        fixes.append(
-            "xdive.app cannot see the screen: Screen Recording is off for xdive. Open "
-            f"{SETTINGS} > Screen & System Audio Recording, {tail}"
-        )
-    if not status["accessibility"]:
-        fixes.append(
-            "xdive.app cannot read or use other apps, so no screen is sent and nothing is clicked or typed: "
-            f"Accessibility is off for xdive. Open {SETTINGS} > Accessibility (on macOS 27.3 and later: System & "
-            f"App Protection Override), {tail} Already on? Remove xdive with - and add this copy with +."
-        )
-    if status["microphone"] == "denied":
-        fixes.append(
-            f"xdive.app cannot hear you: the microphone is off for xdive. Open {SETTINGS} > Microphone and "
-            "turn on xdive, or type your request instead."
-        )
-    if talk:
-        fixes.append(
-            f"xdive.app's talk shortcut does not work: {talk} Pick another in xdive > Settings > Shortcuts."
-        )
-    return lines, fixes
+    out = rust_daemon_op(
+        "app_status_report",
+        status=status,
+        app=str(app) if app is not None else None,
+        now=now,
+    )
+    return list(out["lines"]), list(out["fixes"])
 
 
 def check(home: Path | None = None, now: float | None = None) -> tuple[list[str], list[str], bool]:
     """(lines, fixes, the app is installed or has recorded a check)."""
-    app = installed_app(home)
-    status = read_status(status_path(home))
-    lines, fixes = report(status, app, now)
-    return lines, fixes, app is not None or status is not None
+    out = rust_daemon_op(
+        "app_status_check",
+        home=str(home or Path.home()),
+        app_places=[str(p) for p in APP_PLACES],
+        now=now,
+    )
+    return list(out["lines"]), list(out["fixes"]), bool(out["has_app"])

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "policy_id": "v75b-mixed-kit-chart-comparison",
+  "description": "Mixed-licence chart kit isolation & head-to-head comparison matrix keeping paid commercial items strictly out while measuring the 10 MIT charts against the baseline open chart kit.",
+  "allowed_item_tiers": [
+    "mit_free",
+    "paid_commercial",
+    "design_asset_cc_by_4"
+  ],
+  "installable_tiers": [
+    "mit_free"
+  ],
+  "scoring_weights": {
+    "accessibility_score": 0.3,
+    "interactivity_score": 0.25,
+    "bundle_efficiency_score": 0.25,
+    "licence_purity_score": 0.2
+  },
+  "reason_codes": {
+    "unknown_kit": "Chart kit is not registered in the mixed-kit policy.",
+    "unknown_item": "Chart item is not listed in the kit inventory.",
+    "paid_item_blocked": "Item is under a paid commercial licence and is strictly blocked from installation or copying.",
+    "design_asset_not_code": "Design-only asset (e.g. CC BY 4.0 sample) cannot be installed as runtime code.",
+    "kit_missing_metrics": "Kit comparison requires valid normalized [0.0, 1.0] metric values for every weight."
+  },
+  "kits": [
+    {
+      "kit_id": "mebius-charts",
+      "source_url": "https://mebius.design/freebies/charts",
+      "licence_url": "https://mebius.design/license",
+      "total_listed_items": 62,
+      "free_item_count": 10,
+      "paid_item_count": 52,
+      "items": [
+        {"item_id": "area-chart-basic", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "area-chart-stacked", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "bar-chart-vertical", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "bar-chart-horizontal", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "line-chart-basic", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "line-chart-multi", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "pie-chart-basic", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "donut-chart-summary", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "radar-chart-basic", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "radial-progress-chart", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "pro-candlestick-stream", "tier": "paid_commercial", "spdx": "LicenseRef-Mebius-Paid"},
+        {"item_id": "pro-sankey-flow", "tier": "paid_commercial", "spdx": "LicenseRef-Mebius-Paid"},
+        {"item_id": "pro-heatmap-matrix", "tier": "paid_commercial", "spdx": "LicenseRef-Mebius-Paid"},
+        {"item_id": "figma-kit-sample", "tier": "design_asset_cc_by_4", "spdx": "CC-BY-4.0"}
+      ],
+      "metrics": {
+        "accessibility_score": 0.84,
+        "interactivity_score": 0.82,
+        "bundle_efficiency_score": 0.86,
+        "licence_purity_score": 0.45
+      }
+    },
+    {
+      "kit_id": "evilcharts",
+      "source_url": "https://evilcharts.com",
+      "licence_url": "https://github.com/Legions-Developer/evilcharts/blob/main/LICENSE",
+      "total_listed_items": 24,
+      "free_item_count": 24,
+      "paid_item_count": 0,
+      "items": [
+        {"item_id": "area-chart-glow", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "bar-chart-hatched", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "line-chart-dotted", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "pie-chart-animated", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "radar-chart-layered", "tier": "mit_free", "spdx": "MIT"},
+        {"item_id": "radial-chart-stacked", "tier": "mit_free", "spdx": "MIT"}
+      ],
+      "metrics": {
+        "accessibility_score": 0.88,
+        "interactivity_score": 0.91,
+        "bundle_efficiency_score": 0.89,
+        "licence_purity_score": 1.0
+      }
+    }
+  ]
+}

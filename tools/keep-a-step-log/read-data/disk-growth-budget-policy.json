@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "policy_id": "v46-tl832-disk-growth-budget-guard",
+  "description": "Per-directory byte budget and rolling growth-rate circuit-breaker preventing silent multi-hundred-GB disk exhaustion. Fails closed before writes breach directory caps, runaway daily growth thresholds, or minimum volume free space.",
+  "min_volume_free_gib": 100.0,
+  "max_daily_growth_gib_per_dir": 25.0,
+  "reason_codes": {
+    "unknown_scope": "Storage scope is not declared in disk-growth-budget-policy.",
+    "disk_budget_exceeded": "Proposed write would push directory usage over its declared byte budget.",
+    "runaway_growth_blocked": "Observed directory growth rate exceeds max_daily_growth_gib_per_dir circuit-breaker.",
+    "volume_free_space_critical": "Host volume free space is below min_volume_free_gib; non-essential writes are blocked.",
+    "retired_legacy_home_blocked": "Writes into a retired legacy home directory are permanently forbidden.",
+    "invalid_observation": "Byte counts and elapsed hours must be non-negative (elapsed hours > 0 for rate calculation)."
+  },
+  "scopes": [
+    {
+      "scope_id": "legacy-dot-trillion",
+      "path_label": "~/.trillion",
+      "max_gib": 0.0,
+      "retired": true,
+      "remediation": "Migrate active binaries/stores out and remove legacy directory."
+    },
+    {
+      "scope_id": "scratch-renders",
+      "path_label": "scratch/renders",
+      "max_gib": 40.0,
+      "retired": false,
+      "remediation": "Prune unaccepted intermediate preview renders older than 24h; keep only recipes."
+    },
+    {
+      "scope_id": "build-artifacts",
+      "path_label": "target/build-cache",
+      "max_gib": 30.0,
+      "retired": false,
+      "remediation": "Sweep stale incremental build targets and unused container layers."
+    },
+    {
+      "scope_id": "step-logs-and-telemetry",
+      "path_label": "state/step-logs",
+      "max_gib": 10.0,
+      "retired": false,
+      "remediation": "Compact and archive closed logs to remote object storage before rotating local copies."
+    }
+  ]
+}

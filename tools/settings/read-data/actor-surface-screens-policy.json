@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "policy_id": "actor-surface-screens-policy",
+  "allow_hardcoded_actor_screens": false,
+  "allowed_actor_kinds": [
+    "person",
+    "ai",
+    "script",
+    "service"
+  ],
+  "surface_classes": {
+    "phone": {
+      "max_visible_screens": 8,
+      "starter_screen_ids": ["screen:home", "screen:voice", "screen:files", "screen:settings"]
+    },
+    "watch": {
+      "max_visible_screens": 4,
+      "starter_screen_ids": ["screen:voice", "screen:tasks"]
+    },
+    "desktop": {
+      "max_visible_screens": 16,
+      "starter_screen_ids": ["screen:home", "screen:canvas", "screen:files", "screen:history", "screen:settings"]
+    },
+    "web": {
+      "max_visible_screens": 16,
+      "starter_screen_ids": ["screen:home", "screen:canvas", "screen:files", "screen:settings"]
+    }
+  },
+  "required_screen_row_fields": [
+    "screen_id",
+    "title",
+    "route",
+    "visible",
+    "order_index"
+  ],
+  "reason_codes": {
+    "unknown_surface_class": "Surface class is not defined in open policy data.",
+    "invalid_actor_kind": "Actor kind is not permitted by open policy data.",
+    "missing_actor_id": "Actor identifier is required to read or update screen rows.",
+    "screen_limit_exceeded": "Visible screen count exceeds the surface class limit.",
+    "missing_screen_fields": "Screen row is missing required open-schema fields.",
+    "duplicate_screen_id": "Duplicate screen identifier in actor surface list."
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "_what": "Open BUDAG DATA for V12-3 / V75-C known-click AX ref press. Resolves a unique enabled element and invokes AXPress directly on its accessibility ref; global coordinate clicks are strictly excluded.",
+  "version": 1,
+  "method": "ax_ref_press",
+  "allow_global_coordinate_click": false,
+  "v12_known_click_budget_ms": 16.0,
+  "pressable_roles": [
+    "AXButton",
+    "AXMenuItem",
+    "AXCheckBox",
+    "AXRadioButton",
+    "AXLink",
+    "AXTab",
+    "AXPopUpButton",
+    "AXDisclosureTriangle",
+    "AXStaticText",
+    "button",
+    "menu_item",
+    "checkbox",
+    "radio_button",
+    "link",
+    "tab"
+  ],
+  "refusal_reasons": {
+    "global_click_excluded": "Global coordinate clicks are excluded under the V75-C AX ref-press path.",
+    "missing_ref": "Matched element has no live AX ref; refusing global coordinate click fallback.",
+    "ambiguous": "Multiple enabled elements matched label; escalating instead of guessing.",
+    "not_found": "No enabled element matched label.",
+    "disabled": "Matched element is disabled.",
+    "role_not_pressable": "Matched element role is not in pressable_roles.",
+    "ax_press_failed": "AXPress returned non-zero / False on the matched element ref."
+  }
+}

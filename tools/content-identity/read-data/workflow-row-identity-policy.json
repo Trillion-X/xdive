@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "policy_id": "finding-rows-check-blake3-identity",
+  "description": "Enforces BLAKE3-256 content identities for stored workflow rows and judgements, rejecting legacy MD5 keys fail-closed on new writes while supporting audited one-shot migration from legacy MD5 keys.",
+  "canonical_hash_algorithm": "blake3",
+  "canonical_hex_length": 64,
+  "legacy_rejected_algorithms": [
+    "md5",
+    "sha1"
+  ],
+  "legacy_md5_hex_length": 32,
+  "reason_codes": {
+    "legacy_md5_rejected": "MD5 judgement keys are retired; new workflow rows and judgements must use BLAKE3-256 (64 hex chars).",
+    "invalid_blake3_key": "Key is not a valid 64-character lowercase hexadecimal BLAKE3 digest.",
+    "digest_mismatch": "Supplied BLAKE3 key does not match the canonical BLAKE3 digest of the workflow definition.",
+    "unknown_judgement": "No judgement exists for the given workflow ID and BLAKE3 key.",
+    "invalid_legacy_key": "Migration requires a valid 32-character legacy MD5 hex key."
+  },
+  "sql_cutover_notes": {
+    "legacy_expression": "md5(definition::text)",
+    "replacement_expression": "encode(blake3(convert_to(definition::text, 'UTF8')), 'hex')",
+    "migration_table": "workflow_row_judgements"
+  }
+}

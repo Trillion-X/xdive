@@ -1,5 +1,12 @@
 {
-  "_what": "Refusal texts for check-an-action-before-an-ai-takes-it. busy: another holder has the lock. unavailable: the lock file cannot be opened; {why} is the OS reason. Freefall's own texts (origin/main 9a81e12, src/freefall/safety/acting.py lines 34-36 and 54-56).",
+  "_what": "Refusal texts and per-app allow list (V72-10a / ZeroG) for check-an-action-before-an-ai-takes-it. busy: another holder has the lock. unavailable: the lock file cannot be opened; {why} is the OS reason. app_not_allowed / app_allow_list_empty: refusal texts when an AI attempts to act in an app not present in its per-app allow list.",
   "busy": "Another Freefall agent is acting on this computer. Stop it first (Esc twice, or Stop in the app), then try again.",
-  "unavailable": "Freefall cannot create its acting lock ({why}), so it will not act. Check that your home folder is writable, then try again."
+  "unavailable": "Freefall cannot create its acting lock ({why}), so it will not act. Check that your home folder is writable, then try again.",
+  "app_not_allowed": "AI actor '{actor}' is not allowed to act in '{app}' (allowed apps: {allowed}). Update read-data/acting-lock.json or stop the agent.",
+  "app_allow_list_empty": "AI actor '{actor}' has no apps in its per-app allow list, so it will not act in '{app}'. Add allowed apps in read-data/acting-lock.json.",
+  "stopped": "Stopped by kill switch (stop-everything-an-ai-is-doing): no action will run.",
+  "per_app_allow_list": {
+    "_what": "Per-AI app allow lists (V72-10a). Each actor maps to allowed app display names or bundle IDs. Empty list denies all apps when per-app enforcement is active; '*' opts in to any app.",
+    "default": []
+  }
 }

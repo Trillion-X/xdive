@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "description": "Open DATA policy for fusing eye-gaze fixations with deictic speech ('that one') and benchmarking gaze-tracker candidates on identical trials.",
+  "deictic_phrases": [
+    "that one",
+    "this one",
+    "right there",
+    "over here",
+    "click that",
+    "open that",
+    "select that",
+    "focus that",
+    "move that"
+  ],
+  "fusion_window": {
+    "lookback_ms": 900,
+    "lookahead_ms": 150,
+    "min_samples": 3,
+    "min_sample_confidence": 0.60,
+    "max_dispersion_px": 140.0,
+    "max_target_distance_px": 160.0,
+    "ambiguity_score_margin": 0.08
+  },
+  "ring_buffer_capacity": 256,
+  "scoring_weights": {
+    "proximity": 0.65,
+    "inside_bonus": 0.25,
+    "confidence": 0.10
+  },
+  "candidate_benchmark_weights": {
+    "top1_hit_rate": 0.50,
+    "accuracy_inverse_error": 0.30,
+    "latency_score": 0.20
+  },
+  "latency_budget_ms": 16.0,
+  "reason_codes": {
+    "not_deictic_utterance": "Utterance does not contain a declared deictic gaze trigger phrase.",
+    "insufficient_gaze_samples": "Not enough confident gaze samples inside the fusion window.",
+    "gaze_dispersion_too_high": "Gaze samples inside the fusion window were too scattered to form a fixation.",
+    "no_target_near_gaze": "No candidate UI target lies within max_target_distance_px of the gaze fixation.",
+    "ambiguous_gaze_target": "Top two UI targets fall within ambiguity_score_margin; disambiguation required."
+  }
+}

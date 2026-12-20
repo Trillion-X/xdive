@@ -41,6 +41,44 @@ def _validate_non_negative_cost(cost_usd: float) -> float:
 
 
 @dataclass
+class PaymentApprovalGrant:
+    """Explicit owner-issued payment approval record (V72-2d)."""
+
+    approval_kind: str
+    granted_by: str
+    granted_by_role: str = "owner"
+    grant_id: str = ""
+    max_amount_usd: float | None = None
+    allowed_tool_pattern: str = "*"
+    allowed_merchant: str | None = None
+    issued_at: float | None = None
+    expires_at: float | None = None
+    owner_actor_id: str | None = None
+
+
+@dataclass
+class PaymentApprovalResult:
+    allowed: bool
+    approval_kind: str
+    is_purchase_action: bool
+    reason: str
+    refusal_code: str | None = None
+    grant_id: str | None = None
+    elapsed_us: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "allowed": self.allowed,
+            "approval_kind": self.approval_kind,
+            "is_purchase_action": self.is_purchase_action,
+            "reason": self.reason,
+            "refusal_code": self.refusal_code,
+            "grant_id": self.grant_id,
+            "elapsed_us": int(self.elapsed_us),
+        }
+
+
+@dataclass
 class ToolPolicyDecision:
     decision: str  # "auto" | "ask" | "off"
     matched_rule_id: str | None = None
@@ -49,15 +87,19 @@ class ToolPolicyDecision:
     )
     reason: str = ""
     elapsed_us: int = 0
+    approval_kind: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "decision": self.decision,
             "matched_rule_id": self.matched_rule_id,
             "budget_remaining": dict(self.budget_remaining),
             "reason": self.reason,
             "elapsed_us": int(self.elapsed_us),
         }
+        if self.approval_kind is not None:
+            out["approval_kind"] = self.approval_kind
+        return out
 
 
 class SpendLedger:
@@ -441,6 +483,137 @@ def _evaluate_tool_policy_py(payload: dict[str, Any], default_policy_table: dict
     }
 
 
+def is_purchase_action(tool: str, verb: str, policy: dict[str, Any] | None = None) -> bool:
+    """Return True if (tool, verb) matches the open DATA payment_approval purchase patterns."""
+    pol = policy if policy is not None else json.loads(DEFAULT_TOOL_POLICIES_PATH.read_text(encoding="utf-8"))
+    cfg = pol.get("payment_approval") or {}
+    tool_s = str(tool or "")
+    verb_s = str(verb or "")
+    for pat in cfg.get("purchase_tool_patterns") or ():
+        if _glob_match_py(str(pat), tool_s):
+            return True
+    for pat in cfg.get("purchase_verb_patterns") or ():
+        if _glob_match_py(str(pat), verb_s):
+            return True
+    return False
+
+
+def check_payment_approval(
+    actor: str,
+    tool: str,
+    verb: str,
+    *,
+    amount_usd: float = 0.0,
+    merchant: str | None = None,
+    approval: PaymentApprovalGrant | dict[str, Any] | None = None,
+    owner_actor_id: str | None = None,
+    now: float | None = None,
+    policy: dict[str, Any] | None = None,
+) -> PaymentApprovalResult:
+    """Enforce V72-2d: agent purchases require explicit owner grant with approval_kind='payment'."""
+    t0 = time.perf_counter()
+    pol = policy if policy is not None else json.loads(DEFAULT_TOOL_POLICIES_PATH.read_text(encoding="utf-8"))
+    cfg = pol.get("payment_approval") or {}
+    required_kind = str(cfg.get("approval_kind") or "payment")
+    refusals = cfg.get("refusal_reasons") or {}
+
+    if not is_purchase_action(tool, verb, pol):
+        return PaymentApprovalResult(
+            allowed=True,
+            approval_kind=required_kind,
+            is_purchase_action=False,
+            reason="not a purchase action",
+            elapsed_us=int((time.perf_counter() - t0) * 1_000_000),
+        )
+
+    def _refuse(code: str, fallback: str, grant_id: str | None = None) -> PaymentApprovalResult:
+        return PaymentApprovalResult(
+            allowed=False,
+            approval_kind=required_kind,
+            is_purchase_action=True,
+            reason=str(refusals.get(code) or fallback),
+            refusal_code=code,
+            grant_id=grant_id,
+            elapsed_us=int((time.perf_counter() - t0) * 1_000_000),
+        )
+
+    if isinstance(amount_usd, bool) or not math.isfinite(float(amount_usd)) or float(amount_usd) < 0.0:
+        return _refuse("amount_exceeded", "Purchase refused: invalid purchase amount.")
+    amt = float(amount_usd)
+
+    if approval is None:
+        return _refuse(
+            "missing_grant",
+            f"Purchase refused: requires approval_kind='{required_kind}' granted by owner.",
+        )
+
+    if isinstance(approval, PaymentApprovalGrant):
+        g_kind = approval.approval_kind
+        g_by = approval.granted_by
+        g_role = approval.granted_by_role
+        g_id = approval.grant_id or None
+        g_cap = approval.max_amount_usd
+        g_tool_pat = approval.allowed_tool_pattern
+        g_merchant = approval.allowed_merchant
+        g_exp = approval.expires_at
+        g_owner_id = approval.owner_actor_id
+    elif isinstance(approval, dict):
+        g_kind = str(approval.get("approval_kind") or "")
+        g_by = str(approval.get("granted_by") or "")
+        g_role = str(approval.get("granted_by_role") or "")
+        g_id = str(approval.get("grant_id") or "") or None
+        g_cap = approval.get("max_amount_usd")
+        g_tool_pat = str(approval.get("allowed_tool_pattern") or "*")
+        g_merchant = approval.get("allowed_merchant")
+        g_exp = approval.get("expires_at")
+        g_owner_id = approval.get("owner_actor_id")
+    else:
+        return _refuse("missing_grant", "Purchase refused: malformed approval grant.")
+
+    if str(g_kind).strip().lower() != required_kind.lower():
+        return _refuse("wrong_approval_kind", f"Purchase refused: approval_kind must be '{required_kind}'.", g_id)
+
+    allowed_roles = {str(r).strip().lower() for r in (cfg.get("required_grantor_roles") or ["owner"])}
+    eff_owner = owner_actor_id or g_owner_id
+    if not str(g_by).strip() or str(g_role).strip().lower() not in allowed_roles:
+        return _refuse("unauthorized_grantor", "Purchase refused: only owner may grant payment approval.", g_id)
+    if eff_owner and str(g_by).strip() != str(eff_owner).strip():
+        return _refuse("unauthorized_grantor", "Purchase refused: grantor does not match owner identity.", g_id)
+
+    if bool(cfg.get("forbid_self_grant", True)):
+        if str(actor).strip() and str(g_by).strip() == str(actor).strip():
+            # An AI/agent actor cannot self-approve a payment grant; only a distinct owner may approve an agent.
+            if not eff_owner or str(actor).strip() != str(eff_owner).strip():
+                return _refuse("self_grant", "Purchase refused: actor cannot self-grant payment approval.", g_id)
+
+    ts_now = time.time() if now is None else float(now)
+    if g_exp is not None:
+        exp_val = float(g_exp)
+        if not math.isfinite(exp_val) or ts_now > exp_val:
+            return _refuse("expired_grant", "Purchase refused: payment approval grant expired.", g_id)
+
+    if g_cap is not None:
+        cap_val = float(g_cap)
+        if not math.isfinite(cap_val) or cap_val < 0.0 or amt > cap_val + _FLOAT_EPS:
+            return _refuse("amount_exceeded", "Purchase refused: amount exceeds approved payment cap.", g_id)
+
+    if not _glob_match_py(str(g_tool_pat or "*"), str(tool or "")):
+        return _refuse("target_mismatch", "Purchase refused: tool not covered by payment grant.", g_id)
+
+    if g_merchant is not None and merchant is not None:
+        if str(g_merchant).strip().lower() != str(merchant).strip().lower():
+            return _refuse("target_mismatch", "Purchase refused: merchant not covered by payment grant.", g_id)
+
+    return PaymentApprovalResult(
+        allowed=True,
+        approval_kind=required_kind,
+        is_purchase_action=True,
+        reason=f"payment approved by owner '{g_by}' (approval_kind='{required_kind}')",
+        grant_id=g_id,
+        elapsed_us=int((time.perf_counter() - t0) * 1_000_000),
+    )
+
+
 # ------------------------------------------------------------------ Public Gate Wrapper
 
 
@@ -475,6 +648,32 @@ class ToolPolicyGate:
             self._cached_stat = sig
         return self._cached_policy
 
+    def check_payment_approval(
+        self,
+        actor: str,
+        tool: str,
+        verb: str,
+        *,
+        amount_usd: float = 0.0,
+        merchant: str | None = None,
+        approval: PaymentApprovalGrant | dict[str, Any] | None = None,
+        owner_actor_id: str | None = None,
+        now: float | None = None,
+        policy: dict[str, Any] | None = None,
+    ) -> PaymentApprovalResult:
+        eff_policy = policy if policy is not None else self.load_policy()
+        return check_payment_approval(
+            actor,
+            tool,
+            verb,
+            amount_usd=amount_usd,
+            merchant=merchant,
+            approval=approval,
+            owner_actor_id=owner_actor_id,
+            now=now,
+            policy=eff_policy,
+        )
+
     def evaluate(
         self,
         actor: str,
@@ -489,6 +688,10 @@ class ToolPolicyGate:
         ts: float | None = None,
         custom_windows: dict[str, str] | None = None,
         record_on_auto: bool = False,
+        payment_approval: PaymentApprovalGrant | dict[str, Any] | None = None,
+        enforce_payment_approval: bool = False,
+        owner_actor_id: str | None = None,
+        merchant: str | None = None,
     ) -> ToolPolicyDecision:
         eff_spent = spent
         eff_global = global_spent
@@ -541,6 +744,27 @@ class ToolPolicyGate:
             reason=str(raw.get("reason") or ""),
             elapsed_us=int(raw.get("elapsed_us", 0)),
         )
+
+        if enforce_payment_approval or payment_approval is not None:
+            pay_res = check_payment_approval(
+                actor,
+                tool,
+                verb,
+                amount_usd=float(cost_usd),
+                merchant=merchant,
+                approval=payment_approval,
+                owner_actor_id=owner_actor_id,
+                now=ts,
+                policy=eff_policy,
+            )
+            if pay_res.is_purchase_action:
+                dec.approval_kind = pay_res.approval_kind
+                if not pay_res.allowed:
+                    dec.decision = "off"
+                    dec.reason = f"{pay_res.reason}" + (f" ({dec.reason})" if dec.reason else "")
+                elif dec.decision == "ask" and payment_approval is not None:
+                    dec.decision = "auto"
+                    dec.reason = f"{pay_res.reason}; {dec.reason}" if dec.reason else pay_res.reason
 
         if record_on_auto and dec.decision == "auto" and self.ledger is not None and cost_usd >= 0.0:
             self.ledger.record(

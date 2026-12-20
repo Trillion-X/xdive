@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "registry_id": "workspace-sidebar-screens-v1",
+  "pinned_required_items": [
+    "account",
+    "settings"
+  ],
+  "required_screens": [
+    {
+      "screen_id": "do_this_now",
+      "label": "Now",
+      "route": "/now",
+      "section": "primary",
+      "tier": "everyday",
+      "order": 10
+    },
+    {
+      "screen_id": "media",
+      "label": "Media",
+      "route": "/media",
+      "section": "primary",
+      "tier": "everyday",
+      "order": 20
+    },
+    {
+      "screen_id": "files",
+      "label": "Files",
+      "route": "/files",
+      "section": "primary",
+      "tier": "everyday",
+      "order": 30
+    },
+    {
+      "screen_id": "review",
+      "label": "Review",
+      "route": "/review",
+      "section": "workspace",
+      "tier": "everyday",
+      "order": 40
+    },
+    {
+      "screen_id": "teleprompter",
+      "label": "Teleprompter",
+      "route": "/teleprompter",
+      "section": "workspace",
+      "tier": "everyday",
+      "order": 50
+    },
+    {
+      "screen_id": "progress",
+      "label": "Progress",
+      "route": "/progress",
+      "section": "workspace",
+      "tier": "everyday",
+      "order": 60
+    },
+    {
+      "screen_id": "history",
+      "label": "History",
+      "route": "/history",
+      "section": "workspace",
+      "tier": "everyday",
+      "order": 70
+    },
+    {
+      "screen_id": "canvas",
+      "label": "Canvas",
+      "route": "/canvas",
+      "section": "workspace",
+      "tier": "standard",
+      "order": 80
+    },
+    {
+      "screen_id": "settings",
+      "label": "Settings",
+      "route": "/settings",
+      "section": "footer",
+      "tier": "everyday",
+      "order": 90
+    },
+    {
+      "screen_id": "account",
+      "label": "Account",
+      "route": "/account",
+      "section": "footer",
+      "tier": "everyday",
+      "order": 100
+    }
+  ],
+  "workspace_profiles": {
+    "simple": {
+      "included_tiers": ["everyday"],
+      "must_include": [
+        "do_this_now",
+        "media",
+        "files",
+        "review",
+        "teleprompter",
+        "progress",
+        "history",
+        "settings",
+        "account"
+      ]
+    },
+    "standard": {
+      "included_tiers": ["everyday", "standard"],
+      "must_include": [
+        "do_this_now",
+        "media",
+        "files",
+        "review",
+        "teleprompter",
+        "progress",
+        "history",
+        "canvas",
+        "settings",
+        "account"
+      ]
+    },
+    "compact": {
+      "included_tiers": ["everyday"],
+      "must_include": [
+        "do_this_now",
+        "media",
+        "files",
+        "progress",
+        "settings",
+        "account"
+      ]
+    }
+  },
+  "allowed_actor_kinds": [
+    "human",
+    "agent",
+    "script",
+    "device"
+  ],
+  "allowed_sections": [
+    "primary",
+    "workspace",
+    "footer"
+  ],
+  "reason_codes": {
+    "unknown_profile": "Requested workspace sidebar profile is not registered in manifest",
+    "missing_required_screen": "Sidebar layout dropped one or more required workspace screens",
+    "pinned_item_missing": "Sidebar layout is missing a mandatory pinned item such as account or settings",
+    "duplicate_screen_id": "Sidebar layout contains duplicate screen identifiers",
+    "invalid_section": "Sidebar screen references an unregistered section",
+    "invalid_route": "Sidebar screen requires an internal leading-slash route path",
+    "unknown_actor_kind": "Actor kind is not registered in the uniform actor policy"
+  }
+}

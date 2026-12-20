@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "description": "Open DATA policy for workspace-wide anchored comments and direct voice-to-cursor addressing across any surface.",
+  "allowed_actor_kinds": ["person", "agent", "script", "device", "system"],
+  "allowed_surface_kinds": [
+    "document",
+    "code_editor",
+    "browser",
+    "terminal",
+    "timeline",
+    "screen_layer",
+    "file_grid",
+    "board"
+  ],
+  "allowed_anchor_kinds": ["cursor_point", "element_id", "text_span", "timeline_ms", "region_box"],
+  "allowed_thread_states": ["open", "acknowledged", "resolved"],
+  "max_comment_chars": 4000,
+  "require_security_checks_when_remote": true,
+  "allowed_hosts": ["127.0.0.1", "localhost"],
+  "reason_codes": {
+    "empty_comment_body": "Comment or spoken utterance body cannot be empty.",
+    "comment_too_long": "Comment body exceeds max_comment_chars.",
+    "unknown_actor_kind": "Actor kind is not in open allowed_actor_kinds.",
+    "unsupported_surface_kind": "Surface kind is not in open allowed_surface_kinds.",
+    "unsupported_anchor_kind": "Anchor kind is not in open allowed_anchor_kinds.",
+    "target_cursor_not_found": "Addressed cursor actor is not active on the requested surface.",
+    "thread_not_found": "Referenced comment thread does not exist.",
+    "unauthorized_request": "Missing or invalid token, Host, or Origin header."
+  }
+}

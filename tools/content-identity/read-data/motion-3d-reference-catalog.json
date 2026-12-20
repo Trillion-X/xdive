@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "allow_code_copy_from_inspiration_only": false,
+  "require_source_url": true,
+  "allowed_usage_modes": [
+    "inspiration_only",
+    "code_reusable"
+  ],
+  "allowed_actions": [
+    "view_reference",
+    "copy_code"
+  ],
+  "permissive_licences": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "CC0-1.0"
+  ],
+  "reason_codes": {
+    "unknown_entry": "Reference catalog entry was not found",
+    "unknown_action": "Requested catalog action is not registered in policy",
+    "code_copy_forbidden": "Reference entry is inspiration-only or lacks a permissive code licence; copying code or assets is blocked",
+    "invalid_usage_mode": "Usage mode is not registered in policy",
+    "missing_source_url": "Catalog entry requires a non-empty https source_url",
+    "unlicensed_code_reusable_blocked": "Cannot mark an entry code_reusable without a verified permissive licence",
+    "duplicate_entry_id": "Catalog entry id already exists"
+  },
+  "entries": [
+    {
+      "entry_id": "motion-atlas",
+      "title": "Motion Atlas (200 motion-design websites)",
+      "host": "motionatlas.design",
+      "source_url": "https://motionatlas.design/",
+      "categories": ["motion", "web_design"],
+      "licence_status": "all_rights_reserved_no_reuse_licence",
+      "usage_mode": "inspiration_only",
+      "allow_code_copy": false,
+      "terms_summary": "Visual motion reference gallery only; no open-source code licence.",
+      "recorded_at": "2026-12-18"
+    },
+    {
+      "entry_id": "profiles-gallery",
+      "title": "Profiles Gallery",
+      "host": "profiles.gallery",
+      "source_url": "https://profiles.gallery/",
+      "categories": ["web_design", "portfolio", "motion"],
+      "licence_status": "all_rights_reserved_no_reuse_licence",
+      "usage_mode": "inspiration_only",
+      "allow_code_copy": false,
+      "terms_summary": "Curated design reference links only; copy no code or assets.",
+      "recorded_at": "2026-12-18"
+    },
+    {
+      "entry_id": "recent-design",
+      "title": "Recent Design (formerly Godly)",
+      "host": "recent.design",
+      "source_url": "https://recent.design/",
+      "categories": ["motion", "interface", "web_design"],
+      "licence_status": "no_terms_found_unresolved",
+      "usage_mode": "inspiration_only",
+      "allow_code_copy": false,
+      "terms_summary": "No licence page published; treat as links and screenshots only, no code reuse.",
+      "recorded_at": "2026-12-18"
+    },
+    {
+      "entry_id": "motionsites-directory",
+      "title": "MotionSites Directory",
+      "host": "motionsites.ai",
+      "source_url": "https://motionsites.ai/",
+      "categories": ["motion", "3d", "web_design"],
+      "licence_status": "proprietary_showcase",
+      "usage_mode": "inspiration_only",
+      "allow_code_copy": false,
+      "terms_summary": "Showcase directory; inspiration-only unless an individual linked repo publishes a permissive licence.",
+      "recorded_at": "2026-12-18"
+    },
+    {
+      "entry_id": "awesome-gpt-6.3-astra",
+      "title": "Awesome 3D & Interactive Showcase (astra reference)",
+      "host": "github.com",
+      "source_url": "https://github.com/topics/awesome-gpt-6.3-astra",
+      "categories": ["3d", "motion", "interactive_demo"],
+      "licence_status": "unresolved_mixed_linked_repos",
+      "usage_mode": "inspiration_only",
+      "allow_code_copy": false,
+      "terms_summary": "Curated showcase list without a uniform permissive code licence; inspiration-only until individual target repo licence is verified.",
+      "recorded_at": "2026-12-20"
+    },
+    {
+      "entry_id": "pdoom-video",
+      "title": "pdoom.video Motion & Editorial Reference",
+      "host": "pdoom.video",
+      "source_url": "https://pdoom.video/",
+      "categories": ["motion", "video_editorial", "3d"],
+      "licence_status": "all_rights_reserved_no_reuse_licence",
+      "usage_mode": "inspiration_only",
+      "allow_code_copy": false,
+      "terms_summary": "Published video/motion showcase; no code or asset reuse licence granted.",
+      "recorded_at": "2026-12-20"
+    },
+    {
+      "entry_id": "motionsites-bakery-tour",
+      "title": "MotionSites Bakery Tour (3D scroll walkthrough reference)",
+      "host": "motionsites.ai",
+      "source_url": "https://motionsites.ai/bakery-tour",
+      "categories": ["3d", "motion", "scroll_walkthrough"],
+      "licence_status": "proprietary_showcase",
+      "usage_mode": "inspiration_only",
+      "allow_code_copy": false,
+      "terms_summary": "Commercial interactive 3D tour showcase; visual/pacing inspiration only, copy no code or 3D assets.",
+      "recorded_at": "2026-12-20"
+    }
+  ]
+}

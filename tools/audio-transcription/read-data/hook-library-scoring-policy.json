@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "description": "Open DATA policy for scoring video openings and hook candidates against a structured hook library before editing begins.",
+  "min_library_size": 180,
+  "min_candidates_evaluated": 5,
+  "allow_unscored_opening_auto_accept": false,
+  "max_opening_words_optimal": 14,
+  "max_opening_words_hard_limit": 28,
+  "max_opening_seconds_optimal": 4.0,
+  "allowed_actor_kinds": ["person", "agent", "script", "device", "system"],
+  "scoring_weights": {
+    "context_lean": 0.25,
+    "curiosity_gap": 0.25,
+    "visual_verbal_alignment": 0.20,
+    "stakes_contrast": 0.15,
+    "tempo_conciseness": 0.15
+  },
+  "min_winning_score": 0.55,
+  "hook_archetypes": {
+    "contrarian_claim": {
+      "label": "Contrarian claim",
+      "signal_terms": ["wrong", "stop", "never", "myth", "mistake", "actually", "instead", "lie", "backwards"]
+    },
+    "specific_result_proof": {
+      "label": "Specific result or proof",
+      "signal_terms": ["measured", "tested", "seconds", "days", "times", "percent", "zero", "exact", "proof"]
+    },
+    "curiosity_loop": {
+      "label": "Open curiosity loop",
+      "signal_terms": ["why", "how", "secret", "hidden", "happens", "watch", "until", "one thing", "nobody"]
+    },
+    "stakes_warning": {
+      "label": "Stakes or cost warning",
+      "signal_terms": ["losing", "cost", "ruining", "breaks", "before", "risk", "waste", "fail"]
+    },
+    "pattern_interrupt": {
+      "label": "Pattern interrupt",
+      "signal_terms": ["wait", "look", "hold on", "pause", "hear", "see", "freeze", "right here"]
+    },
+    "story_in_media_res": {
+      "label": "Story mid-action",
+      "signal_terms": ["moment", "just", "tried", "built", "walked", "hit", "dropped", "opened"]
+    }
+  },
+  "weak_filler_openers": [
+    "hey guys",
+    "welcome back",
+    "what is up",
+    "in this video today",
+    "so today we are going to"
+  ],
+  "weak_opener_penalty": 0.25,
+  "reason_codes": {
+    "library_too_small": "Hook library has fewer rows than the minimum required library floor.",
+    "empty_candidate_text": "Hook candidate text cannot be empty.",
+    "opening_not_scored": "Recorded opening must be scored against the hook library rather than auto-accepted.",
+    "insufficient_candidates": "Hook step must evaluate at least the minimum required candidates from the library.",
+    "unknown_actor_kind": "Actor kind is not in the open allowed_actor_kinds list.",
+    "below_min_winning_score": "No hook candidate reached the minimum winning score threshold."
+  }
+}

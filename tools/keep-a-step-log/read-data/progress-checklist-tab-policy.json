@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "widget_id": "progress_checklist_circle",
+  "dedicated_tab_id": "progress",
+  "dedicated_tab_label": "Progress",
+  "require_separate_tab": true,
+  "forbidden_tabs": [
+    "history",
+    "media",
+    "files",
+    "settings",
+    "account"
+  ],
+  "allowed_step_statuses": [
+    "todo",
+    "in_progress",
+    "done",
+    "blocked",
+    "skipped"
+  ],
+  "completed_statuses": [
+    "done"
+  ],
+  "allowed_actor_kinds": [
+    "human",
+    "agent",
+    "script",
+    "device"
+  ],
+  "reason_codes": {
+    "forbidden_tab_mount": "Progress checklist circle must live in its own dedicated progress tab, never inside History or another tab",
+    "wrong_tab_target": "Progress checklist circle may only bind to the configured dedicated tab",
+    "unknown_step_status": "Checklist step status is not registered in policy",
+    "duplicate_step_id": "Checklist step id already exists",
+    "unknown_step_id": "Checklist step id was not found",
+    "unknown_actor_kind": "Actor kind is not registered in the uniform actor policy",
+    "empty_step_title": "Checklist step title must be non-empty"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "policy_id": "live-edit-playback-policy",
+  "allow_exported_preview": false,
+  "allow_540p_proxy_render": false,
+  "max_proxy_height_px_blocked": 540,
+  "forbidden_preview_modes": [
+    "exported_preview",
+    "proxy_540p",
+    "offline_transcode_preview",
+    "cached_flat_render"
+  ],
+  "allowed_playback_modes": [
+    "live_recipe_stream",
+    "live_byte_range_scrub"
+  ],
+  "allowed_actor_kinds": [
+    "person",
+    "ai",
+    "script",
+    "service"
+  ],
+  "require_fast_forward_parent": true,
+  "require_byte_range_source": true,
+  "require_provenance_or_original": true,
+  "default_fps": 30.0,
+  "max_live_layers": 16,
+  "reason_codes": {
+    "exported_preview_blocked": "Exported preview files are blocked; play the live recipe directly.",
+    "proxy_540p_blocked": "540p proxy preview renders are blocked; stream directly from recipe head.",
+    "invalid_playback_mode": "Playback mode is not declared in open policy data.",
+    "non_fast_forward_edit": "Timeline edit parent version does not match current recipe head.",
+    "missing_byte_range": "Clip source must declare byte-range streaming bounds rather than a flat exported preview.",
+    "missing_provenance": "Source clip lacks original content identity or made-from provenance.",
+    "invalid_actor_kind": "Actor kind is not permitted by open policy data.",
+    "playhead_out_of_bounds": "Requested playhead timestamp is negative.",
+    "layer_limit_exceeded": "Simultaneous active layers exceed open policy limit."
+  }
+}

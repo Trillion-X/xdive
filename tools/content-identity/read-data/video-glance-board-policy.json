@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "page_id": "video_glance_board",
+  "allow_extra_text_fields": false,
+  "max_title_chars": 72,
+  "allowed_stages": [
+    "idea",
+    "scripting",
+    "filming",
+    "editing",
+    "review",
+    "done"
+  ],
+  "in_progress_stages": [
+    "idea",
+    "scripting",
+    "filming",
+    "editing",
+    "review"
+  ],
+  "done_stages": [
+    "done"
+  ],
+  "allowed_card_fields": [
+    "video_id",
+    "title",
+    "stage",
+    "duration_sec",
+    "thumbnail_ref",
+    "updated_at"
+  ],
+  "reason_codes": {
+    "extra_text_field_blocked": "Video glance board forbids extra text or prose fields beyond the minimal at-a-glance card schema",
+    "title_too_long": "Video glance card title exceeds max_title_chars for at-a-glance scannability",
+    "unknown_stage": "Video stage is not registered in policy",
+    "missing_video_id": "Video card requires a non-empty video_id",
+    "empty_title": "Video card requires a non-empty title",
+    "invalid_duration": "Video duration_sec must be a non-negative number"
+  }
+}

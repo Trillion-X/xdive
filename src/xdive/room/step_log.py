@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 from .. import tools_root
-from .._budag import load_tool_file
+from .._budag import load_tool_file, rust_daemon_op
 
 STEP_LOG = "keep-a-step-log"
 RUN_SQL = "run-sql-in-my-database"
@@ -21,10 +20,10 @@ def _program():
 
 
 def _reader_words() -> list[str]:
-    words = json.loads(RUN_SQL_SETTINGS.read_text(encoding="utf-8")).get("held_value_reader")
-    if not isinstance(words, list) or not words:
-        raise RuntimeError(f"{RUN_SQL_SETTINGS} names no held_value_reader")
-    return [str(word) for word in words]
+    try:
+        return list(rust_daemon_op("cli_read_step_log_reader_words", path=str(RUN_SQL_SETTINGS))["words"])
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
 
 
 def _run_sql(database: str):
@@ -33,12 +32,13 @@ def _run_sql(database: str):
     def run(sql: str) -> str:
         held = subprocess.run(_reader_words() + ["read", f"{database}-connection"], capture_output=True, check=True)
         done = subprocess.run(
-            [sys.executable, "-I", str(helper), "psql", f"service={database}", "-X", "-v", "ON_ERROR_STOP=1", "-At", "-c", sql],
+            [sys.executable, "-I", "-B", str(helper), "psql", f"service={database}", "-X", "-v", "ON_ERROR_STOP=1", "-At", "-c", sql],
             input=held.stdout.decode("utf-8"),
             capture_output=True,
             text=True,
             check=False,
             timeout=60,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         )
         if done.returncode != 0:
             raise RuntimeError(done.stderr.strip()[:500] or f"psql exited {done.returncode}")

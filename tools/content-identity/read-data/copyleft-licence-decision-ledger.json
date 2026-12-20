@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "ledger_id": "copyleft-licence-decision-ledger-v1",
+  "default_copyleft_decision": "method_only_no_code_copy",
+  "copyleft_spdx_prefixes": [
+    "GPL-",
+    "AGPL-",
+    "SSPL-",
+    "EUPL-"
+  ],
+  "permissive_spdx_allowlist": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Unlicense"
+  ],
+  "recorded_decisions": [
+    {
+      "source_id": "pocketdive",
+      "repository": "Samraaj/Pocketdive",
+      "spdx_licence": "GPL-3.0-only",
+      "verified_on": "2026-12-18",
+      "decision": "method_only_no_code_copy",
+      "allow_code_copy": false,
+      "allow_method_reference": true,
+      "owner_approval_required": true,
+      "owner_override_recorded": false,
+      "clean_room_note": "Read architecture and UX patterns only; write clean-room implementation from scratch without copying source files or vendoring GPL-3.0-only code."
+    }
+  ],
+  "reason_codes": {
+    "copyleft_code_copy_blocked": "Source is under a copyleft licence with decision method_only_no_code_copy; copying code is blocked without an explicit owner override",
+    "unknown_source_unreviewed": "External source has no recorded licence decision in the ledger; review before copying",
+    "owner_override_required": "Promoting a copyleft source to allow_code_copy requires explicit owner_id and written approval_ref",
+    "unknown_action": "Requested licence action must be read_method or copy_code"
+  }
+}

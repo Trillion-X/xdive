@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "owner_tool": "capture-and-play-live-audio",
+  "capture_mode": "botless_local_dual_stream",
+  "allow_meeting_bot_join": false,
+  "require_explicit_consent": true,
+  "sample_rate_hz": 16000,
+  "sample_width_bytes": 2,
+  "channel_roles": {
+    "local_mic": {
+      "channel_index": 0,
+      "default_speaker_role": "local_participant",
+      "gain": 1.0
+    },
+    "system_loopback": {
+      "channel_index": 1,
+      "default_speaker_role": "remote_participant",
+      "gain": 1.0
+    }
+  },
+  "required_consent_fields": [
+    "consent_grant_id",
+    "granted_by_actor_id",
+    "scope"
+  ],
+  "allowed_consent_scopes": [
+    "meeting_recording",
+    "local_dual_stream_capture"
+  ],
+  "reason_codes": {
+    "consent_required": "Botless meeting recording requires an explicit consent grant before capturing any audio frame.",
+    "bot_join_forbidden": "Botless capture policy forbids spawning or joining an external meeting bot.",
+    "invalid_channel_role": "Audio frame channel role must be declared in channel_roles.",
+    "session_not_active": "Cannot ingest frames into a closed or unstarted recording session."
+  }
+}

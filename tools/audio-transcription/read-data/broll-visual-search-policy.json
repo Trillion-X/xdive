@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "policy_id": "broll-visual-search-policy",
+  "require_files_visual_index": true,
+  "allow_unindexed_local_path": false,
+  "require_byte_range_streaming": true,
+  "min_visual_match_score": 0.45,
+  "min_clip_duration_ms": 500,
+  "max_clip_duration_ms": 15000,
+  "prevent_same_moment_reuse_in_piece": true,
+  "top_k_candidates": 5,
+  "allowed_actor_kinds": [
+    "person",
+    "ai",
+    "script",
+    "service"
+  ],
+  "scoring_weights": {
+    "tag_overlap": 0.65,
+    "visual_confidence": 0.25,
+    "duration_fit": 0.10
+  },
+  "reason_codes": {
+    "unindexed_local_path_blocked": "B-roll must come from the visual search index over Files, not an unindexed local path.",
+    "missing_byte_range": "Indexed visual moment must provide byte-range bounds for streamed reading.",
+    "missing_content_hash": "Indexed visual moment must declare its content hash.",
+    "no_matching_broll": "No indexed visual moment in Files met the minimum match score for this beat.",
+    "invalid_moment_window": "Visual moment duration falls outside allowed min/max bounds."
+  }
+}

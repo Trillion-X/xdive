@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "description": "Open DATA policy for audience definition, funnel positioning, start/middle/end/woven CTAs, and product placement checks.",
+  "allowed_actor_kinds": ["person", "agent", "script", "device", "system"],
+  "required_audience_fields": ["primary_audience", "pain_or_desire", "awareness_level"],
+  "awareness_levels": ["unaware", "problem_aware", "solution_aware", "product_aware", "most_aware"],
+  "cta_slot_windows": {
+    "start": {"min_ratio": 0.05, "max_ratio": 0.25},
+    "middle": {"min_ratio": 0.30, "max_ratio": 0.72},
+    "end": {"min_ratio": 0.75, "max_ratio": 1.00},
+    "woven": {"min_ratio": 0.10, "max_ratio": 0.92}
+  },
+  "min_cta_spacing_sec": 8.0,
+  "hook_protected_window_sec": 3.0,
+  "funnel_stages": {
+    "top_of_funnel": {
+      "required_cta_slots": ["woven", "end"],
+      "optional_cta_slots": ["start", "middle"],
+      "allow_hard_sales_cta": false,
+      "allow_product_placement": true,
+      "require_organic_integration": true
+    },
+    "mid_of_funnel": {
+      "required_cta_slots": ["middle", "end", "woven"],
+      "optional_cta_slots": ["start"],
+      "allow_hard_sales_cta": true,
+      "allow_product_placement": true,
+      "require_organic_integration": true
+    },
+    "bottom_of_funnel": {
+      "required_cta_slots": ["start", "middle", "end", "woven"],
+      "optional_cta_slots": [],
+      "allow_hard_sales_cta": true,
+      "allow_product_placement": true,
+      "require_organic_integration": false
+    },
+    "retention": {
+      "required_cta_slots": ["woven", "end"],
+      "optional_cta_slots": ["middle"],
+      "allow_hard_sales_cta": false,
+      "allow_product_placement": true,
+      "require_organic_integration": true
+    }
+  },
+  "product_placement_styles": ["visual_in_hand", "screen_demo", "verbal_mention", "story_example"],
+  "reason_codes": {
+    "missing_audience_field": "Audience declaration is missing a required targeting field.",
+    "unknown_awareness_level": "Audience awareness_level is not in the open policy list.",
+    "unknown_funnel_stage": "Declared funnel_stage is not in the open funnel_stages map.",
+    "missing_required_cta_slot": "Required CTA slot for this funnel stage is missing.",
+    "unknown_cta_slot": "CTA placement uses an unrecognized slot name.",
+    "cta_inside_hook_window": "CTA timestamp collides with the protected opening hook window.",
+    "cta_out_of_slot_window": "CTA timestamp falls outside the configured ratio window for its slot.",
+    "cta_too_close": "Two CTA placements are spaced closer than min_cta_spacing_sec.",
+    "hard_sales_cta_disallowed": "Hard sales CTA is disallowed for this funnel stage or entertainment format.",
+    "invalid_product_placement": "Product placement is missing required product/style/timestamp/integration fields.",
+    "invalid_duration": "Video duration_sec must be strictly positive."
+  }
+}

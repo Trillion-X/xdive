@@ -88,6 +88,10 @@ def element_chain(gx: float, gy: float, depth: int = 4) -> list[AXElement]:
     return chain
 
 
+class GlobalCoordinateClickExcludedError(PermissionError):
+    """Raised fail-closed when a caller attempts to fall back to global coordinate clicking (V75-C)."""
+
+
 def press(element: AXElement) -> bool:
     """AXPress the element (live mode only). True on success."""
     try:
@@ -96,6 +100,41 @@ def press(element: AXElement) -> bool:
         return AS.AXUIElementPerformAction(element.ref, "AXPress") == 0
     except Exception:
         return False
+
+
+def press_ref(
+    element_or_ref: object,
+    *,
+    fixture_press=None,
+    allow_coordinate_fallback: bool = False,
+) -> tuple[bool, str]:
+    """V75-C ref-only AXPress: invokes AXPress on a live AX ref and NEVER falls back to global coordinates.
+
+    Returns ``(ok, reason)`` where ``reason`` is ``"ok"``, ``"missing_ref"``, or ``"ax_press_failed"``.
+    Raises ``GlobalCoordinateClickExcludedError`` if ``allow_coordinate_fallback=True``.
+    """
+    if allow_coordinate_fallback:
+        raise GlobalCoordinateClickExcludedError(
+            "Global coordinate clicks are excluded under the V75-C AX ref-press path."
+        )
+    if isinstance(element_or_ref, AXElement):
+        ref = element_or_ref.ref
+    elif isinstance(element_or_ref, dict):
+        ref = element_or_ref.get("ref")
+    else:
+        ref = element_or_ref
+    if ref is None:
+        return False, "missing_ref"
+    if fixture_press is not None:
+        ok = bool(fixture_press(ref))
+        return (True, "ok") if ok else (False, "ax_press_failed")
+    try:
+        import ApplicationServices as AS
+
+        ok = AS.AXUIElementPerformAction(ref, "AXPress") == 0
+        return (True, "ok") if ok else (False, "ax_press_failed")
+    except Exception:
+        return False, "ax_press_failed"
 
 
 def is_trusted() -> bool:

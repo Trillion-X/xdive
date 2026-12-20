@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "owner_tool": "capture-the-screen",
+  "supported_verbs": [
+    "place_item",
+    "move_item",
+    "mirror_item",
+    "hand_off_focus",
+    "pin_camera_feed"
+  ],
+  "allowed_actor_kinds": [
+    "person",
+    "agent",
+    "device"
+  ],
+  "allowed_item_kinds": [
+    "card",
+    "note",
+    "window_snapshot",
+    "model-3d",
+    "camera_feed",
+    "cursor_anchor",
+    "media_preview"
+  ],
+  "default_camera_rows": [
+    {
+      "camera_id": "cam-studio-whiteboard",
+      "label": "Studio Whiteboard Camera",
+      "room": "studio",
+      "host_computer_id": "computer:primary-workstation",
+      "source_kind": "whiteboard_frame",
+      "online": false
+    },
+    {
+      "camera_id": "cam-living-room-wide",
+      "label": "Living Room Wide Camera",
+      "room": "living_room",
+      "host_computer_id": "computer:media-host",
+      "source_kind": "room_photo",
+      "online": false
+    }
+  ],
+  "min_normalized_size": 0.02,
+  "require_online_or_wake_capable": true,
+  "reason_codes": {
+    "unknown_verb": "Placement verb is not listed in supported_verbs.",
+    "unknown_surface": "Target screen surface is not registered.",
+    "unknown_camera": "Referenced camera source is not registered.",
+    "surface_unreachable": "Target screen surface is offline and not wake-capable.",
+    "invalid_actor_kind": "Actor kind is not listed in allowed_actor_kinds.",
+    "invalid_item_kind": "Item kind is not listed in allowed_item_kinds.",
+    "invalid_rect": "Normalized placement rect must stay within [0, 1] with positive width and height.",
+    "placement_not_found": "Cannot move or mirror a placement_id that does not exist."
+  }
+}

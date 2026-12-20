@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "policy_id": "v75b-external-skill-source-licence-gate",
+  "permissive_spdx_ids": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unlicense",
+    "0BSD"
+  ],
+  "blocked_spdx_ids": [
+    "GPL-2.0-only",
+    "GPL-3.0-only",
+    "AGPL-3.0-only",
+    "SSPL-1.0",
+    "Proprietary",
+    "UNKNOWN"
+  ],
+  "reason_codes": {
+    "unknown_skill": "External skill entry is not registered in the verified source-licence ledger.",
+    "missing_source_url": "External skill lacks a verified canonical source repository URL.",
+    "unverified_licence": "External skill licence has not been verified from upstream source.",
+    "blocked_licence": "External skill uses a copyleft, proprietary, or non-permissive licence; adoption refused.",
+    "missing_target_owner": "External skill adoption decision must name its target owner skill."
+  },
+  "skills": [
+    {
+      "skill_id": "stageshow",
+      "author": "Benji Taylor",
+      "source_url": "https://github.com/benjitaylor/skills/tree/main/stageshow",
+      "repo": "benjitaylor/skills",
+      "skill_path": "stageshow",
+      "spdx_licence": "MIT",
+      "licence_verified": true,
+      "verified_on": "2026-12-20",
+      "target_owner_skill": "pull-ui-components-from-design-sources",
+      "decision": "eligible_for_adoption",
+      "scope_notes": "MIT licensed (Copyright 2026 Benji Taylor); faux product UI stills, hero illustrations, animated cursor walkthroughs, and bento grids."
+    }
+  ]
+}

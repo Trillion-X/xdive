@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "allow_keychain_fallback": false,
+  "require_ephemeral_handle": true,
+  "allowed_key_sources": [
+    "vault"
+  ],
+  "forbidden_key_sources": [
+    "keychain",
+    "local_file",
+    "env_plaintext",
+    "cli_argv",
+    "hardcoded"
+  ],
+  "signing_targets": {
+    "desktop_app_bundle": {
+      "vault_key_name": "app-bundle-signing-identity",
+      "required_format": "pkcs12_or_identity"
+    },
+    "app_update_feed": {
+      "vault_key_name": "mac-app-sparkle-update-key",
+      "required_format": "ed25519"
+    },
+    "local_engine_binary": {
+      "vault_key_name": "engine-binary-signing-identity",
+      "required_format": "pkcs12_or_identity"
+    },
+    "mobile_runner_bundle": {
+      "vault_key_name": "mobile-runner-signing-identity",
+      "required_format": "pkcs12_or_identity"
+    }
+  },
+  "forbidden_command_patterns": [
+    "security\\s+find-identity",
+    "login\\.keychain",
+    "-----BEGIN\\s+[A-Z ]*PRIVATE KEY-----",
+    "--signing-secret\\s*=",
+    "KEYCHAIN_PASSWORD="
+  ],
+  "reason_codes": {
+    "keychain_source_blocked": "App signing keys must come from the vault, never from the local keychain",
+    "forbidden_key_source": "Signing key source is forbidden; only vault-managed keys are permitted",
+    "unknown_signing_target": "Signing target is not registered in vault signing policy",
+    "vault_key_name_mismatch": "Requested vault key name does not match the signing target's registered vault key",
+    "vault_key_not_held": "Registered signing key name is missing from the computer's synced vault names",
+    "secret_leak_in_command": "Plaintext key material or keychain command detected in signing arguments"
+  }
+}

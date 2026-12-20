@@ -1,0 +1,49 @@
+{
+  "_what": "Open BUDAG DATA for V69 fabrohl: real-time just-enough on-screen words synced with the spoken line and cursor attention, measured against the <= 1 ms speed rule (grade_rule:speed-one-ms-or-less).",
+  "version": 1,
+  "speed_budget_ms": 1.0,
+  "just_enough": {
+    "max_words": 8,
+    "max_chars": 56,
+    "ellipsis": "…",
+    "strip_fillers": [
+      "um",
+      "uh",
+      "er",
+      "ah",
+      "basically",
+      "actually",
+      "literally",
+      "honestly"
+    ],
+    "strip_lead_ins": [
+      "you know",
+      "i mean",
+      "sort of",
+      "kind of"
+    ]
+  },
+  "cursor_attention": {
+    "default_preset": "indigo",
+    "stream_duration_s": 0.0,
+    "clear_after_ms": 2400,
+    "attention_verbs": [
+      "look",
+      "here",
+      "click",
+      "open",
+      "fix",
+      "check",
+      "move",
+      "select",
+      "this",
+      "that",
+      "show",
+      "highlight"
+    ]
+  },
+  "timing": {
+    "file": "realtime-visual.jsonl",
+    "redact_words": true
+  }
+}

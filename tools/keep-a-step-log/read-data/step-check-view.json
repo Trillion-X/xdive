@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "what_this_is": "Open BUDAG DATA for V46-tl514: showing which step and which check an actor is on, and why it did each thing, in plain words and branded Screen Look token references.",
+  "check_statuses": ["pending", "running", "passed", "failed", "skipped"],
+  "default_check_status": "running",
+  "screen_look_tokens": {
+    "surface": "surface.elevated",
+    "border": "border.subtle",
+    "text_primary": "text.primary",
+    "text_secondary": "text.secondary",
+    "badge_by_status": {
+      "pending": "status.neutral",
+      "running": "status.info",
+      "passed": "status.positive",
+      "failed": "status.danger",
+      "skipped": "status.muted"
+    }
+  },
+  "plain_labels": {
+    "step_prefix": "Step",
+    "check_prefix": "Check",
+    "why_prefix": "Why",
+    "no_reason_fallback": "No reason recorded"
+  },
+  "max_card_chars": 160,
+  "speed_budget_ms": 1.0,
+  "storage": {
+    "filename": "step-check-log.jsonl"
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "policy_id": "v72-competitor-owner-parity-matrix",
+  "description": "Row-by-row capability parity matrix mapping external product features to registered local owners and explicit unowned gap tasks. Covered rows fail closed without a registered owner tool ID.",
+  "allowed_coverage_states": [
+    "covered",
+    "partial",
+    "gap_unowned",
+    "deferred"
+  ],
+  "reason_codes": {
+    "unknown_feature": "Feature ID does not exist in the parity matrix.",
+    "invalid_coverage_state": "coverage_state is not in allowed_coverage_states.",
+    "covered_requires_registered_owner": "A row cannot claim covered or partial without a registered owner tool ID in known_owners.",
+    "gap_cannot_claim_covered": "Unowned gap rows must declare a follow-up gap_task_id."
+  },
+  "known_owners": [
+    "tool:send-a-text",
+    "tool:dictate",
+    "tool:observe-something-i-watched-or-read",
+    "tool:open-the-billing-page-for-one-purchase-and-show-the-card",
+    "tool:invite-people-to-a-team",
+    "tool:read-meeting-link",
+    "tool:capture-and-play-live-audio",
+    "tool:check-an-action-before-an-ai-takes-it"
+  ],
+  "seed_rows": [
+    {
+      "feature_id": "littlebird-v2:send-message-text",
+      "subject_product": "littlebird-v2",
+      "capability": "Send a text message on the user's behalf",
+      "coverage_state": "covered",
+      "owner_tool_id": "tool:send-a-text",
+      "gap_task_id": "",
+      "verification_mode": "owner_registry_checked",
+      "notes": "Mapped directly to tool:send-a-text."
+    },
+    {
+      "feature_id": "littlebird-v2:voice-dictation",
+      "subject_product": "littlebird-v2",
+      "capability": "Fast local voice dictation into any text field",
+      "coverage_state": "covered",
+      "owner_tool_id": "tool:dictate",
+      "gap_task_id": "",
+      "verification_mode": "owner_registry_checked",
+      "notes": "Mapped directly to tool:dictate."
+    },
+    {
+      "feature_id": "littlebird-v2:screen-context-memory",
+      "subject_product": "littlebird-v2",
+      "capability": "Remember and index what the user watched or read",
+      "coverage_state": "covered",
+      "owner_tool_id": "tool:observe-something-i-watched-or-read",
+      "gap_task_id": "",
+      "verification_mode": "owner_registry_checked",
+      "notes": "Mapped directly to tool:observe-something-i-watched-or-read."
+    },
+    {
+      "feature_id": "littlebird-v2:team-invites-sharing",
+      "subject_product": "littlebird-v2",
+      "capability": "Invite teammates into shared workspace context",
+      "coverage_state": "covered",
+      "owner_tool_id": "tool:invite-people-to-a-team",
+      "gap_task_id": "",
+      "verification_mode": "owner_registry_checked",
+      "notes": "Mapped directly to tool:invite-people-to-a-team."
+    },
+    {
+      "feature_id": "littlebird-v2:meeting-bot-join",
+      "subject_product": "littlebird-v2",
+      "capability": "Dedicated meeting bot that joins video calls",
+      "coverage_state": "gap_unowned",
+      "owner_tool_id": "",
+      "gap_task_id": "v72-littlebird-gap-meeting-bot",
+      "verification_mode": "owner_registry_checked",
+      "notes": "Gap V72-2a: only tool:read-meeting-link exists; no call-joining bot owner yet."
+    },
+    {
+      "feature_id": "littlebird-v2:botless-meeting-recording",
+      "subject_product": "littlebird-v2",
+      "capability": "Botless system-audio meeting capture and summary",
+      "coverage_state": "partial",
+      "owner_tool_id": "tool:capture-and-play-live-audio",
+      "gap_task_id": "v72-2b-botless-recording",
+      "verification_mode": "owner_registry_checked",
+      "notes": "Gap V72-2b: raw audio capture exists; end-to-end botless meeting notes workflow pending."
+    },
+    {
+      "feature_id": "littlebird-v2:gated-purchase-checkout",
+      "subject_product": "littlebird-v2",
+      "capability": "Prepare checkout and pause for explicit human approval before payment",
+      "coverage_state": "partial",
+      "owner_tool_id": "tool:open-the-billing-page-for-one-purchase-and-show-the-card",
+      "gap_task_id": "v72-2c-purchase-gate",
+      "verification_mode": "owner_registry_checked",
+      "notes": "Gap V72-2c: billing card presentation exists; unified pre-purchase approval gate tracked separately."
+    }
+  ]
+}

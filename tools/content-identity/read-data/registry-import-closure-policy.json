@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "policy_id": "finding-registry-import-closure-and-buffer-guard",
+  "min_subprocess_max_buffer_bytes": 16777216,
+  "default_legacy_buffer_bytes": 1048576,
+  "reason_codes": {
+    "import_reaches_no_copy": "Tool imports another tool that is not present in the copied registry closure.",
+    "import_target_missing": "Tool imports a specific relative asset path that does not exist inside the target copied tool.",
+    "stdout_buffer_too_small": "Subprocess max_buffer_bytes is below the minimum safe threshold and risks ENOBUFS on large git show payloads.",
+    "dependency_cycle_detected": "Tool import graph contains a cycle and cannot be topologically ordered for copy-first sync."
+  },
+  "tracked_upstream_gaps": [
+    "funnel-offer-graph",
+    "funnels-screen",
+    "organize-the-sidebar",
+    "say-why-a-call-failed",
+    "send-requests-to-an-engine",
+    "tours-screen",
+    "render-a-workflow-file-from-its-row"
+  ]
+}

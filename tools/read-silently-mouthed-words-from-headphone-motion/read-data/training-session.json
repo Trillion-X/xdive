@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "what_this_is": "Open BUDAG DATA for V34 silent speech training (four words by ten samples each), per-word readback table, and mixed aloud-then-silent session rows. Zero hardcoded device or vendor names.",
+  "words": [
+    { "label": "pause", "spoken_text": "pause" },
+    { "label": "resume", "spoken_text": "resume" },
+    { "label": "next", "spoken_text": "next" },
+    { "label": "stop", "spoken_text": "stop" }
+  ],
+  "samples_per_word_required": 10,
+  "channels": ["rr.x", "rr.y", "rr.z", "ua.x", "ua.y", "ua.z"],
+  "feature_bins": 16,
+  "confidence_threshold": 0.75,
+  "speed_budget_ms": 1.0,
+  "mixed_session_modes": ["aloud", "silent"],
+  "storage": {
+    "model_filename": "silent-speech-model.json",
+    "readback_filename": "silent-speech-readback.json",
+    "session_log_filename": "mixed-sessions.jsonl"
+  }
+}

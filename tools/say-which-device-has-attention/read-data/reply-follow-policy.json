@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "what_this_is": "Open BUDAG DATA for V22 reply-follows-device mid-reply handoff, monotonic attention row, keyed playback continuation, and offline line outbox replay. Zero hardcoded device or vendor names.",
+  "attention_ordering": "monotonic_seq",
+  "forbid_wall_clock_tiebreak": true,
+  "require_holder_match_for_play": true,
+  "allow_part_replay": false,
+  "allow_part_skip": false,
+  "offline_outbox": {
+    "deliver_once": true,
+    "preserve_sequence_order": true
+  },
+  "speed_budget_ms": 1.0,
+  "refusals": {
+    "no_such_reply": "no such reply",
+    "no_such_part": "no such part",
+    "already_played": "already played",
+    "out_of_order": "out of order",
+    "not_attention_holder": "surface does not hold current attention"
+  }
+}

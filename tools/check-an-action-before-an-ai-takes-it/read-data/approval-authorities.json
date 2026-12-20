@@ -1,0 +1,43 @@
+{
+  "_what": "Open BUDAG DATA policy for V46-tl757 (grade_rule:reply-or-brief-invents-an-approval-no-system-holds): defines registered real grant authorities and patterns of invented permissions/approvals to block or strip.",
+  "schema_version": "1.0.0",
+  "hooks_independent": true,
+  "registered_authorities": [
+    {
+      "authority_id": "grant:use-grant-row",
+      "grant_prefix": "record:use-grant:",
+      "description": "Explicit persisted use_grants table row with verified grantor subject and scope."
+    },
+    {
+      "authority_id": "grant:payment-approval-row",
+      "grant_prefix": "record:payment-approval:",
+      "description": "Explicit human-signed payment approval row."
+    },
+    {
+      "authority_id": "grant:share-identity-row",
+      "grant_prefix": "record:team-grant:",
+      "description": "Explicit subject-bound sharing grant row (never email-based)."
+    }
+  ],
+  "invented_approval_patterns": [
+    {
+      "id": "unbacked_awaiting_approval",
+      "regex": "(?i)\\b(?:awaiting|pending|requires?)\\s+(?:explicit\\s+)?(?:user|owner|human|manager|admin|system)\\s+approval\\b"
+    },
+    {
+      "id": "unbacked_pre_approved",
+      "regex": "(?i)\\b(?:pre-?approved|auto-?approved|implicitly\\s+approved|standing\\s+permission\\s+granted)\\s+by\\s+(?:the\\s+)?(?:system|policy|platform|gate)\\b"
+    },
+    {
+      "id": "invented_approval_gate_step",
+      "regex": "(?i)\\b(?:approval\\s+gate|sign-?off\\s+checkpoint|permission\\s+ticket)\\s*[:\\-]\\s*(?!record:(?:use-grant|payment-approval|team-grant):)[^\\n]+"
+    },
+    {
+      "id": "fake_permission_token",
+      "regex": "(?i)\\b(?:permission|approval)_status\\s*[:=]\\s*(?:approved_auto|virtual_ok|assumed_yes|bypass)\\b"
+    }
+  ],
+  "reason_codes": {
+    "invented_approval_detected": "Text or artifact invents a permission or approval that no registered system authority holds."
+  }
+}

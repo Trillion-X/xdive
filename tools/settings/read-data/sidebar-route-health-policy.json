@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "policy_id": "sidebar-route-health-v1",
+  "require_shared_session": true,
+  "allow_per_tab_oauth_flow": false,
+  "empty_collection_renders_empty_state": true,
+  "banned_user_error_tokens": [
+    "could not load",
+    "temporarily_unavailable",
+    "oauth_reinit_required",
+    "404 not found"
+  ],
+  "required_sidebar_routes": [
+    "do_this_now",
+    "media",
+    "files",
+    "review",
+    "teleprompter",
+    "progress",
+    "history",
+    "settings",
+    "account"
+  ],
+  "reason_codes": {
+    "dead_sidebar_item": "Sidebar item does not bind to an openable screen handler",
+    "per_tab_oauth_forbidden": "Sidebar screen attempted to start a per-tab OAuth flow instead of reading the shared workspace session",
+    "banned_error_surface": "Route emitted a forbidden error surface instead of typed recovery or empty state",
+    "missing_required_route": "Health table is missing one or more mandatory sidebar routes",
+    "unknown_route": "Requested sidebar route is not registered in the health table"
+  }
+}

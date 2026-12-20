@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "policy_id": "editing-format-library-policy",
+  "allowed_row_kinds": [
+    "editing_technique",
+    "content_format",
+    "teaching",
+    "pacing_pattern",
+    "hook_structure"
+  ],
+  "required_provenance_fields": [
+    "row_id",
+    "row_kind",
+    "title",
+    "summary",
+    "source_ref",
+    "recorded_at"
+  ],
+  "require_source_provenance": true,
+  "deduplicate_by_content_hash": true,
+  "default_query_limit": 10,
+  "allowed_actor_kinds": [
+    "person",
+    "ai",
+    "script",
+    "service"
+  ],
+  "reason_codes": {
+    "unknown_row_kind": "Row kind is not defined in open library policy.",
+    "missing_source_provenance": "Every editing format or teaching row must record its source reference and timestamp.",
+    "missing_required_field": "Library row is missing a required schema field.",
+    "duplicate_content_row": "An identical row with the same content hash already exists in the library.",
+    "empty_query": "Query must specify at least one tag, row_kind, or source_ref."
+  }
+}

@@ -19,7 +19,7 @@ from pathlib import Path
 from PIL import Image
 
 from .. import _runtime
-from . import answer, fan_out, first_response, live_desk, memory_store, stack_instructions, turn_router
+from . import answer, barge_in_gate, fan_out, first_response, live_desk, memory_store, stack_instructions, turn_router
 from .conversation import PLANNER_NAME, Conversation, audio_identity
 from .memory_store import MemoryStore, format_screen_summary
 from .stack_instructions import StackInstructionsLoader
@@ -456,8 +456,8 @@ def failure_note(result, message: str) -> str:
 LIVE_TOOL_STOP_WAIT_S = 2.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
-# A line stops at the person's first sound on headphones (hearing.json `stop_on_onset`).
-STOP_ON_ONSET = _runtime.hearing_data()["stop_on_onset"]
+# Barge-in is governed by canonical V4 `barge_in_gate.BargeInGate` (read-data/barge-in-gate.json);
+# legacy PR 15/16/18/20 direct onset-stop (`STOP_ON_ONSET`) is retired.
 # A line the turn model did not call finished waits this long for the person's next words (hearing.json `line_join`).
 LINE_JOIN = _runtime.hearing_data()["line_join"]
 LIVE_VAD = _runtime.hearing_data().get("live_vad") or {}
@@ -536,8 +536,10 @@ class Session:
         # (session.create `end_on_silence_ms`): the brain's own VAD segments the audio, so the mic may
         # stay open between utterances and nothing but speech is kept or transcribed.
         self.silence_vad: EnergyVAD | None = None
-        # The sound since an onset while a line plays, until it is scored as speech (hearing.json `stop_on_onset`).
-        self.onset: bytearray | None = None
+        # Canonical V4 single-clock hold/resume/stop barge-in gate (replaces legacy PR 15/16/18/20 onset code).
+        self.barge_in_gate = barge_in_gate.BargeInGate(
+            speech_scorer=lambda pcm, rate, threshold: speech_share(pcm, rate, threshold)
+        )
         # Between the energy VAD's start and end: some sound is going on now.
         self.sounding = False
         # Configurable Turn-Release Policy surface/profile/overrides (DATA-driven; zero closed enums).
@@ -966,7 +968,7 @@ class Session:
                                 pass
                     if ev.kind == "end":
                         self.sounding = False
-                        self.onset = None
+                        self.barge_in_gate.end_playback()
                         early_text = self._finish_cascaded_earlybird()
                         clock = LineClock()  # one clock per line (V11.1): the VAD's end minus its hangover is the last voiced sample
                         clock.mark("last_voiced", time.monotonic() - self.silence_vad.hangover_ms / 1000)
@@ -979,21 +981,27 @@ class Session:
                         )
                 if self.sounding and self._cascaded_earlybird is not None:
                     self._feed_cascaded_earlybird(payload)
-                # A line that starts while the person is already talking is scored the same way as one they start
-                # talking over (the person, Dec 17 2026 4:08 PM CST: "You're still talking while I'm talking right now").
-                if self.sounding and self.onset is None and self.speaker is not None and self.speaker.busy:
-                    transport = output_transport()
-                    if transport is not None and transport not in STOP_ON_ONSET["loudspeaker_transports"]:
-                        self.onset = bytearray()  # each confirm_ms window is scored as speech before the line stops
-                if self.onset is not None and (self.speaker is None or not self.speaker.busy):
-                    self.onset = None  # the line ended: nothing left to stop
-                if self.onset is not None:
-                    self.onset.extend(payload)
-                    if len(self.onset) * 1000 >= STOP_ON_ONSET["confirm_ms"] * 24000 * 2:
-                        # Each confirm_ms window of the sound is scored until it ends, as Pipecat's VAD keeps
-                        # scoring the stream: speech that starts after a clatter still stops the line.
-                        heard, self.onset = bytes(self.onset), bytearray()
-                        asyncio.get_running_loop().create_task(self.confirm_onset(heard))
+                # V4 canonical barge-in gate: hold immediately on first voiced frame (<= 60 ms),
+                # resume same epoch on brief cough/clatter, or stop + increment epoch on confirmed speech.
+                if self.speaker is not None and self.speaker.busy:
+                    if self.barge_in_gate.state == "idle":
+                        self.barge_in_gate.begin_playback(output_transport=output_transport())
+                    if self.sounding or self.barge_in_gate.state == "held":
+                        gate_action = self.barge_in_gate.feed_frame(payload)
+                        if gate_action.kind == "hold":
+                            if hasattr(self.speaker, "hold"):
+                                asyncio.get_running_loop().create_task(self.speaker.hold())
+                        elif gate_action.kind == "resume":
+                            log(f"barge-in gate: non-speech/cough ({gate_action.speech_share}), resuming epoch {gate_action.epoch}")
+                            if hasattr(self.speaker, "resume"):
+                                asyncio.get_running_loop().create_task(self.speaker.resume())
+                        elif gate_action.kind == "stop":
+                            log(
+                                f"barge-in gate: confirmed speech ({gate_action.speech_share}), stopped playback -> epoch {gate_action.epoch}"
+                            )
+                            asyncio.get_running_loop().create_task(self.speaker.stop())
+                elif self.barge_in_gate.state != "idle":
+                    self.barge_in_gate.end_playback()
                 return
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
@@ -1258,15 +1266,6 @@ class Session:
         while self._utterance_queue:
             q_pcm, q_early, q_clock, q_finished, q_source = self._utterance_queue.pop(0)
             await self.listen(q_pcm, q_early, q_clock, finished=q_finished, source=q_source)
-
-    async def confirm_onset(self, pcm: bytes) -> None:
-        """Stop the line when the sound that opened over it is speech; a breath or a chair never stops it."""
-        share = await asyncio.to_thread(speech_share, pcm, 24000, STOP_ON_ONSET["speech_threshold"])
-        if share is not None and share >= STOP_ON_ONSET["speech_share"] and self.speaker is not None and self.speaker.busy:
-            log(f"onset: the person started talking over a line (speech {share:.2f}), its voice stopped")
-            await self.speaker.stop()
-        elif share is not None:
-            log(f"onset: not speech ({share:.2f}), the line goes on")
 
     async def silence_ended(self, pcm, clock=None, finished=True, early_text: str | None = None):
         """The VAD heard the end of an utterance: the client's talk mode closes or keeps its mic (input.audio.ended)."""

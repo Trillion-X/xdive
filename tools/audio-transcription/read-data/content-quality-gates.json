@@ -1,0 +1,57 @@
+{
+  "_what": "Open BUDAG DATA thresholds for V75-A content quality gates: true-peak loudness, safe-area framing, contact-sheet cadence/frame health, and critic aggregation.",
+  "schema_version": "1.0.0",
+  "zero_gpu_required": true,
+  "true_peak": {
+    "oversample_factor": 4,
+    "max_true_peak_dbtp": -1.0,
+    "min_rms_dbfs": -34.0,
+    "max_rms_dbfs": -8.0,
+    "silence_floor_dbfs": -96.0
+  },
+  "safe_areas": {
+    "9:16": {
+      "label": "Vertical short-form",
+      "action_safe": { "left": 0.05, "right": 0.95, "top": 0.08, "bottom": 0.88 },
+      "title_safe": { "left": 0.08, "right": 0.92, "top": 0.12, "bottom": 0.80 },
+      "caption_max_center_offset_x": 0.04,
+      "letterbox_bar_caption_allowed": true
+    },
+    "16:9": {
+      "label": "Horizontal widescreen",
+      "action_safe": { "left": 0.035, "right": 0.965, "top": 0.035, "bottom": 0.965 },
+      "title_safe": { "left": 0.05, "right": 0.95, "top": 0.05, "bottom": 0.95 },
+      "caption_max_center_offset_x": 0.05,
+      "letterbox_bar_caption_allowed": true
+    },
+    "1:1": {
+      "label": "Square social",
+      "action_safe": { "left": 0.05, "right": 0.95, "top": 0.05, "bottom": 0.95 },
+      "title_safe": { "left": 0.08, "right": 0.92, "top": 0.08, "bottom": 0.92 },
+      "caption_max_center_offset_x": 0.04,
+      "letterbox_bar_caption_allowed": false
+    }
+  },
+  "contact_sheet": {
+    "min_frames": 4,
+    "default_columns": 4,
+    "black_frame_luma_threshold": 0.03,
+    "max_black_frame_ratio": 0.15,
+    "frozen_frame_delta_threshold": 0.005,
+    "max_frozen_pair_ratio": 0.35
+  },
+  "critic": {
+    "required_gates": [
+      "true_peak",
+      "safe_area",
+      "contact_sheet"
+    ],
+    "min_rubric_score": 0.8,
+    "rubric_axes": [
+      "hook_clarity",
+      "pacing_retention",
+      "caption_legibility",
+      "audio_cleanliness"
+    ]
+  }
+}

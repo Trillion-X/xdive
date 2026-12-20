@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "what_this_is": "Open BUDAG DATA for V26 multi-person profiles, room diarization, unnamed voice-N clusters, and explicit cluster merge & ignore readbacks. Zero hardcoded person or device names.",
+  "unknown_label_prefix": "voice-",
+  "require_consent_for_enrolment": true,
+  "room_policy_multi_person": "enrolled_people",
+  "join_within_seconds": 2.0,
+  "speed_budget_ms": 1.0,
+  "cluster_actions": ["merge_into_person", "merge_into_cluster", "ignore"],
+  "storage": {
+    "state_filename": "room-diarization-state.json",
+    "audit_filename": "room-diarization-audit.jsonl"
+  }
+}

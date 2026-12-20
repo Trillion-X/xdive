@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "owner_tool": "audio-transcription",
+  "content_formats": {
+    "entertainment": {
+      "allow_sales_end_card": false,
+      "allow_website_overlay": false,
+      "allow_booking_cta": false,
+      "require_removable_recipe_ops": true
+    },
+    "educational": {
+      "allow_sales_end_card": false,
+      "allow_website_overlay": true,
+      "allow_booking_cta": false,
+      "require_removable_recipe_ops": true
+    },
+    "direct_response": {
+      "allow_sales_end_card": true,
+      "allow_website_overlay": true,
+      "allow_booking_cta": true,
+      "require_removable_recipe_ops": true
+    }
+  },
+  "forbidden_overlay_kinds_in_entertainment": [
+    "sales_card",
+    "end_card_cta",
+    "booking_card",
+    "website_banner",
+    "qr_sales_card"
+  ],
+  "forbidden_text_patterns_in_entertainment": [
+    "\\bbook\\s+a\\s+call\\b",
+    "\\bschedule\\s+a\\s+call\\b",
+    "\\bfree\\s+consultation\\b",
+    "\\bapply\\s+now\\b",
+    "\\bhttps?://\\S+",
+    "\\bwww\\.\\S+",
+    "\\b[a-z0-9-]+\\.(com|ai|io|co|org|net)\\b"
+  ],
+  "reason_codes": {
+    "forbidden_entertainment_overlay_kind": "Sales, booking, or website end-cards are forbidden in entertainment videos.",
+    "forbidden_entertainment_overlay_text": "Overlay copy contains a website URL or booking/sales CTA forbidden in entertainment videos.",
+    "non_removable_overlay": "Every overlay must be stored as a removable recipe operation (removable=true with overlay_id) rather than baked destructively.",
+    "unknown_content_format": "Content format is not defined in open policy data."
+  }
+}

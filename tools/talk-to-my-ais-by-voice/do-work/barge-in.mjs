@@ -31,11 +31,139 @@
 // The extensive documentation in this codebase is a critical design feature.
 // You are forbidden from simplifying or removing it. Maintain and extend this detail.
 import { spawn } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-export const SETTINGS = JSON.parse(readFileSync(new URL('../read-data/talk.json', import.meta.url), 'utf8'));
+const TALK_JSON_URL = new URL('../read-data/talk.json', import.meta.url);
+const BARGE_GATE_JSON_URL = new URL('../read-data/barge-in-gate.json', import.meta.url);
+
+export const SETTINGS = existsSync(TALK_JSON_URL)
+  ? JSON.parse(readFileSync(TALK_JSON_URL, 'utf8'))
+  : {
+      barge_in: {
+        sample_rate: 24000,
+        chunk_ms: 20,
+        floor_chunks: 4,
+        floor_min: 0.015,
+        onset_ratio: 2.5,
+        onset_chunks: 1,
+        floor_follow: 0.05,
+        preroll_chunks: 2,
+      },
+    };
+
+export const BARGE_GATE_DATA = existsSync(BARGE_GATE_JSON_URL)
+  ? JSON.parse(readFileSync(BARGE_GATE_JSON_URL, 'utf8'))
+  : {
+      hold_budget_ms: 60,
+      frame_ms: 20,
+      sample_rate: 24000,
+      hold_onset_frames: 1,
+      confirm_ms: 200,
+      min_speech_share: 0.6,
+      rms_floor: 0.015,
+      cough_max_voiced_ms: 140,
+      loudspeaker_transports: ['bltn'],
+      aec_allows_loudspeaker: true,
+    };
+
+/**
+ * V4 single-clock hold/resume/stop barge-in gate with epoch playback protection.
+ * - First voiced frame -> immediate `hold` (same epoch) within <= 60 ms.
+ * - Brief cough / non-speech burst -> `resume` on the EXACT same epoch.
+ * - Sustained speech -> `stop` + epoch increment (stale chunks dropped).
+ */
+export function createHoldResumeGate({
+  config = BARGE_GATE_DATA,
+  routeLatencyMs = 0,
+  outputTransport = 'head',
+  aecActive = false,
+  now = () => performance.now(),
+  speechScorer = null,
+} = {}) {
+  let epoch = 1;
+  let state = 'playing';
+  let loudStreak = 0;
+  let firstVoicedAt = null;
+  let holdLatencyMs = null;
+  let confirmFrames = [];
+  let voicedCount = 0;
+
+  function canTrigger() {
+    const loudspeakers = new Set(config.loudspeaker_transports ?? ['bltn']);
+    if (loudspeakers.has(outputTransport)) return Boolean(config.aec_allows_loudspeaker && aecActive);
+    return outputTransport != null;
+  }
+
+  function resetWindow() {
+    loudStreak = 0;
+    firstVoicedAt = null;
+    confirmFrames = [];
+    voicedCount = 0;
+  }
+
+  return {
+    get epoch() { return epoch; },
+    get state() { return state; },
+    acceptChunk(chunkEpoch) { return state === 'playing' && chunkEpoch === epoch; },
+    push(chunk, tsMs = now()) {
+      if (state !== 'playing' && state !== 'held') return { kind: 'none', epoch };
+      const rmsFloor = config.rms_floor ?? 0.015;
+      const isVoiced = levelOf(chunk) >= rmsFloor;
+      if (state === 'playing') {
+        if (!canTrigger()) return { kind: 'none', epoch, reason: 'loudspeaker_without_aec' };
+        if (isVoiced) {
+          if (loudStreak === 0) firstVoicedAt = tsMs;
+          loudStreak += 1;
+          confirmFrames.push(chunk);
+          voicedCount += 1;
+          if (loudStreak >= (config.hold_onset_frames ?? 1)) {
+            state = 'held';
+            holdLatencyMs = Math.max(0, tsMs - firstVoicedAt);
+            return {
+              kind: 'hold',
+              epoch,
+              hold_latency_ms: holdLatencyMs,
+              route_latency_ms: routeLatencyMs,
+              within_budget: holdLatencyMs <= (config.hold_budget_ms ?? 60),
+            };
+          }
+        } else {
+          resetWindow();
+        }
+        return { kind: 'none', epoch };
+      }
+
+      confirmFrames.push(chunk);
+      if (isVoiced) voicedCount += 1;
+      const frameMs = config.frame_ms ?? 20;
+      const confirmMs = config.confirm_ms ?? 200;
+      if (confirmFrames.length * frameMs < confirmMs) return { kind: 'none', epoch };
+
+      let share = null;
+      if (typeof speechScorer === 'function') {
+        share = speechScorer(Buffer.concat(confirmFrames), config.sample_rate ?? 24000, config.speech_threshold ?? 0.7);
+      }
+      if (share == null) {
+        const voicedMs = voicedCount * frameMs;
+        share = voicedMs <= (config.cough_max_voiced_ms ?? 140)
+          ? Math.min(0.35, voicedCount / Math.max(1, confirmFrames.length))
+          : voicedCount / Math.max(1, confirmFrames.length);
+      }
+
+      if (share >= (config.min_speech_share ?? 0.6)) {
+        epoch += 1;
+        state = 'stopped';
+        resetWindow();
+        return { kind: 'stop', epoch, speech_share: share, hold_latency_ms: holdLatencyMs, route_latency_ms: routeLatencyMs };
+      }
+      state = 'playing';
+      resetWindow();
+      return { kind: 'resume', epoch, speech_share: share, hold_latency_ms: holdLatencyMs, route_latency_ms: routeLatencyMs };
+    },
+  };
+}
 
 /** The root-mean-square level of one chunk of 16-bit samples, from 0 (silence) to 1 (full scale). Pure. */
 export function levelOf(chunk) {

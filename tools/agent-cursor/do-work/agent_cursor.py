@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -39,14 +40,18 @@ class AgentCursor:
         env_var: str = "AGENT_CURSOR_BIN",
         default_agent: str = DEFAULT_AGENT,
         row_writer: Callable[[str, float, float], None] | None = None,
+        transport: Callable[[dict[str, Any]], None] | None = None,
     ):
         env_bin = os.environ.get(env_var) if env_var else None
         self.binary = Path(binary or env_bin or DEFAULT_BINARY)
         self.default_agent = default_agent
         self._row_writer = row_writer
+        self._transport = transport
         self.proc: subprocess.Popen | None = None
 
     def start(self) -> None:
+        if self._transport is not None:
+            return
         if self.proc is not None and self.proc.poll() is None:
             return
         if not self.binary.exists():
@@ -64,9 +69,12 @@ class AgentCursor:
             raise RuntimeError(f"agent cursor helper did not start (said {ready!r})")
 
     def _send(self, message: dict[str, Any]) -> None:
+        if self._transport is not None:
+            self._transport(message)
+            return
         if self.proc is None or self.proc.poll() is not None:
             self.start()
-        self.proc.stdin.write(json.dumps(message) + "\n")
+        self.proc.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
         self.proc.stdin.flush()
 
     async def point(
@@ -140,6 +148,37 @@ class AgentCursor:
     def say(self, agent: str, text: str) -> None:
         """Change the bubble of `agent` without moving its pointer."""
         self._send({"op": "text", "agent": agent, "text": text})
+
+    def present_spoken_cue(
+        self,
+        agent: str,
+        text: str,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        preset: str | None = None,
+        duration: float = 0.0,
+    ) -> float:
+        """Emit a real-time spoken-line visual cue (V69) and return dispatch latency in ms."""
+        t0 = time.perf_counter_ns()
+        if x is not None and y is not None:
+            msg: dict[str, Any] = {
+                "op": "point",
+                "agent": agent,
+                "x": float(x),
+                "y": float(y),
+                "text": text,
+                "duration": float(duration),
+            }
+            if preset is not None:
+                msg["preset"] = preset
+            self._send(msg)
+        else:
+            msg = {"op": "text", "agent": agent, "text": text}
+            if preset is not None:
+                msg["preset"] = preset
+            self._send(msg)
+        return (time.perf_counter_ns() - t0) / 1_000_000.0
 
     def style(
         self,

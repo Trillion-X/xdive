@@ -11,16 +11,24 @@ import time
 from .events import OSEvent
 
 OUR_TAG = 0x05C7D1FE  # synthetic event marker in kCGEventSourceUserData
+# Private CGEventFields matching app/Sources/XdiveClient/Executor.swift (V76-18a)
+WINDOW_ID_FIELD = 51
+WINDOW_UNDER_POINTER_FIELD = 91
+WINDOW_THAT_CAN_HANDLE_FIELD = 92
 
 
 class QuartzBackend:
     name = "quartz"
 
-    def __init__(self) -> None:
+    def __init__(self, *, target_pid: int | None = None, target_window_id: int | None = None) -> None:
         import Quartz as Q
 
         self.Q = Q
-        self.source = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
+        self.target_pid: int | None = target_pid
+        self.target_window_id: int | None = target_window_id
+        # Per-PID background delivery uses a private CGEventSource so HID state and real pointer stay untouched.
+        state = Q.kCGEventSourceStatePrivate if target_pid is not None else Q.kCGEventSourceStateHIDSystemState
+        self.source = Q.CGEventSourceCreate(state)
         # Let our events through even right after real user input.
         Q.CGEventSourceSetLocalEventsSuppressionInterval(self.source, 0.0)
         self.buttons_down: set[str] = set()
@@ -29,6 +37,15 @@ class QuartzBackend:
         self._layout_fp: tuple[str, ...] | None = None
         self._char_table: dict[str, tuple[int, int]] = {}
 
+    def set_target(self, target_pid: int | None, target_window_id: int | None = None) -> None:
+        """Aim subsequent posted events at `target_pid` via CGEventPostToPid (None = global HID tap)."""
+        self.target_pid = target_pid
+        self.target_window_id = target_window_id
+        Q = self.Q
+        state = Q.kCGEventSourceStatePrivate if target_pid is not None else Q.kCGEventSourceStateHIDSystemState
+        self.source = Q.CGEventSourceCreate(state)
+        Q.CGEventSourceSetLocalEventsSuppressionInterval(self.source, 0.0)
+
     def _tag(self, ev) -> None:
         self.Q.CGEventSetIntegerValueField(ev, self.Q.kCGEventSourceUserData, OUR_TAG)
 
@@ -36,7 +53,15 @@ class QuartzBackend:
         Q = self.Q
         Q.CGEventSetFlags(ev, flags)
         self._tag(ev)
-        Q.CGEventPost(Q.kCGHIDEventTap, ev)
+        if self.target_pid is not None:
+            if self.target_window_id is not None:
+                wid = int(self.target_window_id)
+                Q.CGEventSetIntegerValueField(ev, WINDOW_ID_FIELD, wid)
+                Q.CGEventSetIntegerValueField(ev, WINDOW_UNDER_POINTER_FIELD, wid)
+                Q.CGEventSetIntegerValueField(ev, WINDOW_THAT_CAN_HANDLE_FIELD, wid)
+            Q.CGEventPostToPid(int(self.target_pid), ev)
+        else:
+            Q.CGEventPost(Q.kCGHIDEventTap, ev)
 
     def _cursor(self) -> tuple[float, float]:
         p = self.Q.CGEventGetLocation(self.Q.CGEventCreate(None))

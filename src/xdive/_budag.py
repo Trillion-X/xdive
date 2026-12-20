@@ -8,6 +8,7 @@ caches pointing at the exact same module object.
 
 from __future__ import annotations
 
+import ctypes
 import importlib
 import importlib.util
 import json
@@ -23,6 +24,52 @@ from . import tools_root
 _FILE_CACHE: dict[tuple[str, str], ModuleType] = {}
 _VOICE_TURN_CONFIGURED = False
 _LIVE_CONFIGURED = False
+_RUST_DAEMON_LIB: Any = None
+
+
+def rust_daemon_op(op: str, **payload: Any) -> dict[str, Any]:
+    """Call native arm64 `libxdive_daemon.dylib` (`xdive_daemon_screen_layer_op_json`)."""
+    global _RUST_DAEMON_LIB
+    lib = _RUST_DAEMON_LIB
+    if lib is None:
+        ext = {"darwin": "dylib", "win32": "dll"}.get(sys.platform, "so")
+        prefix = "" if sys.platform == "win32" else "lib"
+        fname = f"{prefix}xdive_daemon.{ext}"
+        cands: list[Path] = []
+        if env_p := os.environ.get("XDIVE_DAEMON_DYLIB"):
+            cands.append(Path(env_p))
+        for base in (Path(sys.executable).resolve(), tools_root.root().resolve(), Path(__file__).resolve()):
+            for anc in list(base.parents)[:6]:
+                cands.append(anc / "Contents" / "Frameworks" / fname)
+                cands.append(anc / "Frameworks" / fname)
+                cands.append(anc / "crates" / "xdive-daemon" / "target" / "release" / fname)
+                cands.append(anc / "crates" / "xdive-daemon" / "target" / "debug" / fname)
+        for p in cands:
+            if not p.is_file():
+                continue
+            try:
+                loaded = ctypes.CDLL(str(p))
+                loaded.xdive_daemon_screen_layer_op_json.argtypes = [ctypes.c_char_p]
+                loaded.xdive_daemon_screen_layer_op_json.restype = ctypes.c_void_p
+                loaded.xdive_daemon_free_string.argtypes = [ctypes.c_void_p]
+                loaded.xdive_daemon_free_string.restype = None
+                lib = _RUST_DAEMON_LIB = loaded
+                break
+            except (OSError, AttributeError):
+                continue
+    if lib is None:
+        raise RuntimeError("libxdive_daemon.dylib is not built or staged")
+    raw_in = json.dumps({"op": op, **payload}, ensure_ascii=False, default=str).encode("utf-8")
+    ptr = lib.xdive_daemon_screen_layer_op_json(raw_in)
+    if not ptr:
+        raise RuntimeError(f"xdive_daemon_screen_layer_op_json({op!r}) returned null")
+    try:
+        out = json.loads(ctypes.string_at(ptr).decode("utf-8"))
+    finally:
+        lib.xdive_daemon_free_string(ptr)
+    if not out.get("ok"):
+        raise ValueError(out.get("error") or f"rust_daemon_op({op!r}) failed")
+    return out
 
 
 def tool_dir(tool_name: str) -> Path:

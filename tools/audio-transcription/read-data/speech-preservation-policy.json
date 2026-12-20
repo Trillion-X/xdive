@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "owner_tool": "audio-transcription",
+  "protected_filler_tokens": [
+    "um",
+    "uh",
+    "uhh",
+    "umm",
+    "er",
+    "erm",
+    "so",
+    "like",
+    "you know",
+    "actually",
+    "basically",
+    "wait",
+    "haha",
+    "heh"
+  ],
+  "protected_segment_tags": [
+    "filler",
+    "restart",
+    "slip",
+    "comedic_beat",
+    "jumbled_words",
+    "breath",
+    "natural_pause"
+  ],
+  "max_unapproved_pause_trim_ms": 0.0,
+  "allowed_citation_sources": [
+    "person_prompt",
+    "person_review_note",
+    "seed_row"
+  ],
+  "forbidden_citation_sources": [
+    "builder_brief",
+    "lead_message",
+    "auto_cleanup",
+    "filler_stripper",
+    "silence_trimmer"
+  ],
+  "reason_codes": {
+    "unnamed_speech_cut": "Words, fillers, restarts, slips, or comedic beats the speaker said stay unless explicitly named in a person-authored citation.",
+    "unnamed_pause_trim": "Natural pauses and breaths stay at their recorded length unless explicitly named in a person-authored citation.",
+    "forbidden_citation_source": "Cut citation came from a forbidden non-person source (builder brief, lead message, or auto-trimmer)."
+  }
+}

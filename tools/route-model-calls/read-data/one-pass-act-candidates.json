@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "policy_id": "one-pass-act-candidates-v53-v61",
+  "target_plan_step": "V53",
+  "allowed_statuses": [
+    "eligible_local",
+    "eligible_cloud_fallback",
+    "reference_only_no_public_weights",
+    "rejected_over_budget"
+  ],
+  "max_local_latency_ms": 250.0,
+  "min_action_hz": 4.0,
+  "reason_codes": {
+    "missing_public_weights": "Candidate has no verified public weights and cannot be promoted to an executable local route.",
+    "unknown_candidate": "Candidate identifier is not registered in the one-pass act benchmark ledger.",
+    "duplicate_candidate": "Candidate identifier already exists in the benchmark ledger.",
+    "invalid_status": "Candidate status is not permitted by policy.",
+    "invalid_metrics": "Latency must be positive and action frequency must be positive.",
+    "over_latency_budget": "Candidate latency exceeds the local interactive action budget.",
+    "below_cadence_floor": "Candidate action cadence is below the minimum Hz floor."
+  },
+  "candidates": [
+    {
+      "candidate_id": "v61-skysurf-astra-ref",
+      "display_name": "Skysurf / Astra one-pass act model",
+      "source_step": "V61",
+      "source_reference": "Voice plan V61 numbers appended to V53 (Dec 18 2026)",
+      "latency_ms": 136.0,
+      "action_hz": 10.0,
+      "hardware_class": "datacenter_a100_80gb",
+      "weights_public": false,
+      "measured_locally": false,
+      "status": "reference_only_no_public_weights",
+      "notes": "Appended V61 numbers (136 ms on A100, ~10 Hz) to V53; held as reference-only until public weights exist for local measurement."
+    },
+    {
+      "candidate_id": "v53-local-baseline-act",
+      "display_name": "Local baseline one-pass act policy",
+      "source_step": "V53",
+      "source_reference": "V53 local route baseline",
+      "latency_ms": 185.0,
+      "action_hz": 5.4,
+      "hardware_class": "unified_memory_workstation",
+      "weights_public": true,
+      "measured_locally": true,
+      "status": "eligible_local",
+      "notes": "Executable local baseline route within 250 ms latency ceiling and >= 4.0 Hz floor."
+    }
+  ]
+}

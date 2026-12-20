@@ -1,6 +1,26 @@
 {
-  "what_this_is": "DATA for harness/line-routing.mjs (voice plan V30). person_by is the value of a row's `by` that means the person said it; answer_by is the value that means an AI wrote it (an answer row). A row whose `by` is neither is no line from the person. max_hops is how many AI-to-AI relays one chain of causes may make before the loop is stopped (measured by test/line-routing.test.mjs, which reads this value and does not restate it). It is a starting cap set by the plan (V30 'a cause row caps a loop at a number of hops'), to be tuned by measurement, not a physics constant.",
+  "what_this_is": "DATA for harness/line-routing.mjs and do-work/v30_line_routing.py (voice plan V30). person_by is the value of a row's `by` that means the person said it; answer_by is the value that means an AI wrote it (an answer row). A row whose `by` is neither is no line from the person. max_hops is how many AI-to-AI relays one chain of causes may make before the loop is stopped (measured by test/line-routing.test.mjs and tests/test_v30_self_reference_and_correction.py, which read this value and do not restate it). correction_workflow names the workflow started when the person speaks a correction, with its run id recorded beside the seeds row.",
   "person_by": "person",
   "answer_by": "ai",
-  "max_hops": 3
+  "max_hops": 3,
+  "correction_workflow": "workflow:make-a-correction-hold-everywhere",
+  "seed_table": "seeds",
+  "seed_correction_field": "correction_run_id",
+  "correction_cues": [
+    "no, change",
+    "no change",
+    "don't say",
+    "do not say",
+    "stop saying",
+    "never say",
+    "always use",
+    "wrong,",
+    "that's wrong",
+    "that is wrong",
+    "fix that everywhere",
+    "correction:",
+    "make that hold everywhere",
+    "change that word",
+    "instead of"
+  ]
 }

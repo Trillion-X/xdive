@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
+import sys
 import time
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -36,6 +39,115 @@ def type_refusal(n: int, limit: int) -> str | None:
         f"type of {n} characters refused: this computer types at most {limit} characters in one "
         f"type line. Nothing was typed. Split the text into type lines of at most {limit} characters each."
     )
+
+
+@dataclass(frozen=True)
+class AppSnapshot:
+    """Running apps and frontmost app captured at run start or end (V76-18c)."""
+
+    running_apps: tuple[str, ...]
+    frontmost_app: str | None
+    taken_at: float = field(default_factory=time.monotonic)
+
+
+@dataclass
+class CleanupReport:
+    """Result of end-of-run cleanup and start-vs-end app state verification (V76-18c)."""
+
+    released_events: list[OSEvent] = field(default_factory=list)
+    leftover_held_keys: list[str] = field(default_factory=list)
+    leftover_held_button: str | None = None
+    terminated_pids: list[int] = field(default_factory=list)
+    leftover_owned_pids: list[int] = field(default_factory=list)
+    added_apps: list[str] = field(default_factory=list)
+    removed_apps: list[str] = field(default_factory=list)
+    frontmost_changed: bool = False
+    start_frontmost: str | None = None
+    end_frontmost: str | None = None
+
+    @property
+    def leftover_held_count(self) -> int:
+        return len(self.leftover_held_keys) + (1 if self.leftover_held_button else 0)
+
+    @property
+    def apps_changed_count(self) -> int:
+        return len(self.added_apps) + len(self.removed_apps) + (1 if self.frontmost_changed else 0)
+
+    @property
+    def clean(self) -> bool:
+        return (
+            self.leftover_held_count == 0
+            and not self.leftover_owned_pids
+            and self.apps_changed_count == 0
+        )
+
+
+def snapshot_running_apps() -> AppSnapshot:
+    """Capture regular running apps and the frontmost app on macOS (non-intrusive read-only)."""
+    if sys.platform == "darwin":
+        try:
+            from AppKit import NSApplicationActivationPolicyRegular, NSWorkspace
+
+            ws = NSWorkspace.sharedWorkspace()
+            apps = sorted(
+                {
+                    str(app.bundleIdentifier() or app.localizedName() or "")
+                    for app in ws.runningApplications()
+                    if app.activationPolicy() == NSApplicationActivationPolicyRegular
+                    and (app.bundleIdentifier() or app.localizedName())
+                }
+            )
+            front = ws.frontmostApplication()
+            front_name = str(front.bundleIdentifier() or front.localizedName()) if front else None
+            return AppSnapshot(tuple(apps), front_name)
+        except Exception:
+            pass
+    return AppSnapshot((), None)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _terminate_pid(pid: int, timeout_s: float = 0.5) -> bool:
+    """Terminate an owned child PID cleanly (SIGTERM, then SIGKILL if still alive). Returns True if gone."""
+    if not _pid_alive(pid):
+        return True
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return not _pid_alive(pid)
+    deadline = time.monotonic() + max(0.05, timeout_s)
+    while time.monotonic() < deadline:
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.01)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        pass
+    time.sleep(0.02)
+    return not _pid_alive(pid)
 
 
 @dataclass
@@ -81,6 +193,81 @@ class Executor:
         # button went down: release_all lets go there.
         self.pointer: tuple[float, float] | None = None
         self.pressed_at: tuple[float, float] | None = None
+        # V76-18c run-start snapshot + owned process tracking for end-of-run cleanup check.
+        self._app_snapshot_fn: Callable[[], AppSnapshot] = snapshot_running_apps
+        self.start_snapshot: AppSnapshot | None = None
+        self._owned_processes: list[Any] = []
+
+    def begin_run(self, app_snapshot_fn: Callable[[], AppSnapshot] | None = None) -> AppSnapshot:
+        """Capture start-of-run app snapshot and reset owned-process tracking (V76-18c)."""
+        if app_snapshot_fn is not None:
+            self._app_snapshot_fn = app_snapshot_fn
+        self._owned_processes.clear()
+        self.start_snapshot = self._app_snapshot_fn()
+        return self.start_snapshot
+
+    def register_owned_process(self, proc_or_pid: Any) -> int:
+        """Register a subprocess.Popen or integer PID owned by this run for end-of-run cleanup."""
+        pid = int(proc_or_pid.pid) if hasattr(proc_or_pid, "pid") else int(proc_or_pid)
+        self._owned_processes.append(proc_or_pid)
+        return pid
+
+    def end_of_run_cleanup(self, *, terminate_timeout_s: float = 0.5) -> CleanupReport:
+        """V76-18c: Release all held inputs, clean up owned processes, and verify apps match start snapshot."""
+        released = self.release_all()
+        terminated: list[int] = []
+        leftover_pids: list[int] = []
+
+        for entry in list(self._owned_processes):
+            pid = int(entry.pid) if hasattr(entry, "pid") else int(entry)
+            if hasattr(entry, "poll") and entry.poll() is not None:
+                continue
+            if not hasattr(entry, "poll") and not _pid_alive(pid):
+                continue
+            if hasattr(entry, "terminate"):
+                try:
+                    entry.terminate()
+                    entry.wait(timeout=max(0.05, terminate_timeout_s))
+                    terminated.append(pid)
+                    continue
+                except Exception:
+                    try:
+                        entry.kill()
+                        entry.wait(timeout=0.2)
+                        terminated.append(pid)
+                        continue
+                    except Exception:
+                        pass
+            if _terminate_pid(pid, timeout_s=terminate_timeout_s):
+                terminated.append(pid)
+            else:
+                leftover_pids.append(pid)
+        self._owned_processes.clear()
+
+        end_snap = self._app_snapshot_fn()
+        start_snap = self.start_snapshot
+        added: list[str] = []
+        removed: list[str] = []
+        front_changed = False
+        if start_snap is not None:
+            start_set = set(start_snap.running_apps)
+            end_set = set(end_snap.running_apps)
+            added = sorted(end_set - start_set)
+            removed = sorted(start_set - end_set)
+            front_changed = start_snap.frontmost_app != end_snap.frontmost_app
+
+        return CleanupReport(
+            released_events=released,
+            leftover_held_keys=list(self.held.keys),
+            leftover_held_button=self.held.button,
+            terminated_pids=terminated,
+            leftover_owned_pids=leftover_pids,
+            added_apps=added,
+            removed_apps=removed,
+            frontmost_changed=front_changed,
+            start_frontmost=start_snap.frontmost_app if start_snap else None,
+            end_frontmost=end_snap.frontmost_app,
+        )
 
     async def execute(self, cmd: Any, frame: Any) -> ExecResult:
         res = await self._execute(cmd, frame)

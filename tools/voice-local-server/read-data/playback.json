@@ -5,7 +5,7 @@
     "stream",
     "mute"
   ],
-  "legacy_opt_in_backends": [
+  "deleted_legacy_backends": [
     "afplay"
   ],
   "backend_env": "XDIVE_VOICE_PLAYBACK",

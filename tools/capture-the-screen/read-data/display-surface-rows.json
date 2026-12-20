@@ -1,0 +1,102 @@
+{
+  "_what": "Open BUDAG DATA registry for V73 3a/3b/3c: physical display surface classes and house screen rows (projector, 32-inch monitor, television, laptop, tablet, phone).",
+  "schema_version": "1.0.0",
+  "actor_symmetry": true,
+  "surface_classes": {
+    "projector": {
+      "label": "Room Projector",
+      "typical_viewing_distance_m": 3.0,
+      "supports_direct_pointer": false,
+      "supports_spatial_projection": true,
+      "min_legible_font_pt": 22
+    },
+    "desktop_monitor": {
+      "label": "Desktop Monitor",
+      "typical_viewing_distance_m": 0.65,
+      "supports_direct_pointer": true,
+      "supports_spatial_projection": false,
+      "min_legible_font_pt": 11
+    },
+    "television": {
+      "label": "Living Room TV",
+      "typical_viewing_distance_m": 2.6,
+      "supports_direct_pointer": false,
+      "supports_spatial_projection": false,
+      "min_legible_font_pt": 20
+    },
+    "laptop_builtin": {
+      "label": "Built-in Laptop Display",
+      "typical_viewing_distance_m": 0.55,
+      "supports_direct_pointer": true,
+      "supports_spatial_projection": false,
+      "min_legible_font_pt": 11
+    },
+    "tablet": {
+      "label": "Tablet Display",
+      "typical_viewing_distance_m": 0.45,
+      "supports_direct_pointer": true,
+      "supports_spatial_projection": false,
+      "min_legible_font_pt": 12
+    },
+    "phone": {
+      "label": "Phone Display",
+      "typical_viewing_distance_m": 0.35,
+      "supports_direct_pointer": true,
+      "supports_spatial_projection": false,
+      "min_legible_font_pt": 13
+    }
+  },
+  "task_preferences": {
+    "coding_and_editing": ["desktop_monitor", "laptop_builtin", "tablet"],
+    "room_projection": ["projector", "television", "desktop_monitor"],
+    "group_viewing": ["television", "projector", "desktop_monitor"],
+    "mobile_glance": ["phone", "tablet", "laptop_builtin"]
+  },
+  "default_house_rows": [
+    {
+      "surface_id": "screen:house:projector-main",
+      "surface_class": "projector",
+      "label": "Main Room Projector",
+      "room": "main_room",
+      "host_computer_id": "computer:primary-desk",
+      "diagonal_in": 100.0,
+      "width_px": 3840,
+      "height_px": 2160,
+      "refresh_hz": 60,
+      "viewing_distance_m": 3.2,
+      "transport": "hdmi_or_airplay",
+      "wake_capable": true,
+      "online": false
+    },
+    {
+      "surface_id": "screen:house:monitor-32",
+      "surface_class": "desktop_monitor",
+      "label": "32-inch Desk Monitor",
+      "room": "office",
+      "host_computer_id": "computer:primary-desk",
+      "diagonal_in": 32.0,
+      "width_px": 3840,
+      "height_px": 2160,
+      "refresh_hz": 60,
+      "viewing_distance_m": 0.65,
+      "transport": "displayport_usbc",
+      "wake_capable": true,
+      "online": true
+    },
+    {
+      "surface_id": "screen:house:tv-living",
+      "surface_class": "television",
+      "label": "Living Room TV",
+      "room": "living_room",
+      "host_computer_id": "computer:media-bridge",
+      "diagonal_in": 65.0,
+      "width_px": 3840,
+      "height_px": 2160,
+      "refresh_hz": 60,
+      "viewing_distance_m": 2.8,
+      "transport": "lan_cast_or_hdmi",
+      "wake_capable": true,
+      "online": false
+    }
+  ]
+}

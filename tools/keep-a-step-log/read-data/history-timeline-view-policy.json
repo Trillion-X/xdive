@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "view_id": "history_timeline",
+  "tab_id": "history",
+  "sort_order": "newest_first",
+  "default_page_size": 50,
+  "max_page_size": 100,
+  "require_actor_id": true,
+  "require_iso_timestamp": true,
+  "require_day_bucket": true,
+  "allowed_actor_kinds": [
+    "human",
+    "agent",
+    "script",
+    "device"
+  ],
+  "allowed_entry_kinds": [
+    "action",
+    "edit",
+    "voice_turn",
+    "publish",
+    "decision",
+    "handoff",
+    "system_event"
+  ],
+  "disallowed_embedded_widgets": [
+    "progress_checklist",
+    "progress_checklist_circle",
+    "step_counter_circle",
+    "settings_form"
+  ],
+  "reason_codes": {
+    "widget_forbidden_in_history": "Disallowed widget cannot be mounted inside the history timeline view",
+    "view_binding_missing": "Built history timeline view binding was not found in registered views",
+    "view_binding_wrong_tab": "History timeline view must bind to the history tab",
+    "unknown_actor_kind": "Actor kind is not registered in the uniform actor policy",
+    "missing_actor_id": "Timeline entry requires a non-empty actor_id",
+    "unknown_entry_kind": "Timeline entry kind is not registered in policy",
+    "invalid_timestamp": "Timeline entry requires a valid ISO-8601 timestamp with YYYY-MM-DD prefix",
+    "empty_summary": "Timeline entry requires a non-empty summary",
+    "duplicate_entry_id": "Timeline entry id already exists in the index",
+    "invalid_page_size": "Requested page size is outside the allowed policy range"
+  }
+}

@@ -9,6 +9,7 @@ import argparse
 import json
 import sys
 
+from .._budag import rust_daemon_op
 from ..act.agent_cursor import AgentCursor
 from . import fingers
 
@@ -22,11 +23,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--camera", type=int)
     p.add_argument("--ai", action="append", default=[], metavar="NAME@X,Y")
     args = p.parse_args(argv)
-    pins = []
-    for spec in args.ai:
-        name, _, xy = spec.partition("@")
-        x, _, y = xy.partition(",")
-        pins.append((name, float(x), float(y)))
+    pins = [(str(n), float(x), float(y)) for n, x, y in rust_daemon_op("cli_parse_cursor_pins", specs=args.ai)["pins"]]
     overlay = AgentCursor()
     overlay.start()
     result = fingers.run(fingers.self_name(), args.seconds, fingers.SETTINGS["mode"], args.screenshot, args.at,

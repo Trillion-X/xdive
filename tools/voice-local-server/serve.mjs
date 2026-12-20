@@ -156,13 +156,13 @@ export function sentences(text) {
 }
 
 // Resolve playback backend from CLI flags, env override, and read-data/playback.json.
-// Never defaults to blocking `afplay`; `afplay` is accepted only as an explicit opt-in legacy fallback.
+// CoreAudio is the default; legacy `afplay` path has been deleted (V8.3).
 export function resolvePlaybackBackend({ argv = process.argv, env = process.env, config = PLAYBACK } = {}) {
   if (argv.includes('--mute')) return 'mute';
   const fromArg = argument('--playback', '', argv).trim().toLowerCase();
   const fromEnv = String(env[config.backend_env] ?? '').trim().toLowerCase();
   const requested = fromArg || fromEnv || config.default_backend;
-  const allowed = new Set([...(config.supported_backends ?? []), ...(config.legacy_opt_in_backends ?? [])]);
+  const allowed = new Set(config.supported_backends ?? []);
   if (!allowed.has(requested)) {
     throw new Error(`unsupported playback backend "${requested}"; supported: ${[...allowed].join(', ')}`);
   }
@@ -206,6 +206,7 @@ function createCoreAudioBridge(cacheDir) {
   let child = null;
   let nextId = 1;
   let outputLatencyMs = null;
+  let outputRoute = null;
   const pending = new Map();
 
   function ensureBinary() {
@@ -233,6 +234,7 @@ function createCoreAudioBridge(cacheDir) {
       let msg;
       try { msg = JSON.parse(line); } catch { return; }
       if (typeof msg.output_latency_ms === 'number') outputLatencyMs = msg.output_latency_ms;
+      if (msg.output_route && typeof msg.output_route === 'object') outputRoute = msg.output_route;
       if (msg.event === 'done' && pending.has(msg.id)) {
         const resolve = pending.get(msg.id);
         pending.delete(msg.id);
@@ -280,6 +282,7 @@ function createCoreAudioBridge(cacheDir) {
       child = null;
     },
     latencyMs() { return outputLatencyMs; },
+    outputRoute() { return outputRoute; },
   };
 }
 
@@ -288,7 +291,6 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
   let queue = Promise.resolve();
   let generation = 0;
   let held = false;
-  let legacyProc = null;
   let activeTimer = null;
   const holdWaiters = new Set();
   const bridge = backend === 'coreaudio' ? (coreAudio ?? createCoreAudioBridge(cacheDir)) : null;
@@ -359,21 +361,6 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
     if (backend === 'coreaudio') {
       return bridge.play(file, held);
     }
-    if (backend === 'afplay') {
-      // Explicit opt-in legacy fallback only (never the default backend).
-      return new Promise(resolve => {
-        legacyProc = spawn('/usr/bin/afplay', [file], { stdio: 'ignore' });
-        if (held) legacyProc.kill('SIGSTOP');
-        legacyProc.on('exit', () => {
-          legacyProc = null;
-          resolve({ stopped: mine !== generation });
-        });
-        legacyProc.on('error', () => {
-          legacyProc = null;
-          resolve({ stopped: true });
-        });
-      });
-    }
     return { stopped: true };
   }
 
@@ -389,9 +376,6 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
     held = true;
     activeTimer?.pause();
     bridge?.hold();
-    if (legacyProc) {
-      try { legacyProc.kill('SIGSTOP'); } catch { /* already exited */ }
-    }
     return { held, generation, backend };
   }
 
@@ -400,9 +384,6 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
     held = false;
     activeTimer?.resume();
     bridge?.resume();
-    if (legacyProc) {
-      try { legacyProc.kill('SIGCONT'); } catch { /* already exited */ }
-    }
     wakeHoldWaiters();
     return { held, generation, backend };
   }
@@ -413,10 +394,6 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
     held = false;
     activeTimer?.stop();
     bridge?.stop();
-    if (legacyProc) {
-      try { legacyProc.kill('SIGCONT'); } catch { /* ignore */ }
-      try { legacyProc.kill('SIGTERM'); } catch { /* ignore */ }
-    }
     wakeHoldWaiters();
     return { stopped: true, generation, backend };
   }
@@ -427,6 +404,7 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
       held,
       generation,
       output_latency_ms: bridge?.latencyMs() ?? null,
+      output_route: bridge?.outputRoute?.() ?? null,
       hold_resume: true,
     };
   }
@@ -616,6 +594,7 @@ function startServer() {
           stopped: mine !== playback.generation,
           backend: playback.backend,
           output_latency_ms: playback.status().output_latency_ms,
+          output_route: playback.status().output_route,
         };
       });
     }
