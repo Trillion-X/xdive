@@ -101,13 +101,13 @@ enum SettingsHelpCatalog {
     static let brainConnection = SettingHelpContent(
         id: "settings.brain-connection",
         title: "Brain connection",
-        summary: "Address of the local or remote xdive brain WebSocket. Default runs privately on this Mac."
+        summary: "Address of the local or remote xdive brain WebSocket. Default runs privately on this computer."
     )
 
     static let autoStartBrain = SettingHelpContent(
         id: "settings.auto-start-brain",
         title: "Start brain automatically",
-        summary: "Starts a local brain on this Mac using your chosen model and Keychain keys whenever nothing is listening at a local brain URL."
+        summary: "Starts a local brain on this computer using your chosen model and Keychain keys whenever nothing is listening at a local brain URL."
     )
 
     static let chatgptPlan = SettingHelpContent(
@@ -119,7 +119,7 @@ enum SettingsHelpCatalog {
     static let agentHarnesses = SettingHelpContent(
         id: "settings.agent-harnesses",
         title: "Agent harnesses",
-        summary: "Non-invasive local detection across CLI, IDE, and protocol harnesses installed on this Mac."
+        summary: "Non-invasive local detection across CLI, IDE, and protocol harnesses installed on this computer."
     )
 
     static let customModels = SettingHelpContent(
@@ -142,8 +142,8 @@ enum SettingsHelpCatalog {
 
     static let voiceLocal = SettingHelpContent(
         id: "settings.voice-local",
-        title: "Voice stays on this Mac",
-        summary: "Turns your speech into words right on your Mac so no audio leaves your computer. Live streaming stays off while this is on."
+        title: "Voice stays on this computer",
+        summary: "Turns your speech into words locally right on this computer so no audio leaves your device. Local speech works with Live streaming (cascaded_duplex) without sending audio off this computer."
     )
 
     static let voiceLanguage = SettingHelpContent(
@@ -155,7 +155,25 @@ enum SettingsHelpCatalog {
     static let speechRecognition = SettingHelpContent(
         id: "settings.speech-recognition",
         title: "Speech recognition",
-        summary: "Choose Cloud transcription or a local on-device model downloaded from Hugging Face so your voice never leaves this Mac."
+        summary: "Pick an on-device model on this computer, or use Cloud transcription when a cloud speech API key is saved."
+    )
+
+    static let voiceTransport = SettingHelpContent(
+        id: "settings.voice-transport",
+        title: "Voice transport adapter",
+        summary: "Selects how live audio flows between your mic and agents, loaded directly from transport-adapters.json. Automatic uses local cascaded duplex when voice stays on this computer."
+    )
+
+    static let nuanceScorers = SettingHelpContent(
+        id: "settings.nuance-scorers",
+        title: "Nuance scorers",
+        summary: "Fail-closed checks loaded from live-desk.json that keep agents quiet when you talk to a camera, livestream audience, or yourself while still remembering what you said."
+    )
+
+    static let longHorizonMemory = SettingHelpContent(
+        id: "settings.long-horizon-memory",
+        title: "Long-horizon memory (3-tier FTS5)",
+        summary: "Combines a fast in-memory hot ring, warm SQLite FTS5 full-text recall, and cold session archive locally on this computer."
     )
 
     static let speakReplies = SettingHelpContent(
@@ -167,7 +185,7 @@ enum SettingsHelpCatalog {
     static let voiceEngine = SettingHelpContent(
         id: "settings.voice-engine",
         title: "Voice engine",
-        summary: "Choose whether spoken replies are generated locally on this Mac for free, or streamed from OpenAI using your API key."
+        summary: "Choose whether spoken replies are generated locally on this computer for free, or streamed from OpenAI using your API key."
     )
 
     static let shortcuts = SettingHelpContent(
@@ -178,7 +196,7 @@ enum SettingsHelpCatalog {
 
     static let shareScope = SettingHelpContent(
         id: "settings.share-scope",
-        title: "What leaves your Mac",
+        title: "What leaves this computer",
         summary: "Whole screen lets agents help across any open window. Private mode shares only one chosen app and blacks out everything else."
     )
 
@@ -322,10 +340,10 @@ struct SettingsView: View {
         /// Concise 1-line Grade-5 plain-English subtitle rendered under the centered Hero Header.
         var subtitle: String {
             switch self {
-            case .general: return "Appearance, avatars, and how xdive behaves on your Mac."
+            case .general: return "Appearance, avatars, and how xdive behaves on this computer."
             case .layers: return "Switch, solo, and organize live layers on screen."
             case .sharing: return "Share your screen, displays, apps, or layers with granular access."
-            case .history: return "Recent tasks, steps, and timings from this Mac."
+            case .history: return "Recent tasks, steps, and timings from this computer."
             case .profiles: return "Voiceprint, face, silent speech, and custom gestures."
             case .voice: return "Microphone, on-device speech, and spoken replies."
             case .models: return "Providers, custom models, harnesses, and agent names."
@@ -348,17 +366,17 @@ struct SettingsView: View {
             case .history:
                 return ["history", "tasks", "runs", "log", "logs", "recent", "replay", "timing", "conversations"]
             case .profiles:
-                return ["profiles", "profile", "voice signature", "face", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
+                return ["profiles", "profile", "nickname", "voice signature", "face", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
-                return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local"]
+                return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet"]
             case .models:
                 return ["models", "model", "provider", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "mlx", "byo", "harness", "harnesses", "api key", "keychain", "chatgpt", "brain"]
             case .safety:
-                return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance", "permissions", "auto", "ask", "off", "spend", "budget", "cap"]
+                return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "budget", "cap"]
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
-                return ["privacy", "private mode", "screen", "memory", "notes", "permissions", "accessibility", "recording"]
+                return ["privacy", "private mode", "screen", "memory", "fts5", "3-tier", "long-horizon", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording"]
             case .about:
                 return ["about", "version", "diagnostic", "report", "support", "membership"]
             }
@@ -383,6 +401,7 @@ struct SettingsView: View {
     @ViewState var sidebarSearch = ""
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
+    @StateObject private var capabilities = CapabilitiesSettingsStore()
     @ViewState private var serverVoices: [VoiceChoice] = []
     @ViewState var reportNote: String?
     @ViewState var noteApp = ""
@@ -486,6 +505,20 @@ struct SettingsView: View {
         let isDark = colorScheme == .dark
         NavigationSplitView {
             List {
+                Section {
+                    ScreenLookSearchField(
+                        prompt: "Search settings",
+                        text: $sidebarSearch,
+                        onSubmit: {
+                            if let first = filteredPanes.first {
+                                selectPane(first)
+                            }
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
+                    .listRowBackground(Color.clear)
+                }
+
                 if sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {
                         Button {
@@ -493,6 +526,7 @@ struct SettingsView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 PersonalSignatureOrb(profile: sidebarProfileSummary, size: 30)
+                                    .padding(3)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(sidebarProfileSummary.name)
                                         .font(.system(size: 12.5, weight: .semibold))
@@ -511,12 +545,12 @@ struct SettingsView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
                             .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
                                     .fill(activePane == .profiles
                                         ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
                                         : Color.clear)
                             )
-                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
@@ -559,14 +593,14 @@ struct SettingsView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
                                         .fill(
                                             isSelected
                                                 ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
                                                 : (isHovered ? (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)) : Color.clear)
                                         )
                                 )
-                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
                             }
                             .buttonStyle(.plain)
                             .onHover { over in
@@ -580,7 +614,6 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
-            .searchable(text: $sidebarSearch, placement: .sidebar, prompt: "Search settings")
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(
                 min: SettingsMetrics.sidebarMinWidth,
@@ -592,6 +625,12 @@ struct SettingsView: View {
                 .id(activePane)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .toggleStyle(CanopySwitch())
+        }
+        .onAppear {
+            capabilities.transport = { [weak state] payload in
+                guard let state else { return [:] }
+                return try await state.controlSocketSend(state.controlSocketPath, payload, 4.0)
+            }
         }
         .navigationSplitViewStyle(.balanced)
         .navigationTitle("")
@@ -934,43 +973,54 @@ struct SettingsView: View {
             }
         )
 
+        let providerOptions = BrainLaunch.providers.map {
+            ScreenLookDropdownOption(value: $0.name, label: $0.name)
+        }
+        let modelOptions: [ScreenLookDropdownOption<String>] = choices.map {
+            ScreenLookDropdownOption(value: $0, label: $0)
+        } + [
+            ScreenLookDropdownOption(value: Self.customModelTag, label: "Custom…", symbol: "slider.horizontal.3", isDividerBefore: true)
+        ]
+
         return SettingsSection(title: "Your AI") {
             SettingsRow(title: "Provider") {
                 HStack(spacing: 8) {
                     ProviderLogoView(provider: state.provider, size: 16)
-                    Picker("Provider", selection: Binding(get: { state.provider }, set: { name in
-                        editingCustomModel = false
-                        state.provider = name
-                        state.model = ModelChoice.preselectedModel(provider: name)
-                        state.brainSettingsChanged()
-                    })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+                    ScreenLookDropdown(
+                        selection: Binding(get: { state.provider }, set: { name in
+                            editingCustomModel = false
+                            state.provider = name
+                            state.model = ModelChoice.preselectedModel(provider: name)
+                            state.brainSettingsChanged()
+                        }),
+                        options: providerOptions,
+                        placeholder: "Choose provider",
+                        minWidth: 140,
+                        maxWidth: 210,
+                        accessibilityLabel: "Provider"
+                    )
                 }
             }
 
             SettingsRow(title: "Model") {
-                Picker("Model", selection: modelSelection) {
-                    ForEach(choices, id: \.self) { id in
-                        Text(id).tag(id)
-                    }
-                    Divider()
-                    Text("Custom…").tag(Self.customModelTag)
-                }
-                .labelsHidden()
-                .fixedSize()
+                ScreenLookDropdown(
+                    selection: modelSelection,
+                    options: modelOptions,
+                    placeholder: "Choose model",
+                    minWidth: 170,
+                    maxWidth: 240,
+                    popoverMinWidth: 230,
+                    accessibilityLabel: "Model"
+                )
             }
 
             if editingCustomModel {
                 SettingsRow(title: "Custom model ID") {
                     HStack(spacing: 8) {
-                        TextField("Model ID", text: $customModelDraft)
-                            .font(T.mono)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 180)
-                            .onSubmit { applyCustomModelDraft() }
+                        ScreenLookTextField(placeholder: "Model ID", text: $customModelDraft, monospaced: true) {
+                            applyCustomModelDraft()
+                        }
+                        .frame(width: 180)
                         Button("Apply") { applyCustomModelDraft() }
                             .buttonStyle(PrimaryButton())
                             .disabled(customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1067,11 +1117,17 @@ struct SettingsView: View {
                     title: "Key",
                     help: SettingsHelpCatalog.apiKeys
                 ) {
-                    Picker("Key", selection: $keyAccount) {
-                        ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+                    ScreenLookDropdown(
+                        selection: $keyAccount,
+                        options: BrainLaunch.keyAccounts.map {
+                            ScreenLookDropdownOption(value: $0, label: $0, symbol: "key")
+                        },
+                        placeholder: "Choose key",
+                        minWidth: 180,
+                        maxWidth: 236,
+                        popoverMinWidth: 236,
+                        accessibilityLabel: "Key"
+                    )
                     .onChange(of: keyAccount) { _, _ in
                         keyDraft = KeychainDraft()
                     }
@@ -1134,12 +1190,16 @@ struct SettingsView: View {
 
                 if state.captureMode == .app {
                     SettingsRow(title: "App to share") {
-                        Picker("App to share", selection: $state.privateApp) {
-                            Text("Pick an app").tag("")
-                            ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
+                        ScreenLookDropdown(
+                            selection: $state.privateApp,
+                            options: [ScreenLookDropdownOption(value: "", label: "Pick an app")] + Self.appChoices(state.privateApp).map {
+                                ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
+                            },
+                            placeholder: "Pick an app",
+                            minWidth: 160,
+                            maxWidth: 224,
+                            accessibilityLabel: "App to share"
+                        )
                     }
                 }
 
@@ -1285,25 +1345,62 @@ struct SettingsView: View {
     // MARK: - Voice
 
     func voice(onCompactTitleChange: ((Bool) -> Void)? = nil) -> some View {
-        SettingsPaneScroll(pane: .voice, onCompactTitleChange: onCompactTitleChange) {
+        let micOptions: [ScreenLookDropdownOption<String>] = {
+            var list: [ScreenLookDropdownOption<String>] = [
+                ScreenLookDropdownOption(value: "", label: "System default", symbol: "mic")
+            ]
+            list.append(contentsOf: microphoneList.map {
+                ScreenLookDropdownOption(value: $0.uid, label: $0.name, symbol: "mic")
+            })
+            if let uid = state.companion.microphoneUID,
+               MicrophoneChoice.resolve(uid: uid, in: microphoneList) == nil {
+                list.append(ScreenLookDropdownOption(value: uid, label: "Not connected (system default)", symbol: "mic.slash"))
+            }
+            return list
+        }()
+
+        let voiceOptions: [ScreenLookDropdownOption<String>] = {
+            var list: [ScreenLookDropdownOption<String>] = [
+                ScreenLookDropdownOption(value: "", label: "Default", symbol: "waveform")
+            ]
+            if state.voiceEngine == .voiceServer {
+                list.append(contentsOf: serverVoices.map {
+                    ScreenLookDropdownOption(value: $0.id, label: ScreenLookLabels.cleanVoiceLabel($0.label), symbol: "waveform")
+                })
+            } else {
+                list.append(contentsOf: SpeechSettings.cloudVoices.map {
+                    ScreenLookDropdownOption(value: $0, label: $0.capitalized, symbol: "waveform")
+                })
+            }
+            return list
+        }()
+
+        let transportOptions = capabilities.transportAdapters.map { adapter in
+            ScreenLookDropdownOption(
+                value: adapter.id,
+                label: adapter.label,
+                subtitle: adapter.description,
+                symbol: adapter.isLocal ? "desktopcomputer" : "bolt.horizontal.circle"
+            )
+        }
+
+        return SettingsPaneScroll(pane: .voice, onCompactTitleChange: onCompactTitleChange) {
             SettingsSection(title: "Microphone") {
                 SettingsRow(
                     title: "Input device",
                     help: SettingsHelpCatalog.microphone
                 ) {
-                    Picker("Microphone", selection: Binding(
-                        get: { state.companion.microphoneUID ?? "" },
-                        set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 }
-                    )) {
-                        Text("System default").tag("")
-                        ForEach(microphoneList) { Text($0.name).tag($0.uid) }
-                        if let uid = state.companion.microphoneUID,
-                           MicrophoneChoice.resolve(uid: uid, in: microphoneList) == nil {
-                            Text("Not connected (system default)").tag(uid)
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+                    ScreenLookDropdown(
+                        selection: Binding(
+                            get: { state.companion.microphoneUID ?? "" },
+                            set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 }
+                        ),
+                        options: micOptions,
+                        placeholder: "System default",
+                        minWidth: 170,
+                        maxWidth: 236,
+                        accessibilityLabel: "Microphone"
+                    )
                 }
 
                 SettingsRow(title: "Audio format") {
@@ -1313,30 +1410,49 @@ struct SettingsView: View {
                 }
             }
 
-            SettingsSection(title: "Speech to text") {
+            SpeechRecognitionSection(state: state)
+
+            SettingsSection(title: "Voice transport & nuance") {
+                SettingsRow(
+                    title: "Voice transport adapter",
+                    subtitle: capabilities.transportAdapters.first(where: { $0.id == capabilities.selectedTransportMode })?.description,
+                    help: SettingsHelpCatalog.voiceTransport
+                ) {
+                    ScreenLookDropdown(
+                        selection: Binding(
+                            get: { capabilities.selectedTransportMode },
+                            set: { capabilities.setTransportMode($0) }
+                        ),
+                        options: transportOptions,
+                        placeholder: "Automatic",
+                        minWidth: 172,
+                        maxWidth: 236,
+                        popoverMinWidth: 280,
+                        accessibilityLabel: "Voice transport adapter"
+                    )
+                }
+
                 SettingsToggleRow(
-                    title: "Voice stays on this Mac",
-                    subtitle: LocalSpeechModel.named(state.speechModel).map { "Using \($0.name) on this Mac" },
-                    help: SettingsHelpCatalog.voiceLocal,
-                    isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })
+                    title: "Livestream & camera quiet mode",
+                    subtitle: "Stay quiet when OBS is live or you are looking at the camera lens while remembering what you said",
+                    help: SettingsHelpCatalog.nuanceScorers,
+                    isOn: Binding(
+                        get: { capabilities.livestreamCameraQuietMode },
+                        set: { capabilities.setLivestreamQuietMode($0) }
+                    )
                 )
 
-                SettingsRow(
-                    title: "Language",
-                    help: SettingsHelpCatalog.voiceLanguage
-                ) {
-                    Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
-                        state.voiceLanguage = code
-                        state.brainSettingsChanged()
-                    })) {
-                        ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+                ForEach(capabilities.nuanceScorers) { scorer in
+                    SettingsToggleRow(
+                        title: scorer.label,
+                        subtitle: scorer.description,
+                        isOn: Binding(
+                            get: { capabilities.isScorerEnabled(scorer.id) },
+                            set: { capabilities.setScorer(scorer.id, enabled: $0) }
+                        )
+                    )
                 }
             }
-
-            SpeechRecognitionSection(state: state)
 
             SettingsSection(title: "Spoken replies") {
                 SettingsToggleRow(
@@ -1352,47 +1468,50 @@ struct SettingsView: View {
                     SettingsSegmentedControl(
                         selection: $state.voiceEngine,
                         options: [
-                            (SpeechSettings.Engine.voiceServer, "This Mac"),
+                            (SpeechSettings.Engine.voiceServer, "This computer"),
                             (SpeechSettings.Engine.openai, "OpenAI"),
                         ],
                         accessibilityLabel: "Voice engine"
                     )
-                    .frame(width: 210)
+                    .frame(width: 224)
                     .disabled(!state.voiceOn)
                     .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 }
 
                 SettingsRow(title: "Voice") {
-                    Picker("Voice", selection: $state.voiceName) {
-                        Text("Default").tag("")
-                        if state.voiceEngine == .voiceServer {
-                            ForEach(serverVoices, id: \.id) { v in Text(v.label).tag(v.id) }
-                        } else {
-                            ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+                    ScreenLookDropdown(
+                        selection: $state.voiceName,
+                        options: voiceOptions,
+                        placeholder: "Default",
+                        minWidth: 160,
+                        maxWidth: 224,
+                        accessibilityLabel: "Voice"
+                    )
                     .disabled(!state.voiceOn)
                     .task { serverVoices = await VoiceServerSpeech.voices() }
                 }
 
-                SettingsRow(title: "Speech rate") {
-                    HStack(spacing: 8) {
-                        Text("Slow").font(T.caption).foregroundStyle(P.ink3)
-                        Slider(value: $state.voiceRate, in: 0...1)
-                            .frame(width: 140)
-                            .accessibilityLabel("Speech rate")
-                        Text("Fast").font(T.caption).foregroundStyle(P.ink3)
-                    }
-                    .disabled(!state.voiceOn)
-                }
+                ScreenLookSliderRow(
+                    title: "Speech rate",
+                    value: $state.voiceRate,
+                    range: 0...1,
+                    minLabel: "Slow",
+                    maxLabel: "Fast",
+                    sliderWidth: 140,
+                    accessibilityLabel: "Speech rate"
+                )
+                .disabled(!state.voiceOn)
 
                 SettingsRow(title: "Test voice") {
-                    Button("Play sample") { state.playTestReply() }
-                        .buttonStyle(SecondaryButton())
-                        .disabled(!state.voiceOn)
-                        .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
+                    ScreenLookTactileButton(
+                        title: "Play sample",
+                        symbol: "play.fill",
+                        variant: .secondary,
+                        tooltip: "Speaks one sample line in the chosen voice. No microphone needed."
+                    ) {
+                        state.playTestReply()
+                    }
+                    .disabled(!state.voiceOn)
                 }
             }
         }
@@ -1434,6 +1553,27 @@ struct SettingsView: View {
                 help: SettingsHelpCatalog.localMemory,
                 isOn: $state.companion.memoryEnabled
             )
+
+            SettingsToggleRow(
+                title: "Long-horizon memory (3-tier FTS5)",
+                subtitle: "Hot ring · Warm SQLite FTS5 search · Cold archive on this computer",
+                help: SettingsHelpCatalog.longHorizonMemory,
+                isOn: Binding(
+                    get: { capabilities.longHorizonFTS5Enabled },
+                    set: { capabilities.setLongHorizonFTS5($0) }
+                )
+            )
+
+            SettingsToggleRow(
+                title: "Remember quiet turns",
+                subtitle: "Index livestream & unaddressed turns so \"act on what I just said\" recalls them instantly",
+                isOn: Binding(
+                    get: { capabilities.rememberQuietTurns },
+                    set: { capabilities.setRememberQuietTurns($0) }
+                )
+            )
+            .disabled(!capabilities.longHorizonFTS5Enabled)
+            .opacity(capabilities.longHorizonFTS5Enabled ? 1.0 : 0.55)
 
             SettingsRow(
                 title: "Stored memory",
@@ -1493,12 +1633,16 @@ struct SettingsView: View {
                 subtitle: appNotes.answer.enabled ? nil : "Disabled in brain config (app_notes = false)",
                 help: SettingsHelpCatalog.appNotes
             ) {
-                Picker("App", selection: $noteApp) {
-                    Text("Choose a running app").tag("")
-                    ForEach(appNotes.choices, id: \.self) { Text($0).tag($0) }
-                }
-                .labelsHidden()
-                .fixedSize()
+                ScreenLookDropdown(
+                    selection: $noteApp,
+                    options: [ScreenLookDropdownOption(value: "", label: "Choose a running app")] + appNotes.choices.map {
+                        ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
+                    },
+                    placeholder: "Choose a running app",
+                    minWidth: 168,
+                    maxWidth: 224,
+                    accessibilityLabel: "App"
+                )
             }
 
             ForEach(appNotes.answer.appNames, id: \.self) { app in
@@ -1722,6 +1866,8 @@ struct SettingsScrollChromeModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .scrollClipDisabled(false)
+            .clipped()
             .modifier(
                 ScrollGeometryCollapseModifier(
                     onCompactTitleChange: onCompactTitleChange,
@@ -1862,31 +2008,13 @@ struct SettingsRow<Trailing: View>: View {
     @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
-        HStack(alignment: .center, spacing: Theme.Space.s12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(P.ink)
-                        .lineLimit(1)
-                    if let help {
-                        SettingHelpButton(help)
-                    }
-                }
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(T.caption)
-                        .foregroundStyle(subtitleColor)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: Theme.Space.s12)
-            trailing()
-        }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, SettingsMetrics.rowVerticalPadding)
-        .frame(minHeight: SettingsMetrics.rowMinHeight)
+        ScreenLookSettingsRow(
+            title: title,
+            subtitle: subtitle,
+            subtitleColor: subtitleColor,
+            help: help,
+            trailing: trailing
+        )
     }
 }
 
@@ -1975,7 +2103,7 @@ struct SettingsSegmentedControl<Selection: Hashable>: View {
     }
 }
 
-/// Compact tactile stepper (`−  3 s  +`) matching `SecondaryButton` height (`28pt`) and exact 16pt right edge.
+/// Compact flat/subtle tactile stepper (`3 s  −  +`) built on `ScreenLookTactileButton`.
 struct SettingsStepperControl: View {
     @Binding var value: Int
     let range: ClosedRange<Int>
@@ -1989,27 +2117,29 @@ struct SettingsStepperControl: View {
                 .foregroundStyle(P.ink2)
                 .frame(minWidth: 32, alignment: .trailing)
 
-            Button {
+            ScreenLookTactileButton(
+                symbol: "minus",
+                variant: .subtle,
+                minWidth: 26,
+                height: 26,
+                cornerRadius: ScreenLookMetrics.nestedCornerRadius,
+                accessibilityLabelText: "Decrease \(accessibilityLabel)"
+            ) {
                 if value > range.lowerBound { value -= 1 }
-            } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .frame(width: 8)
             }
-            .buttonStyle(SecondaryButton())
             .disabled(value <= range.lowerBound)
-            .accessibilityLabel("Decrease \(accessibilityLabel)")
 
-            Button {
+            ScreenLookTactileButton(
+                symbol: "plus",
+                variant: .subtle,
+                minWidth: 26,
+                height: 26,
+                cornerRadius: ScreenLookMetrics.nestedCornerRadius,
+                accessibilityLabelText: "Increase \(accessibilityLabel)"
+            ) {
                 if value < range.upperBound { value += 1 }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .frame(width: 8)
             }
-            .buttonStyle(SecondaryButton())
             .disabled(value >= range.upperBound)
-            .accessibilityLabel("Increase \(accessibilityLabel)")
         }
     }
 }
@@ -2068,7 +2198,7 @@ private struct HarnessesAndBYOModelsSection: View {
         SettingsSection(title: "Agent harnesses") {
             SettingsRow(
                 title: "Local harnesses",
-                subtitle: installedCount == 1 ? "1 detected on this Mac" : "\(installedCount) detected on this Mac",
+                subtitle: installedCount == 1 ? "1 detected on this computer" : "\(installedCount) detected on this computer",
                 help: SettingsHelpCatalog.agentHarnesses
             ) {
                 HStack(spacing: 8) {
@@ -2206,16 +2336,20 @@ private struct HarnessesAndBYOModelsSection: View {
                 .textFieldStyle(.roundedBorder)
 
                 HStack(spacing: 8) {
-                    Picker("API style", selection: $draftAPIStyle) {
-                        Text("OpenAI-Compatible").tag("openai-compatible")
-                        Text("Anthropic").tag("anthropic")
-                        Text("Gemini").tag("gemini")
-                    }
-                    .labelsHidden()
-                    .frame(width: 160)
+                    ScreenLookDropdown(
+                        selection: $draftAPIStyle,
+                        simpleOptions: [
+                            ("openai-compatible", "OpenAI-Compatible"),
+                            ("anthropic", "Anthropic"),
+                            ("gemini", "Gemini"),
+                        ],
+                        placeholder: "API style",
+                        minWidth: 156,
+                        maxWidth: 180,
+                        accessibilityLabel: "API style"
+                    )
 
-                    SecureField("API key (optional)", text: $draftAPIKey)
-                        .textFieldStyle(.roundedBorder)
+                    ScreenLookTextField(placeholder: "API key (optional)", text: $draftAPIKey, isSecure: true)
                 }
 
                 if let draftError {
@@ -2465,50 +2599,19 @@ struct SettingsStaticToolbarHeader: View {
 
 // MARK: - Static Sidebar Fallback for ImageRenderer Proof Sheets
 
-/// Borderless translucent Liquid Glass search pill used in `ImageRenderer` static snapshots.
+/// Unified `10pt` continuous corner radius search field used in `ImageRenderer` static snapshots.
 private struct SettingsSidebarSearchPill: View {
     @Binding var searchText: String
     let isStatic: Bool
     var onSubmitFirst: (() -> Void)? = nil
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let isDark = colorScheme == .dark
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(P.ink3)
-            if isStatic {
-                Text(searchText.isEmpty ? "Search settings" : searchText)
-                    .font(.system(size: 12))
-                    .foregroundStyle(searchText.isEmpty ? P.ink3 : P.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .lineLimit(1)
-            } else {
-                TextField("Search settings", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(P.ink)
-                    .onSubmit { onSubmitFirst?() }
-            }
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(P.ink3)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 11)
-        .frame(height: 29)
-        .background(
-            Capsule(style: .continuous)
-                .fill(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
+        ScreenLookSearchField(
+            prompt: "Search settings",
+            text: $searchText,
+            isStatic: isStatic,
+            height: 29,
+            onSubmit: onSubmitFirst
         )
     }
 }
@@ -2572,6 +2675,7 @@ struct SettingsSidebarColumn: View {
             } label: {
                 HStack(spacing: 9) {
                     PersonalSignatureOrb(profile: profile, size: 30)
+                        .padding(3)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(profile.name)
                             .font(.system(size: 12.5, weight: .semibold))
@@ -2590,14 +2694,14 @@ struct SettingsSidebarColumn: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 7)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
                         .fill(
                             profileSelected
                                 ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
                                 : (profileHovered ? (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)) : Color.clear)
                         )
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
             }
             .buttonStyle(.plain)
             .onHover { profileHovered = $0 }
@@ -2664,14 +2768,14 @@ struct SettingsSidebarColumn: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
                                 .fill(
                                     isSelected
                                         ? (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
                                         : (isHovered ? (colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)) : Color.clear)
                                 )
                         )
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .onHover { hovering in

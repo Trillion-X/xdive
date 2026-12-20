@@ -1,9 +1,14 @@
 //! CLI entrypoint for `action-gate`:
-//!   action-gate eval         (reads GateRequest JSON on stdin -> prints GateEvalResponse JSON)
-//!   action-gate policy       (reads ToolPolicyRequest JSON on stdin -> prints ToolPolicyResponse JSON)
-//!   action-gate bench        (verifies < 0.2 ms per action check)
-//!   action-gate bench-policy (verifies < 10 us per 3-state policy + spend check)
+//!   action-gate eval               (reads GateRequest JSON on stdin -> prints GateEvalResponse JSON)
+//!   action-gate policy             (reads ToolPolicyRequest JSON on stdin -> prints ToolPolicyResponse JSON)
+//!   action-gate auto-approve       (reads AutoApproveOp JSON on stdin -> prints verdict/compile JSON)
+//!   action-gate bench              (verifies < 0.2 ms per action check)
+//!   action-gate bench-policy       (verifies < 10 us per 3-state policy + spend check)
+//!   action-gate bench-auto-approve (verifies < 1 us per Decide-Once auto-approve check across 1001 rules)
 
+use action_gate::auto_approve::{
+    compile_rules, evaluate_action, handle_auto_approve_op_json, ActionDescriptor, PolicyRule,
+};
 use action_gate::evaluate_deterministic;
 use action_gate::policy::{CommandInput, ElementInfo, GateRequest};
 use action_gate::tool_policy::{evaluate_tool_policy, SpendSnapshot, ToolPolicyRequest};
@@ -32,6 +37,84 @@ fn run_policy() -> Result<String, String> {
         serde_json::from_str(&raw).map_err(|e| format!("invalid ToolPolicyRequest: {e}"))?;
     let resp = evaluate_tool_policy(&req);
     serde_json::to_string(&resp).map_err(|e| e.to_string())
+}
+
+fn run_auto_approve() -> Result<String, String> {
+    let mut raw = String::new();
+    io::stdin()
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("stdin read failed: {e}"))?;
+    Ok(handle_auto_approve_op_json(&raw).to_string())
+}
+
+fn run_bench_auto_approve() {
+    let mut rules: Vec<PolicyRule> = (0..1000)
+        .map(|i| PolicyRule {
+            rule_id: format!("rule:{i:04}"),
+            pattern: format!("action-pattern-{i:04}"),
+            match_kind: "exact".to_string(),
+            case_sensitive: false,
+            tool: format!("tool-{}", i % 25),
+            action_kind: "approve".to_string(),
+            title: Some(format!("Rule {i}")),
+            source_decision_id: None,
+            approved_by: Some("actor:brian".to_string()),
+            modality: Some("click".to_string()),
+            require_modality: None,
+            allowed_modalities: Vec::new(),
+            verdict: "auto_execute".to_string(),
+            priority: 0,
+            enabled: true,
+            expires_at_ms: None,
+            min_confidence: None,
+            require_attributes: std::collections::HashMap::new(),
+            reason: None,
+            created_at: None,
+        })
+        .collect();
+    rules.push(PolicyRule {
+        rule_id: "rule:hot-target".to_string(),
+        pattern: "Ship Wave 2C".to_string(),
+        match_kind: "exact".to_string(),
+        case_sensitive: false,
+        tool: "proactive-next-step".to_string(),
+        action_kind: "approve".to_string(),
+        title: Some("Hot target".to_string()),
+        source_decision_id: None,
+        approved_by: Some("actor:brian".to_string()),
+        modality: Some("click".to_string()),
+        require_modality: None,
+        allowed_modalities: Vec::new(),
+        verdict: "auto_execute".to_string(),
+        priority: 0,
+        enabled: true,
+        expires_at_ms: None,
+        min_confidence: None,
+        require_attributes: std::collections::HashMap::new(),
+        reason: None,
+        created_at: None,
+    });
+    let compiled = compile_rules(&rules);
+    let action = ActionDescriptor {
+        tool: "proactive-next-step".to_string(),
+        action_kind: "approve".to_string(),
+        pattern: "Ship Wave 2C".to_string(),
+        ..Default::default()
+    };
+    let _ = evaluate_action(&compiled, &action);
+    let runs = 20_000usize;
+    let t0 = Instant::now();
+    let mut hits = 0usize;
+    for _ in 0..runs {
+        if evaluate_action(&compiled, &action).auto_execute {
+            hits += 1;
+        }
+    }
+    let avg_us = (t0.elapsed().as_secs_f64() * 1_000_000.0) / (runs as f64);
+    println!(
+        "{{\"ok\":true,\"runs\":{runs},\"policy_rules\":{},\"hits\":{hits},\"policy_avg_us\":{avg_us:.4}}}",
+        compiled.compiled_rules
+    );
 }
 
 fn make_case(cmd: CommandInput, targets: Vec<ElementInfo>, require_known_focus: bool) -> GateRequest {
@@ -267,6 +350,16 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some("auto-approve") => match run_auto_approve() {
+            Ok(out) => {
+                println!("{out}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("action-gate: {err}");
+                ExitCode::from(2)
+            }
+        },
         Some("bench") => {
             run_bench();
             ExitCode::SUCCESS
@@ -275,8 +368,12 @@ fn main() -> ExitCode {
             run_bench_policy();
             ExitCode::SUCCESS
         }
+        Some("bench-auto-approve") => {
+            run_bench_auto_approve();
+            ExitCode::SUCCESS
+        }
         _ => {
-            eprintln!("Usage: action-gate <eval | policy | bench | bench-policy>");
+            eprintln!("Usage: action-gate <eval | policy | auto-approve | bench | bench-policy | bench-auto-approve>");
             ExitCode::from(2)
         }
     }

@@ -6,6 +6,10 @@
 //! and keeping `AckMode` orthogonal to `DeliverySet` so fast-tier replies NEVER
 //! silently cancel waking/delivering to connected actors.
 
+pub mod placed_items;
+pub mod policy;
+pub mod ring;
+
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -1943,7 +1947,77 @@ pub unsafe extern "C" fn turn_router_dispatch_json(req_json: *const c_char) -> *
 }
 
 /// # Safety
-/// `ptr` must be a pointer returned by `turn_router_route_json` (or null).
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees result with `turn_router_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn policy_compile_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+    }
+    let raw = match CStr::from_ptr(req_json).to_str() {
+        Ok(s) => s,
+        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+    };
+    to_c_string(policy::compile_rules_json_str(raw).to_string())
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees result with `turn_router_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn policy_evaluate_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+    }
+    let raw = match CStr::from_ptr(req_json).to_str() {
+        Ok(s) => s,
+        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+    };
+    to_c_string(policy::evaluate_action_json_str(raw).to_string())
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees result with `turn_router_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn policy_op_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+    }
+    let raw = match CStr::from_ptr(req_json).to_str() {
+        Ok(s) => s,
+        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+    };
+    to_c_string(policy::handle_policy_op_json(raw).to_string())
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees result with `turn_router_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn placed_items_op_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+    }
+    let raw = match CStr::from_ptr(req_json).to_str() {
+        Ok(s) => s,
+        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+    };
+    to_c_string(placed_items::handle_placed_items_op_json(raw).to_string())
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees result with `turn_router_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn live_ring_op_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+    }
+    let raw = match CStr::from_ptr(req_json).to_str() {
+        Ok(s) => s,
+        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+    };
+    to_c_string(ring::handle_live_ring_op_json(raw).to_string())
+}
+
+/// # Safety
+/// `ptr` must be a pointer returned by any `turn_router_*`, `policy_*`, `placed_items_*`, or `live_ring_*` FFI call (or null).
 #[no_mangle]
 pub unsafe extern "C" fn turn_router_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {

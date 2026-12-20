@@ -474,21 +474,36 @@ final class ProfileSetupController: ObservableObject {
         }
     }
 
-    func createProfile(name: String) async {
+    func createProfile(name: String, nickname: String = "") async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             errorMessage = "Enter a profile name."
             return
         }
+        let cleanNickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         errorMessage = nil
         do {
-            let reply = try await transport(["op": "profile_create", "name": trimmed, "activate": true])
+            var payload: [String: Any] = [
+                "op": "profile_create",
+                "name": trimmed,
+                "activate": true,
+            ]
+            if !cleanNickname.isEmpty {
+                payload["nickname"] = cleanNickname
+            }
+            let reply = try await transport(payload)
             if let newID = reply["id"] as? String {
                 activeProfileID = newID
+                if !cleanNickname.isEmpty {
+                    ProfileNicknameStore.setNickname(cleanNickname, for: newID, defaults: appState?.defaults ?? .standard)
+                }
             }
             appState?.activeProfileName = trimmed
             statusMessage = "Created \(trimmed)"
             await refresh()
+            if !cleanNickname.isEmpty, let targetID = activeProfileID ?? activeProfile?.id {
+                ProfileNicknameStore.setNickname(cleanNickname, for: targetID, defaults: appState?.defaults ?? .standard)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -690,7 +705,7 @@ final class ProfileSetupController: ObservableObject {
         let wav = VoiceSignatureAudio.wavData(fromPCM16: capturedPCM, sampleRate: VoiceSignatureAudio.sampleRate)
         let wavB64 = wav.base64EncodedString()
         let name = activeProfile?.name ?? "Primary Profile"
-        let consent = "\(name) enrolled their voice signature on this Mac via xdive Profiles"
+        let consent = "\(name) enrolled their voice signature on this computer via xdive Profiles"
         let harmonicBands: [Double]
         if accumulatedBandFrames > 0 {
             harmonicBands = accumulatedBands.prefix(7).map { ($0 / Double(accumulatedBandFrames)) * 12.0 - 6.0 }
@@ -1155,6 +1170,8 @@ struct PersonalSignatureOrb: View {
         let paused = reduceMotion || staticFrame
         let palette = geometry.spectrumTones.map(\.color)
 
+        let canvasSize = size * 1.68
+
         TimelineView(.animation(paused: paused)) { ctx in
             let t = paused ? 1.65 : ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600.0)
             LivingOrbView(
@@ -1166,9 +1183,9 @@ struct PersonalSignatureOrb: View {
                 strength: geometry.glowStrength,
                 reduceMotion: reduceMotion,
                 motionSpeed: 0.32,
-                radiusScale: 1.24
+                radiusScale: 0.74
             )
-            .frame(width: size, height: size)
+            .frame(width: canvasSize, height: canvasSize)
         }
         .frame(width: size, height: size)
         .transaction { $0.animation = nil }
@@ -1242,6 +1259,7 @@ struct ProfileSetupView: View {
     @ViewState private var hoveredSwitchProfileID: String?
     @ViewState private var showingNewProfileField = false
     @ViewState private var newProfileName = ""
+    @ViewState private var newProfileNickname = ""
     @ViewState private var showingRenameField = false
     @ViewState private var renameDraft = ""
     @ViewState private var nicknameDraft = ""
@@ -1357,6 +1375,7 @@ struct ProfileSetupView: View {
 
             Button("+ New profile") {
                 newProfileName = ""
+                newProfileNickname = ""
                 showingSwitchPopover = false
                 withAnimation(Theme.Motion.snappy) {
                     showingRenameField = false
@@ -1412,6 +1431,7 @@ struct ProfileSetupView: View {
             Button {
                 showingSwitchPopover = false
                 newProfileName = ""
+                newProfileNickname = ""
                 withAnimation(Theme.Motion.snappy) {
                     showingRenameField = false
                     showingNewProfileField = true
@@ -1437,20 +1457,28 @@ struct ProfileSetupView: View {
 
     private var newProfileInlineCard: some View {
         SettingsGroupCard {
-            HStack(spacing: Theme.Space.s8) {
-                TextField("Profile name", text: $newProfileName)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { submitNewProfile() }
-                Button("Create") { submitNewProfile() }
-                    .buttonStyle(PrimaryButton())
-                    .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Cancel") {
-                    withAnimation(Theme.Motion.snappy) { showingNewProfileField = false }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: Theme.Space.s8) {
+                    ScreenLookTextField(placeholder: "Profile name", text: $newProfileName) {
+                        submitNewProfile()
+                    }
+                    ScreenLookTextField(placeholder: "Nickname (optional)", text: $newProfileNickname) {
+                        submitNewProfile()
+                    }
                 }
-                .buttonStyle(SecondaryButton())
+                HStack(spacing: Theme.Space.s8) {
+                    Spacer()
+                    ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
+                        withAnimation(Theme.Motion.snappy) { showingNewProfileField = false }
+                    }
+                    ScreenLookTactileButton(title: "Create", variant: .primary) {
+                        submitNewProfile()
+                    }
+                    .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
-            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.vertical, SettingsMetrics.rowVerticalPadding)
+            .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+            .padding(.vertical, ScreenLookMetrics.rowVerticalPadding)
         }
     }
 
@@ -1500,22 +1528,22 @@ struct ProfileSetupView: View {
                 if showingRenameField, let id = activeProfile?.id {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: Theme.Space.s8) {
-                            TextField("Full name", text: $renameDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .onSubmit { submitRename(id: id) }
-                            TextField("Nickname (optional)", text: $nicknameDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .onSubmit { submitRename(id: id) }
+                            ScreenLookTextField(placeholder: "Full name", text: $renameDraft) {
+                                submitRename(id: id)
+                            }
+                            ScreenLookTextField(placeholder: "Nickname (optional)", text: $nicknameDraft) {
+                                submitRename(id: id)
+                            }
                         }
                         HStack(spacing: Theme.Space.s8) {
                             Spacer()
-                            Button("Cancel") {
+                            ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                                 withAnimation(Theme.Motion.snappy) { showingRenameField = false }
                             }
-                            .buttonStyle(SecondaryButton())
-                            Button("Save") { submitRename(id: id) }
-                                .buttonStyle(PrimaryButton())
-                                .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            ScreenLookTactileButton(title: "Save", variant: .primary) {
+                                submitRename(id: id)
+                            }
+                            .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
@@ -1530,8 +1558,12 @@ struct ProfileSetupView: View {
 
     private func submitNewProfile() {
         let name = newProfileName
+        let nick = newProfileNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        savedNickname = nick
+        newProfileName = ""
+        newProfileNickname = ""
         showingNewProfileField = false
-        Task { await controller.createProfile(name: name) }
+        Task { await controller.createProfile(name: name, nickname: nick) }
     }
 
     private func submitRename(id: String) {
@@ -1807,13 +1839,13 @@ struct VoiceSignatureEnrollmentSheet: View {
     private var phaseSubtitle: String {
         switch controller.enrollmentPhase {
         case .idle:
-            return "Speak naturally once. Works automatically on any mic and stays private on this Mac."
+            return "Speak naturally once. Works automatically on any mic and stays private on this computer."
         case .recording(let elapsed, _):
             return String(format: "Listening… %.1f s · keep speaking naturally.", elapsed)
         case .saving:
             return "Saving your voice signature…"
         case .enrolled:
-            return "Voice ready on this Mac. Works automatically on any mic."
+            return "Voice ready on this computer. Works automatically on any mic."
         case .failed(let message):
             return message
         }
@@ -1887,7 +1919,7 @@ struct FaceRecognitionSetupSheet: View {
                         .font(T.headline)
                         .foregroundStyle(P.ink)
                 }
-                Text("Your face profile stays private on this Mac. Recalibrate anytime to refresh your face and gaze profile.")
+                Text("Your face profile stays private on this computer. Recalibrate anytime to refresh your face and gaze profile.")
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1951,13 +1983,12 @@ struct SilentSpeechSetupSheet: View {
                         .font(T.headline)
                         .foregroundStyle(P.ink)
                 }
-                Text("Uses AirPods head motion to recognize silently mouthed cues locally on this Mac.")
+                Text("Uses AirPods head motion to recognize silently mouthed cues locally on this computer.")
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
                     .fixedSize(horizontal: false, vertical: true)
 
-                TextField("Trained cues (comma separated)", text: $wordsDraft)
-                    .textFieldStyle(.roundedBorder)
+                ScreenLookTextField(placeholder: "Trained cues (comma separated)", text: $wordsDraft)
             }
             .padding(Theme.Space.s12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2050,16 +2081,16 @@ struct CustomGesturesSetupSheet: View {
                     .font(T.caption)
                     .foregroundStyle(P.ink3)
                 HStack(spacing: Theme.Space.s8) {
-                    TextField("Gesture name (e.g. Snap to mute)", text: $newLabel)
-                        .textFieldStyle(.roundedBorder)
-                    Picker("", selection: $newAction) {
-                        ForEach(actions, id: \.id) { item in
-                            Text(item.title).tag(item.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 150)
-                    Button("Add") {
+                    ScreenLookTextField(placeholder: "Gesture name (e.g. Snap to mute)", text: $newLabel)
+                    ScreenLookDropdown(
+                        selection: $newAction,
+                        simpleOptions: actions.map { ($0.id, $0.title) },
+                        placeholder: "Choose action",
+                        minWidth: 146,
+                        maxWidth: 168,
+                        accessibilityLabel: "Gesture action"
+                    )
+                    ScreenLookTactileButton(title: "Add", variant: .primary) {
                         let label = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !label.isEmpty else { return }
                         let slug = label.lowercased()
@@ -2074,7 +2105,6 @@ struct CustomGesturesSetupSheet: View {
                             )
                         }
                     }
-                    .buttonStyle(PrimaryButton())
                     .disabled(newLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }

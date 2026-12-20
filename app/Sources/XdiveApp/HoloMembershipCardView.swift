@@ -790,8 +790,12 @@ struct MembershipCardSheet: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewState private var feedbackNote: String?
+    @ViewState private var feedbackIsError = false
+    @ViewState private var copiedActive = false
+    @ViewState private var feedbackToken: UUID = UUID()
     @ViewState private var hoveredBadge: CollectibleBadge?
     @ViewState private var selectedBadge: CollectibleBadge?
 
@@ -812,6 +816,27 @@ struct MembershipCardSheet: View {
         hoveredBadge ?? selectedBadge
     }
 
+    private func triggerFeedback(_ message: String, isError: Bool = false, copiedFlash: Bool = false) {
+        let token = UUID()
+        feedbackToken = token
+        let anim: Animation = reduceMotion
+            ? .easeOut(duration: 0.16)
+            : .spring(response: 0.28, dampingFraction: 0.82)
+        withAnimation(anim) {
+            feedbackIsError = isError
+            feedbackNote = message
+            copiedActive = copiedFlash
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(2200))
+            guard feedbackToken == token else { return }
+            withAnimation(anim) {
+                feedbackNote = nil
+                copiedActive = false
+            }
+        }
+    }
+
     var body: some View {
         let isDark = colorScheme == .dark
 
@@ -822,30 +847,35 @@ struct MembershipCardSheet: View {
                     .padding(.top, 4)
 
                 // Exact card-width-aligned (154 + 12 + 154 = 320pt) structurally identical `Copy` & `Share` buttons
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     HStack(spacing: 12) {
                         Button {
                             let copied = HoloMembershipCardExporter.copyToPasteboard(model: model, colorScheme: colorScheme)
-                            feedbackNote = copied ? "Copied to clipboard" : "Could not copy"
+                            triggerFeedback(
+                                copied ? "Copied to clipboard" : "Could not copy",
+                                isError: !copied,
+                                copiedFlash: copied
+                            )
                         } label: {
                             HStack(spacing: 7) {
-                                Image(systemName: "doc.on.doc")
+                                Image(systemName: copiedActive ? "checkmark" : "doc.on.doc")
                                     .font(.system(size: 12, weight: .semibold))
-                                Text("Copy")
+                                    .contentTransition(.symbolEffect(.replace))
+                                Text(copiedActive ? "Copied" : "Copy")
                                     .font(.system(size: 13, weight: .semibold))
                             }
                             .foregroundStyle(P.buttonPrimaryText)
                             .frame(width: 154, height: 34)
                             .buttonFace(primary: true, pressed: false, cornerRadius: Theme.Radius.button)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactilePressStyle())
 
                         Button {
                             if let url = HoloMembershipCardExporter.saveToDesktop(model: model, colorScheme: colorScheme) {
-                                feedbackNote = "Saved \(url.lastPathComponent) to Desktop"
+                                triggerFeedback("Saved \(url.lastPathComponent) to Desktop", isError: false, copiedFlash: false)
                                 NSWorkspace.shared.activateFileViewerSelecting([url])
                             } else {
-                                feedbackNote = "Could not save"
+                                triggerFeedback("Could not save", isError: true, copiedFlash: false)
                             }
                         } label: {
                             HStack(spacing: 7) {
@@ -858,16 +888,25 @@ struct MembershipCardSheet: View {
                             .frame(width: 154, height: 34)
                             .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.button)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactilePressStyle())
                     }
                     .frame(width: HoloTiltPhysics.cardSize.width)
 
-                    if let feedbackNote {
-                        Text(feedbackNote)
-                            .font(T.caption)
-                            .foregroundStyle(P.ink2)
-                            .transition(.opacity)
+                    ZStack {
+                        if let feedbackNote {
+                            ScreenLookBadgePill(
+                                text: feedbackNote,
+                                symbol: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
+                                tone: feedbackIsError ? P.cutaway : P.landed
+                            )
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        }
                     }
+                    .frame(height: 24)
+                    .animation(
+                        reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.28, dampingFraction: 0.82),
+                        value: feedbackNote
+                    )
                 }
             }
             .padding(.horizontal, 34)

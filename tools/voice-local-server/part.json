@@ -4,7 +4,11 @@
   },
   "public": [
     "README.md",
+    "do-work/coreaudio_player.swift",
+    "do-work/speak_client.py",
+    "do-work/speech_speed.py",
     "part.json",
+    "read-data/playback.json",
     "read-data/speech-speed.json",
     "serve.mjs",
     "what-this-tool-does-and-how-to-run-it.json"

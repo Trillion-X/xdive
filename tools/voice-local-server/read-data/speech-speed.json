@@ -32,9 +32,12 @@
     ],
     "duration_ratio_about": "Made length divided by the length at speed 1, for the same sentence, measured Dec 18 2026 00:49 CST on the registry speech tool: the native speed alone is not proportional (native 2 shortens 4.91 s to 3.10 s), so the stretch takes speed times this ratio and the total is exact."
   },
-  "rows_file": "~/.config/freefall/speech-speed.json",
-  "seats_file": "~/.config/freefall/seats.json",
-  "seat_names_file": "~/.config/freefall/seat-names.json",
+  "rows_file": "~/.config/xdive/speech-speed.json",
+  "seats_file": "~/.config/xdive/seats.json",
+  "seat_names_file": "~/.config/xdive/seat-names.json",
+  "legacy_rows_file": "~/.config/freefall/speech-speed.json",
+  "legacy_seats_file": "~/.config/freefall/seats.json",
+  "legacy_seat_names_file": "~/.config/freefall/seat-names.json",
   "speak_words": [
     "speak",
     "speaking",
@@ -75,7 +78,7 @@
     "ok",
     "okay",
     "please",
-    "freefall",
+    "xdive",
     "now",
     "can",
     "could",
@@ -88,9 +91,12 @@
     "to",
     "and"
   ],
+  "legacy_fillers": [
+    "freefall"
+  ],
   "reply_seat": "{name} now speaks at {speed} times natural speed.",
   "reply_group": "The {group} group now speaks at {speed} times natural speed.",
   "reply_everyone": "Everyone now speaks at {speed} times natural speed.",
   "reply_join": "{name} is now in the {group} group.",
-  "about": "Speaking speed for each seat, group or everyone (V51, the owner's request of Dec 17 2026 11:58 PM CST and rule of Dec 18 12:05 AM CST: no ceiling or floor, any positive speed). The rows are the file rows_file (keyed by path: speech.seat.NAME, speech.group.A.B, speech); a seat's speed is its nearest explicit row (tools/voice-local-server/serve.mjs speedAt). A spoken command changes a row by `step` (faster multiplies, slower divides; each value is a number, never a range). Words here are matched in src/freefall/audio/speech_speed.py; reply_* are said back in the seat's own voice."
+  "about": "Speaking speed for each seat, group or everyone (V51, the owner's request of Dec 17 2026 11:58 PM CST and rule of Dec 18 12:05 AM CST: no ceiling or floor, any positive speed). The rows are the file rows_file (keyed by path: speech.seat.NAME, speech.group.A.B, speech; read-only compat fallback to legacy_rows_file); a seat's speed is its nearest explicit row (tools/voice-local-server/serve.mjs speedAt). A spoken command changes a row by `step` (faster multiplies, slower divides; each value is a number, never a range). Words here are matched in tools/voice-local-server/do-work/speech_speed.py; reply_* are said back in the seat's own voice."
 }

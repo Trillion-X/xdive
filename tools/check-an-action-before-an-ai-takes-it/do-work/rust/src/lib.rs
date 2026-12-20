@@ -1,6 +1,7 @@
 //! Native Rust `action-gate`: sub-millisecond DATA-driven deterministic safety gate
 //! for `tools/check-an-action-before-an-ai-takes-it`.
 
+pub mod auto_approve;
 pub mod local;
 pub mod policy;
 pub mod shell;
@@ -855,8 +856,84 @@ pub unsafe extern "C" fn action_gate_evaluate_tool_policy_json(req_json: *const 
     evaluate_tool_policy_json(req_json)
 }
 
+/// Compile open DATA auto-approve rules once (Decide-Once) and cache under `policy_id`.
+///
 /// # Safety
-/// `ptr` must be a pointer returned by an `action_gate_*_json` or `evaluate_tool_policy_json` function (or null).
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn auto_approve_compile_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+    }
+    let raw = match CStr::from_ptr(req_json).to_str() {
+        Ok(s) => s,
+        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+    };
+    to_c_string(auto_approve::compile_rules_json_str(raw).to_string())
+}
+
+/// Evaluate one open `ActionDescriptor` against a cached `policy_id` or inline `rules`.
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn auto_approve_evaluate_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+    }
+    let raw = match CStr::from_ptr(req_json).to_str() {
+        Ok(s) => s,
+        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+    };
+    to_c_string(auto_approve::evaluate_action_json_str(raw).to_string())
+}
+
+/// Unified Decide-Once auto-approve policy dispatcher (`compile` | `evaluate` | `drop` | `list`).
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn auto_approve_op_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+    }
+    let raw = match CStr::from_ptr(req_json).to_str() {
+        Ok(s) => s,
+        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+    };
+    to_c_string(auto_approve::handle_auto_approve_op_json(raw).to_string())
+}
+
+/// Alias for `auto_approve_compile_json` for seamless migration from `libturn_router`.
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn policy_compile_json(req_json: *const c_char) -> *mut c_char {
+    auto_approve_compile_json(req_json)
+}
+
+/// Alias for `auto_approve_evaluate_json` for seamless migration from `libturn_router`.
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn policy_evaluate_json(req_json: *const c_char) -> *mut c_char {
+    auto_approve_evaluate_json(req_json)
+}
+
+/// Alias for `auto_approve_op_json` for seamless migration from `libturn_router`.
+///
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn policy_op_json(req_json: *const c_char) -> *mut c_char {
+    auto_approve_op_json(req_json)
+}
+
+/// # Safety
+/// `ptr` must be a pointer returned by an `action_gate_*_json`, `evaluate_tool_policy_json`,
+/// `auto_approve_*_json`, or `policy_*_json` function (or null).
 #[no_mangle]
 pub unsafe extern "C" fn action_gate_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {

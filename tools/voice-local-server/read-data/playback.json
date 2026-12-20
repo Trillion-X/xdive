@@ -1,0 +1,34 @@
+{
+  "default_backend": "coreaudio",
+  "supported_backends": [
+    "coreaudio",
+    "stream",
+    "mute"
+  ],
+  "legacy_opt_in_backends": [
+    "afplay"
+  ],
+  "backend_env": "XDIVE_VOICE_PLAYBACK",
+  "coreaudio": {
+    "source": "do-work/coreaudio_player.swift",
+    "cache_binary": "coreaudio-player",
+    "idle_shutdown_ms": 120000
+  },
+  "stream": {
+    "chunk_ms": 20,
+    "default_format": "pcm",
+    "sample_rate": 24000,
+    "channels": 1,
+    "bits_per_sample": 16
+  },
+  "hold_resume": {
+    "enabled": true,
+    "pr": 40,
+    "endpoints": [
+      "/v1/audio/hold",
+      "/v1/audio/resume",
+      "/v1/audio/stop"
+    ]
+  },
+  "about": "Native non-blocking streaming and CoreAudio playback configuration for tools/voice-local-server (PR #40 V4.1 hold-and-resume + V8 CoreAudio playback without hard-requiring blocking afplay)."
+}

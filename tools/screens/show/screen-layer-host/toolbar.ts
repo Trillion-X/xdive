@@ -29,18 +29,99 @@ const SYSTEM_FONTS = [
   'Avenir Next',
 ];
 
-const ICON_GLYPHS: Record<string, string> = {
-  Pencil: '✎',
-  Minus: '╱',
-  ArrowUpRight: '↗',
-  Square: '□',
-  Circle: '○',
-  Highlighter: '🖍',
-  Type: 'T',
-  MousePointer2: '↖',
-  Eraser: '⌫',
-  Hexagon: '⬡',
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+type SvgElementSpec =
+  | { tag: 'path'; d: string }
+  | { tag: 'line'; x1: string; y1: string; x2: string; y2: string }
+  | { tag: 'rect'; x: string; y: string; width: string; height: string; rx?: string }
+  | { tag: 'circle'; cx: string; cy: string; r: string };
+
+const SVG_ICON_SPECS: Record<string, readonly SvgElementSpec[]> = {
+  Pencil: [
+    { tag: 'path', d: 'M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z' },
+    { tag: 'path', d: 'M15 5l4 4' },
+  ],
+  Minus: [
+    { tag: 'line', x1: '5', y1: '19', x2: '19', y2: '5' },
+  ],
+  ArrowUpRight: [
+    { tag: 'line', x1: '6', y1: '18', x2: '18', y2: '6' },
+    { tag: 'path', d: 'M9 6h9v9' },
+  ],
+  Square: [
+    { tag: 'rect', x: '4', y: '5', width: '16', height: '14', rx: '2' },
+  ],
+  Circle: [
+    { tag: 'circle', cx: '12', cy: '12', r: '8' },
+  ],
+  Highlighter: [
+    { tag: 'path', d: 'M9 11l-6 6v3h9l3-3' },
+    { tag: 'path', d: 'M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4' },
+  ],
+  Type: [
+    { tag: 'path', d: 'M5 6V4h14v2' },
+    { tag: 'line', x1: '12', y1: '4', x2: '12', y2: '20' },
+    { tag: 'line', x1: '9', y1: '20', x2: '15', y2: '20' },
+  ],
+  MousePointer2: [
+    { tag: 'path', d: 'M5 4l6.5 16 2.3-6.2L20 11.5Z' },
+  ],
+  Eraser: [
+    { tag: 'path', d: 'M7 20h12' },
+    { tag: 'path', d: 'M5.5 13.5L13 6a2.12 2.12 0 0 1 3 0l3.5 3.5a2.12 2.12 0 0 1 0 3L12 20H7.5l-2-2a2.12 2.12 0 0 1 0-3Z' },
+    { tag: 'path', d: 'M10 9l5.5 5.5' },
+  ],
+  Hexagon: [
+    { tag: 'path', d: 'M12 3l7.5 4.33v8.66L12 20.33 4.5 16V7.33Z' },
+  ],
+  DockCycle: [
+    { tag: 'rect', x: '3', y: '4', width: '18', height: '16', rx: '2.5' },
+    { tag: 'line', x1: '3', y1: '15', x2: '21', y2: '15' },
+  ],
+  AddShape: [
+    { tag: 'path', d: 'M10.5 3.5L17 7.25v3.25' },
+    { tag: 'path', d: 'M10.5 3.5L4 7.25v7.5l6.5 3.75 2.5-1.44' },
+    { tag: 'line', x1: '17.5', y1: '13.5', x2: '17.5', y2: '20.5' },
+    { tag: 'line', x1: '14', y1: '17', x2: '21', y2: '17' },
+  ],
+  AddColor: [
+    { tag: 'circle', cx: '10', cy: '11', r: '6' },
+    { tag: 'line', x1: '17.5', y1: '13.5', x2: '17.5', y2: '20.5' },
+    { tag: 'line', x1: '14', y1: '17', x2: '21', y2: '17' },
+  ],
+  Undo: [
+    { tag: 'path', d: 'M9 14L4 9l5-5' },
+    { tag: 'path', d: 'M4 9h10.5a5.5 5.5 0 0 1 0 11H11' },
+  ],
+  Clear: [
+    { tag: 'line', x1: '18', y1: '6', x2: '6', y2: '18' },
+    { tag: 'line', x1: '6', y1: '6', x2: '18', y2: '18' },
+  ],
 };
+
+function createToolbarSvgIcon(name: string, size = 15): SVGSVGElement | null {
+  const specs = SVG_ICON_SPECS[name];
+  if (!specs) return null;
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const spec of specs) {
+    const el = document.createElementNS(SVG_NS, spec.tag);
+    for (const [k, v] of Object.entries(spec)) {
+      if (k !== 'tag' && v !== undefined) el.setAttribute(k, v);
+    }
+    svg.appendChild(el);
+  }
+  return svg;
+}
 
 export interface ToolbarCallbacks {
   onSelectTool: (toolId: string) => void;
@@ -70,25 +151,24 @@ export interface ToolbarRenderState {
 }
 
 function createGripIcon(): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('width', '12');
-  svg.setAttribute('height', '16');
-  svg.setAttribute('viewBox', '0 0 12 16');
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '10');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('viewBox', '0 0 10 14');
   svg.setAttribute('aria-hidden', 'true');
   const coords: Array<[number, number]> = [
-    [3.5, 3],
-    [8.5, 3],
-    [3.5, 8],
-    [8.5, 8],
-    [3.5, 13],
-    [8.5, 13],
+    [3, 2.5],
+    [7, 2.5],
+    [3, 7],
+    [7, 7],
+    [3, 11.5],
+    [7, 11.5],
   ];
   for (const [cx, cy] of coords) {
-    const circle = document.createElementNS(ns, 'circle');
+    const circle = document.createElementNS(SVG_NS, 'circle');
     circle.setAttribute('cx', String(cx));
     circle.setAttribute('cy', String(cy));
-    circle.setAttribute('r', '1.35');
+    circle.setAttribute('r', '1.15');
     circle.setAttribute('fill', 'currentColor');
     svg.appendChild(circle);
   }
@@ -429,13 +509,19 @@ export class ScreenLayerToolbar {
     });
     pill.appendChild(grip);
 
+    // Scrollable main tool strip so trailing actions (Undo / Clear / Done) never clip off-screen
+    const strip = document.createElement('div');
+    strip.className = 'sl-toolbar-scroll';
+
     // Dock cycle button
     const dockBtn = document.createElement('button');
     dockBtn.type = 'button';
     dockBtn.className = 'sl-tool-btn';
     dockBtn.dataset.testid = 'toolbar-dock-cycle';
     dockBtn.title = 'Cycle dock edge';
-    dockBtn.textContent = '⊞';
+    dockBtn.setAttribute('aria-label', 'Cycle dock edge');
+    const dockSvg = createToolbarSvgIcon('DockCycle');
+    if (dockSvg) dockBtn.appendChild(dockSvg);
     dockBtn.addEventListener('click', () => {
       const order: Array<'bottom' | 'left' | 'top' | 'right'> = ['bottom', 'left', 'top', 'right'];
       const curIdx = order.indexOf(this.dock as 'bottom');
@@ -444,9 +530,9 @@ export class ScreenLayerToolbar {
       this.applyPlacement();
       this.callbacks.onPositionChange(null, this.dock, true);
     });
-    pill.appendChild(dockBtn);
+    strip.appendChild(dockBtn);
 
-    pill.appendChild(this.divider());
+    strip.appendChild(this.divider());
 
     // DATA-driven tools
     for (const tool of state.tools) {
@@ -456,10 +542,17 @@ export class ScreenLayerToolbar {
       btn.dataset.toolId = tool.id;
       btn.title = tool.label ?? tool.id;
       btn.setAttribute('aria-label', tool.label ?? tool.id);
-      const glyph = ICON_GLYPHS[tool.icon ?? ''] ?? (tool.label?.slice(0, 2) || '•');
-      btn.textContent = glyph;
+      const svgIcon = createToolbarSvgIcon(tool.icon ?? '');
+      if (svgIcon) {
+        btn.appendChild(svgIcon);
+      } else {
+        const mono = document.createElement('span');
+        mono.className = 'sl-tool-monogram';
+        mono.textContent = (tool.label ?? tool.id).replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase() || 'T';
+        btn.appendChild(mono);
+      }
       btn.addEventListener('click', () => this.callbacks.onSelectTool(tool.id));
-      pill.appendChild(btn);
+      strip.appendChild(btn);
     }
 
     // Add custom N-gon shape trigger
@@ -468,15 +561,17 @@ export class ScreenLayerToolbar {
     addShapeBtn.className = `sl-tool-btn${this.shapePopoverOpen ? ' is-active' : ''}`;
     addShapeBtn.dataset.testid = 'open-shape-menu';
     addShapeBtn.title = 'Add custom N-gon shape';
-    addShapeBtn.textContent = '+⬡';
+    addShapeBtn.setAttribute('aria-label', 'Add custom N-gon shape');
+    const addShapeSvg = createToolbarSvgIcon('AddShape');
+    if (addShapeSvg) addShapeBtn.appendChild(addShapeSvg);
     addShapeBtn.addEventListener('click', () => {
       this.shapePopoverOpen = !this.shapePopoverOpen;
       this.colorPopoverOpen = false;
       if (this.lastState) this.render(this.lastState);
     });
-    pill.appendChild(addShapeBtn);
+    strip.appendChild(addShapeBtn);
 
-    pill.appendChild(this.divider());
+    strip.appendChild(this.divider());
 
     // Stroke widths [2, 3, 6, 12]
     for (const width of STROKE_WIDTH_CHOICES) {
@@ -485,17 +580,18 @@ export class ScreenLayerToolbar {
       btn.className = `sl-tool-btn${state.strokeWidth === width ? ' is-active' : ''}`;
       btn.dataset.strokeWidth = String(width);
       btn.title = `Stroke ${width}px`;
+      btn.setAttribute('aria-label', `Stroke ${width}px`);
       const dot = document.createElement('span');
       dot.className = 'sl-width-dot';
-      const px = Math.min(14, Math.max(4, width));
+      const px = Math.min(12, Math.max(4, width));
       dot.style.width = `${px}px`;
       dot.style.height = `${px}px`;
       btn.appendChild(dot);
       btn.addEventListener('click', () => this.callbacks.onSelectWidth(width));
-      pill.appendChild(btn);
+      strip.appendChild(btn);
     }
 
-    pill.appendChild(this.divider());
+    strip.appendChild(this.divider());
 
     // DATA-driven style swatches
     for (const style of state.styles) {
@@ -513,7 +609,7 @@ export class ScreenLayerToolbar {
       }
       btn.appendChild(dot);
       btn.addEventListener('click', () => this.callbacks.onSelectStyle(style.id));
-      pill.appendChild(btn);
+      strip.appendChild(btn);
     }
 
     // Add custom color/style trigger
@@ -522,15 +618,23 @@ export class ScreenLayerToolbar {
     addColorBtn.className = `sl-tool-btn${this.colorPopoverOpen ? ' is-active' : ''}`;
     addColorBtn.dataset.testid = 'open-color-menu';
     addColorBtn.title = 'Save custom color style';
-    addColorBtn.textContent = '+●';
+    addColorBtn.setAttribute('aria-label', 'Save custom color style');
+    const addColorSvg = createToolbarSvgIcon('AddColor');
+    if (addColorSvg) addColorBtn.appendChild(addColorSvg);
     addColorBtn.addEventListener('click', () => {
       this.colorPopoverOpen = !this.colorPopoverOpen;
       this.shapePopoverOpen = false;
       if (this.lastState) this.render(this.lastState);
     });
-    pill.appendChild(addColorBtn);
+    strip.appendChild(addColorBtn);
 
-    pill.appendChild(this.divider());
+    pill.appendChild(strip);
+
+    // Pinned trailing actions: Undo, Clear, Done (never clipped)
+    const actions = document.createElement('div');
+    actions.className = 'sl-toolbar-actions';
+
+    actions.appendChild(this.divider());
 
     // Undo (append-only hide_refs)
     const undoBtn = document.createElement('button');
@@ -538,9 +642,11 @@ export class ScreenLayerToolbar {
     undoBtn.className = 'sl-tool-btn';
     undoBtn.dataset.testid = 'mark-undo';
     undoBtn.title = 'Undo last mark (append-only)';
-    undoBtn.textContent = '↶';
+    undoBtn.setAttribute('aria-label', 'Undo last mark');
+    const undoSvg = createToolbarSvgIcon('Undo');
+    if (undoSvg) undoBtn.appendChild(undoSvg);
     undoBtn.addEventListener('click', () => this.callbacks.onUndo());
-    pill.appendChild(undoBtn);
+    actions.appendChild(undoBtn);
 
     // Clear All (append-only hide_refs)
     const clearBtn = document.createElement('button');
@@ -548,18 +654,22 @@ export class ScreenLayerToolbar {
     clearBtn.className = 'sl-tool-btn';
     clearBtn.dataset.testid = 'mark-clear';
     clearBtn.title = 'Clear visible marks';
-    clearBtn.textContent = '✕';
+    clearBtn.setAttribute('aria-label', 'Clear visible marks');
+    const clearSvg = createToolbarSvgIcon('Clear');
+    if (clearSvg) clearBtn.appendChild(clearSvg);
     clearBtn.addEventListener('click', () => this.callbacks.onClearAll());
-    pill.appendChild(clearBtn);
+    actions.appendChild(clearBtn);
 
     // Done button
     const doneBtn = document.createElement('button');
     doneBtn.type = 'button';
-    doneBtn.className = 'sl-action-btn';
+    doneBtn.className = 'sl-action-btn sl-toolbar-done';
     doneBtn.dataset.testid = 'toolbar-done';
     doneBtn.textContent = 'Done';
     doneBtn.addEventListener('click', () => this.callbacks.onDone());
-    pill.appendChild(doneBtn);
+    actions.appendChild(doneBtn);
+
+    pill.appendChild(actions);
 
     this.root.appendChild(pill);
     this.applyPlacement();

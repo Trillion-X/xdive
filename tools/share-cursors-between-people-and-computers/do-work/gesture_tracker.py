@@ -23,11 +23,51 @@ import copy
 import json
 import math
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Mapping, Sequence
+import uuid
 
 DEFAULT_BINDINGS_PATH = Path(__file__).resolve().parents[1] / "read-data" / "default-gestures.json"
+
+_GLOBAL_INPUT_ACTION_PREFIXES = ("system.global", "os.hid", "global.", "hid.global")
+
+
+class GlobalInputRefusedError(PermissionError):
+    """Raised fail-closed when a fixture-only control path attempts global OS input."""
+
+
+def assert_fixture_only(
+    target_mode: str | None = None,
+    *,
+    fixture_only: bool = True,
+    action: str | None = None,
+    global_hid: bool = False,
+) -> None:
+    """Fail-closed fence preventing fixture/steering/game paths from posting global OS input."""
+    if not fixture_only:
+        return
+    if global_hid:
+        raise GlobalInputRefusedError("fixture-only fence: global OS HID input is refused")
+    mode_low = str(target_mode or "").strip().lower()
+    if mode_low in ("system", "global", "os_hid", "hid"):
+        raise GlobalInputRefusedError(
+            f"fixture-only fence: target mode {target_mode!r} would emit global OS input and is refused"
+        )
+    act_low = str(action or "").strip().lower()
+    if act_low and any(act_low.startswith(pref) for pref in _GLOBAL_INPUT_ACTION_PREFIXES):
+        raise GlobalInputRefusedError(
+            f"fixture-only fence: action {action!r} targets global OS input and is refused"
+        )
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _new_attn_id(prefix: str = "attn") -> str:
+    return f"{prefix}:{uuid.uuid4().hex[:12]}"
 
 
 def _clamp(value: float, lo: float, hi: float) -> float:
@@ -414,13 +454,21 @@ class GazeAccuracy:
 
 
 class GestureBindingTable:
-    """Preconfigured + custom per-profile gesture-to-action binding resolver (DATA-driven)."""
+    """Open DATA gesture-to-action binding resolver with modes and per-profile overrides.
+
+    Pure DATA: supports arbitrary gesture names, arbitrary action targets, and
+    arbitrary context modes (e.g. `canvas`, `decision`, `viewport_3d`, or any
+    caller-defined mode) with zero closed enums and zero hardcoded app names.
+    """
 
     def __init__(
         self,
         defaults: dict[str, dict[str, Any]] | None = None,
         *,
         dwell_seconds: dict[str, float] | None = None,
+        modes: dict[str, dict[str, dict[str, Any] | str]] | None = None,
+        steering_defaults: dict[str, Any] | None = None,
+        attention_defaults: dict[str, Any] | None = None,
     ) -> None:
         self._defaults: dict[str, dict[str, Any]] = {}
         self._dwell_seconds: dict[str, float] = {
@@ -432,7 +480,13 @@ class GestureBindingTable:
                 self._dwell_seconds[str(k)] = float(v)
         for gesture, spec in (defaults or {}).items():
             self._defaults[str(gesture)] = self._normalize_spec(str(gesture), spec, source="default")
+        self._modes: dict[str, dict[str, dict[str, Any] | None]] = {}
+        for mname, mspecs in (modes or {}).items():
+            if isinstance(mspecs, Mapping):
+                self.register_mode(str(mname), dict(mspecs))
         self._profiles: dict[str, dict[str, dict[str, Any] | None]] = {}
+        self.steering_defaults: dict[str, Any] = copy.deepcopy(dict(steering_defaults or {}))
+        self.attention_defaults: dict[str, Any] = copy.deepcopy(dict(attention_defaults or {}))
 
     @classmethod
     def load_default(cls, path: str | Path | None = None) -> GestureBindingTable:
@@ -441,6 +495,9 @@ class GestureBindingTable:
         return cls(
             defaults=raw.get("bindings") or {},
             dwell_seconds=raw.get("dwell_seconds") or {},
+            modes=raw.get("modes") or {},
+            steering_defaults=raw.get("steering_defaults") or {},
+            attention_defaults=raw.get("attention_defaults") or {},
         )
 
     @staticmethod
@@ -488,6 +545,29 @@ class GestureBindingTable:
             "source": source,
         }
 
+    def register_mode(
+        self,
+        mode: str,
+        bindings: Mapping[str, dict[str, Any] | str | None],
+    ) -> dict[str, dict[str, Any]]:
+        """Register or update an open DATA steering/action mode table (e.g. `canvas`, `decision`, `viewport_3d`)."""
+        mname = str(mode).strip()
+        if not mname:
+            raise ValueError("mode name must be a non-empty string")
+        bucket = self._modes.setdefault(mname, {})
+        for gesture, spec in bindings.items():
+            gname = str(gesture).strip()
+            if not gname:
+                raise ValueError("gesture name must be non-empty")
+            if spec is None:
+                bucket[gname] = None
+            else:
+                bucket[gname] = self._normalize_spec(gname, spec, source=f"mode:{mname}")
+        return self.list_bindings(mode=mname)
+
+    def list_modes(self) -> list[str]:
+        return sorted(self._modes.keys())
+
     def register_profile(
         self,
         profile_id: str,
@@ -511,8 +591,17 @@ class GestureBindingTable:
     def clear_profile(self, profile_id: str) -> bool:
         return self._profiles.pop(profile_id, None) is not None
 
-    def resolve(self, gesture: str, *, profile_id: str | None = None) -> dict[str, Any] | None:
-        """Resolve `gesture` for `profile_id` (falling back to default). Returns None if disabled/unknown."""
+    def resolve(
+        self,
+        gesture: str,
+        *,
+        profile_id: str | None = None,
+        mode: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Resolve `gesture` using precedence: profile override -> mode table -> default.
+
+        Returns None if disabled or unbound.
+        """
         gname = str(gesture).strip()
         if profile_id is not None and profile_id in self._profiles:
             overrides = self._profiles[profile_id]
@@ -521,33 +610,673 @@ class GestureBindingTable:
                 if entry is None or entry.get("disabled"):
                     return None
                 return copy.deepcopy(entry)
+        if mode is not None and mode in self._modes:
+            mbucket = self._modes[mode]
+            if gname in mbucket:
+                entry = mbucket[gname]
+                if entry is None or entry.get("disabled"):
+                    return None
+                return copy.deepcopy(entry)
         default_entry = self._defaults.get(gname)
         if default_entry is None or default_entry.get("disabled"):
             return None
         return copy.deepcopy(default_entry)
 
-    def list_bindings(self, profile_id: str | None = None) -> dict[str, dict[str, Any]]:
-        """Return all active gesture bindings for `profile_id`."""
+    def list_bindings(
+        self,
+        profile_id: str | None = None,
+        *,
+        mode: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Return all active gesture bindings for `profile_id` and optional `mode`."""
         names = set(self._defaults.keys())
+        if mode is not None and mode in self._modes:
+            names.update(self._modes[mode].keys())
         if profile_id is not None and profile_id in self._profiles:
             names.update(self._profiles[profile_id].keys())
         out: dict[str, dict[str, Any]] = {}
         for gname in sorted(names):
-            resolved = self.resolve(gname, profile_id=profile_id)
+            resolved = self.resolve(gname, profile_id=profile_id, mode=mode)
             if resolved is not None:
                 out[gname] = resolved
         return out
 
-    def make_pose_gate(self, profile_id: str | None = None) -> PoseGate:
-        """Build a PoseGate honoring default or profile-customized dwell thresholds."""
+    def dispatch_gesture(
+        self,
+        gesture: str,
+        *,
+        payload: Mapping[str, Any] | None = None,
+        profile_id: str | None = None,
+        mode: str | None = None,
+        fixture_only: bool = True,
+        target_mode: str | None = None,
+        target_sink: Callable[[dict[str, Any]], Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Resolve an open DATA gesture trigger into an action event and optionally deliver
+        it to an explicit fixture `target_sink` (refusing any global OS input when `fixture_only=True`)."""
+        assert_fixture_only(target_mode, fixture_only=fixture_only)
+        resolved = self.resolve(gesture, profile_id=profile_id, mode=mode)
+        if resolved is None:
+            return None
+        action = str(resolved["action"])
+        assert_fixture_only(
+            target_mode,
+            fixture_only=fixture_only or bool((resolved.get("params") or {}).get("fixture_only")),
+            action=action,
+        )
+        event = {
+            "gesture": resolved["gesture"],
+            "action": action,
+            "mode": mode,
+            "profile_id": profile_id,
+            "source": resolved["source"],
+            "params": copy.deepcopy(resolved.get("params") or {}),
+            "payload": copy.deepcopy(dict(payload or {})),
+            "fixture_only": bool(fixture_only),
+        }
+        if target_sink is not None:
+            target_sink(copy.deepcopy(event))
+        return event
+
+    def make_pose_gate(
+        self,
+        profile_id: str | None = None,
+        *,
+        mode: str | None = None,
+    ) -> PoseGate:
+        """Build a PoseGate honoring default, mode, or profile-customized dwell thresholds."""
         dwells = dict(self._dwell_seconds)
-        palm_b = self.resolve("palm_hold", profile_id=profile_id)
-        if palm_b is not None and palm_b.get("dwell_s", 0.0) > 0.0:
-            dwells[Pose.PALM.value] = float(palm_b["dwell_s"])
-        pinch_b = self.resolve("middle_pinch_hold", profile_id=profile_id)
-        if pinch_b is not None and pinch_b.get("dwell_s", 0.0) > 0.0:
-            dwells[Pose.MIDDLE_PINCH.value] = float(pinch_b["dwell_s"])
+        for gesture_key, pose_key in (
+            ("palm_hold", Pose.PALM.value),
+            ("middle_pinch_hold", Pose.MIDDLE_PINCH.value),
+            ("fist_stop", "fist_stop"),
+            ("wave", "wave"),
+        ):
+            b = self.resolve(gesture_key, profile_id=profile_id, mode=mode)
+            if b is not None and b.get("dwell_s", 0.0) > 0.0:
+                dwells[pose_key] = float(b["dwell_s"])
         return PoseGate(dwell_overrides=dwells)
+
+
+# ---------------------------------------------------------------- Hand/Plate Angle & Steering Control Loop
+
+
+def compute_wheel_angle_deg(
+    left_point: Point | tuple[float, float],
+    right_point: Point | tuple[float, float],
+    *,
+    aspect: float = 1.0,
+    zero_offset_deg: float = 0.0,
+) -> float:
+    """Compute wheel/plate roll angle in degrees (`[-180, 180]`) from two hand/plate points (`ledger:game:003`).
+
+    Positive angle = clockwise tilt (right side lower than left side in top-left image coords).
+    """
+    lx, ly = left_point.as_tuple() if isinstance(left_point, Point) else (float(left_point[0]), float(left_point[1]))
+    rx, ry = right_point.as_tuple() if isinstance(right_point, Point) else (float(right_point[0]), float(right_point[1]))
+    dx = (rx - lx) * float(aspect)
+    dy = ry - ly
+    if abs(dx) <= 1e-12 and abs(dy) <= 1e-12:
+        return 0.0
+    raw = math.degrees(math.atan2(dy, dx)) - float(zero_offset_deg)
+    while raw > 180.0:
+        raw -= 360.0
+    while raw < -180.0:
+        raw += 360.0
+    return round(raw, 4)
+
+
+class SteeringController:
+    """DATA-driven hand/plate wheel angle -> steering control loop with:
+    - live control tweaking (`sensitivity`, `dead_zone_deg`, `max_angle_deg`, `smoothing`, `control_budget_ms`),
+    - fail-safe stop when hand/plate leaves the frame (`ledger:game:009`),
+    - latency budget + over-steer guard (`ledger:game:011`),
+    - fail-closed fixture-only fence refusing global OS input (`ledger:game:006`),
+    - open DATA gesture-steering table dispatch (`default-gestures.json`).
+    """
+
+    def __init__(
+        self,
+        *,
+        bindings: GestureBindingTable | None = None,
+        mode: str = "viewport_3d",
+        profile_id: str | None = None,
+        fixture_only: bool = True,
+        config: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.bindings = bindings if bindings is not None else GestureBindingTable.load_default()
+        self.mode = str(mode)
+        self.profile_id = profile_id
+        self.fixture_only = bool(fixture_only)
+
+        defaults = {
+            "dead_zone_deg": 4.0,
+            "max_angle_deg": 45.0,
+            "sensitivity": 1.0,
+            "smoothing": 0.35,
+            "control_budget_ms": 80.0,
+            "severe_latency_multiplier": 2.0,
+            "max_steer_rate_per_s": 3.0,
+            "hand_loss_timeout_ms": 250.0,
+            "invert": False,
+        }
+        defaults.update(self.bindings.steering_defaults or {})
+        if config:
+            defaults.update(dict(config))
+
+        self.dead_zone_deg: float = float(defaults["dead_zone_deg"])
+        self.max_angle_deg: float = max(1.0, float(defaults["max_angle_deg"]))
+        self.sensitivity: float = float(defaults["sensitivity"])
+        self.smoothing: float = _clamp(float(defaults["smoothing"]), 0.01, 1.0)
+        self.control_budget_ms: float = max(1.0, float(defaults["control_budget_ms"]))
+        self.severe_latency_multiplier: float = max(1.0, float(defaults["severe_latency_multiplier"]))
+        self.max_steer_rate_per_s: float = max(0.1, float(defaults["max_steer_rate_per_s"]))
+        self.hand_loss_timeout_ms: float = max(1.0, float(defaults["hand_loss_timeout_ms"]))
+        self.invert: bool = bool(defaults["invert"])
+
+        self.zero_offset_deg: float = 0.0
+        self.steer: float = 0.0
+        self.active: bool = False
+        self.stopped_reason: str | None = None
+        self.last_valid_ms: float | None = None
+        self.last_tick_ms: float | None = None
+
+    def calibrate_zero(
+        self,
+        left_point: Point | tuple[float, float],
+        right_point: Point | tuple[float, float],
+        *,
+        aspect: float = 1.0,
+    ) -> float:
+        """Calibrate neutral (straight-ahead) angle for the held plate/hands."""
+        self.zero_offset_deg = compute_wheel_angle_deg(left_point, right_point, aspect=aspect, zero_offset_deg=0.0)
+        return self.zero_offset_deg
+
+    def tweak(self, **params: Any) -> dict[str, Any]:
+        """Hot-update live control parameters (sensitivity, dead_zone_deg, max_angle_deg, etc.) while driving."""
+        allowed = {
+            "dead_zone_deg",
+            "max_angle_deg",
+            "sensitivity",
+            "smoothing",
+            "control_budget_ms",
+            "severe_latency_multiplier",
+            "max_steer_rate_per_s",
+            "hand_loss_timeout_ms",
+            "invert",
+        }
+        for key, val in params.items():
+            if key not in allowed:
+                raise ValueError(f"unknown live steering parameter: {key!r}")
+            if key == "invert":
+                self.invert = bool(val)
+            elif key == "dead_zone_deg":
+                self.dead_zone_deg = max(0.0, float(val))
+            elif key == "max_angle_deg":
+                self.max_angle_deg = max(1.0, float(val))
+            elif key == "sensitivity":
+                self.sensitivity = max(0.05, float(val))
+            elif key == "smoothing":
+                self.smoothing = _clamp(float(val), 0.01, 1.0)
+            elif key == "control_budget_ms":
+                self.control_budget_ms = max(1.0, float(val))
+            elif key == "severe_latency_multiplier":
+                self.severe_latency_multiplier = max(1.0, float(val))
+            elif key == "max_steer_rate_per_s":
+                self.max_steer_rate_per_s = max(0.1, float(val))
+            elif key == "hand_loss_timeout_ms":
+                self.hand_loss_timeout_ms = max(1.0, float(val))
+        return self.live_config()
+
+    def live_config(self) -> dict[str, Any]:
+        return {
+            "dead_zone_deg": self.dead_zone_deg,
+            "max_angle_deg": self.max_angle_deg,
+            "sensitivity": self.sensitivity,
+            "smoothing": self.smoothing,
+            "control_budget_ms": self.control_budget_ms,
+            "severe_latency_multiplier": self.severe_latency_multiplier,
+            "max_steer_rate_per_s": self.max_steer_rate_per_s,
+            "hand_loss_timeout_ms": self.hand_loss_timeout_ms,
+            "invert": self.invert,
+            "zero_offset_deg": self.zero_offset_deg,
+            "fixture_only": self.fixture_only,
+        }
+
+    def step_frame(
+        self,
+        *,
+        now_ms: float,
+        left_point: Point | tuple[float, float] | None = None,
+        right_point: Point | tuple[float, float] | None = None,
+        angle_deg: float | None = None,
+        hand_present: bool = True,
+        gesture: str | None = None,
+        captured_at_ms: float | None = None,
+        frame_latency_ms: float | None = None,
+        aspect: float = 1.0,
+        target_mode: str = "fixture",
+        target_sink: Callable[[dict[str, Any]], Any] | None = None,
+    ) -> dict[str, Any]:
+        """Process one camera/pose frame into a fixture-fenced steering event."""
+        assert_fixture_only(target_mode, fixture_only=self.fixture_only)
+
+        now = float(now_ms)
+        dt_s = max(1e-3, (now - self.last_tick_ms) / 1000.0) if self.last_tick_ms is not None else (1.0 / 30.0)
+        self.last_tick_ms = now
+
+        # Explicit fist-stop immediately halts steering and fires DATA stop binding.
+        if gesture == "fist_stop":
+            self.steer = 0.0
+            self.active = False
+            self.stopped_reason = "fist_stop"
+            binding = self.bindings.resolve("fist_stop", profile_id=self.profile_id, mode=self.mode)
+            event = {
+                "active": False,
+                "send_input": True,
+                "steer": 0.0,
+                "angle_deg": 0.0,
+                "gesture": "fist_stop",
+                "action": binding["action"] if binding else "control.emergency_stop",
+                "stopped_reason": "fist_stop",
+                "over_steer_guarded": False,
+                "latency_ms": 0.0,
+                "fixture_only": self.fixture_only,
+                "now_ms": now,
+            }
+            if target_sink is not None:
+                target_sink(copy.deepcopy(event))
+            return event
+
+        # Hand or plate out of frame -> stop and send NO further steering input (`ledger:game:009`).
+        has_pose = hand_present and (
+            angle_deg is not None or (left_point is not None and right_point is not None)
+        )
+        timed_out = (
+            not has_pose
+            and self.last_valid_ms is not None
+            and (now - self.last_valid_ms) >= self.hand_loss_timeout_ms
+        )
+        if not has_pose:
+            was_active = self.active
+            self.steer = 0.0
+            self.active = False
+            self.stopped_reason = "hand_out_of_frame" if not timed_out else "hand_loss_timeout"
+            stop_binding = self.bindings.resolve("fist_stop", profile_id=self.profile_id, mode=self.mode)
+            # Only emit a single zeroing stop frame on the active->lost transition; send NOTHING afterwards.
+            send_stop = False
+            event = {
+                "active": False,
+                "send_input": send_stop,
+                "was_active": was_active,
+                "steer": 0.0,
+                "angle_deg": None,
+                "gesture": None,
+                "action": stop_binding["action"] if stop_binding else "control.emergency_stop",
+                "stopped_reason": self.stopped_reason,
+                "over_steer_guarded": False,
+                "latency_ms": None,
+                "fixture_only": self.fixture_only,
+                "now_ms": now,
+            }
+            return event
+
+        # Compute calibrated roll angle
+        if angle_deg is not None:
+            ang = float(angle_deg) - self.zero_offset_deg
+        else:
+            assert left_point is not None and right_point is not None
+            ang = compute_wheel_angle_deg(
+                left_point,
+                right_point,
+                aspect=aspect,
+                zero_offset_deg=self.zero_offset_deg,
+            )
+
+        # Compute frame latency & evaluate control budget (`ledger:game:011`)
+        if frame_latency_ms is not None:
+            latency_ms = max(0.0, float(frame_latency_ms))
+        elif captured_at_ms is not None:
+            latency_ms = max(0.0, now - float(captured_at_ms))
+        else:
+            latency_ms = 0.0
+
+        severe_limit = self.control_budget_ms * self.severe_latency_multiplier
+        if latency_ms > severe_limit:
+            # Stale frame well above budget: decay steering safely & withhold stale input to prevent over-steer.
+            self.steer = round(self.steer * 0.5, 4)
+            return {
+                "active": self.active,
+                "send_input": False,
+                "steer": self.steer,
+                "angle_deg": round(ang, 4),
+                "gesture": gesture or "plate_steer",
+                "action": None,
+                "stopped_reason": None,
+                "over_steer_guarded": True,
+                "guard_reason": "latency_severely_above_budget",
+                "latency_ms": round(latency_ms, 2),
+                "control_budget_ms": self.control_budget_ms,
+                "fixture_only": self.fixture_only,
+                "now_ms": now,
+            }
+
+        # Dead zone + sensitivity normalization
+        if abs(ang) <= self.dead_zone_deg:
+            raw_steer = 0.0
+        else:
+            effective = (abs(ang) - self.dead_zone_deg) / max(1.0, self.max_angle_deg - self.dead_zone_deg)
+            raw_steer = math.copysign(_clamp(effective * self.sensitivity, 0.0, 1.0), ang)
+        if self.invert:
+            raw_steer = -raw_steer
+
+        over_steer_guarded = False
+        guard_reason: str | None = None
+        alpha = self.smoothing
+        if latency_ms > self.control_budget_ms:
+            over_steer_guarded = True
+            guard_reason = "latency_above_budget"
+            # Attenuate gain proportionally to over-budget ratio so delayed frames cannot oscillate/over-steer
+            ratio = self.control_budget_ms / max(latency_ms, 1e-6)
+            alpha = min(alpha, max(0.05, alpha * ratio * 0.5))
+
+        blended = self.steer + alpha * (raw_steer - self.steer)
+        max_delta = self.max_steer_rate_per_s * dt_s
+        if over_steer_guarded:
+            max_delta *= 0.5
+        delta = _clamp(blended - self.steer, -max_delta, max_delta)
+        self.steer = round(_clamp(self.steer + delta, -1.0, 1.0), 4)
+        self.active = True
+        self.stopped_reason = None
+        self.last_valid_ms = now
+
+        gname = gesture or "plate_steer"
+        resolved = self.bindings.resolve(gname, profile_id=self.profile_id, mode=self.mode)
+        action = resolved["action"] if resolved else "viewport.steer"
+        assert_fixture_only(target_mode, fixture_only=self.fixture_only, action=action)
+
+        event = {
+            "active": True,
+            "send_input": True,
+            "steer": self.steer,
+            "raw_steer": round(raw_steer, 4),
+            "angle_deg": round(ang, 4),
+            "gesture": gname,
+            "action": action,
+            "params": copy.deepcopy(resolved.get("params") or {}) if resolved else {},
+            "stopped_reason": None,
+            "over_steer_guarded": over_steer_guarded,
+            "guard_reason": guard_reason,
+            "latency_ms": round(latency_ms, 2),
+            "control_budget_ms": self.control_budget_ms,
+            "fixture_only": self.fixture_only,
+            "now_ms": now,
+        }
+        if target_sink is not None:
+            target_sink(copy.deepcopy(event))
+        return event
+
+
+# ---------------------------------------------------------------- Cursor & Gaze -> Attention Rows
+
+
+def _load_attention_defaults(path: str | Path | None = None) -> dict[str, Any]:
+    p = Path(path) if path is not None else DEFAULT_BINDINGS_PATH
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        return dict(raw.get("attention_defaults") or {})
+    except OSError:
+        return {}
+
+
+def point_and_hover_from_cursors(
+    samples: Sequence[Mapping[str, Any]],
+    *,
+    thresholds: Mapping[str, Any] | None = None,
+    display_id: str = "display:primary",
+) -> list[dict[str, Any]]:
+    """Derive `point` and `hover` attention rows `{actor, kind, region, time}` from cursor rows
+    (`ledger:attention:003`), strictly isolating each actor (never merged across actors)."""
+    cfg = _load_attention_defaults()
+    if thresholds:
+        cfg.update(dict(thresholds))
+    point_r = float(cfg.get("point_radius_px", 16.0))
+    hover_dwell_s = float(cfg.get("hover_dwell_s", 0.6))
+    hover_r = float(cfg.get("hover_radius_px", 18.0))
+
+    by_actor: dict[str, list[dict[str, Any]]] = {}
+    for s in samples:
+        if s.get("x") is None or s.get("y") is None:
+            continue
+        actor = str(s.get("actor") or s.get("id") or "").strip()
+        if not actor:
+            continue
+        by_actor.setdefault(actor, []).append(dict(s))
+
+    rows_out: list[dict[str, Any]] = []
+    for actor, actor_samples in by_actor.items():
+        ordered = sorted(actor_samples, key=lambda r: float(r.get("updated_at", r.get("time", 0.0))))
+        if not ordered:
+            continue
+
+        # Emit `point` row for the latest active / pinched cursor position
+        newest = ordered[-1]
+        nx, ny = float(newest["x"]), float(newest["y"])
+        nts = float(newest.get("updated_at", newest.get("time", 0.0)))
+        rows_out.append(
+            {
+                "id": _new_attn_id("attn:point"),
+                "actor": actor,
+                "kind": "point",
+                "region": {
+                    "space": "display",
+                    "display_id": str(newest.get("display_id") or display_id),
+                    "box": {
+                        "x": round(nx - point_r, 2),
+                        "y": round(ny - point_r, 2),
+                        "width": round(point_r * 2.0, 2),
+                        "height": round(point_r * 2.0, 2),
+                    },
+                },
+                "time": nts,
+                "cursor_id": newest.get("id"),
+                "pinched": bool(newest.get("pinched", False)),
+            }
+        )
+
+        # Detect `hover` dwell window: contiguous cluster within `hover_radius_px` lasting >= `hover_dwell_s`
+        anchor_x, anchor_y = float(ordered[0]["x"]), float(ordered[0]["y"])
+        start_t = float(ordered[0].get("updated_at", ordered[0].get("time", 0.0)))
+        cluster = [ordered[0]]
+        hover_emitted = False
+
+        def _flush_hover(pts: list[dict[str, Any]], t0: float, t1: float) -> None:
+            nonlocal hover_emitted
+            if (t1 - t0) + 1e-9 < hover_dwell_s or len(pts) < 2:
+                return
+            cx = sum(float(p["x"]) for p in pts) / len(pts)
+            cy = sum(float(p["y"]) for p in pts) / len(pts)
+            rows_out.append(
+                {
+                    "id": _new_attn_id("attn:hover"),
+                    "actor": actor,
+                    "kind": "hover",
+                    "region": {
+                        "space": "display",
+                        "display_id": str(pts[-1].get("display_id") or display_id),
+                        "box": {
+                            "x": round(cx - hover_r, 2),
+                            "y": round(cy - hover_r, 2),
+                            "width": round(hover_r * 2.0, 2),
+                            "height": round(hover_r * 2.0, 2),
+                        },
+                    },
+                    "time": t1,
+                    "dwell_s": round(t1 - t0, 3),
+                    "cursor_id": pts[-1].get("id"),
+                }
+            )
+            hover_emitted = True
+
+        for s in ordered[1:]:
+            sx, sy = float(s["x"]), float(s["y"])
+            st = float(s.get("updated_at", s.get("time", 0.0)))
+            if math.hypot(sx - anchor_x, sy - anchor_y) <= hover_r:
+                cluster.append(s)
+            else:
+                if not hover_emitted:
+                    prev_t = float(cluster[-1].get("updated_at", cluster[-1].get("time", start_t)))
+                    _flush_hover(cluster, start_t, prev_t)
+                anchor_x, anchor_y = sx, sy
+                start_t = st
+                cluster = [s]
+                hover_emitted = False
+        if not hover_emitted:
+            end_t = float(cluster[-1].get("updated_at", cluster[-1].get("time", start_t)))
+            _flush_hover(cluster, start_t, end_t)
+
+    return rows_out
+
+
+def gaze_to_attention_row(
+    actor: str,
+    sample_or_point: Point | tuple[float, float],
+    *,
+    calibrator: AffineGazeCalibrator | None = None,
+    surface_size: tuple[float, float] = (1920.0, 1080.0),
+    display_id: str = "display:primary",
+    radius_px: float | None = None,
+    time: str | float | None = None,
+) -> dict[str, Any]:
+    """Emit a canonical gaze attention row `{actor, kind: 'gaze', region, time}` (`ledger:attention:004`).
+
+    If `calibrator` is provided and `calibrator.ready` is True, projects the raw
+    binocular pupil sample into normalized display coordinates first.
+    """
+    actor_str = str(actor).strip()
+    if not actor_str:
+        raise ValueError("gaze_to_attention_row requires non-empty actor")
+    if calibrator is not None:
+        if not calibrator.ready:
+            raise ValueError("AffineGazeCalibrator is not calibrated (ready=False)")
+        norm = calibrator.predict(sample_or_point)
+    else:
+        norm = (
+            sample_or_point
+            if isinstance(sample_or_point, Point)
+            else Point(float(sample_or_point[0]), float(sample_or_point[1]))
+        )
+    sw, sh = float(surface_size[0]), float(surface_size[1])
+    px = _clamp(norm.x, 0.0, 1.0) * sw
+    py = _clamp(norm.y, 0.0, 1.0) * sh
+    cfg = _load_attention_defaults()
+    r = float(radius_px if radius_px is not None else cfg.get("gaze_radius_px", 48.0))
+    x0 = _clamp(px - r, 0.0, sw)
+    y0 = _clamp(py - r, 0.0, sh)
+    x1 = _clamp(px + r, 0.0, sw)
+    y1 = _clamp(py + r, 0.0, sh)
+    return {
+        "id": _new_attn_id("attn:gaze"),
+        "actor": actor_str,
+        "kind": "gaze",
+        "region": {
+            "space": "display",
+            "display_id": str(display_id),
+            "display_width": round(sw, 2),
+            "display_height": round(sh, 2),
+            "box": {
+                "x": round(x0, 2),
+                "y": round(y0, 2),
+                "width": round(max(1.0, x1 - x0), 2),
+                "height": round(max(1.0, y1 - y0), 2),
+            },
+        },
+        "time": _now_iso() if time is None else time,
+        "normalized_gaze": {"x": round(norm.x, 4), "y": round(norm.y, 4)},
+    }
+
+
+def detect_struggle_from_cursors(
+    samples: Sequence[Mapping[str, Any]],
+    *,
+    thresholds: Mapping[str, Any] | None = None,
+    display_id: str = "display:primary",
+) -> list[dict[str, Any]]:
+    """Detect dwell + back-and-forth hesitation (`struggle`) attention rows from cursor samples
+    using pure DATA thresholds from `read-data/default-gestures.json`."""
+    base = dict((_load_attention_defaults().get("struggle") or {}))
+    if thresholds:
+        base.update(dict(thresholds))
+    min_dwell_s = float(base.get("dwell_s", 1.2))
+    dwell_radius = float(base.get("dwell_radius_px", 42.0))
+    min_reversals = int(base.get("min_direction_reversals", 3))
+    min_path_px = float(base.get("min_path_px", 80.0))
+
+    by_actor: dict[str, list[dict[str, Any]]] = {}
+    for s in samples:
+        if s.get("x") is None or s.get("y") is None:
+            continue
+        actor = str(s.get("actor") or s.get("id") or "").strip()
+        if actor:
+            by_actor.setdefault(actor, []).append(dict(s))
+
+    out: list[dict[str, Any]] = []
+    for actor, pts in by_actor.items():
+        ordered = sorted(pts, key=lambda r: float(r.get("updated_at", r.get("time", 0.0))))
+        if len(ordered) < 4:
+            continue
+        xs = [float(p["x"]) for p in ordered]
+        ys = [float(p["y"]) for p in ordered]
+        ts = [float(p.get("updated_at", p.get("time", 0.0))) for p in ordered]
+        span_s = ts[-1] - ts[0]
+        if span_s + 1e-9 < min_dwell_s:
+            continue
+
+        reversals = 0
+        path_px = 0.0
+        prev_vx: float | None = None
+        prev_vy: float | None = None
+        for i in range(1, len(ordered)):
+            vx = xs[i] - xs[i - 1]
+            vy = ys[i] - ys[i - 1]
+            seg = math.hypot(vx, vy)
+            if seg < 1.0:
+                continue
+            path_px += seg
+            if prev_vx is not None and prev_vy is not None:
+                dot = prev_vx * vx + prev_vy * vy
+                if dot < 0.0:
+                    reversals += 1
+            prev_vx, prev_vy = vx, vy
+
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        spread = math.hypot(max_x - min_x, max_y - min_y)
+        if reversals >= min_reversals and path_px >= min_path_px and spread <= dwell_radius * 4.0:
+            out.append(
+                {
+                    "id": _new_attn_id("attn:struggle"),
+                    "actor": actor,
+                    "kind": "struggle",
+                    "region": {
+                        "space": "display",
+                        "display_id": str(ordered[-1].get("display_id") or display_id),
+                        "box": {
+                            "x": round(min_x, 2),
+                            "y": round(min_y, 2),
+                            "width": round(max(12.0, max_x - min_x), 2),
+                            "height": round(max(12.0, max_y - min_y), 2),
+                        },
+                    },
+                    "time": ts[-1],
+                    "metrics": {
+                        "dwell_s": round(span_s, 3),
+                        "direction_reversals": reversals,
+                        "path_px": round(path_px, 2),
+                    },
+                }
+            )
+    return out
 
 
 __all__ = [
@@ -558,10 +1287,17 @@ __all__ = [
     "GestureAction",
     "GestureBindingTable",
     "GestureEvent",
+    "GlobalInputRefusedError",
     "PalmNormalizedTracker",
     "Point",
     "Pose",
     "PoseGate",
+    "SteeringController",
     "TargetCapture",
+    "assert_fixture_only",
+    "compute_wheel_angle_deg",
+    "detect_struggle_from_cursors",
+    "gaze_to_attention_row",
     "palm_normalized_gap",
+    "point_and_hover_from_cursors",
 ]

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -32,6 +33,51 @@ import rows
 SETTINGS = json.loads((Path(__file__).resolve().parents[1] / "read-data" / "settings.json").read_text(encoding="utf-8"))
 FINGERS = SETTINGS["fingertips"]  # name -> landmark index
 THUMB = FINGERS["thumb"]
+
+
+class GlobalInputRefusedError(PermissionError):
+    """Raised fail-closed when a fixture-only cursor/steering path attempts global OS input."""
+
+
+def is_fixture_only_env() -> bool:
+    return os.environ.get("CURSOR_FIXTURE_ONLY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def hand_plate_angle_deg(hand_landmarks_list, *, aspect: float = 1.0, zero_offset_deg: float = 0.0) -> float | None:
+    """Compute wheel/plate roll angle in degrees from tracked hand landmarks (`math.atan2`).
+
+    - Two hands: angle of the line connecting the left and right hand wrist/middle-MCP centers
+      (holding a plate or steering wheel with both hands).
+    - One hand: angle across the palm from index MCP (landmark 5) to pinky MCP (landmark 17).
+    - Zero hands: returns None (caller must treat as out-of-frame / stop).
+    """
+    if not hand_landmarks_list:
+        return None
+    if len(hand_landmarks_list) >= 2:
+        centers = []
+        for lms in hand_landmarks_list[:2]:
+            cx = (float(lms[0].x) + float(lms[9].x)) * 0.5
+            cy = (float(lms[0].y) + float(lms[9].y)) * 0.5
+            # Mirrored camera x: invert so screen-left hand is smaller x
+            centers.append((1.0 - cx, cy))
+        centers.sort(key=lambda pt: pt[0])
+        (lx, ly), (rx, ry) = centers[0], centers[1]
+    else:
+        lms = hand_landmarks_list[0]
+        if len(lms) <= 17:
+            return None
+        lx, ly = 1.0 - float(lms[5].x), float(lms[5].y)
+        rx, ry = 1.0 - float(lms[17].x), float(lms[17].y)
+    dx = (rx - lx) * float(aspect)
+    dy = ry - ly
+    if abs(dx) <= 1e-12 and abs(dy) <= 1e-12:
+        return 0.0
+    ang = math.degrees(math.atan2(dy, dx)) - float(zero_offset_deg)
+    while ang > 180.0:
+        ang -= 360.0
+    while ang < -180.0:
+        ang += 360.0
+    return round(ang, 4)
 
 
 def self_name() -> str:
@@ -65,7 +111,11 @@ def _dist(a, b, aspect: float) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
-def _post_system(kind: str, x: float, y: float) -> None:
+def _post_system(kind: str, x: float, y: float, *, fixture_only: bool = False) -> None:
+    if fixture_only or is_fixture_only_env():
+        raise GlobalInputRefusedError(
+            "fixture-only fence: global OS mouse events (Quartz CGEventPost) are refused"
+        )
     import Quartz as Q
 
     kinds = {
@@ -79,7 +129,20 @@ def _post_system(kind: str, x: float, y: float) -> None:
 
 
 class FingerTracker:
-    def __init__(self, person: str, mode: str, overlay, db_path: str | None):
+    def __init__(
+        self,
+        person: str,
+        mode: str,
+        overlay,
+        db_path: str | None,
+        *,
+        fixture_only: bool = False,
+    ):
+        self.fixture_only = bool(fixture_only or is_fixture_only_env() or mode == "fixture")
+        if self.fixture_only and mode == "system":
+            raise GlobalInputRefusedError(
+                "fixture-only fence: FingerTracker refuses mode='system' when fixture_only is active"
+            )
         self.person = person
         self.mode = mode
         self.overlay = overlay
@@ -95,6 +158,7 @@ class FingerTracker:
         self.close = SETTINGS["pinch"]["close"]
         self.open = SETTINGS["pinch"]["open"]
         self.system_down = False
+        self.last_plate_angle_deg: float | None = None
         self.frame_ms: list[float] = []
         self.hands_seen = 0
         self.frames = 0
@@ -124,6 +188,7 @@ class FingerTracker:
     def step(self, result, aspect: float, now: float) -> None:
         batch: list[dict] = []
         seen_ids: set[str] = set()
+        self.last_plate_angle_deg = hand_plate_angle_deg(result.hand_landmarks, aspect=aspect)
         for hi, lms in enumerate(result.hand_landmarks):
             self.hands_seen += 1
             hand = result.handedness[hi][0].category_name[0]  # 'L' or 'R' (camera's view, mirrored)
@@ -180,16 +245,20 @@ class FingerTracker:
         rows.put(self.conn, rows.ai_row(agent, x, y))
 
     def _system_pointer(self, x: float, y: float, pinch_now: bool, was: bool) -> None:
+        if self.fixture_only or is_fixture_only_env():
+            raise GlobalInputRefusedError(
+                "fixture-only fence: _system_pointer cannot emit global OS mouse events"
+            )
         if pinch_now and not was:
-            _post_system("down", x, y)
+            _post_system("down", x, y, fixture_only=self.fixture_only)
             self.system_down = True
         elif was and not pinch_now and self.system_down:
-            _post_system("up", x, y)
+            _post_system("up", x, y, fixture_only=self.fixture_only)
             self.system_down = False
         elif self.system_down:
-            _post_system("drag", x, y)
+            _post_system("drag", x, y, fixture_only=self.fixture_only)
         else:
-            _post_system("move", x, y)
+            _post_system("move", x, y, fixture_only=self.fixture_only)
 
     def _on_press(self, cid: str, x: float, y: float) -> None:
         near = self._ai_rows_near(x, y)
@@ -311,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
         name, _, xy = spec.partition("@")
         x, _, y = xy.partition(",")
         pins.append((name, float(x), float(y)))
-    # Standalone: no overlay, so the rows are written and nothing is drawn. Freefall's glue passes its overlay to run().
+    # Standalone: no overlay, so the rows are written and nothing is drawn. A host app's glue passes its overlay to run().
     result = run(self_name(), args.seconds, args.mode, args.screenshot, args.at, args.db,
                  None, args.camera, args.video, pins)
     print(json.dumps(result, indent=1))

@@ -11,6 +11,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileS
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildOverlayThemeStylesheet } from '../../screen-look/read-data/overlay-look-tokens.js';
+import { generateUiCatalog } from './generate-ui-catalog.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCREENS_ROOT = resolve(HERE, '..');
@@ -42,6 +43,7 @@ function resolveEsbuildBin() {
 
 export function buildScreenLayerHost() {
   mkdirSync(OUT_DIR, { recursive: true });
+  const uiCatalog = generateUiCatalog();
   const esbuildBin = resolveEsbuildBin();
   const screensNodeModules = resolve(SCREENS_ROOT, 'node_modules');
 
@@ -97,6 +99,7 @@ export function buildScreenLayerHost() {
   }
 
   return {
+    uiCatalog,
     js: { path: OUT_JS, bytes: statSync(OUT_JS).size },
     css: { path: OUT_CSS, bytes: statSync(OUT_CSS).size },
     html: { path: OUT_HTML, bytes: statSync(OUT_HTML).size },

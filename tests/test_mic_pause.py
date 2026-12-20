@@ -126,3 +126,61 @@ def test_the_voice_pause_phrase_pauses_before_the_talk_over_stop_can_cancel(monk
         assert held == ["hold"]
 
     asyncio.run(run())
+
+
+def test_speaker_hold_and_release_wire_speak_client_hold_and_resume(monkeypatch):
+    """PR #40 V4.1: Speaker.hold() calls speak_client.hold() and release() calls speak_client.resume() before queued lines."""
+    import httpx
+    from capture_and_play_live_audio import voice_tool
+
+    calls: list[str] = []
+
+    class FakeClient:
+        async def hold(self, base_url: str):
+            calls.append(f"hold:{base_url}")
+            return {"held": True}
+
+        async def resume(self, base_url: str):
+            calls.append(f"resume:{base_url}")
+            return {"held": False}
+
+        async def stop(self, base_url: str):
+            calls.append(f"stop:{base_url}")
+
+    monkeypatch.setattr(voice_tool, "load", lambda name: FakeClient() if name == "speak_client" else voice_tool.load(name))
+
+    async def run():
+        speaker = Speaker("http://127.0.0.1:8179")
+
+        async def fake_say(text, voice, clock=None):
+            async with speaker._lock:
+                calls.append(f"say:{text}")
+
+        speaker._say = fake_say
+        await speaker.hold()
+        assert speaker.held is True
+        assert speaker._server_held is True
+        speaker.say("after hold")
+        speaker.release()
+        await asyncio.sleep(0.05)
+        assert calls == [
+            "hold:http://127.0.0.1:8179",
+            "resume:http://127.0.0.1:8179",
+            "say:after hold",
+        ]
+
+        # Legacy server without /v1/audio/hold falls back cleanly to stop().
+        calls.clear()
+
+        class LegacyClient(FakeClient):
+            async def hold(self, base_url: str):
+                req = httpx.Request("POST", f"{base_url}/audio/hold")
+                resp = httpx.Response(404, request=req)
+                raise httpx.HTTPStatusError("not found", request=req, response=resp)
+
+        monkeypatch.setattr(voice_tool, "load", lambda name: LegacyClient() if name == "speak_client" else voice_tool.load(name))
+        await speaker.hold()
+        assert speaker._server_held is False
+        assert calls == ["stop:http://127.0.0.1:8179"]
+
+    asyncio.run(run())

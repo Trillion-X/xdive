@@ -471,15 +471,17 @@ struct PopoverView: View {
     var header: some View {
         let status = statusText
         let showProblem = (state.status != .connected) || (state.menuBarActivity.displayLabel == .error)
-        return HStack(spacing: 6) {
-            HStack(spacing: 6) {
-                XdiveMark(size: 22)
+        return HStack(spacing: 5) {
+            HStack(spacing: 5) {
+                XdiveMark(size: 20)
                 Text("xdive")
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .tracking(-0.3)
                     .foregroundStyle(P.ink)
-                    .fixedSize()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .frame(minHeight: 24)
             .overlay {
                 if !shotStatic && onHeaderDragChanged != nil {
@@ -498,19 +500,19 @@ struct PopoverView: View {
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
                     Text(status.word)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(P.ink2)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .xdiveTooltip(state.brainNote ?? "Not connected", visibleTriggerLabel: status.word)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Status: \(status.word)")
-            } else {
-                PartyPresencePill(controller: state.partyPresence)
             }
 
             Color.clear
-                .frame(minWidth: 4, maxWidth: .infinity, minHeight: 24, maxHeight: 24)
+                .frame(minWidth: 2, maxWidth: .infinity, minHeight: 24, maxHeight: 24)
                 .overlay {
                     if !shotStatic && onHeaderDragChanged != nil {
                         PopoverDragHandle(
@@ -528,9 +530,10 @@ struct PopoverView: View {
                     Text(inviteCopied ? "Copied" : "Invite")
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(inviteCopied ? P.landed : (inviteHovered ? P.ink : P.ink2))
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 7)
                 .frame(height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
@@ -539,14 +542,18 @@ struct PopoverView: View {
                 .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
             }
             .buttonStyle(TactilePressStyle())
+            .fixedSize(horizontal: true, vertical: false)
             .onHover { inviteHovered = $0 }
             .xdiveTooltip(
-                "Copy 1-line invite to drop into any chat and attach installed harnesses",
+                "Invite someone to your screen",
                 visibleTriggerLabel: inviteCopied ? "Copied" : "Invite"
             )
-            .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite chat")
+            .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite someone to your screen")
 
             HStack(spacing: 1) {
+                if !showProblem {
+                    PartyPresencePill(controller: state.partyPresence, compactIconOnly: true)
+                }
                 if !liveAgents.visible.isEmpty {
                     CompactHeaderIconButton(
                         icon: "square.grid.2x2",
@@ -568,6 +575,7 @@ struct PopoverView: View {
                     NSApp.terminate(nil)
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .contentShape(Rectangle())
     }
@@ -590,7 +598,7 @@ struct PopoverView: View {
             reduceMotion: reduceMotion,
             shotStatic: shotStatic
         ) {
-            if state.live {
+            if isLiveOn {
                 state.setLive(false)
             } else if state.listening {
                 state.stopListening()

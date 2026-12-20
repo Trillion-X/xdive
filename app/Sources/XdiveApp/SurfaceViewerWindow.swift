@@ -19,12 +19,32 @@ enum SurfaceViewerChrome {
 /// from ever clipping to `T` / `D` / `Fc` or wrapping onto a second line when a tile is narrow.
 enum SurfaceTileActionLayout {
     /// Below this tile width, tile footer action buttons switch cleanly from icon+label
-    /// to icon-only buttons with crisp hover tooltips.
+    /// to icon-only buttons with crisp hover tooltips and stack below the full-width actor name
+    /// so names NEVER clip to `Bl...` / `C...` / `Cr...` / `N...`.
     static let compactLabelThresholdWidth: CGFloat = 380
 
     static func showsTextLabels(forTileWidth width: CGFloat) -> Bool {
         width >= compactLabelThresholdWidth
     }
+
+    /// Below this tile width, identity occupies its own full-width row above compact actions
+    /// so multi-actor grid cards never truncate actor names.
+    static func usesStackedFooter(forTileWidth width: CGFloat) -> Bool {
+        width < compactLabelThresholdWidth
+    }
+
+    /// Concise 1-word `Screen Look` status text (never verbose `"Standing by"` that clips to `"Standing..."`).
+    static func conciseStatusLabel(for status: ActorAvatarStatus) -> String {
+        switch status {
+        case .speaking: return "Speaking"
+        case .needsYou: return "Waiting"
+        case .working: return "Active"
+        case .idle: return "Ready"
+        }
+    }
+
+    /// Short attach trigger label guaranteed never to clip to `"Attach..."`.
+    static let attachDisplayLabel: String = "Attach"
 }
 
 // MARK: - Direct-on-Surface Drawing State (Normalized `0...1` Coordinates Per Actor Surface)
@@ -229,24 +249,35 @@ enum SurfaceViewerLayout {
     }
 }
 
-// MARK: - Demand-Tiered Live Surface Viewer Controller (`0 Hz` when closed; real Phase S2 `SCStream` / `CGVirtualDisplay`)
+// MARK: - Demand-Tiered Live Surface Viewer Controller (`0 Hz` when closed; real Phase S2/S3 `SCStream`, Spatial Canvas, Remote WebRTC, Focus-Safe Input Routing)
 
 @MainActor
 final class SurfaceViewerController: ObservableObject {
-    /// Open string mode (`"all"` | `"subset"` | `"single"` — zero closed enums).
+    /// Open string mode (`"all"` | `"subset"` | `"single"` | `"spatial_canvas"` — zero closed enums).
     @Published var viewMode: String = "all"
     @Published var selectedActorIDs: [String] = []
     @Published var focusedActorID: String? = nil
+    @Published var focusedTileID: String? = nil
     @Published var showIdleZombies: Bool = false
     @Published var snapshots: [String: ActorGlanceSnapshot] = [:]
+    @Published var frames: [String: ActorSurfaceFrame] = [:]
     @Published var feedStates: [String: ActorSurfaceFeedState] = [:]
     @Published var attachments: [String: ActorSurfaceAttachment] = [:]
     @Published var availableWindows: [ActorSurfaceWindowCandidate] = []
+    @Published var remoteTiles: [SurfaceTile] = []
+    @Published var interactiveRoutingEnabled: Bool = false
+    @Published var lastInputStatus: String? = nil
     @Published var isVisible: Bool = false
     /// Actor IDs currently in inline surface-draw mode (disables window-background drag while drawing).
     @Published var activeDrawingActorIDs: Set<String> = []
 
     let surfaceHub: ActorSurfaceStreamHub
+    let spatialCanvasState = SpatialCanvasState()
+    let remoteBridge: RemoteWebRTCSurfaceBridge
+    let inputRouter: SurfaceInputRouter
+    var onInputRouted: ((SurfaceRoutedInput) -> Void)?
+    var onInputRefused: ((Error) -> Void)?
+
     private var topologyTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
     private weak var appState: AppState?
@@ -254,12 +285,29 @@ final class SurfaceViewerController: ObservableObject {
     var virtualDisplayAvailable: Bool { surfaceHub.virtualDisplayAvailable }
     var screenRecordingGranted: Bool { surfaceHub.screenRecordingGranted }
     var isDrawingAnySurface: Bool { !activeDrawingActorIDs.isEmpty }
+    var shouldDisableWindowBackgroundDrag: Bool { isDrawingAnySurface || viewMode == "spatial_canvas" }
 
-    init(appState: AppState, surfaceHub: ActorSurfaceStreamHub? = nil) {
+    init(
+        appState: AppState,
+        surfaceHub: ActorSurfaceStreamHub? = nil,
+        remoteBridge: RemoteWebRTCSurfaceBridge? = nil,
+        inputRouter: SurfaceInputRouter? = nil
+    ) {
         self.appState = appState
         let hub = surfaceHub ?? appState.actorSurfaceHub
         self.surfaceHub = hub
+        let bridge = remoteBridge ?? RemoteWebRTCSurfaceBridge()
+        self.remoteBridge = bridge
+        self.inputRouter = inputRouter ?? SurfaceInputRouter(
+            dispatcher: NonActivatingSurfaceInputDispatcher(
+                poster: CGEventPoster(),
+                remoteHandler: { [weak bridge] routed in
+                    try await bridge?.forwardInput(routed)
+                }
+            )
+        )
         bindHub(hub)
+        bindRemoteBridge(bridge)
         bindActors(appState)
     }
 
@@ -275,6 +323,7 @@ final class SurfaceViewerController: ObservableObject {
         hub.$frames
             .receive(on: RunLoop.main)
             .sink { [weak self] frames in
+                self?.frames = frames
                 self?.snapshots = frames.mapValues { $0.asGlanceSnapshot() }
             }
             .store(in: &cancellables)
@@ -301,6 +350,19 @@ final class SurfaceViewerController: ObservableObject {
             .store(in: &cancellables)
     }
 
+    private func bindRemoteBridge(_ bridge: RemoteWebRTCSurfaceBridge) {
+        bridge.$remoteTiles
+            .receive(on: RunLoop.main)
+            .sink { [weak self] tiles in
+                guard let self else { return }
+                self.remoteTiles = tiles
+                if self.viewMode == "spatial_canvas" {
+                    self.spatialCanvasState.reconcile(tileIDs: self.unifiedTiles().map(\.id))
+                }
+            }
+            .store(in: &cancellables)
+    }
+
     private func bindActors(_ state: AppState) {
         state.$actors
             .dropFirst()
@@ -308,6 +370,9 @@ final class SurfaceViewerController: ObservableObject {
             .sink { [weak self] _ in
                 guard let self, self.isVisible else { return }
                 self.syncActiveStreams()
+                if self.viewMode == "spatial_canvas" {
+                    self.spatialCanvasState.reconcile(tileIDs: self.unifiedTiles().map(\.id))
+                }
             }
             .store(in: &cancellables)
     }
@@ -317,13 +382,18 @@ final class SurfaceViewerController: ObservableObject {
         return ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
     }
 
-    /// Actors currently displayed in the grid (`1`, `K`, or `All`).
+    /// Actors currently displayed in the grid (`1`, `K`, `All`, or `Spatial`).
     func displayedActors() -> [ActorSeen] {
         let strip = activeStrip()
         let active = strip.visible
-        if viewMode == "single", let focusedActorID,
-           let single = (active + strip.idleZombies).first(where: { $0.id == focusedActorID }) {
-            return [single]
+        if viewMode == "single" {
+            if let focusedActorID,
+               let single = (active + strip.idleZombies).first(where: { $0.id == focusedActorID }) {
+                return [single]
+            }
+            if let focusedTileID, remoteTiles.contains(where: { $0.id == focusedTileID }) {
+                return []
+            }
         }
         if viewMode == "subset", !selectedActorIDs.isEmpty {
             let byID = Dictionary(uniqueKeysWithValues: (active + strip.idleZombies).map { ($0.id, $0) })
@@ -333,18 +403,44 @@ final class SurfaceViewerController: ObservableObject {
         return active
     }
 
+    /// Unified `SurfaceTile` list combining local actors and remote WebRTC peer tiles side-by-side
+    /// under the exact same contract (zero human-vs-AI or local-vs-remote structural split).
+    func unifiedTiles() -> [SurfaceTile] {
+        let localTiles: [SurfaceTile] = displayedActors().map { actor in
+            SurfaceTile.fromLocal(
+                actor: actor,
+                feedState: feedStates[actor.id],
+                frame: frames[actor.id],
+                attachment: attachments[actor.id]
+            )
+        }
+        if viewMode == "single" {
+            if let focusedTileID, let remote = remoteTiles.first(where: { $0.id == focusedTileID }) {
+                return [remote]
+            }
+            if let firstLocal = localTiles.first {
+                return [firstLocal]
+            }
+            return remoteTiles.first.map { [$0] } ?? []
+        }
+        return localTiles + remoteTiles
+    }
+
     func open(actors: [ActorSeen]) {
         if actors.count == 1, let only = actors.first {
             focusedActorID = only.id
+            focusedTileID = "tile:local:\(only.id)"
             selectedActorIDs = [only.id]
             viewMode = "single"
         } else if actors.count >= 2 {
             selectedActorIDs = actors.map(\.id)
             focusedActorID = nil
+            focusedTileID = nil
             viewMode = "subset"
         } else {
             selectedActorIDs = []
             focusedActorID = nil
+            focusedTileID = nil
             viewMode = "all"
         }
         isVisible = true
@@ -354,12 +450,21 @@ final class SurfaceViewerController: ObservableObject {
 
     func focusActor(_ actor: ActorSeen) {
         focusedActorID = actor.id
+        focusedTileID = "tile:local:\(actor.id)"
+        viewMode = "single"
+        syncActiveStreams()
+    }
+
+    func focusTile(_ tile: SurfaceTile) {
+        focusedTileID = tile.id
+        focusedActorID = tile.isRemoteWebRTC ? nil : tile.actor.id
         viewMode = "single"
         syncActiveStreams()
     }
 
     func showAll() {
         focusedActorID = nil
+        focusedTileID = nil
         viewMode = "all"
         syncActiveStreams()
     }
@@ -370,9 +475,81 @@ final class SurfaceViewerController: ObservableObject {
             return
         }
         focusedActorID = nil
+        focusedTileID = nil
         viewMode = selectedActorIDs.count == 1 ? "single" : "subset"
-        if selectedActorIDs.count == 1 { focusedActorID = selectedActorIDs.first }
+        if selectedActorIDs.count == 1, let firstID = selectedActorIDs.first {
+            focusedActorID = firstID
+            focusedTileID = "tile:local:\(firstID)"
+        }
         syncActiveStreams()
+    }
+
+    func showSpatialCanvas() {
+        focusedActorID = nil
+        focusedTileID = nil
+        viewMode = "spatial_canvas"
+        spatialCanvasState.reconcile(tileIDs: unifiedTiles().map(\.id))
+        syncActiveStreams()
+    }
+
+    func connectRemoteRoom(signalURL: URL, roomID: String, token: String) async throws {
+        try await remoteBridge.connect(signalURL: signalURL, roomID: roomID, token: token)
+        remoteTiles = remoteBridge.remoteTiles
+        if viewMode == "spatial_canvas" {
+            spatialCanvasState.reconcile(tileIDs: unifiedTiles().map(\.id))
+        }
+    }
+
+    func disconnectRemoteRoom() {
+        remoteBridge.disconnect()
+        remoteTiles = remoteBridge.remoteTiles
+    }
+
+    /// Translates a viewer tap at `(point, viewportSize)` into normalized `(u, v)` and dispatches
+    /// through `SurfaceInputRouter` with zero foreground focus stealing (`stealsFocus == false`).
+    @discardableResult
+    func routeInteractiveTap(
+        at point: CGPoint,
+        in viewportSize: CGSize,
+        tile: SurfaceTile,
+        localActorID: String = "actor:local",
+        approval: SurfaceInputControlApproval? = nil
+    ) async -> SurfaceRoutedInput? {
+        let mapped = SurfaceInputCoordMath.viewerToNormalized(
+            point: point,
+            viewerSize: viewportSize,
+            streamSize: CGSize(width: tile.bounds.streamW, height: tile.bounds.streamH),
+            clamp: false
+        )
+        guard mapped.insideVideo else {
+            let err = SurfaceInputAccessError.outsideVideoBounds
+            lastInputStatus = err.description
+            onInputRefused?(err)
+            return nil
+        }
+        let ev = SurfaceInputEvent(
+            actorID: localActorID,
+            surfaceID: tile.surfaceID,
+            kind: .click,
+            u: mapped.u,
+            v: mapped.v
+        )
+        do {
+            let routed = try await inputRouter.routeAndDispatch(
+                ev,
+                tile: tile,
+                peerACLMode: tile.aclMode,
+                isOwner: !tile.isRemoteWebRTC,
+                approval: approval
+            )
+            lastInputStatus = nil
+            onInputRouted?(routed)
+            return routed
+        } catch {
+            lastInputStatus = String(describing: error)
+            onInputRefused?(error)
+            return nil
+        }
     }
 
     func stop() {
@@ -474,22 +651,25 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         self.state = state
         self.controller = SurfaceViewerController(appState: state, surfaceHub: surfaceHub)
         super.init()
-        self.drawingCancellable = controller.$activeDrawingActorIDs
-            .receive(on: RunLoop.main)
-            .sink { [weak self] activeIDs in
-                self?.window?.isMovableByWindowBackground = activeIDs.isEmpty
-            }
+        self.drawingCancellable = Publishers.CombineLatest(
+            controller.$activeDrawingActorIDs,
+            controller.$viewMode
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] activeIDs, mode in
+            self?.window?.isMovableByWindowBackground = activeIDs.isEmpty && mode != "spatial_canvas"
+        }
     }
 
     func show(actors: [ActorSeen]) {
         controller.open(actors: actors)
-        let displayed = controller.displayedActors()
-        let spec = SurfaceViewerLayout.spec(forCount: max(1, displayed.count))
+        let displayedCount = max(1, controller.unifiedTiles().count)
+        let spec = SurfaceViewerLayout.spec(forCount: displayedCount)
 
         if let existing = window {
             existing.appearance = state.appearanceMode.nsAppearance
             existing.minSize = spec.minWindowSize
-            existing.isMovableByWindowBackground = !controller.isDrawingAnySurface
+            existing.isMovableByWindowBackground = !controller.shouldDisableWindowBackgroundDrag
             existing.orderFront(nil)
             return
         }
@@ -544,16 +724,24 @@ struct SurfaceViewerView: View {
         controller.displayedActors()
     }
 
+    private var tiles: [SurfaceTile] {
+        controller.unifiedTiles()
+    }
+
     private var spec: SurfaceViewerGridSpec {
-        SurfaceViewerLayout.spec(forCount: max(1, displayed.count))
+        SurfaceViewerLayout.spec(forCount: max(1, tiles.count))
     }
 
     private var avatarKeys: [String: String] {
-        PopoverView.distinctAvatarKeys(for: strip.visible + strip.idleZombies)
+        PopoverView.distinctAvatarKeys(for: strip.visible + strip.idleZombies + controller.remoteTiles.map(\.actor))
     }
 
     private var liveStreamCount: Int {
-        displayed.filter { controller.feedStates[$0.id]?.isLiveStreaming == true }.count
+        tiles.filter { $0.feedState.isLiveStreaming }.count
+    }
+
+    private var remoteTileCount: Int {
+        tiles.filter(\.isRemoteWebRTC).count
     }
 
     var body: some View {
@@ -561,11 +749,14 @@ struct SurfaceViewerView: View {
         VStack(spacing: 0) {
             toolbarHeader
 
-            Divider().overlay(P.hairline)
-
-            if displayed.isEmpty {
+            if tiles.isEmpty {
                 emptyState
-            } else if spec.isSinglePiP, let only = displayed.first {
+            } else if controller.viewMode == "spatial_canvas" {
+                SpatialCanvasView(items: tiles, canvasState: controller.spatialCanvasState) { tile, _, isSelected in
+                    tileView(for: tile, fillsAvailableHeight: true, isSelectedInCanvas: isSelected)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if spec.isSinglePiP, let only = tiles.first {
                 // Single-actor PiP fills available window height cleanly with ZERO forced scrollbars.
                 VStack(alignment: .leading, spacing: 8) {
                     tileView(for: only, fillsAvailableHeight: true)
@@ -577,10 +768,10 @@ struct SurfaceViewerView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if displayed.count <= 6 && !controller.showIdleZombies {
+            } else if tiles.count <= 6 && !controller.showIdleZombies {
                 // Adaptive 2x1, 2x2, 3x2 grid fills viewport cleanly without scrollbars.
                 VStack(alignment: .leading, spacing: 8) {
-                    fittedMultiGrid(actors: displayed, columns: spec.columns, rows: spec.rows)
+                    fittedMultiGrid(tiles: tiles, columns: spec.columns, rows: spec.rows)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     if !strip.idleZombies.isEmpty {
@@ -597,8 +788,8 @@ struct SurfaceViewerView: View {
                             count: spec.columns
                         )
                         LazyVGrid(columns: gridColumns, spacing: 10) {
-                            ForEach(displayed, id: \.id) { actor in
-                                tileView(for: actor, fillsAvailableHeight: false)
+                            ForEach(tiles, id: \.id) { tile in
+                                tileView(for: tile, fillsAvailableHeight: false)
                             }
                         }
 
@@ -615,20 +806,20 @@ struct SurfaceViewerView: View {
     }
 
     @ViewBuilder
-    private func fittedMultiGrid(actors: [ActorSeen], columns: Int, rows: Int) -> some View {
+    private func fittedMultiGrid(tiles: [SurfaceTile], columns: Int, rows: Int) -> some View {
         let safeCols = max(1, columns)
-        let rowChunks: [[ActorSeen]] = stride(from: 0, to: actors.count, by: safeCols).map { start in
-            Array(actors[start..<min(start + safeCols, actors.count)])
+        let rowChunks: [[SurfaceTile]] = stride(from: 0, to: tiles.count, by: safeCols).map { start in
+            Array(tiles[start..<min(start + safeCols, tiles.count)])
         }
         VStack(spacing: 10) {
-            ForEach(Array(rowChunks.enumerated()), id: \.offset) { _, rowActors in
+            ForEach(Array(rowChunks.enumerated()), id: \.offset) { _, rowTiles in
                 HStack(spacing: 10) {
-                    ForEach(rowActors, id: \.id) { actor in
-                        tileView(for: actor, fillsAvailableHeight: true)
+                    ForEach(rowTiles, id: \.id) { tile in
+                        tileView(for: tile, fillsAvailableHeight: true)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    if rowActors.count < safeCols {
-                        ForEach(0..<(safeCols - rowActors.count), id: \.self) { _ in
+                    if rowTiles.count < safeCols {
+                        ForEach(0..<(safeCols - rowTiles.count), id: \.self) { _ in
                             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
@@ -638,19 +829,27 @@ struct SurfaceViewerView: View {
         }
     }
 
-    private func tileView(for actor: ActorSeen, fillsAvailableHeight: Bool) -> some View {
-        ActorSurfaceTileView(
+    private func tileView(
+        for tile: SurfaceTile,
+        fillsAvailableHeight: Bool,
+        isSelectedInCanvas: Bool = false
+    ) -> some View {
+        let actor = tile.actor
+        return ActorSurfaceTileView(
             actor: actor,
+            tile: tile,
             avatarKey: avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor),
             connectedNames: state.connectedActorNames,
-            snapshot: controller.snapshots[actor.id],
-            feedState: controller.feedStates[actor.id],
-            attachment: controller.attachments[actor.id],
+            snapshot: tile.isRemoteWebRTC ? nil : controller.snapshots[actor.id],
+            feedState: tile.isRemoteWebRTC ? tile.feedState : controller.feedStates[actor.id],
+            attachment: tile.isRemoteWebRTC ? nil : controller.attachments[actor.id],
             availableWindows: controller.availableWindows,
             virtualDisplayAvailable: controller.virtualDisplayAvailable,
             screenRecordingGranted: controller.screenRecordingGranted,
-            isSinglePiP: spec.isSinglePiP,
+            isSinglePiP: spec.isSinglePiP && controller.viewMode != "spatial_canvas",
             fillsAvailableHeight: fillsAvailableHeight,
+            interactiveEnabled: controller.interactiveRoutingEnabled && tile.supportsInputRouting,
+            isSelectedInCanvas: isSelectedInCanvas,
             onTalk: { text in
                 await state.steerActor(actor, text: text)
             },
@@ -659,6 +858,11 @@ struct SurfaceViewerView: View {
             },
             onDrawingModeChanged: { active in
                 controller.setDrawing(active, for: actor.id)
+            },
+            onInteractiveTap: { point, viewportSize in
+                Task { @MainActor in
+                    await controller.routeInteractiveTap(at: point, in: viewportSize, tile: tile)
+                }
             },
             onAttachVirtualDisplay: {
                 _ = controller.attachVirtualDisplay(for: actor)
@@ -673,10 +877,10 @@ struct SurfaceViewerView: View {
                 Task { await controller.refreshAvailableWindows() }
             },
             onFocus: {
-                if spec.isSinglePiP && strip.visible.count > 1 {
+                if controller.viewMode == "single" && (strip.visible.count + controller.remoteTiles.count) > 1 {
                     controller.showAll()
                 } else {
-                    controller.focusActor(actor)
+                    controller.focusTile(tile)
                 }
             }
         )
@@ -696,21 +900,45 @@ struct SurfaceViewerView: View {
             Text(surfaceCountSummary)
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(P.ink3)
-                .padding(.horizontal, 6)
-                .frame(height: 18)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).fill(P.glassWell))
+                .fixedSize()
 
             Spacer(minLength: 8)
 
-            // 1 / K / All selector pills (open string modes, zero closed enums)
+            // Focus-safe interactive input routing toggle (zero foreground focus stealing)
+            Button {
+                controller.interactiveRoutingEnabled.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: controller.interactiveRoutingEnabled ? "cursorarrow.click.2" : "eye")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(controller.interactiveRoutingEnabled ? "Control" : "Observe")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .fixedSize()
+                }
+                .foregroundStyle(controller.interactiveRoutingEnabled ? P.landed : P.ink2)
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                        .fill(controller.interactiveRoutingEnabled ? P.landedSoft : P.glassWell)
+                )
+            }
+            .buttonStyle(.plain)
+            .xdiveTooltip(
+                controller.interactiveRoutingEnabled
+                    ? "Interactive input routing active (zero focus steal)"
+                    : "Enable non-focus-stealing click/scroll input routing"
+            )
+
+            // 1 / K / All / Spatial selector pills (open string modes, zero closed enums)
             HStack(spacing: 2) {
-                if let first = displayed.first {
+                if let first = tiles.first {
                     viewerModeButton(
                         title: "1",
                         active: controller.viewMode == "single",
                         tooltip: "Single focused PiP surface"
                     ) {
-                        controller.focusActor(first)
+                        controller.focusTile(first)
                     }
                 }
                 if controller.selectedActorIDs.count >= 2 && controller.selectedActorIDs.count < strip.visible.count {
@@ -729,24 +957,35 @@ struct SurfaceViewerView: View {
                 ) {
                     controller.showAll()
                 }
+                viewerModeButton(
+                    title: "Spatial",
+                    active: controller.viewMode == "spatial_canvas",
+                    tooltip: "Pan & zoom spatial canvas board"
+                ) {
+                    controller.showSpatialCanvas()
+                }
             }
             .padding(2)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous).fill(P.glassWell))
+            .fixedSize()
         }
         .padding(.horizontal, 10)
         .frame(height: SurfaceViewerChrome.headerHeight)
     }
 
     private var surfaceCountSummary: String {
-        if liveStreamCount > 0 {
-            return "\(liveStreamCount)/\(displayed.count) streaming"
+        if remoteTileCount > 0 {
+            return "\(tiles.count) live · \(remoteTileCount) remote"
         }
-        return "\(displayed.count) active"
+        if liveStreamCount > 0 {
+            return "\(liveStreamCount)/\(tiles.count) streaming"
+        }
+        return "\(tiles.count) active"
     }
 
     private var headerTitle: String {
-        if spec.isSinglePiP, let actor = displayed.first {
-            return ActiveActors.shortName(for: actor.name)
+        if controller.viewMode == "single", let first = tiles.first {
+            return ActiveActors.shortName(for: first.actor.name)
         }
         return "Live surfaces"
     }
@@ -920,6 +1159,7 @@ private struct SurfaceDrawInputOverlay: NSViewRepresentable {
 
 struct ActorSurfaceTileView: View {
     let actor: ActorSeen
+    var tile: SurfaceTile? = nil
     let avatarKey: String
     let connectedNames: Set<String>
     let snapshot: ActorGlanceSnapshot?
@@ -930,9 +1170,12 @@ struct ActorSurfaceTileView: View {
     let screenRecordingGranted: Bool
     let isSinglePiP: Bool
     var fillsAvailableHeight: Bool = true
+    var interactiveEnabled: Bool = false
+    var isSelectedInCanvas: Bool = false
     let onTalk: (String) async -> Bool
     let onDrop: (String, [[String: Any]]) async -> Bool
     var onDrawingModeChanged: (Bool) -> Void = { _ in }
+    var onInteractiveTap: ((CGPoint, CGSize) -> Void)? = nil
     let onAttachVirtualDisplay: () -> Void
     let onAttachWindow: (ActorSurfaceWindowCandidate) -> Void
     let onDetachSurface: () -> Void
@@ -948,8 +1191,17 @@ struct ActorSurfaceTileView: View {
     @ViewState private var drawingState = SurfaceDrawingState()
     @ViewState private var escMonitor: Any? = nil
     @ViewState private var tileWidth: CGFloat = 0
+    @ViewState private var lastClickIndicator: CGPoint? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.popoverShotStatic) private var shotStatic
+
+    private var isRemoteWebRTC: Bool {
+        tile?.isRemoteWebRTC == true
+    }
+
+    private var previewImage: CGImage? {
+        tile?.frameImage ?? snapshot?.image
+    }
 
     private var effectiveTileWidth: CGFloat {
         tileWidth > 1 ? tileWidth : (isSinglePiP ? 580 : 340)
@@ -1019,12 +1271,13 @@ struct ActorSurfaceTileView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             // Surface preview area: full aspect-fit frame (ZERO cropping, ZERO forced scrolling)
-            // + direct-on-surface drawing overlay scoped to THIS actor's surface.
+            // + direct-on-surface drawing overlay scoped to THIS actor's surface
+            // + optional focus-safe interactive input forwarding (`SurfaceInputRouter`).
             ZStack {
-                if let snapshot {
+                if let previewImage {
                     ZStack {
                         (isDark ? Color.black.opacity(0.48) : Color.black.opacity(0.06))
-                        Image(decorative: snapshot.image, scale: 1.0)
+                        Image(decorative: previewImage, scale: 1.0)
                             .resizable()
                             .interpolation(.high)
                             .aspectRatio(contentMode: .fit)
@@ -1053,43 +1306,71 @@ struct ActorSurfaceTileView: View {
                         onEscape: { exitDrawingMode() }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if interactiveEnabled && !shotStatic, let onInteractiveTap {
+                    GeometryReader { viewportGeo in
+                        ZStack {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    SpatialTapGesture()
+                                        .onEnded { value in
+                                            lastClickIndicator = value.location
+                                            onInteractiveTap(value.location, viewportGeo.size)
+                                        }
+                                )
+                            if let clickPt = lastClickIndicator {
+                                Circle()
+                                    .stroke(P.landed, lineWidth: 2)
+                                    .frame(width: 18, height: 18)
+                                    .position(clickPt)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                // Top overlay bar: actor status capsule (left) + honest surface source badge (right)
+                // Top overlay bar: crisp, quiet minimal Screen Look metadata (zero off-brand capsules)
                 VStack(spacing: 0) {
                     HStack(spacing: 6) {
-                        HStack(spacing: 5) {
-                            Circle().fill(statusColor).frame(width: 6, height: 6)
-                            Text(projection.statusLabel)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(P.ink)
+                        let conciseStatus = SurfaceTileActionLayout.conciseStatusLabel(for: projection.status)
+                        HStack(spacing: 4) {
+                            Circle().fill(statusColor).frame(width: 5, height: 5)
+                            Text(conciseStatus)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(previewImage != nil ? Color.white.opacity(0.92) : P.ink2)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.5))
+                        .padding(.horizontal, previewImage != nil ? 6 : 2)
+                        .frame(height: 18)
+                        .background {
+                            if previewImage != nil {
+                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                    .fill(Color.black.opacity(0.42))
+                            }
+                        }
 
                         if isDrawingOnSurface {
                             HStack(spacing: 4) {
                                 Image(systemName: "pencil.tip")
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(SurfaceDrawingState.color(forHex: drawingState.selectedColorHex))
-                                Text("Drawing on \(projection.spokenName)")
+                                Text("Drawing")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(P.ink)
-                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().strokeBorder(P.canopy.opacity(0.65), lineWidth: 0.75))
+                            .padding(.horizontal, 6)
+                            .frame(height: 18)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
                         }
 
-                        Spacer(minLength: 6)
+                        Spacer(minLength: 4)
 
                         surfaceSourceBadge
                     }
-                    .padding(8)
+                    .padding(.horizontal, 9)
+                    .padding(.top, 7)
 
                     Spacer(minLength: 0)
 
@@ -1113,80 +1394,72 @@ struct ActorSurfaceTileView: View {
             .padding(6)
             .frame(maxWidth: .infinity, maxHeight: fillsAvailableHeight ? .infinity : nil)
 
-            // Footer: actor identity + Surface source menu + responsive Talk / Drop / Focus controls
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 8) {
-                    ActorIdentityStack(
-                        actorId: avatarKey,
-                        size: 24,
-                        status: projection.status,
-                        speechLevel: actor.speaking ? 0.5 : 0,
-                        provider: projection.providerSlug
-                    )
-                    VStack(alignment: .leading, spacing: 1) {
+            // Footer: full-width non-truncating actor identity + responsive Talk / Drop / Focus controls
+            VStack(alignment: .leading, spacing: 6) {
+                if SurfaceTileActionLayout.usesStackedFooter(forTileWidth: effectiveTileWidth) {
+                    // Narrow grid tile: give actor name full row width so names NEVER clip to `Bl...` / `C...` / `N...`
+                    HStack(spacing: 7) {
+                        ActorIdentityStack(
+                            actorId: avatarKey,
+                            size: 20,
+                            status: projection.status,
+                            speechLevel: actor.speaking ? 0.5 : 0,
+                            provider: projection.providerSlug
+                        )
                         Text(projection.spokenName)
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(P.ink)
                             .lineLimit(1)
-                            .truncationMode(.tail)
-                        Text(projection.windowCaption ?? attachment?.label ?? projection.contextLabel)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(P.ink3)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                            .minimumScaleFactor(0.85)
+                            .layoutPriority(2)
+                        Spacer(minLength: 4)
                     }
-                    .layoutPriority(0)
-
-                    Spacer(minLength: 4)
-
                     HStack(spacing: 4) {
-                        surfaceAttachMenu
-
-                        tileActionButton(
-                            icon: "bubble.left",
-                            label: "Talk",
-                            active: activeComposer == "talk",
-                            showsLabel: showsActionLabels,
-                            tooltip: "Send a message to \(projection.spokenName)"
-                        ) {
-                            withAnimation(Theme.Motion.snappy) {
-                                if activeComposer == "talk" {
-                                    activeComposer = ""
-                                } else {
-                                    exitDrawingMode()
-                                    activeComposer = "talk"
-                                }
-                            }
+                        if let subtitle = quietTileSubtitle {
+                            Text(subtitle)
+                                .font(.system(size: 10))
+                                .foregroundStyle(P.ink3)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(0)
                         }
-
-                        tileActionButton(
-                            icon: "scribble.variable",
-                            label: "Drop",
-                            active: activeComposer == "drop",
-                            showsLabel: showsActionLabels,
-                            tooltip: "Drop a note or draw on \(projection.spokenName)'s live surface"
-                        ) {
-                            withAnimation(Theme.Motion.snappy) {
-                                if activeComposer == "drop" {
-                                    exitDrawingMode()
-                                    activeComposer = ""
-                                } else {
-                                    activeComposer = "drop"
-                                }
-                            }
-                        }
-
-                        tileActionButton(
-                            icon: isSinglePiP ? "square.grid.2x2" : "arrow.up.left.and.arrow.down.right",
-                            label: isSinglePiP ? "Grid" : "Focus",
-                            active: false,
-                            showsLabel: showsActionLabels,
-                            tooltip: isSinglePiP ? "Return to multi-actor grid" : "Focus \(projection.spokenName) in PiP view",
-                            action: onFocus
-                        )
+                        Spacer(minLength: 4)
+                        tileActionControlsRow
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
+                } else {
+                    // Wide tile / single PiP: sleek single footer row with high-priority actor name
+                    HStack(spacing: 8) {
+                        ActorIdentityStack(
+                            actorId: avatarKey,
+                            size: 24,
+                            status: projection.status,
+                            speechLevel: actor.speaking ? 0.5 : 0,
+                            provider: projection.providerSlug
+                        )
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(projection.spokenName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(P.ink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            if let subtitle = quietTileSubtitle {
+                                Text(subtitle)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(P.ink3)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                        .layoutPriority(2)
+
+                        Spacer(minLength: 4)
+
+                        tileActionControlsRow
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
+                    }
                 }
 
                 if !activeComposer.isEmpty {
@@ -1254,7 +1527,12 @@ struct ActorSurfaceTileView: View {
             .padding(.top, 2)
         }
         .background(cardShape.fill(isDark ? Color(white: 0.13) : Color.white))
-        .overlay(cardShape.strokeBorder(P.glassBorder, lineWidth: 0.75))
+        .overlay(
+            cardShape.strokeBorder(
+                isSelectedInCanvas ? P.sky.opacity(0.65) : P.glassBorder,
+                lineWidth: isSelectedInCanvas ? 1.25 : 0.75
+            )
+        )
         .shadow(color: Color.black.opacity(isDark ? 0.25 : 0.06), radius: 6, y: 2)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             if width > 1 { tileWidth = width }
@@ -1424,27 +1702,96 @@ struct ActorSurfaceTileView: View {
         }
     }
 
-    private var surfaceSourceBadge: some View {
-        let isLive = feedState?.isLiveStreaming == true || snapshot != nil
-        let badgeIcon = feedState?.badgeIcon ?? (hasVirtualDisplay ? "display" : (snapshot != nil ? "macwindow" : "terminal"))
-        let badgeText = feedState?.badgeText ?? (hasVirtualDisplay ? "Isolated Display" : (snapshot != nil ? "Live Window" : "Activity view"))
-        return HStack(spacing: 4) {
-            if isLive {
-                Circle().fill(P.landed).frame(width: 5, height: 5)
-            }
-            Image(systemName: badgeIcon)
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(isLive ? P.ink : P.ink2)
-            Text(badgeText)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(isLive ? P.ink : P.ink2)
-                .lineLimit(1)
+    private var quietTileSubtitle: String? {
+        if isRemoteWebRTC {
+            return tile?.computerID
         }
-        .padding(.horizontal, 7)
-        .frame(height: 22)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.5))
-        .xdiveTooltip(sourceBadgeTooltip, visibleTriggerLabel: badgeText)
+        if let caption = projection.windowCaption, !caption.isEmpty {
+            return caption
+        }
+        if let label = attachment?.label, !label.isEmpty {
+            return label
+        }
+        return nil
+    }
+
+    private var tileActionControlsRow: some View {
+        HStack(spacing: 4) {
+            if !isRemoteWebRTC {
+                surfaceAttachMenu
+            }
+
+            tileActionButton(
+                icon: "bubble.left",
+                label: "Talk",
+                active: activeComposer == "talk",
+                showsLabel: showsActionLabels,
+                tooltip: "Send a message to \(projection.spokenName)"
+            ) {
+                withAnimation(Theme.Motion.snappy) {
+                    if activeComposer == "talk" {
+                        activeComposer = ""
+                    } else {
+                        exitDrawingMode()
+                        activeComposer = "talk"
+                    }
+                }
+            }
+
+            tileActionButton(
+                icon: "scribble.variable",
+                label: "Drop",
+                active: activeComposer == "drop",
+                showsLabel: showsActionLabels,
+                tooltip: "Drop a note or draw on \(projection.spokenName)'s live surface"
+            ) {
+                withAnimation(Theme.Motion.snappy) {
+                    if activeComposer == "drop" {
+                        exitDrawingMode()
+                        activeComposer = ""
+                    } else {
+                        activeComposer = "drop"
+                    }
+                }
+            }
+
+            tileActionButton(
+                icon: isSinglePiP ? "square.grid.2x2" : "arrow.up.left.and.arrow.down.right",
+                label: isSinglePiP ? "Grid" : "Focus",
+                active: false,
+                showsLabel: showsActionLabels,
+                tooltip: isSinglePiP ? "Return to multi-actor grid" : "Focus \(projection.spokenName) in PiP view",
+                action: onFocus
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var surfaceSourceBadge: some View {
+        let isLive = feedState?.isLiveStreaming == true || previewImage != nil
+        if isRemoteWebRTC || isLive || hasVirtualDisplay {
+            let badgeText = isRemoteWebRTC
+                ? (tile?.signalingState == .connected ? "WebRTC" : "Remote")
+                : (hasVirtualDisplay ? "Display" : "Live")
+            HStack(spacing: 4) {
+                if isLive {
+                    Circle().fill(P.landed).frame(width: 5, height: 5)
+                }
+                Text(badgeText)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isRemoteWebRTC ? P.sky : (previewImage != nil ? Color.white.opacity(0.92) : P.ink2))
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, previewImage != nil ? 6 : 2)
+            .frame(height: 18)
+            .background {
+                if previewImage != nil {
+                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                        .fill(Color.black.opacity(0.42))
+                }
+            }
+            .xdiveTooltip(sourceBadgeTooltip, visibleTriggerLabel: badgeText)
+        }
     }
 
     private var surfaceAttachMenu: some View {
@@ -1517,55 +1864,42 @@ struct ActorSurfaceTileView: View {
     }
 
     private func liveActivityCanvas(isDark: Bool) -> some View {
-        let fallbackNote = feedState?.fallbackReason
-            ?? (screenRecordingGranted
-                ? "No window or virtual display attached — live activity view"
-                : "Grant Screen Recording in System Settings for live surface frames")
+        let fallbackNote = screenRecordingGranted ? "No display attached" : "Screen Recording off"
         return ZStack {
             LinearGradient(
                 colors: isDark
-                    ? [Color(white: 0.16), Color(white: 0.11)]
-                    : [Color(red: 0.955, green: 0.962, blue: 0.975), Color(red: 0.925, green: 0.935, blue: 0.955)],
+                    ? [Color(white: 0.145), Color(white: 0.105)]
+                    : [Color(red: 0.96, green: 0.965, blue: 0.975), Color(red: 0.935, green: 0.942, blue: 0.958)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            VStack(alignment: .leading, spacing: 8) {
-                Spacer(minLength: 26)
-                HStack(spacing: 8) {
-                    Image(systemName: projection.contextIcon)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(P.canopy)
-                        .frame(width: 26, height: 26)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(P.glassWell))
-                    Text(projection.contextLabel)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(P.ink2)
-                        .lineLimit(1)
-                    Spacer()
-                }
+            VStack(alignment: .leading, spacing: 6) {
+                Spacer(minLength: 24)
                 Text(projection.activitySummary)
-                    .font(.system(size: isSinglePiP ? 14 : 12.5, weight: .medium))
+                    .font(.system(size: isSinglePiP ? 14 : 12, weight: .medium))
                     .foregroundStyle(P.ink)
                     .lineLimit(isSinglePiP ? 4 : 2)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(fallbackNote)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 10))
                         .foregroundStyle(P.ink3)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     Spacer(minLength: 4)
-                    if virtualDisplayAvailable && screenRecordingGranted && attachment == nil {
-                        Button("Attach display") {
+                    if virtualDisplayAvailable && screenRecordingGranted && attachment == nil && !isRemoteWebRTC {
+                        Button(SurfaceTileActionLayout.attachDisplayLabel) {
                             onAttachVirtualDisplay()
                         }
                         .font(.system(size: 10.5, weight: .medium))
                         .buttonStyle(SecondaryButton())
-                        .xdiveTooltip("Create an isolated off-screen virtual display for \(projection.spokenName)", visibleTriggerLabel: "Attach display")
+                        .fixedSize(horizontal: true, vertical: false)
+                        .xdiveTooltip("Attach an isolated off-screen virtual display for \(projection.spokenName)", visibleTriggerLabel: SurfaceTileActionLayout.attachDisplayLabel)
                     }
                 }
             }
-            .padding(14)
+            .padding(12)
         }
     }
 

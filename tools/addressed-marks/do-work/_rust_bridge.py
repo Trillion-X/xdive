@@ -33,6 +33,11 @@ def _load_lib():
             sym = getattr(lib, fn)
             sym.argtypes = [ctypes.c_char_p]
             sym.restype = ctypes.c_void_p
+        for opt_fn in ("marks_attention_region_json",):
+            sym = getattr(lib, opt_fn, None)
+            if sym is not None:
+                sym.argtypes = [ctypes.c_char_p]
+                sym.restype = ctypes.c_void_p
         lib.marks_free_string.argtypes = [ctypes.c_void_p]
         lib.marks_free_string.restype = None
         _RUST_LIB = lib
@@ -50,8 +55,11 @@ def call_json(fn_name: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     lib = _load_lib()
     if lib is None:
         return None
+    fn = getattr(lib, fn_name, None)
+    if fn is None:
+        return None
     encoded = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
-    ptr = getattr(lib, fn_name)(encoded)
+    ptr = fn(encoded)
     if not ptr:
         return None
     try:

@@ -1138,6 +1138,537 @@ pub fn normalize_operation_payload(req: &NormalizeOpRequest) -> Map<String, Valu
     payload
 }
 
+// ---------------------------------------------------------------- Attention Region Algebra
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegionBox {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AttentionRegionRequest {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub mark: Map<String, Value>,
+    #[serde(default = "default_padding_px")]
+    pub padding_px: f64,
+    #[serde(default = "default_underline_band_px")]
+    pub underline_band_px: f64,
+    #[serde(default = "default_min_box_px")]
+    pub min_box_px: f64,
+    #[serde(default)]
+    pub surface_width: Option<f64>,
+    #[serde(default)]
+    pub surface_height: Option<f64>,
+    #[serde(default = "default_card_w")]
+    pub card_width: f64,
+    #[serde(default = "default_card_h")]
+    pub card_height: f64,
+    #[serde(default = "default_card_gap")]
+    pub card_gap: f64,
+    #[serde(default)]
+    pub preferred_sides: Vec<String>,
+    #[serde(default)]
+    pub old_window_frame: Option<RegionBox>,
+    #[serde(default)]
+    pub new_window_frame: Option<RegionBox>,
+    #[serde(default)]
+    pub mirror_rect: Option<RegionBox>,
+    #[serde(default)]
+    pub phone_width: Option<f64>,
+    #[serde(default)]
+    pub phone_height: Option<f64>,
+    #[serde(default)]
+    pub rotation_deg: i64,
+}
+
+fn default_padding_px() -> f64 {
+    12.0
+}
+fn default_underline_band_px() -> f64 {
+    36.0
+}
+fn default_min_box_px() -> f64 {
+    8.0
+}
+fn default_card_w() -> f64 {
+    320.0
+}
+fn default_card_h() -> f64 {
+    180.0
+}
+fn default_card_gap() -> f64 {
+    16.0
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SideCardAnchor {
+    pub side: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AttentionRegionResponse {
+    pub ok: bool,
+    pub bbox: RegionBox,
+    pub crop_box: RegionBox,
+    pub cx: f64,
+    pub cy: f64,
+    pub point_count: usize,
+    pub side_card_anchor: SideCardAnchor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projected_box: Option<RegionBox>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_box: Option<RegionBox>,
+}
+
+fn get_f64(m: &Map<String, Value>, key: &str) -> Option<f64> {
+    m.get(key).and_then(|v| {
+        v.as_f64()
+            .or_else(|| v.as_i64().map(|n| n as f64))
+            .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+    }).filter(|x| x.is_finite())
+}
+
+fn push_point(pts: &mut Vec<(f64, f64)>, v: &Value) {
+    match v {
+        Value::Array(arr) if arr.len() >= 2 => {
+            if let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64()) {
+                if x.is_finite() && y.is_finite() {
+                    pts.push((x, y));
+                }
+            }
+        }
+        Value::Object(obj) => {
+            if let Some(Value::Array(vals)) = obj.get("values") {
+                if vals.len() >= 2 {
+                    if let (Some(x), Some(y)) = (vals[0].as_f64(), vals[1].as_f64()) {
+                        if x.is_finite() && y.is_finite() {
+                            pts.push((x, y));
+                            return;
+                        }
+                    }
+                }
+            }
+            if let (Some(x), Some(y)) = (get_f64(obj, "x"), get_f64(obj, "y")) {
+                pts.push((x, y));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_mark_points(mark: &Map<String, Value>) -> Vec<(f64, f64)> {
+    let mut pts = Vec::new();
+
+    // Canonical MarkOperationRecord body.coordinate_sets
+    if let Some(Value::Object(body)) = mark.get("body") {
+        if let Some(Value::Array(csets)) = body
+            .get("coordinate_sets")
+            .or_else(|| body.get("coordinateSets"))
+        {
+            for cs in csets {
+                if let Value::Object(cs_obj) = cs {
+                    if let Some(Value::Array(arr)) = cs_obj.get("points") {
+                        for p in arr {
+                            push_point(&mut pts, p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !pts.is_empty() {
+        return pts;
+    }
+
+    // Explicit points / pts array
+    if let Some(Value::Array(arr)) = mark.get("points").or_else(|| mark.get("pts")) {
+        for p in arr {
+            push_point(&mut pts, p);
+        }
+    }
+    if !pts.is_empty() {
+        return pts;
+    }
+
+    // Relative pen/marker moves
+    if let (Some(mut cx), Some(mut cy), Some(Value::Array(moves))) =
+        (get_f64(mark, "x"), get_f64(mark, "y"), mark.get("moves"))
+    {
+        pts.push((cx, cy));
+        for mv in moves {
+            if let Value::Array(pair) = mv {
+                if pair.len() >= 2 {
+                    cx += pair[0].as_f64().unwrap_or(0.0);
+                    cy += pair[1].as_f64().unwrap_or(0.0);
+                    pts.push((cx, cy));
+                }
+            }
+        }
+        return pts;
+    }
+
+    // Circle: x, y, r / radius
+    if let (Some(x), Some(y), Some(r)) = (
+        get_f64(mark, "x"),
+        get_f64(mark, "y"),
+        get_f64(mark, "r").or_else(|| get_f64(mark, "radius")),
+    ) {
+        let rr = r.abs();
+        pts.push((x - rr, y - rr));
+        pts.push((x + rr, y + rr));
+        return pts;
+    }
+
+    // Segment / underline / arrow: x1, y1, x2, y2
+    if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+        get_f64(mark, "x1"),
+        get_f64(mark, "y1"),
+        get_f64(mark, "x2"),
+        get_f64(mark, "y2"),
+    ) {
+        pts.push((x1, y1));
+        pts.push((x2, y2));
+        return pts;
+    }
+
+    // Box / highlight / ellipse: x, y, w/width, h/height
+    if let (Some(x), Some(y), Some(w), Some(h)) = (
+        get_f64(mark, "x"),
+        get_f64(mark, "y"),
+        get_f64(mark, "w").or_else(|| get_f64(mark, "width")),
+        get_f64(mark, "h").or_else(|| get_f64(mark, "height")),
+    ) {
+        pts.push((x, y));
+        pts.push((x + w, y + h));
+        return pts;
+    }
+
+    // Nested box object
+    if let Some(Value::Object(b)) = mark.get("box") {
+        if let (Some(x), Some(y), Some(w), Some(h)) = (
+            get_f64(b, "x"),
+            get_f64(b, "y"),
+            get_f64(b, "width").or_else(|| get_f64(b, "w")),
+            get_f64(b, "height").or_else(|| get_f64(b, "h")),
+        ) {
+            pts.push((x, y));
+            pts.push((x + w, y + h));
+            return pts;
+        }
+    }
+
+    // Single anchor point
+    if let (Some(x), Some(y)) = (get_f64(mark, "x"), get_f64(mark, "y")) {
+        pts.push((x, y));
+    }
+    pts
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn clamp_box(b: RegionBox, surface_w: Option<f64>, surface_h: Option<f64>, min_px: f64) -> RegionBox {
+    let mut x1 = b.x;
+    let mut y1 = b.y;
+    let mut x2 = b.x + b.width.max(min_px);
+    let mut y2 = b.y + b.height.max(min_px);
+
+    if let Some(sw) = surface_w {
+        if sw > 0.0 {
+            x1 = x1.clamp(0.0, sw);
+            x2 = x2.clamp(0.0, sw);
+            if x2 - x1 < min_px.min(sw) {
+                x1 = (x1).min((sw - min_px).max(0.0));
+                x2 = (x1 + min_px).min(sw);
+            }
+        }
+    }
+    if let Some(sh) = surface_h {
+        if sh > 0.0 {
+            y1 = y1.clamp(0.0, sh);
+            y2 = y2.clamp(0.0, sh);
+            if y2 - y1 < min_px.min(sh) {
+                y1 = (y1).min((sh - min_px).max(0.0));
+                y2 = (y1 + min_px).min(sh);
+            }
+        }
+    }
+    RegionBox {
+        x: round2(x1),
+        y: round2(y1),
+        width: round2((x2 - x1).max(0.0)),
+        height: round2((y2 - y1).max(0.0)),
+    }
+}
+
+fn place_side_card(
+    bbox: &RegionBox,
+    card_w: f64,
+    card_h: f64,
+    gap: f64,
+    surface_w: Option<f64>,
+    surface_h: Option<f64>,
+    preferred: &[String],
+) -> SideCardAnchor {
+    let order: Vec<&str> = if preferred.is_empty() {
+        vec!["right", "left", "below", "above"]
+    } else {
+        preferred.iter().map(|s| s.as_str()).collect()
+    };
+    let margin = 12.0;
+
+    let candidate_for = |side: &str| -> (f64, f64) {
+        match side {
+            "left" => (bbox.x - gap - card_w, bbox.y),
+            "below" => (bbox.x, bbox.y + bbox.height + gap),
+            "above" => (bbox.x, bbox.y - gap - card_h),
+            _ => (bbox.x + bbox.width + gap, bbox.y),
+        }
+    };
+
+    for side in &order {
+        let (mut cx, mut cy) = candidate_for(side);
+        let fits_x = match surface_w {
+            Some(sw) if sw > 0.0 => cx >= margin && cx + card_w <= sw - margin,
+            _ => cx >= 0.0,
+        };
+        let fits_y = match surface_h {
+            Some(sh) if sh > 0.0 => cy >= margin && cy + card_h <= sh - margin,
+            _ => cy >= 0.0,
+        };
+        if fits_x && fits_y {
+            return SideCardAnchor {
+                side: (*side).to_string(),
+                x: round2(cx),
+                y: round2(cy),
+                width: round2(card_w),
+                height: round2(card_h),
+            };
+        }
+        // Try clamping along the perpendicular axis if the primary axis fits
+        if fits_x {
+            if let Some(sh) = surface_h {
+                if sh > 0.0 {
+                    cy = cy.clamp(margin, (sh - margin - card_h).max(margin));
+                    return SideCardAnchor {
+                        side: (*side).to_string(),
+                        x: round2(cx),
+                        y: round2(cy),
+                        width: round2(card_w),
+                        height: round2(card_h),
+                    };
+                }
+            }
+        }
+        if fits_y {
+            if let Some(sw) = surface_w {
+                if sw > 0.0 {
+                    cx = cx.clamp(margin, (sw - margin - card_w).max(margin));
+                    return SideCardAnchor {
+                        side: (*side).to_string(),
+                        x: round2(cx),
+                        y: round2(cy),
+                        width: round2(card_w),
+                        height: round2(card_h),
+                    };
+                }
+            }
+        }
+    }
+
+    let first = order.first().copied().unwrap_or("right");
+    let (mut cx, mut cy) = candidate_for(first);
+    if let Some(sw) = surface_w {
+        if sw > 0.0 {
+            cx = cx.clamp(margin, (sw - margin - card_w).max(margin));
+        }
+    }
+    if let Some(sh) = surface_h {
+        if sh > 0.0 {
+            cy = cy.clamp(margin, (sh - margin - card_h).max(margin));
+        }
+    }
+    SideCardAnchor {
+        side: first.to_string(),
+        x: round2(cx),
+        y: round2(cy),
+        width: round2(card_w),
+        height: round2(card_h),
+    }
+}
+
+pub fn project_window_move(box_in: &RegionBox, old_win: &RegionBox, new_win: &RegionBox) -> RegionBox {
+    let ow = old_win.width.max(1e-6);
+    let oh = old_win.height.max(1e-6);
+    let rx = (box_in.x - old_win.x) / ow;
+    let ry = (box_in.y - old_win.y) / oh;
+    let rw = box_in.width / ow;
+    let rh = box_in.height / oh;
+    RegionBox {
+        x: round2(new_win.x + rx * new_win.width),
+        y: round2(new_win.y + ry * new_win.height),
+        width: round2(rw * new_win.width),
+        height: round2(rh * new_win.height),
+    }
+}
+
+pub fn map_host_box_to_phone_surface(
+    host_box: &RegionBox,
+    mirror_rect: &RegionBox,
+    phone_w: f64,
+    phone_h: f64,
+    rotation_deg: i64,
+) -> RegionBox {
+    let rot = ((rotation_deg % 360) + 360) % 360;
+    let (eff_w, eff_h) = if rot == 90 || rot == 270 {
+        (phone_h.max(1.0), phone_w.max(1.0))
+    } else {
+        (phone_w.max(1.0), phone_h.max(1.0))
+    };
+    let mw = mirror_rect.width.max(1e-6);
+    let mh = mirror_rect.height.max(1e-6);
+    let scale = (mw / eff_w).min(mh / eff_h);
+    let content_w = eff_w * scale;
+    let content_h = eff_h * scale;
+    let off_x = mirror_rect.x + (mw - content_w) * 0.5;
+    let off_y = mirror_rect.y + (mh - content_h) * 0.5;
+
+    let nx1 = ((host_box.x - off_x) / content_w).clamp(0.0, 1.0);
+    let ny1 = ((host_box.y - off_y) / content_h).clamp(0.0, 1.0);
+    let nx2 = ((host_box.x + host_box.width - off_x) / content_w).clamp(0.0, 1.0);
+    let ny2 = ((host_box.y + host_box.height - off_y) / content_h).clamp(0.0, 1.0);
+
+    let corners = [(nx1, ny1), (nx2, ny1), (nx2, ny2), (nx1, ny2)];
+    let mut px_min = f64::INFINITY;
+    let mut py_min = f64::INFINITY;
+    let mut px_max = f64::NEG_INFINITY;
+    let mut py_max = f64::NEG_INFINITY;
+
+    for (u, v) in corners {
+        let (pu, pv) = match rot {
+            90 => (v, 1.0 - u),
+            180 => (1.0 - u, 1.0 - v),
+            270 => (1.0 - v, u),
+            _ => (u, v),
+        };
+        let px = pu * phone_w;
+        let py = pv * phone_h;
+        px_min = px_min.min(px);
+        py_min = py_min.min(py);
+        px_max = px_max.max(px);
+        py_max = py_max.max(py);
+    }
+
+    RegionBox {
+        x: round2(px_min),
+        y: round2(py_min),
+        width: round2((px_max - px_min).max(0.0)),
+        height: round2((py_max - py_min).max(0.0)),
+    }
+}
+
+pub fn compute_attention_region(req: &AttentionRegionRequest) -> AttentionRegionResponse {
+    let pts = collect_mark_points(&req.mark);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = if pts.is_empty() {
+        (0.0, 0.0, 0.0, 0.0)
+    } else {
+        let mut lx = f64::INFINITY;
+        let mut ly = f64::INFINITY;
+        let mut hx = f64::NEG_INFINITY;
+        let mut hy = f64::NEG_INFINITY;
+        for (x, y) in &pts {
+            lx = lx.min(*x);
+            ly = ly.min(*y);
+            hx = hx.max(*x);
+            hy = hy.max(*y);
+        }
+        (lx, ly, hx, hy)
+    };
+
+    // Underline expands upward so the underlined text lies inside the attention region.
+    let kind_low = req.kind.to_ascii_lowercase();
+    if kind_low == "underline" || (kind_low == "line" && (max_y - min_y) < req.underline_band_px) {
+        let band = req.underline_band_px.max(req.min_box_px);
+        min_y -= band;
+    }
+
+    let raw_w = (max_x - min_x).max(0.0);
+    let raw_h = (max_y - min_y).max(0.0);
+    let min_px = req.min_box_px.max(1.0);
+    if raw_w < min_px {
+        let pad = (min_px - raw_w) * 0.5;
+        min_x -= pad;
+        max_x += pad;
+    }
+    if raw_h < min_px {
+        let pad = (min_px - raw_h) * 0.5;
+        min_y -= pad;
+        max_y += pad;
+    }
+
+    let bbox = RegionBox {
+        x: round2(min_x),
+        y: round2(min_y),
+        width: round2((max_x - min_x).max(min_px)),
+        height: round2((max_y - min_y).max(min_px)),
+    };
+
+    let pad = req.padding_px.max(0.0);
+    let padded = RegionBox {
+        x: bbox.x - pad,
+        y: bbox.y - pad,
+        width: bbox.width + pad * 2.0,
+        height: bbox.height + pad * 2.0,
+    };
+    let crop_box = clamp_box(padded, req.surface_width, req.surface_height, min_px);
+    let cx = round2(bbox.x + bbox.width * 0.5);
+    let cy = round2(bbox.y + bbox.height * 0.5);
+
+    let side_card_anchor = place_side_card(
+        &bbox,
+        req.card_width,
+        req.card_height,
+        req.card_gap,
+        req.surface_width,
+        req.surface_height,
+        &req.preferred_sides,
+    );
+
+    let projected_box = match (&req.old_window_frame, &req.new_window_frame) {
+        (Some(old_w), Some(new_w)) => Some(project_window_move(&bbox, old_w, new_w)),
+        _ => None,
+    };
+
+    let phone_box = match (&req.mirror_rect, req.phone_width, req.phone_height) {
+        (Some(mr), Some(pw), Some(ph)) => {
+            Some(map_host_box_to_phone_surface(&bbox, mr, pw, ph, req.rotation_deg))
+        }
+        _ => None,
+    };
+
+    AttentionRegionResponse {
+        ok: true,
+        bbox,
+        crop_box,
+        cx,
+        cy,
+        point_count: pts.len(),
+        side_card_anchor,
+        projected_box,
+        phone_box,
+    }
+}
+
 // ---------------------------------------------------------------- C FFI
 
 fn to_c_string(val: &Value) -> *mut c_char {
@@ -1221,6 +1752,20 @@ pub extern "C" fn marks_normalize_op_json(input: *const c_char) -> *mut c_char {
     };
     let payload = normalize_operation_payload(&req);
     to_c_string(&json!({"ok": true, "payload": payload}))
+}
+
+#[no_mangle]
+pub extern "C" fn marks_attention_region_json(input: *const c_char) -> *mut c_char {
+    let Some(raw) = read_c_str(input) else {
+        return to_c_string(&json!({"ok": false, "error": "null_input"}));
+    };
+    let req: AttentionRegionRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => return to_c_string(&json!({"ok": false, "error": e.to_string()})),
+    };
+    let resp = compute_attention_region(&req);
+    let out = serde_json::to_value(&resp).unwrap_or_else(|_| json!({"ok": false}));
+    to_c_string(&out)
 }
 
 #[cfg(test)]
@@ -1436,5 +1981,90 @@ mod tests {
         assert_eq!(payload["text"], "note");
         assert_eq!(payload["made_by"], "actor:tester");
         assert_eq!(payload["layer_path"], "/workspace/test");
+    }
+
+    #[test]
+    fn attention_region_circle_lasso_underline_window_and_phone() {
+        // Circle -> bbox & padded crop clamped to surface
+        let mut circle = Map::new();
+        circle.insert("x".into(), json!(40));
+        circle.insert("y".into(), json!(40));
+        circle.insert("r".into(), json!(35));
+        let res = compute_attention_region(&AttentionRegionRequest {
+            kind: "circle".into(),
+            mark: circle,
+            padding_px: 12.0,
+            underline_band_px: 36.0,
+            min_box_px: 8.0,
+            surface_width: Some(1280.0),
+            surface_height: Some(800.0),
+            card_width: 320.0,
+            card_height: 180.0,
+            card_gap: 16.0,
+            preferred_sides: vec!["right".into(), "left".into()],
+            old_window_frame: Some(RegionBox {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 600.0,
+            }),
+            new_window_frame: Some(RegionBox {
+                x: 200.0,
+                y: 100.0,
+                width: 800.0,
+                height: 600.0,
+            }),
+            mirror_rect: None,
+            phone_width: None,
+            phone_height: None,
+            rotation_deg: 0,
+        });
+        assert!(res.ok);
+        assert_eq!(res.bbox.x, 5.0);
+        assert_eq!(res.bbox.y, 5.0);
+        assert_eq!(res.bbox.width, 70.0);
+        assert_eq!(res.bbox.height, 70.0);
+        assert_eq!(res.crop_box.x, 0.0);
+        assert_eq!(res.crop_box.y, 0.0);
+        assert_eq!(res.side_card_anchor.side, "right");
+        let proj = res.projected_box.unwrap();
+        assert_eq!(proj.x, 205.0);
+        assert_eq!(proj.y, 105.0);
+
+        // Underline expands upward by underline_band_px
+        let mut underline = Map::new();
+        underline.insert("x1".into(), json!(100));
+        underline.insert("y1".into(), json!(240));
+        underline.insert("x2".into(), json!(320));
+        underline.insert("y2".into(), json!(242));
+        let ures = compute_attention_region(&AttentionRegionRequest {
+            kind: "underline".into(),
+            mark: underline,
+            padding_px: 8.0,
+            underline_band_px: 40.0,
+            min_box_px: 8.0,
+            surface_width: Some(1000.0),
+            surface_height: Some(1000.0),
+            card_width: 300.0,
+            card_height: 140.0,
+            card_gap: 12.0,
+            preferred_sides: vec![],
+            old_window_frame: None,
+            new_window_frame: None,
+            mirror_rect: Some(RegionBox {
+                x: 0.0,
+                y: 0.0,
+                width: 500.0,
+                height: 1000.0,
+            }),
+            phone_width: Some(390.0),
+            phone_height: Some(780.0),
+            rotation_deg: 0,
+        });
+        assert_eq!(ures.bbox.y, 200.0);
+        assert_eq!(ures.bbox.height, 42.0);
+        let pbox = ures.phone_box.unwrap();
+        assert!((pbox.x - 78.0).abs() < 0.1);
+        assert!((pbox.y - 156.0).abs() < 0.1);
     }
 }

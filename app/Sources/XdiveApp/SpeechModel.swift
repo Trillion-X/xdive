@@ -118,29 +118,110 @@ struct SpeechRecognitionSection: View {
     @ObservedObject var state: AppState
     @StateObject private var models = SpeechModels()
 
+    /// True only when at least one cloud speech-to-text API key is actually configured.
+    static func isCloudSTTConfigured(using keyIsSaved: (String) -> Bool) -> Bool {
+        keyIsSaved("OPENAI_API_KEY") || keyIsSaved("DEEPGRAM_API_KEY") || keyIsSaved("GROQ_API_KEY")
+    }
+
+    /// Builds dropdown options for `Understand speech with`, hiding phantom `Cloud`
+    /// unless a cloud STT provider key is actually configured.
+    static func recognitionOptions(
+        cloudConfigured: Bool,
+        readyModels: [LocalSpeechModel],
+        selectedModelID: String
+    ) -> [ScreenLookDropdownOption<String>] {
+        var options: [ScreenLookDropdownOption<String>] = []
+        if cloudConfigured {
+            options.append(ScreenLookDropdownOption(
+                value: "",
+                label: "Cloud",
+                subtitle: "Streams speech to your configured cloud provider",
+                symbol: "cloud"
+            ))
+        }
+        for model in readyModels {
+            options.append(ScreenLookDropdownOption(
+                value: model.id,
+                label: "\(model.name) (on this computer)",
+                subtitle: model.size,
+                symbol: "desktopcomputer"
+            ))
+        }
+        if options.isEmpty || (!cloudConfigured && selectedModelID.isEmpty && !options.contains(where: { $0.value == "" })) {
+            options.insert(
+                ScreenLookDropdownOption(
+                    value: "",
+                    label: "On-device default",
+                    subtitle: "Runs locally on this computer; download a model below for higher accuracy",
+                    symbol: "desktopcomputer"
+                ),
+                at: 0
+            )
+        }
+        return options
+    }
+
     var body: some View {
+        let cloudConfigured = Self.isCloudSTTConfigured(using: state.keyIsSaved)
+        let readyModels = LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }
+        let dropdownOptions = Self.recognitionOptions(
+            cloudConfigured: cloudConfigured,
+            readyModels: readyModels,
+            selectedModelID: state.speechModel
+        )
+
+        let languageOptions = BrainLaunch.Voice.languages.map {
+            ScreenLookDropdownOption(value: $0.code, label: $0.name, symbol: "globe")
+        }
+
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsSection(title: "Speech recognition") {
-                SettingsRow(
+            SettingsSection(title: "Speech") {
+                SettingsToggleRow(
+                    title: "Voice stays on this computer",
+                    subtitle: LocalSpeechModel.named(state.speechModel).map { "Using \($0.name) on this computer" },
+                    help: SettingsHelpCatalog.voiceLocal,
+                    isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })
+                )
+
+                ScreenLookSettingsRow(
+                    title: "Language",
+                    help: SettingsHelpCatalog.voiceLanguage
+                ) {
+                    ScreenLookDropdown(
+                        selection: Binding(get: { state.voiceLanguage }, set: { code in
+                            state.voiceLanguage = code
+                            state.brainSettingsChanged()
+                        }),
+                        options: languageOptions,
+                        placeholder: "English",
+                        minWidth: 150,
+                        maxWidth: 220,
+                        accessibilityLabel: "Language"
+                    )
+                }
+
+                ScreenLookSettingsRow(
                     title: "Understand speech with",
+                    subtitle: cloudConfigured ? nil : "Cloud hidden until an OpenAI, Deepgram, or Groq key is saved",
                     help: SettingsHelpCatalog.speechRecognition
                 ) {
-                    Picker("Understand speech with", selection: $state.speechModel) {
-                        Text("Cloud").tag("")
-                        ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
-                            Text($0.name + " (on this Mac)").tag($0.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+                    ScreenLookDropdown(
+                        selection: $state.speechModel,
+                        options: dropdownOptions,
+                        placeholder: "On-device default",
+                        minWidth: 180,
+                        maxWidth: 256,
+                        popoverMinWidth: 256,
+                        accessibilityLabel: "Understand speech with"
+                    )
                 }
             }
             .onAppear { models.refresh() }
 
-            SettingsSection(title: "Models on this Mac") {
+            SettingsSection(title: "Models on this computer") {
                 if models.available {
                     if models.needsRuntime {
-                        SettingsRow(
+                        ScreenLookSettingsRow(
                             title: "On-device speech runtime",
                             subtitle: "Included in xdive.dmg; for source builds run: make app"
                         ) {
@@ -151,7 +232,7 @@ struct SpeechRecognitionSection: View {
                     }
                     ForEach(LocalSpeechModel.all) { row($0) }
                 } else {
-                    SettingsRow(
+                    ScreenLookSettingsRow(
                         title: "On-device speech runtime",
                         subtitle: "Requires Python 3.12 or 3.13, then run: make app"
                     ) {
@@ -175,38 +256,37 @@ struct SpeechRecognitionSection: View {
             return models.removalErrors[m.id]
         }()
 
-        return SettingsRow(
+        return ScreenLookSettingsRow(
             title: m.name,
             subtitle: errorLine ?? m.size,
             subtitleColor: errorLine != nil ? P.cutaway : P.ink3,
             help: modelHelp
         ) {
-            HStack(spacing: 8) {
+            HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
                 switch models.state(m.id) {
                 case .checking, .unavailable:
                     ProgressView().controlSize(.small)
                 case .missing, .failed:
-                    Button("Download") { models.install(m.id) { state.speechModel = m.id } }
-                        .buttonStyle(SecondaryButton())
-                        .disabled(models.working != nil || models.needsRuntime)
+                    ScreenLookTactileButton(title: "Download", variant: .secondary) {
+                        models.install(m.id) { state.speechModel = m.id }
+                    }
+                    .disabled(models.working != nil || models.needsRuntime)
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 90)
                     Text("\(Int(p * 100))%")
                         .font(T.mono.monospacedDigit())
                         .foregroundStyle(P.ink2)
-                    Button("Cancel") { models.cancel() }
-                        .buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
+                        models.cancel()
+                    }
                 case .ready:
                     if state.speechModel == m.id {
-                        Text("In use")
-                            .font(T.caption)
-                            .foregroundStyle(P.landed)
+                        ScreenLookBadgePill(text: "In use", tone: P.landed)
                     }
-                    Button("Remove") {
+                    ScreenLookTactileButton(title: "Remove", variant: .secondary) {
                         if state.speechModel == m.id { state.speechModel = "" }
                         models.remove(m.id)
                     }
-                    .buttonStyle(SecondaryButton())
                     .disabled(models.working != nil)
                 }
             }

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import XdiveCore
 
-/// Every example in the machine-readable protocol (protocol/freefall-protocol.v1.json)
+/// Every example in the machine-readable protocol (protocol/xdive-protocol.v1.json)
 /// decodes into the Swift type the spec names for it (`x-swift`), and client
 /// payloads the app builds encode only keys the spec knows.
 /// tests/test_protocol_spec.py checks the same file against the brain and the
@@ -11,7 +11,7 @@ import Testing
     static func specURL() throws -> URL {
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         for _ in 0..<6 {
-            let candidate = dir.appendingPathComponent("protocol/freefall-protocol.v1.json")
+            let candidate = dir.appendingPathComponent("protocol/xdive-protocol.v1.json")
             if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
             dir = dir.deletingLastPathComponent()
         }
@@ -58,6 +58,9 @@ import Testing
         "LiveTranscript": { _ = try JSONDecoder().decode(LiveTranscript.self, from: $0) },
         "LiveActivity": { _ = try JSONDecoder().decode(LiveActivity.self, from: $0) },
         "AXQuery": { _ = try JSONDecoder().decode(AXQuery.self, from: $0) },
+        "SessionSurfaceReport": { _ = try JSONDecoder().decode(SessionSurfaceReport.self, from: $0) },
+        "SessionConfigure": { _ = try JSONDecoder().decode(SessionConfigure.self, from: $0) },
+        "TriggerOperationEvent": { _ = try JSONDecoder().decode(TriggerOperationEvent.self, from: $0) },
     ]
 
     @Test func everySpecExampleDecodesIntoItsSwiftType() throws {

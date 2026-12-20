@@ -1694,8 +1694,17 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        if on == live { return }
-        if !on { wantsLive = false; endLive(notify: true); return }
+        if !on {
+            wantsLive = false
+            if live { endLive(notify: true) }
+            if handsFree {
+                setHandsFree(false)
+            } else if listening {
+                stopListening()
+            }
+            return
+        }
+        if live { return }
         // Decoupled transport: when local STT is active (e.g. parakeet:v3), Live runs local
         // `cascaded_duplex` (EarlybirdStream + hands-free silence_vad) without streaming mic audio to cloud.
         let localCascaded = voiceKeptLocal || voiceStaysLocal
@@ -1737,7 +1746,8 @@ final class AppState: ObservableObject {
 
     func setHandsFree(_ on: Bool) {
         let row = on ? talkModes.first { $0.keeps_listening == true && $0.addressed_only != true }
-                     : talkModes.first { $0.starts.contains(.keyDown) && $0.keeps_listening != true }
+                     : (talkModes.first { $0.starts.contains(.keyDown) && $0.keeps_listening != true }
+                        ?? talkModes.first { $0.keeps_listening != true })
         if let row { companion.talkMode = row.id }
         if on {
             if !listening {

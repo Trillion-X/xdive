@@ -1,5 +1,5 @@
 {
-  "about": "DATA-driven Live Desk policy: bounded multimodal hot ring buffer, monotonic conversation window, open effect registry defaults, and local-first stay_quiet nuance gate. Zero hardcoded harnesses or closed modality/effect enums.",
+  "about": "DATA-driven Live Desk policy: bounded multimodal hot ring buffer, monotonic conversation window, open effect registry defaults, pluggable fail-closed nuance_scorers chain, proactive triggers, and local-first stay_quiet nuance gate. Zero hardcoded harnesses, model names, thresholds, or closed modality/effect enums.",
   "ring": {
     "max_events": 256,
     "window_ms": 300000,
@@ -41,12 +41,194 @@
       "^\\s*hand\\s+out\\s*:"
     ],
     "context_reference_patterns": [
-      "\\b(?:what\\s+i\\s+just\\s+said|what\\s+we\\s+just\\s+talked\\s+about|clip\\s+(?:that|what\\s+i\\s+just\\s+said|the\\s+last)|act\\s+on\\s+that|do\\s+that|fix\\s+that|use\\s+that|send\\s+that|summarize\\s+(?:that|what\\s+i\\s+just\\s+said)|that\\s+last\\s+(?:thing|part|bit|clip|point)|from\\s+earlier|just\\s+now)\\b"
+      "\\b(?:what\\s+i\\s+just\\s+said|what\\s+we\\s+just\\s+talked\\s+about|clip\\s+(?:that|what\\s+i\\s+just\\s+said|the\\s+last)|act\\s+on\\s+that|act\\s+on\\s+what\\s+i\\s+just\\s+said|do\\s+that|fix\\s+that|use\\s+that|send\\s+that|summarize\\s+(?:that|what\\s+i\\s+just\\s+said)|that\\s+last\\s+(?:thing|part|bit|clip|point)|from\\s+earlier|just\\s+now)\\b"
     ],
     "monologue_patterns": [
       "^\\s*(?:chat|guys|y['’]all|stream|viewers|folks)[,!\\s]+",
       "\\b(?:thinking\\s+out\\s+loud|talking\\s+to\\s+myself|just\\s+thinking)\\b"
     ]
+  },
+  "nuance_scorers": {
+    "fail_closed_effect": "stay_quiet",
+    "speaker_reject_effect": "stay_quiet",
+    "default_timeout_ms": 150,
+    "default_abstain_band": [0.35, 0.65],
+    "default_wake_threshold": 0.65,
+    "default_monologue_threshold": 0.65,
+    "monologue_class_labels": [
+      "monologue_or_camera",
+      "monologue",
+      "camera",
+      "audience",
+      "self_talk",
+      "other_person",
+      "ambient",
+      "not_directed",
+      "non_directed",
+      "background"
+    ],
+    "addressed_class_labels": [
+      "addressed",
+      "device_directed",
+      "directed",
+      "assistant",
+      "direct_command",
+      "wake",
+      "command"
+    ],
+    "provenance_fields": [
+      "scorer_id",
+      "model_ref",
+      "confidence",
+      "latency_ms",
+      "provenance"
+    ],
+    "chain": [
+      {
+        "id": "rules_fastpath",
+        "kind": "rules_fastpath",
+        "enabled": true,
+        "order": 10,
+        "model_ref": "data:live-desk.json#rules_fastpath",
+        "target_latency_ms": 2,
+        "timeout_ms": 50,
+        "enforce_timeout": false,
+        "abstain_band": [0.35, 0.65],
+        "monologue_threshold": 0.65,
+        "wake_threshold": 0.65,
+        "fallback": "stay_quiet",
+        "applies_inside_conversation_window": true,
+        "direct_command_override_in_livestream": true,
+        "short_circuit_on_monologue": true,
+        "features": {
+          "obs_live_monologue_score": 0.78,
+          "camera_gaze_lens_values": ["lens", "camera", "audience", "viewer"],
+          "camera_gaze_lens_monologue_score": 0.82,
+          "camera_gaze_screen_values": ["screen", "monitor", "desk", "assistant"],
+          "monologue_pattern_score": 0.85,
+          "livestream_combined_bonus": 0.10,
+          "max_monologue_score": 0.99,
+          "direct_command_patterns": [
+            "^\\s*(?:open|close|run|build|test|fix|edit|show|find|search|send|clip|save|stop|cancel|abort|switch|scroll|click|type|check|deploy|commit|push|pull|recall|read|steer|spawn|list|tell|ask|explain|summarize|write|create|delete|move|copy|rename|focus|mute|unmute|pause|resume|act\\s+on)\\b",
+            "\\b(?:please|can\\s+you|could\\s+you|go\\s+ahead\\s+and)\\b"
+          ],
+          "direct_command_score": 0.85,
+          "addressed_by_name_score": 0.96,
+          "explicit_modality_score": 0.95,
+          "explicit_source_score": 0.95,
+          "conversation_window_score": 0.75,
+          "open_listening_score": 0.75,
+          "unaddressed_ambient_monologue_score": 0.80
+        }
+      },
+      {
+        "id": "onnx_speaker_verify",
+        "kind": "onnx_speaker_verify",
+        "enabled": false,
+        "order": 20,
+        "model_ref": "wespeaker:voxceleb_resnet34_lm.onnx",
+        "local_model_path": "",
+        "timeout_ms": 40,
+        "enforce_timeout": true,
+        "min_similarity": 0.72,
+        "abstain_band": [0.58, 0.72],
+        "fallback": "stay_quiet",
+        "reject_effect": "stay_quiet",
+        "applies_to_modalities": ["voice"],
+        "require_enrolled_voiceprint": true,
+        "on_missing_voiceprint": "pass",
+        "embedding_source": "voiceprint"
+      },
+      {
+        "id": "http_or_local_classifier",
+        "kind": "http_or_local_classifier",
+        "enabled": false,
+        "order": 30,
+        "model_ref": "classifier:valen-3prob-or-saa-sdk-or-lucy-bert",
+        "supported_schemas": [
+          "valen_3prob",
+          "saa_sdk",
+          "lucy_bert",
+          "generic_probs"
+        ],
+        "schema": "valen_3prob",
+        "endpoint_url": "",
+        "local_model_path": "",
+        "timeout_ms": 80,
+        "enforce_timeout": true,
+        "abstain_band": [0.35, 0.65],
+        "monologue_threshold": 0.65,
+        "wake_threshold": 0.65,
+        "fallback": "stay_quiet",
+        "applies_inside_conversation_window": true,
+        "can_promote_unaddressed": false,
+        "feature_inputs": [
+          "text",
+          "obs_live",
+          "camera_gaze",
+          "conversation_active",
+          "surface",
+          "modality",
+          "source",
+          "addressed_actor",
+          "recent_events_count"
+        ]
+      }
+    ]
+  },
+  "proactive_triggers": {
+    "enabled": true,
+    "default_effect": "act_now",
+    "quiet_effect": "stay_quiet",
+    "model_ref": "data:live-desk.json#proactive_triggers",
+    "worker_events": {
+      "needs_input": {
+        "enabled": true,
+        "effect": "act_now",
+        "priority": "high",
+        "should_wake": true,
+        "interrupt_monologue": false,
+        "cooldown_ms": 5000,
+        "confidence": 0.95,
+        "reason": "proactive_worker:needs_input"
+      },
+      "failed": {
+        "enabled": true,
+        "effect": "act_now",
+        "priority": "high",
+        "should_wake": true,
+        "interrupt_monologue": false,
+        "cooldown_ms": 5000,
+        "confidence": 0.92,
+        "reason": "proactive_worker:failed"
+      },
+      "completed": {
+        "enabled": true,
+        "effect": "act_now",
+        "priority": "normal",
+        "should_wake": true,
+        "interrupt_monologue": false,
+        "cooldown_ms": 10000,
+        "confidence": 0.85,
+        "reason": "proactive_worker:completed"
+      }
+    },
+    "screen_delta_voice_cooccurrence": {
+      "enabled": true,
+      "screen_modalities": ["screen_state", "screen_delta"],
+      "voice_modalities": ["voice"],
+      "cooccurrence_window_ms": 15000,
+      "min_voice_chars": 4,
+      "suppress_when_obs_live": true,
+      "suppress_when_camera_gaze_lens": true,
+      "effect": "act_now",
+      "should_wake": true,
+      "confidence": 0.82,
+      "reason": "proactive:screen_delta_voice_cooccurrence",
+      "deictic_patterns": [
+        "\\b(?:this|that|here|there|look\\s+at|what\\s+is\\s+this|why\\s+is\\s+this|fix\\s+this|on\\s+my\\s+screen|right\\s+here|this\\s+error|this\\s+bug)\\b"
+      ]
+    }
   },
   "effects": {
     "unaddressed": "stay_quiet",

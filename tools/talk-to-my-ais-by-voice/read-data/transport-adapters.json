@@ -1,0 +1,107 @@
+{
+  "about": "Open DATA registry of voice transport adapters. Zero closed transport enums in Python; add or extend adapters here or at runtime via register_transport_adapter().",
+  "default_mode": "auto",
+  "auto_mode_alias": "auto",
+  "auto_resolution": {
+    "fake_vendor_adapter": "realtime_native",
+    "local_voice_adapter": "cascaded_duplex",
+    "cloud_live_adapter": "realtime_native",
+    "fallback_adapter": "cascaded_duplex"
+  },
+  "adapters": {
+    "cascaded_duplex": {
+      "id": "cascaded_duplex",
+      "kind": "cascaded_duplex",
+      "description": "Local full-duplex voice pipeline (EarlybirdStream + hands-free EnergyVAD + Smart Turn + Silero + local STT/TTS).",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "audio_rate": 24000,
+      "fps": 1.0,
+      "provider_prefix": "cascaded",
+      "enabled": true
+    },
+    "realtime_native": {
+      "id": "realtime_native",
+      "kind": "realtime_native",
+      "description": "Native bidirectional cloud/provider realtime LiveAgent WebSocket transport.",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": false,
+      "audio_rate": 24000,
+      "enabled": true
+    },
+    "turn_based": {
+      "id": "turn_based",
+      "kind": "turn_based",
+      "description": "Push-to-talk / discrete turn-based voice mode (refuses live_start).",
+      "allows_live_start": false,
+      "duplex": false,
+      "local_voice": true,
+      "refusal_error": "voice_transport_mode is set to turn_based",
+      "enabled": true
+    },
+    "duplex_cascade": {
+      "id": "duplex_cascade",
+      "kind": "cascaded_duplex",
+      "description": "Pluggable cascaded full-duplex descriptor (decoupled local VAD/STT/TTS cascade).",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "audio_rate": 24000,
+      "fps": 1.0,
+      "provider_prefix": "duplex_cascade",
+      "enabled": true
+    },
+    "amphion_live": {
+      "id": "amphion_live",
+      "kind": "external_duplex",
+      "fallback_kind": "cascaded_duplex",
+      "description": "Pluggable Amphion neural full-duplex voice transport descriptor.",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "audio_rate": 24000,
+      "fps": 1.0,
+      "provider_prefix": "amphion_live",
+      "endpoint_env": "XDIVE_AMPHION_LIVE_URL",
+      "enabled": true
+    },
+    "gander": {
+      "id": "gander",
+      "kind": "external_duplex",
+      "fallback_kind": "cascaded_duplex",
+      "description": "Pluggable Gander low-latency voice transport descriptor.",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "audio_rate": 24000,
+      "fps": 1.0,
+      "provider_prefix": "gander",
+      "endpoint_env": "XDIVE_GANDER_LIVE_URL",
+      "enabled": true
+    },
+    "gpt_live": {
+      "id": "gpt_live",
+      "kind": "realtime_native",
+      "description": "Pluggable OpenAI Realtime / GPT Live native full-duplex descriptor.",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": false,
+      "default_provider": "openai-realtime:gpt-realtime-2.1",
+      "audio_rate": 24000,
+      "enabled": true
+    },
+    "gemini_live_duplex": {
+      "id": "gemini_live_duplex",
+      "kind": "realtime_native",
+      "description": "Pluggable Gemini Interactions full-duplex Live descriptor.",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": false,
+      "default_provider": "gemini-duplex:gemini-live-duplex-1",
+      "audio_rate": 24000,
+      "enabled": true
+    }
+  }
+}

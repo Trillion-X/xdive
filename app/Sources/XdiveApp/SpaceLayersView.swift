@@ -611,6 +611,13 @@ struct SpaceLayersView: View {
 
     @ViewBuilder
     private var sectionsContent: some View {
+        LayersStackMiniPreview(
+            layers: controller.layers,
+            activeLayerID: controller.activeLayerID,
+            soloLayerID: controller.soloLayerID,
+            onSelectLayer: { controller.selectActiveLayer($0) }
+        )
+
         if controller.isOffline && controller.layers.isEmpty {
             offlineEmptyCard
         } else {
@@ -645,7 +652,7 @@ struct SpaceLayersView: View {
 
     private static let layersHelp = SettingHelpContent(
         id: "settings.space-layers",
-        title: "On-screen layers",
+        title: "Layers",
         summary: "Organize marks, notes, and placed items into stacked layers. Solo a layer to focus on it, or toggle Drawing tools (⌘⇧D) to draw and edit live on screen."
     )
 
@@ -662,39 +669,34 @@ struct SpaceLayersView: View {
         }()
 
         return SettingsSection(title: "Workspace") {
-            SettingsRow(title: "On-screen layers", subtitle: subtitle, help: Self.layersHelp) {
-                HStack(spacing: 8) {
-                    Button {
+            ScreenLookSettingsRow(
+                title: "Layers",
+                subtitle: subtitle,
+                help: Self.layersHelp,
+                preventTitleTruncation: true
+            ) {
+                HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                    ScreenLookTactileButton(
+                        title: "New layer",
+                        symbol: "plus",
+                        variant: .secondary,
+                        accessibilityLabelText: "New layer"
+                    ) {
                         withAnimation(Theme.Motion.snappy) {
                             controller.isAddingLayer.toggle()
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text("New layer")
-                        }
                     }
-                    .buttonStyle(SecondaryButton())
-                    .fixedSize()
-                    .accessibilityLabel("New layer")
 
-                    Button {
+                    ScreenLookTactileButton(
+                        title: "Drawing tools",
+                        symbol: "pencil.and.outline",
+                        shortcut: "⌘⇧D",
+                        variant: .secondary,
+                        tooltip: "Open the Drawing and Layers toolbar (⌘⇧D)",
+                        accessibilityLabelText: "Open Drawing and Layers toolbar"
+                    ) {
                         controller.openDrawingToolbar()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "pencil.and.outline")
-                                .font(.system(size: 11, weight: .medium))
-                            Text("Drawing tools")
-                            Text("⌘⇧D")
-                                .font(T.mono)
-                                .foregroundStyle(P.ink3)
-                        }
                     }
-                    .buttonStyle(SecondaryButton())
-                    .fixedSize()
-                    .help("Open the Drawing and Layers toolbar (⌘⇧D)")
-                    .accessibilityLabel("Open Drawing and Layers toolbar")
                 }
             }
 
@@ -705,60 +707,51 @@ struct SpaceLayersView: View {
     }
 
     private var newLayerFormRow: some View {
-        let isDark = colorScheme == .dark
+        let parentOptions: [ScreenLookDropdownOption<String>] = [
+            ScreenLookDropdownOption(value: "", label: "Top level", symbol: "square.3.layers.3d")
+        ] + controller.layers.map { layer in
+            ScreenLookDropdownOption(value: layer.id, label: layer.title, symbol: "arrow.turn.down.right")
+        }
+
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                TextField("Layer name (for example: Review notes)", text: $controller.draftTitle)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .foregroundStyle(P.ink)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                            .fill(isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.045))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                            .strokeBorder(P.glassBorder, lineWidth: 0.5)
-                    )
-                    .onSubmit {
-                        Task { await controller.createLayer(title: controller.draftTitle, parentLayerID: controller.draftParentID) }
-                    }
-
-                if !controller.layers.isEmpty {
-                    Picker("Nest under", selection: Binding(
-                        get: { controller.draftParentID ?? "" },
-                        set: { controller.draftParentID = $0.isEmpty ? nil : $0 }
-                    )) {
-                        Text("Top level").tag("")
-                        ForEach(controller.layers) { layer in
-                            Text(layer.title).tag(layer.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 150)
-                    .accessibilityLabel("Nest under layer")
-                }
-
-                Button("Add") {
+            HStack(spacing: 8) {
+                ScreenLookTextField(
+                    placeholder: "Layer name (for example: Review notes)",
+                    text: $controller.draftTitle
+                ) {
                     Task { await controller.createLayer(title: controller.draftTitle, parentLayerID: controller.draftParentID) }
                 }
-                .buttonStyle(SecondaryButton())
+
+                if !controller.layers.isEmpty {
+                    ScreenLookDropdown(
+                        selection: Binding(
+                            get: { controller.draftParentID ?? "" },
+                            set: { controller.draftParentID = $0.isEmpty ? nil : $0 }
+                        ),
+                        options: parentOptions,
+                        placeholder: "Top level",
+                        minWidth: 132,
+                        maxWidth: 164,
+                        accessibilityLabel: "Nest under layer"
+                    )
+                }
+
+                ScreenLookTactileButton(title: "Add", variant: .primary) {
+                    Task { await controller.createLayer(title: controller.draftTitle, parentLayerID: controller.draftParentID) }
+                }
                 .disabled(controller.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                Button("Cancel") {
+                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     withAnimation(Theme.Motion.snappy) {
                         controller.draftTitle = ""
                         controller.draftParentID = nil
                         controller.isAddingLayer = false
                     }
                 }
-                .buttonStyle(LinkButton(color: P.ink2))
             }
         }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, SettingsMetrics.rowVerticalPadding)
+        .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+        .padding(.vertical, ScreenLookMetrics.rowVerticalPadding)
     }
 
     private var stackedLayersSection: some View {
@@ -899,45 +892,188 @@ struct SpaceLayerItemRow: View {
             .accessibilityLabel("Select layer \(layer.title)")
             .accessibilityAddTraits(isActive ? .isSelected : [])
 
-            Button(action: onToggleSolo) {
-                Text("Solo")
-                    .font(.system(size: 11, weight: isSolo ? .semibold : .medium))
-                    .foregroundStyle(isSolo ? P.ink : P.ink2)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .fill(isSolo
-                                ? (isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.10))
-                                : (isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .strokeBorder(isSolo ? P.hairlineStrong : P.glassBorder, lineWidth: 0.5)
-                    )
-            }
-            .buttonStyle(TactilePressStyle())
-            .help(isSolo ? "Show all layers" : "Show only this layer")
-            .accessibilityLabel(isSolo ? "Un-solo \(layer.title)" : "Solo \(layer.title)")
+            HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                ScreenLookTactileButton(
+                    title: "Solo",
+                    variant: isSolo ? .secondary : .subtle,
+                    isActive: isSolo,
+                    height: 26,
+                    cornerRadius: ScreenLookMetrics.nestedCornerRadius,
+                    tooltip: isSolo ? "Show all layers" : "Show only this layer",
+                    accessibilityLabelText: isSolo ? "Un-solo \(layer.title)" : "Solo \(layer.title)",
+                    action: onToggleSolo
+                )
 
-            Button(action: onToggleVisibility) {
-                Image(systemName: layer.visible ? "eye" : "eye.slash")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(layer.visible ? P.ink2 : P.ink3)
-                    .frame(width: 28, height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .fill(layer.visible ? Color.clear : (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.04)))
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+                ScreenLookTactileButton(
+                    symbol: layer.visible ? "eye" : "eye.slash",
+                    variant: .subtle,
+                    isActive: !layer.visible,
+                    height: 26,
+                    cornerRadius: ScreenLookMetrics.nestedCornerRadius,
+                    tooltip: layer.visible ? "Hide layer" : "Show layer",
+                    accessibilityLabelText: layer.visible ? "Hide \(layer.title)" : "Show \(layer.title)",
+                    action: onToggleVisibility
+                )
             }
-            .buttonStyle(TactilePressStyle())
-            .help(layer.visible ? "Hide layer" : "Show layer")
-            .accessibilityLabel(layer.visible ? "Hide \(layer.title)" : "Show \(layer.title)")
         }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, SettingsMetrics.rowVerticalPadding)
-        .frame(minHeight: SettingsMetrics.rowMinHeight)
+        .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+        .padding(.vertical, ScreenLookMetrics.rowVerticalPadding)
+        .frame(minHeight: ScreenLookMetrics.rowMinHeight)
         .opacity(isDimmedByOtherSolo ? 0.55 : 1.0)
+    }
+}
+
+// MARK: - Interactive Minimalist Layers Visual Explainer (`LayersStackMiniPreview`)
+
+/// Crisp 3-second interactive visual explainer at the top of Settings > Layers demonstrating
+/// stacked transparent actor layers floating above the desktop. Clicking a plane selects it;
+/// soloing or hiding layers below reflects live in the stack.
+struct LayersStackMiniPreview: View {
+    let layers: [SpaceLayerRow]
+    let activeLayerID: String?
+    let soloLayerID: String?
+    let onSelectLayer: (String) -> Void
+
+    @ViewState private var hoveredID: String? = nil
+    @Environment(\.colorScheme) private var colorScheme
+
+    private struct PreviewPlane: Identifiable {
+        let id: String
+        let title: String
+        let actorLabel: String
+        let accent: Color
+        let symbol: String
+        let visible: Bool
+        let isReal: Bool
+    }
+
+    private var planes: [PreviewPlane] {
+        let accents: [Color] = [P.sky, P.canopy, P.landed, P.hold]
+        let symbols = ["pencil.tip", "sparkles", "hand.point.up.left", "note.text"]
+        if layers.isEmpty {
+            return [
+                PreviewPlane(id: "demo-base", title: "Your canvas", actorLabel: "You", accent: P.sky, symbol: "pencil.tip", visible: true, isReal: false),
+                PreviewPlane(id: "demo-agent", title: "AI callouts", actorLabel: "Agent", accent: P.canopy, symbol: "sparkles", visible: true, isReal: false),
+                PreviewPlane(id: "demo-notes", title: "Review pins", actorLabel: "Teammate", accent: P.landed, symbol: "mappin", visible: true, isReal: false),
+            ]
+        }
+        return Array(layers.prefix(4).enumerated()).map { idx, row in
+            PreviewPlane(
+                id: row.id,
+                title: row.title,
+                actorLabel: row.actorName,
+                accent: accents[idx % accents.count],
+                symbol: symbols[idx % symbols.count],
+                visible: row.visible,
+                isReal: true
+            )
+        }
+    }
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let items = planes
+
+        SettingsGroupCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 14) {
+                    ZStack(alignment: .center) {
+                        // Subtle base desktop sheet
+                        RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                            .fill(isDark ? Color.white.opacity(0.03) : Color.black.opacity(0.025))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                                    .strokeBorder(P.hairline, style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                            )
+                            .frame(width: 196, height: 64)
+                            .offset(x: -10, y: 18)
+
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, plane in
+                            let isSolo = soloLayerID == plane.id
+                            let isActive = activeLayerID == plane.id || (!plane.isReal && index == 1)
+                            let dimmedBySolo = soloLayerID != nil && !isSolo
+                            let effectiveOpacity: Double = !plane.visible ? 0.22 : (dimmedBySolo ? 0.30 : 1.0)
+                            let isHovered = hoveredID == plane.id
+                            let xShift = CGFloat(index) * 14 - CGFloat(items.count - 1) * 7
+                            let yShift = CGFloat(items.count - 1 - index) * 12 - 14 + (isSolo || isHovered ? -4 : 0)
+
+                            Button {
+                                if plane.isReal {
+                                    onSelectLayer(plane.id)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: plane.symbol)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(plane.accent)
+                                        .frame(width: 18, height: 18)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .fill(plane.accent.opacity(isDark ? 0.20 : 0.14))
+                                        )
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(plane.title)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(P.ink)
+                                            .lineLimit(1)
+                                        Text(plane.actorLabel)
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(P.ink3)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if isSolo {
+                                        Text("Solo")
+                                            .font(.system(size: 8.5, weight: .bold))
+                                            .foregroundStyle(P.canopy)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(Capsule().fill(P.canopySoft))
+                                    }
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .frame(width: 176, height: 34)
+                                .background(
+                                    RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                                        .fill(isDark ? Color(.sRGB, red: 0.16, green: 0.17, blue: 0.19, opacity: 0.92) : Color.white.opacity(0.95))
+                                        .shadow(color: Color.black.opacity(isDark ? 0.30 : 0.08), radius: 5, y: 2)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                                        .strokeBorder(
+                                            isSolo ? P.canopy : (isActive ? plane.accent.opacity(0.65) : P.glassBorder),
+                                            lineWidth: (isSolo || isActive) ? 1.1 : 0.65
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .opacity(effectiveOpacity)
+                            .offset(x: xShift, y: yShift)
+                            .onHover { over in
+                                hoveredID = over ? plane.id : (hoveredID == plane.id ? nil : hoveredID)
+                            }
+                            .accessibilityLabel("Preview layer \(plane.title)")
+                        }
+                    }
+                    .frame(width: 230, height: 96)
+                    .animation(Theme.Motion.snappy, value: activeLayerID)
+                    .animation(Theme.Motion.snappy, value: soloLayerID)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Stacked actor layers")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(P.ink)
+                        Text("Every person and AI draws on their own transparent sheet above your apps. Hide a noisy layer or solo one to focus.")
+                            .font(T.caption)
+                            .foregroundStyle(P.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+            .padding(.vertical, 12)
+        }
     }
 }

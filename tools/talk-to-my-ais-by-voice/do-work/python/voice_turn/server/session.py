@@ -14,6 +14,7 @@ from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
 from io import BytesIO
+from pathlib import Path
 
 from PIL import Image
 
@@ -107,6 +108,134 @@ TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that g
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
 MAX_AGENT_VOICES = 64
+
+# ---------------------------------------------------------------------------
+# Open DATA-driven Voice Transport Adapter Registry (zero closed transport enums)
+# ---------------------------------------------------------------------------
+
+_TRANSPORT_TOOL_ROOT = Path(__file__).resolve().parents[4]
+_DEFAULT_TRANSPORT_ADAPTERS_PATH = _TRANSPORT_TOOL_ROOT / "read-data" / "transport-adapters.json"
+_TRANSPORT_CFG_CACHE: tuple[str, float, dict] | None = None
+_RUNTIME_TRANSPORT_ADAPTERS: dict[str, dict] = {}
+_RUNTIME_TRANSPORT_HOOKS: dict[str, tuple[object | None, object | None]] = {}
+
+
+def load_transport_adapters_config(path: Path | str | None = None) -> dict:
+    """Read `read-data/transport-adapters.json` (or `XDIVE_TRANSPORT_ADAPTERS_CONFIG`), cached by mtime."""
+    global _TRANSPORT_CFG_CACHE
+    env_path = os.environ.get("XDIVE_TRANSPORT_ADAPTERS_CONFIG")
+    target = (
+        Path(path)
+        if path is not None
+        else (Path(env_path).expanduser() if env_path else _DEFAULT_TRANSPORT_ADAPTERS_PATH)
+    )
+    key = str(target)
+    try:
+        mtime = target.stat().st_mtime
+    except OSError:
+        return {}
+    if _TRANSPORT_CFG_CACHE is not None and _TRANSPORT_CFG_CACHE[0] == key and _TRANSPORT_CFG_CACHE[1] == mtime:
+        return _TRANSPORT_CFG_CACHE[2]
+    try:
+        parsed = json.loads(target.read_text(encoding="utf-8"))
+        data = parsed if isinstance(parsed, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    _TRANSPORT_CFG_CACHE = (key, mtime, data)
+    return data
+
+
+def register_transport_adapter(
+    name: str,
+    descriptor: dict | object | None = None,
+    *,
+    starter=None,
+    stopper=None,
+) -> dict:
+    """Register (or update) an open voice transport adapter at runtime without code changes."""
+    clean = str(name or "").strip().lower()
+    if not clean or len(clean) > 64 or not clean.isprintable():
+        raise ValueError("invalid transport adapter name")
+    if callable(descriptor) and starter is None:
+        starter = descriptor
+        desc: dict = {}
+    elif isinstance(descriptor, dict):
+        desc = dict(descriptor)
+    elif descriptor is None:
+        desc = {}
+    else:
+        raise TypeError("transport adapter descriptor must be a dict, callable starter, or None")
+    if starter is not None and not callable(starter):
+        raise TypeError("transport adapter starter must be callable")
+    if stopper is not None and not callable(stopper):
+        raise TypeError("transport adapter stopper must be callable")
+    desc.setdefault("id", clean)
+    desc.setdefault("kind", "custom_runtime" if starter is not None else "cascaded_duplex")
+    desc.setdefault("allows_live_start", True)
+    desc.setdefault("enabled", True)
+    _RUNTIME_TRANSPORT_ADAPTERS[clean] = desc
+    if starter is not None or stopper is not None:
+        _RUNTIME_TRANSPORT_HOOKS[clean] = (starter, stopper)
+    else:
+        _RUNTIME_TRANSPORT_HOOKS.pop(clean, None)
+    return dict(desc)
+
+
+def unregister_transport_adapter(name: str) -> dict | None:
+    """Remove a runtime-registered transport adapter (mainly for test cleanup)."""
+    clean = str(name or "").strip().lower()
+    _RUNTIME_TRANSPORT_HOOKS.pop(clean, None)
+    return _RUNTIME_TRANSPORT_ADAPTERS.pop(clean, None)
+
+
+def list_transport_adapters(config_path: Path | str | None = None) -> dict[str, dict]:
+    """Return all enabled voice transport adapter descriptors merged from DATA + runtime registrations."""
+    data = load_transport_adapters_config(config_path)
+    raw_adapters = data.get("adapters") if isinstance(data.get("adapters"), dict) else {}
+    merged: dict[str, dict] = {}
+    for k, v in raw_adapters.items():
+        if not isinstance(v, dict):
+            continue
+        clean = str(k or "").strip().lower()
+        if not clean:
+            continue
+        if v.get("enabled", True) is False:
+            continue
+        entry = dict(v)
+        entry.setdefault("id", clean)
+        merged[clean] = entry
+    for k, v in _RUNTIME_TRANSPORT_ADAPTERS.items():
+        if v.get("enabled", True) is False:
+            merged.pop(k, None)
+            continue
+        entry = dict(merged.get(k, {}))
+        entry.update(v)
+        entry.setdefault("id", k)
+        merged[k] = entry
+    return merged
+
+
+def get_transport_adapter(name: str, config_path: Path | str | None = None) -> dict | None:
+    clean = str(name or "").strip().lower()
+    if not clean:
+        return None
+    return list_transport_adapters(config_path=config_path).get(clean)
+
+
+def is_valid_voice_transport_mode(
+    mode: str,
+    *,
+    allow_auto: bool = True,
+    config_path: Path | str | None = None,
+) -> bool:
+    clean = str(mode or "").strip().lower()
+    if not clean or len(clean) > 64 or not clean.isprintable():
+        return False
+    data = load_transport_adapters_config(config_path)
+    auto_alias = str(data.get("auto_mode_alias") or data.get("default_mode") or "auto").strip().lower()
+    if allow_auto and clean == auto_alias:
+        return True
+    return get_transport_adapter(clean, config_path=config_path) is not None
 
 
 def said_only(lines):
@@ -543,8 +672,8 @@ class Session:
                 default_recent=self.memory_store.default_recent_turns,
                 memory_store=self.memory_store,
             )
-        # Live Desk: bounded multimodal hot ring buffer + local-first stay_quiet nuance gate.
-        self.live_desk = live_desk.LiveDesk(cfg=cfg)
+        # Live Desk: bounded multimodal hot ring buffer + pluggable fail-closed nuance gate (persists quiet events to Warm FTS5).
+        self.live_desk = live_desk.LiveDesk(cfg=cfg, memory_store=self.memory_store)
         # Replace hardcoded 5-minute hot window cliff with configurable memory_hot_window_ms / max_events.
         cfg_hot_win = getattr(cfg, "memory_hot_window_ms", None)
         if isinstance(cfg_hot_win, int) and cfg_hot_win >= 0:
@@ -554,13 +683,16 @@ class Session:
             self.live_desk.ring.max_events = max(self.live_desk.ring.max_events, cfg_hot_max)
         self.live_desk_quiet_by_default: bool | None = None
         self.live_desk_conversation_window_ms: int | None = None
-        # Voice transport mode & cascaded_duplex state (decouples local STT from blocking Live mode).
+        # Voice transport mode & open adapter state (DATA transport-adapters.json + runtime registry).
         self.voice_transport_mode: str | None = None
         self.live_transport_mode: str | None = None
         self.cascaded_live: bool = False
         self._cascaded_earlybird = None
         self._cascaded_created_vad: bool = False
         self._cascaded_early_text: str | None = None
+        self._custom_live_active: bool = False
+        self._custom_live_stopper = None
+        self._custom_live_descriptor: dict | None = None
         # Live watch (watch/): words on screen, progress speech and each job's live-watch link, from real events only.
         self.watch = Watch(cfg.data_dir, say=lambda line: self.speaker is not None and self.speaker.say(line, self.agent_voice(PLANNER_NAME)))
         self.fast_words = set()  # fast-first-words answers being spoken now (held so none is collected mid-line)
@@ -756,7 +888,7 @@ class Session:
             if not isinstance(vtm, str) or len(vtm) > 64 or not vtm.isprintable():
                 raise ValueError("invalid voice_transport_mode")
             cleaned_vtm = vtm.strip().lower()
-            if cleaned_vtm and cleaned_vtm not in ("auto", "realtime_native", "cascaded_duplex", "turn_based"):
+            if cleaned_vtm and not is_valid_voice_transport_mode(cleaned_vtm, allow_auto=True):
                 raise ValueError("invalid voice_transport_mode")
             self.voice_transport_mode = cleaned_vtm or None
         voices = await self.speaker.voices() if self.speaker else None
@@ -1820,7 +1952,7 @@ class Session:
             if plan_targets and ack_mode == "ack_and_deliver" and fast_policy != "ack_and_deliver":
                 ack_mode = "silent_ack"
 
-            # Local-first Live Desk hot ring buffer + stay_quiet nuance gate (zero wakes & zero cloud calls on ambient banter).
+            # Local-first Live Desk hot ring buffer + pluggable fail-closed stay_quiet nuance gate (zero wakes & zero cloud calls on ambient banter).
             explicit_addressed = next(
                 (t["name"] for t in plan_targets if t.get("matched_by") in ("name", "all", "hand_out")),
                 None,
@@ -1828,14 +1960,17 @@ class Session:
             if explicit_addressed is None and named is not None and named[1] is not None:
                 explicit_addressed = named[1]
             known_names = [a["name"] for a in actor_entries if a.get("name")]
-            desk_decision, _ = self.live_desk.handle_event(
+            desk_decision, _ = await self.live_desk.handle_event_async(
                 text,
                 modality="voice",
                 actor="person",
                 source=source,
+                surface=surface,
                 addressed_actor=explicit_addressed,
                 known_actors=known_names,
                 quiet_by_default=quiet_gate_active,
+                obs_live=bool(self.state.get("obs_live", False)),
+                camera_gaze=self.state.get("camera_gaze"),
             )
             if desk_decision.effect == "stay_quiet" or not desk_decision.should_wake:
                 clock.mark("handoff_done")
@@ -1852,6 +1987,7 @@ class Session:
                     targets=[],
                     delivered=[],
                     reason=desk_decision.reason,
+                    nuance_metadata=dict(desk_decision.metadata),
                     elapsed_us=plan.get("elapsed_us", 0),
                 )
                 return
@@ -3107,29 +3243,33 @@ class Session:
 
     @property
     def live_active(self) -> bool:
-        """True while either a native realtime LiveAgent OR local cascaded_duplex Live session is active."""
-        return self.live is not None or self.cascaded_live
+        """True while a native realtime LiveAgent, local cascaded_duplex, or custom transport adapter is active."""
+        return self.live is not None or self.cascaded_live or self._custom_live_active
 
     def resolved_voice_transport_mode(self, provider: str | None = None) -> str:
-        """Resolve DATA voice transport mode (`auto` -> `realtime_native` or `cascaded_duplex`, or explicit mode).
+        """Resolve DATA voice transport mode via `read-data/transport-adapters.json` + runtime registry.
 
-        Decouples local STT (e.g. `parakeet:v3`) from hard-blocking Live mode: when voice stays local
-        and no cloud realtime provider is explicitly forced, `auto` selects `cascaded_duplex` instead
-        of refusing Live mode.
+        Zero closed transport enums: any adapter declared in DATA or registered via
+        `register_transport_adapter()` resolves directly; `auto` uses DATA `auto_resolution`.
         """
+        cfg_data = load_transport_adapters_config()
+        auto_alias = str(cfg_data.get("auto_mode_alias") or cfg_data.get("default_mode") or "auto").strip().lower()
         raw = (
             self.voice_transport_mode
-            or str(getattr(self.cfg, "voice_transport_mode", "auto") or "auto")
+            or str(getattr(self.cfg, "voice_transport_mode", auto_alias) or auto_alias)
         ).strip().lower()
-        if raw in ("realtime_native", "cascaded_duplex", "turn_based"):
+        if raw and raw != auto_alias and get_transport_adapter(raw) is not None:
             return raw
+        auto_rules = cfg_data.get("auto_resolution") if isinstance(cfg_data.get("auto_resolution"), dict) else {}
         spec = provider if isinstance(provider, str) and provider.strip() else str(self.cfg.live_provider or "")
         vendor = split_spec(spec)[0] if spec else ""
         if vendor == "fake":
-            return "realtime_native"
+            return str(auto_rules.get("fake_vendor_adapter") or "realtime_native")
         if voice_stays_local(self.cfg):
-            return "cascaded_duplex"
-        return "realtime_native" if spec else "cascaded_duplex"
+            return str(auto_rules.get("local_voice_adapter") or "cascaded_duplex")
+        if spec:
+            return str(auto_rules.get("cloud_live_adapter") or "realtime_native")
+        return str(auto_rules.get("fallback_adapter") or "cascaded_duplex")
 
     def _build_cascaded_vad(self) -> EnergyVAD:
         """Create hands-free EnergyVAD + Smart Turn + Silero for cascaded_duplex Live mode."""
@@ -3156,8 +3296,14 @@ class Session:
             silero=self.silero_model(),
         )
 
-    async def _start_cascaded_duplex(self) -> None:
+    async def _start_cascaded_duplex(
+        self,
+        *,
+        transport_name: str = "cascaded_duplex",
+        descriptor: dict | None = None,
+    ) -> None:
         """Start local full-duplex Live pipeline (EarlybirdStream + hands-free silence_vad + local STT)."""
+        desc = descriptor if isinstance(descriptor, dict) else (get_transport_adapter(transport_name) or {})
         if self.silence_vad is None:
             self.silence_vad = self._build_cascaded_vad()
             self._cascaded_created_vad = True
@@ -3169,17 +3315,20 @@ class Session:
             self._cascaded_earlybird = None
         self._cascaded_early_text = None
         self.cascaded_live = True
-        self.live_transport_mode = "cascaded_duplex"
+        self.live_transport_mode = transport_name
         self.drop_audio()
         self.audio_overflow = False
-        provider_label = f"cascaded:{self.cfg.stt}"
+        prefix = str(desc.get("provider_prefix") or "cascaded").strip() or "cascaded"
+        fps = float(desc.get("fps", 1.0))
+        audio_rate = int(desc.get("audio_rate", 24000))
+        provider_label = f"{prefix}:{self.cfg.stt}"
         await self.emit(
             "live.state",
             on=True,
             provider=provider_label,
-            transport="cascaded_duplex",
-            fps=1.0,
-            audio_rate=24000,
+            transport=transport_name,
+            fps=fps,
+            audio_rate=audio_rate,
             earlybird=self._cascaded_earlybird is not None,
         )
         if not self.turn_busy():
@@ -3189,39 +3338,79 @@ class Session:
         _live_mod = _runtime.sibling_pkg("route-model-calls", "live", subpath="src")
         LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend = _live_mod.LiveAgent, _live_mod.ProviderGrounder, _live_mod.Resolver, _live_mod.fallbacks, _live_mod.make_backend
 
-        if self.live is not None or self.cascaded_live or self.guard_tripped():
+        if self.live_active or self.guard_tripped():
             return
         self.live_starts += 1  # before any await or refusal: this attempt reports for itself
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
+        cfg_data = load_transport_adapters_config()
+        auto_alias = str(cfg_data.get("auto_mode_alias") or cfg_data.get("default_mode") or "auto").strip().lower()
         if transport_mode is not None:
-            if not isinstance(transport_mode, str) or transport_mode.strip().lower() not in (
-                "",
-                "auto",
-                "realtime_native",
-                "cascaded_duplex",
-                "turn_based",
-            ):
+            if not isinstance(transport_mode, str):
                 raise ValueError("invalid voice_transport_mode")
-        spec = provider or cfg.live_provider
+            cleaned_tm = transport_mode.strip().lower()
+            if cleaned_tm and not is_valid_voice_transport_mode(cleaned_tm, allow_auto=True):
+                raise ValueError("invalid voice_transport_mode")
         mode = (
             transport_mode.strip().lower()
-            if isinstance(transport_mode, str) and transport_mode.strip() and transport_mode.strip().lower() != "auto"
+            if isinstance(transport_mode, str) and transport_mode.strip() and transport_mode.strip().lower() != auto_alias
             else self.resolved_voice_transport_mode(provider=provider)
         )
-        if mode == "turn_based":
+        adapter = get_transport_adapter(mode)
+        if adapter is None:
+            raise ValueError("invalid voice_transport_mode")
+        spec = provider or adapter.get("default_provider") or cfg.live_provider
+        if adapter.get("allows_live_start") is False:
+            refusal = str(adapter.get("refusal_error") or f"voice_transport_mode is set to {mode}")
             await self.emit(
                 "live.state",
                 on=False,
                 provider=redact(str(spec or "")[:256]),
-                transport="turn_based",
-                error="voice_transport_mode is set to turn_based",
+                transport=mode,
+                error=refusal,
             )
-            raise LiveStartError("voice_transport_mode is set to turn_based")
-        if mode == "cascaded_duplex":
-            await self._start_cascaded_duplex()
+            raise LiveStartError(refusal)
+        hooks = _RUNTIME_TRANSPORT_HOOKS.get(mode)
+        if hooks is not None and callable(hooks[0]):
+            starter, stopper = hooks
+            self._custom_live_descriptor = dict(adapter)
+            self._custom_live_stopper = stopper if callable(stopper) else None
+            try:
+                res = starter(self, provider=spec, speak=speak, descriptor=dict(adapter))
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception as exc:
+                self._custom_live_active = False
+                self._custom_live_stopper = None
+                self._custom_live_descriptor = None
+                reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+                await self.emit("live.state", on=False, provider=redact(str(spec or mode)[:256]), transport=mode, error=reason)
+                raise LiveStartError(reason) from None
+            self._custom_live_active = True
+            self.live_transport_mode = mode
+            self.drop_audio()
+            self.audio_overflow = False
+            await self.emit(
+                "live.state",
+                on=True,
+                provider=redact(str(adapter.get("provider_label") or spec or mode)[:256]),
+                transport=mode,
+                fps=float(adapter.get("fps", 1.0)),
+                audio_rate=int(adapter.get("audio_rate", 24000)),
+            )
+            if not self.turn_busy():
+                await self.label("Listening")
             return
+        adapter_kind = str(adapter.get("kind") or "").strip().lower()
+        fallback_kind = str(adapter.get("fallback_kind") or "").strip().lower()
+        if adapter_kind == "cascaded_duplex" or (adapter_kind == "external_duplex" and fallback_kind == "cascaded_duplex"):
+            await self._start_cascaded_duplex(transport_name=mode, descriptor=adapter)
+            return
+        if adapter_kind == "external_duplex":
+            reason = f"external transport adapter {mode!r} has no runtime starter registered"
+            await self.emit("live.state", on=False, provider=redact(str(spec or mode)[:256]), transport=mode, error=reason)
+            raise LiveStartError(reason)
         # The app that started the brain sends the user's Live choice; any
         # other client picks only what the brain's config allows (#957/#958).
         if provider and not self.owner:
@@ -3277,14 +3466,14 @@ class Session:
         if n:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
         self.live = agent
-        self.live_transport_mode = "realtime_native"
+        self.live_transport_mode = mode
         self.drop_audio()
         self.audio_overflow = False
         await self.emit(
             "live.state",
             on=True,
             provider=backend.name,
-            transport="realtime_native",
+            transport=mode,
             fps=backend.max_fps,
             audio_rate=24000,
         )
@@ -3293,8 +3482,36 @@ class Session:
             await self.label("Listening")
 
     async def live_stop(self, notify=True, *, disconnected=False):
+        if self._custom_live_active:
+            starts = self.live_starts
+            mode = self.live_transport_mode or "custom"
+            stopper = self._custom_live_stopper
+            desc = self._custom_live_descriptor or {}
+            self._custom_live_active = False
+            self._custom_live_stopper = None
+            self._custom_live_descriptor = None
+            self.live_transport_mode = None
+            try:
+                if callable(stopper):
+                    res = stopper(self, notify=notify, disconnected=disconnected, descriptor=desc)
+                    if asyncio.iscoroutine(res):
+                        await res
+            finally:
+                if notify and not self.live_active and self.live_starts == starts:
+                    detail = {"error": "live session closed"} if disconnected else {}
+                    await self.emit(
+                        "live.state",
+                        on=False,
+                        provider=redact(str(desc.get("provider_label") or mode)[:256]),
+                        transport=mode,
+                        **detail,
+                    )
+            return
         if self.cascaded_live:
             starts = self.live_starts
+            mode = self.live_transport_mode or "cascaded_duplex"
+            desc = get_transport_adapter(mode) or {}
+            prefix = str(desc.get("provider_prefix") or "cascaded").strip() or "cascaded"
             self.cascaded_live = False
             self.live_transport_mode = None
             self._cascaded_earlybird = None
@@ -3307,8 +3524,8 @@ class Session:
                 await self.emit(
                     "live.state",
                     on=False,
-                    provider=f"cascaded:{self.cfg.stt}",
-                    transport="cascaded_duplex",
+                    provider=f"{prefix}:{self.cfg.stt}",
+                    transport=mode,
                     **detail,
                 )
             return

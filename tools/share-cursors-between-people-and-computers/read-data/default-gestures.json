@@ -1,9 +1,11 @@
 {
-  "_what": "Default preconfigured gesture-to-action bindings for share-cursors-between-people-and-computers (do-work/gesture_tracker.py). Pure DATA: every actor profile inherits these defaults and may override or disable any binding without modifying this file.",
-  "schema": "trillion.gesture-bindings.v1",
+  "_what": "Open DATA gesture-to-action and steering tables for share-cursors-between-people-and-computers (do-work/gesture_tracker.py). Pure DATA: every actor profile and mode inherits these defaults and may add, override, or disable any gesture binding without code changes. Zero closed enums and zero hardcoded app names.",
+  "schema": "trillion.gesture-bindings.v2",
   "dwell_seconds": {
     "palm": 0.75,
-    "middle_pinch": 0.28
+    "middle_pinch": 0.28,
+    "fist_stop": 0.18,
+    "wave": 0.20
   },
   "bindings": {
     "pinch_down": {
@@ -61,6 +63,202 @@
       "description": "Cycle active actor/space layer visibility lens",
       "dwell_s": 0.0,
       "params": {}
+    },
+    "pinch": {
+      "action": "pointer.primary_engage",
+      "description": "Index-thumb pinch engages primary action, grab, or drag",
+      "dwell_s": 0.0,
+      "params": {
+        "button": "primary"
+      }
+    },
+    "point": {
+      "action": "attention.point_focus",
+      "description": "Extended index finger aims cursor or focuses target element",
+      "dwell_s": 0.0,
+      "params": {
+        "emit_attention": true
+      }
+    },
+    "wave": {
+      "action": "decision.approve",
+      "description": "Open-hand lateral wave approves active proposal or resets view",
+      "dwell_s": 0.20,
+      "params": {}
+    },
+    "fist_stop": {
+      "action": "control.emergency_stop",
+      "description": "Closed fist immediately halts active steering, motion, or dismisses prompt",
+      "dwell_s": 0.18,
+      "params": {
+        "halt_motion": true
+      }
+    },
+    "plate_steer": {
+      "action": "viewport.steer",
+      "description": "Two-hand or plate wheel roll angle maps to continuous normalized steering",
+      "dwell_s": 0.0,
+      "params": {
+        "axis": "roll",
+        "fixture_only": true
+      }
+    }
+  },
+  "modes": {
+    "canvas": {
+      "pinch": {
+        "action": "canvas.pan",
+        "description": "Pinch and drag pans the active camera or infinite canvas",
+        "dwell_s": 0.0,
+        "params": {
+          "space": "canvas"
+        }
+      },
+      "two_finger_scroll": {
+        "action": "canvas.zoom",
+        "description": "Two-finger vertical scroll zooms the active camera or canvas",
+        "dwell_s": 0.0,
+        "params": {
+          "axis": "zoom",
+          "step": 0.08
+        }
+      },
+      "point": {
+        "action": "canvas.focus",
+        "description": "Point highlights and focuses items under the cursor",
+        "dwell_s": 0.0,
+        "params": {}
+      },
+      "wave": {
+        "action": "canvas.fit_view",
+        "description": "Wave resets zoom and frames active items in the viewport",
+        "dwell_s": 0.20,
+        "params": {}
+      },
+      "fist_stop": {
+        "action": "canvas.stop_pan",
+        "description": "Closed fist immediately halts inertial pan/zoom",
+        "dwell_s": 0.18,
+        "params": {
+          "halt_motion": true
+        }
+      }
+    },
+    "decision": {
+      "wave": {
+        "action": "decision.approve",
+        "description": "Wave approves the highlighted decision item",
+        "dwell_s": 0.20,
+        "params": {
+          "verdict": "approve"
+        }
+      },
+      "pinch": {
+        "action": "decision.confirm",
+        "description": "Pinch confirms the currently pointed decision option",
+        "dwell_s": 0.0,
+        "params": {
+          "verdict": "confirm"
+        }
+      },
+      "fist_stop": {
+        "action": "decision.dismiss",
+        "description": "Closed fist dismisses or rejects the active decision card",
+        "dwell_s": 0.18,
+        "params": {
+          "verdict": "dismiss"
+        }
+      },
+      "point": {
+        "action": "decision.focus",
+        "description": "Point selects which decision card receives approval or dismissal",
+        "dwell_s": 0.0,
+        "params": {}
+      },
+      "two_finger_scroll": {
+        "action": "decision.cycle",
+        "description": "Two-finger scroll cycles through queued decision items",
+        "dwell_s": 0.0,
+        "params": {}
+      }
+    },
+    "viewport_3d": {
+      "plate_steer": {
+        "action": "viewport_3d.steer",
+        "description": "Wheel/plate roll angle steers the active 3D viewport or fixture vehicle",
+        "dwell_s": 0.0,
+        "params": {
+          "axis": "yaw_roll",
+          "fixture_only": true
+        }
+      },
+      "pinch": {
+        "action": "viewport_3d.throttle_or_orbit",
+        "description": "Pinch engages forward throttle or camera orbit inside the fixture viewport",
+        "dwell_s": 0.0,
+        "params": {
+          "fixture_only": true
+        }
+      },
+      "two_finger_scroll": {
+        "action": "viewport_3d.zoom",
+        "description": "Two-finger scroll dollies the 3D camera in or out",
+        "dwell_s": 0.0,
+        "params": {
+          "axis": "dolly",
+          "fixture_only": true
+        }
+      },
+      "point": {
+        "action": "viewport_3d.aim",
+        "description": "Point sets the 3D camera look-at or reticle target inside the fixture",
+        "dwell_s": 0.0,
+        "params": {
+          "fixture_only": true
+        }
+      },
+      "wave": {
+        "action": "viewport_3d.reset_camera",
+        "description": "Wave re-centers the 3D camera to its calibrated neutral heading",
+        "dwell_s": 0.20,
+        "params": {
+          "fixture_only": true
+        }
+      },
+      "fist_stop": {
+        "action": "viewport_3d.stop",
+        "description": "Closed fist immediately zeroes steering and brakes to a full stop",
+        "dwell_s": 0.18,
+        "params": {
+          "halt_motion": true,
+          "fixture_only": true
+        }
+      }
+    }
+  },
+  "steering_defaults": {
+    "dead_zone_deg": 4.0,
+    "max_angle_deg": 45.0,
+    "sensitivity": 1.0,
+    "smoothing": 0.35,
+    "control_budget_ms": 80.0,
+    "severe_latency_multiplier": 2.0,
+    "max_steer_rate_per_s": 3.0,
+    "hand_loss_timeout_ms": 250.0,
+    "fixture_only": true,
+    "invert": false
+  },
+  "attention_defaults": {
+    "point_radius_px": 16.0,
+    "hover_dwell_s": 0.6,
+    "hover_radius_px": 18.0,
+    "gaze_radius_px": 48.0,
+    "struggle": {
+      "dwell_s": 1.2,
+      "dwell_radius_px": 42.0,
+      "revisit_window_s": 4.0,
+      "min_direction_reversals": 3,
+      "min_path_px": 80.0
     }
   }
 }

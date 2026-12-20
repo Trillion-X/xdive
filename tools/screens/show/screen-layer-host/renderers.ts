@@ -15,7 +15,7 @@ import {
 } from '../../../graph-canvas/show/camera-math.ts';
 import type { CanvasCamera } from '../../../graph-canvas/show/types.ts';
 import { classifyFileContent } from '../../../show-any-file-as-itself/show/classify-file-content.ts';
-import { renderA2uiWidget } from './a2ui-renderer.ts';
+import { XDIVE_A2UI_CATALOG_ID, renderA2uiWidget } from './a2ui-renderer.ts';
 import type { PlacedItemRecord, RecipeVersionNode } from './types.ts';
 
 export interface ItemRendererContext {
@@ -27,7 +27,17 @@ export interface ItemRendererContext {
   onNestedCameraChange?: (itemId: string, camera: CanvasCamera) => void;
 }
 
-type RendererFn = (body: HTMLElement, item: PlacedItemRecord, ctx: ItemRendererContext) => void | (() => void);
+type ResolvedKindDescriptor = ReturnType<typeof resolveItemKind> & {
+  a2ui_component?: string;
+  ledger_id?: string;
+};
+
+type RendererFn = (
+  body: HTMLElement,
+  item: PlacedItemRecord,
+  ctx: ItemRendererContext,
+  descriptor: ResolvedKindDescriptor,
+) => void | (() => void);
 
 function escapeHtml(text: string): string {
   return text
@@ -358,7 +368,80 @@ const RENDERER_TABLE: Record<string, RendererFn> = {
     body.appendChild(stage);
   },
 
-  'a2ui-screen'(body, item, ctx) {
+  'a2ui-screen'(body, item, ctx, descriptor) {
+    const data = item.data ?? {};
+    const explicitLevel = Number(data.level);
+    const isLevel1Or3 =
+      explicitLevel === 1 ||
+      explicitLevel === 3 ||
+      typeof data.level3_url === 'string' ||
+      typeof data.custom_path === 'string' ||
+      (typeof data.tool === 'string' && typeof data.address === 'string');
+
+    const isRealRecipe = (candidate: unknown): boolean => {
+      if (Array.isArray(candidate) && candidate.length > 0) return true;
+      if (candidate && typeof candidate === 'object') {
+        const rec = candidate as Record<string, unknown>;
+        if (rec.elements && typeof rec.elements === 'object') return true;
+        if (typeof rec.decision_id === 'string' || Array.isArray(rec.choices)) return true;
+      }
+      return false;
+    };
+
+    const headRecipe =
+      item.version_tree?.versions?.[item.version_tree.headId]?.recipe ??
+      (data.version_tree as { versions?: Record<string, { recipe?: unknown }>; headId?: string } | undefined)?.versions?.[
+        (data.version_tree as { headId?: string } | undefined)?.headId ?? ''
+      ]?.recipe;
+
+    const hasRealScreenPayload =
+      isLevel1Or3 ||
+      isRealRecipe(data.messages) ||
+      isRealRecipe(data.recipe) ||
+      isRealRecipe(data.spec) ||
+      isRealRecipe(headRecipe);
+
+    if (!hasRealScreenPayload && typeof descriptor?.a2ui_component === 'string' && descriptor.a2ui_component) {
+      const surfaceId = `surface:${item.id}`;
+      const {
+        id: _id,
+        component: _comp,
+        type: _type,
+        recipe: _stubRecipe,
+        version_tree: _stubTree,
+        level: _stubLevel,
+        ...rawProps
+      } = data;
+      item.version_tree = undefined;
+      item.data = {
+        ...rawProps,
+        level: 2,
+        messages: [
+          {
+            version: 'v0.9',
+            createSurface: { surfaceId, catalogId: XDIVE_A2UI_CATALOG_ID },
+          },
+          {
+            version: 'v0.9',
+            updateComponents: {
+              surfaceId,
+              components: [
+                {
+                  id: 'root',
+                  component: descriptor.a2ui_component,
+                  ...(item.title && rawProps.title === undefined ? { title: item.title } : {}),
+                  ...(item.made_by && rawProps.madeBy === undefined && rawProps.made_by === undefined
+                    ? { madeBy: item.made_by }
+                    : {}),
+                  ...rawProps,
+                },
+              ],
+            },
+          },
+        ],
+      };
+    }
+
     return renderA2uiWidget(body, {
       item,
       actor: ctx.actor,
@@ -379,10 +462,10 @@ export function renderPlacedItemContent(
   item: PlacedItemRecord,
   ctx: ItemRendererContext,
 ): { rendererOwner: string; renderer: string; cleanup?: () => void } {
-  const descriptor = resolveItemKind(item.kind);
+  const descriptor = resolveItemKind(item.kind) as ResolvedKindDescriptor;
   const rendererFn = RENDERER_TABLE[descriptor.renderer] ?? RENDERER_TABLE['link-card']!;
   body.innerHTML = '';
-  const cleanup = rendererFn(body, item, ctx);
+  const cleanup = rendererFn(body, item, ctx, descriptor);
   return {
     rendererOwner: descriptor.renderer_owner,
     renderer: descriptor.renderer,

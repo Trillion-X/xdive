@@ -34,6 +34,8 @@ public enum EventType {
     public static let agentName = "agent.name"
     /// The app's monotonic clock at send; the brain answers with clock.sync.reply (D11, brain side first).
     public static let clockSync = "clock.sync"
+    /// Virtual display / surface status report (client -> brain).
+    public static let sessionSurface = "session.surface"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -73,8 +75,6 @@ public enum EventType {
     public static let surfacePlacement = "surface.placement"
     /// Live runtime update of mode, target app, capture mode, or drive consent (brain -> client).
     public static let sessionConfigure = "session.configure"
-    /// Virtual display / surface status report (client -> brain).
-    public static let sessionSurface = "session.surface"
     public static let error = "error"
 }
 

@@ -2,25 +2,36 @@ import XdiveClient
 import SwiftUI
 
 /// First-class History pane embedded inside Settings > History.
-/// Uses the canonical `SettingsGroupCard` + `SettingsSection` + `SecondaryButton` system:
-/// - Reads live `state.tasks` (persisted at `~/Library/Application Support/xdive/history.json`)
-/// - Shows a crisp, helpful empty state when empty (never a blank void)
-/// - Groups tasks cleanly by day (`Today`, `Yesterday`, `Earlier`) with inline search and rich six-clock inspection.
+/// Uses `LazyVStack` + incremental 25-item pagination so large histories open instantaneously,
+/// and renders crisp 1-line scannable rows with status pill + duration + click-to-expand full details.
 struct SettingsHistoryPane: View {
+    static let pageSize = 25
+
     @ObservedObject var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
     @ViewState var selection: String?
     @ViewState var query = ""
+    @ViewState private var visibleLimit: Int = SettingsHistoryPane.pageSize
+    @ViewState private var expandedTaskID: String?
     @ViewState private var copiedTaskID: String?
     @ViewState private var hoveredTaskID: String?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var filtered: [TaskRecord] {
         HistoryView.filter(state.tasks, matching: query)
     }
 
+    var pagedTasks: [TaskRecord] {
+        HistoryView.page(filtered, limit: visibleLimit)
+    }
+
+    var remainingCount: Int {
+        max(0, filtered.count - pagedTasks.count)
+    }
+
     var groups: [(String, [TaskRecord])] {
-        HistoryView.grouped(filtered)
+        HistoryView.grouped(pagedTasks)
     }
 
     var selectedTask: TaskRecord? {
@@ -28,28 +39,53 @@ struct SettingsHistoryPane: View {
     }
 
     var body: some View {
-        SettingsPaneScroll(pane: .history, onCompactTitleChange: onCompactTitleChange) {
-            if state.tasks.isEmpty {
-                emptyStateCard
-            } else {
-                searchBarRow
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
+                SettingsPaneHeroHeader(pane: .history)
 
-                if filtered.isEmpty {
-                    noSearchMatchesCard
+                if state.tasks.isEmpty {
+                    emptyStateCard
                 } else {
-                    if let task = selectedTask {
-                        selectedTaskDetailSection(task)
-                    }
+                    searchBarRow
 
-                    ForEach(groups, id: \.0) { group in
-                        SettingsSection(title: group.0) {
-                            ForEach(group.1) { task in
-                                historyListRow(task, isSelected: selectedTask?.id == task.id)
+                    if filtered.isEmpty {
+                        noSearchMatchesCard
+                    } else {
+                        ForEach(groups, id: \.0) { group in
+                            VStack(alignment: .leading, spacing: Theme.Space.s8) {
+                                Text(group.0)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(P.ink3)
+                                    .padding(.horizontal, Theme.Space.s4)
+
+                                SettingsGroupCard {
+                                    LazyVStack(alignment: .leading, spacing: 0) {
+                                        ForEach(group.1) { task in
+                                            let isExpanded = expandedTaskID == task.id
+                                            historyListRow(task, isExpanded: isExpanded)
+                                            if isExpanded {
+                                                expandedTaskDetail(task)
+                                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                            }
+                                        }
+                                    }
+                                }
                             }
+                        }
+
+                        if remainingCount > 0 {
+                            loadMoreFooter
                         }
                     }
                 }
             }
+            .padding(.horizontal, SettingsMetrics.contentHorizontalPadding)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+        .modifier(SettingsScrollChromeModifier(onCompactTitleChange: onCompactTitleChange))
+        .onChange(of: query) { _, _ in
+            visibleLimit = Self.pageSize
         }
         .onAppear {
             if state.tasks.isEmpty {
@@ -64,42 +100,38 @@ struct SettingsHistoryPane: View {
         }
     }
 
+    private func loadNextPage() {
+        guard remainingCount > 0 else { return }
+        visibleLimit += Self.pageSize
+    }
+
     private var searchBarRow: some View {
-        let isDark = colorScheme == .dark
-        return HStack(spacing: 10) {
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(P.ink3)
-                TextField("Search history", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(P.ink)
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(P.ink3)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear history search")
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                    .fill(isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.05))
-            )
+        HStack(spacing: 10) {
+            ScreenLookSearchField(prompt: "Search history", text: $query)
 
             Text(filtered.count == 1 ? "1 task" : "\(filtered.count) tasks")
                 .font(T.caption.monospacedDigit())
                 .foregroundStyle(P.ink3)
                 .fixedSize()
         }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+    }
+
+    private var loadMoreFooter: some View {
+        HStack {
+            Spacer()
+            ScreenLookTactileButton(
+                title: "Load more (\(remainingCount) remaining)",
+                symbol: "arrow.down.circle",
+                variant: .secondary
+            ) {
+                loadNextPage()
+            }
+            Spacer()
+        }
+        .padding(.top, 2)
+        .onAppear {
+            loadNextPage()
+        }
     }
 
     private var emptyStateCard: some View {
@@ -115,10 +147,9 @@ struct SettingsHistoryPane: View {
                         .foregroundStyle(P.ink2)
                         .multilineTextAlignment(.center)
                 }
-                Button("Start interactive tour") {
+                ScreenLookTactileButton(title: "Start interactive tour", variant: .secondary) {
                     state.openInteractiveGuide()
                 }
-                .buttonStyle(SecondaryButton())
                 .padding(.top, 2)
             }
             .frame(maxWidth: .infinity)
@@ -133,10 +164,9 @@ struct SettingsHistoryPane: View {
                 Text("No tasks match \"\(query.trimmingCharacters(in: .whitespacesAndNewlines))\"")
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(P.ink)
-                Button("Clear search") {
+                ScreenLookTactileButton(title: "Clear search", variant: .secondary) {
                     query = ""
                 }
-                .buttonStyle(SecondaryButton())
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
@@ -144,45 +174,69 @@ struct SettingsHistoryPane: View {
         }
     }
 
-    private func historyListRow(_ task: TaskRecord, isSelected: Bool) -> some View {
+    private func statusBadge(for task: TaskRecord) -> (text: String, tone: Color, glyph: Step.Status) {
+        if task.state == "active" {
+            return ("Active", P.canopy, .active)
+        }
+        if task.landed {
+            return ("Done", P.landed, .done)
+        }
+        return ("Failed", P.cutaway, .failed)
+    }
+
+    private func historyListRow(_ task: TaskRecord, isExpanded: Bool) -> some View {
         let isDark = colorScheme == .dark
         let isHovered = hoveredTaskID == task.id
-        let status: Step.Status = task.state == "active" ? .active : (task.landed ? .done : .failed)
+        let badge = statusBadge(for: task)
+        let conciseTitle = HistoryView.singleLineTitle(task.title)
         let subtitle = "\(task.started.formatted(date: .omitted, time: .shortened)) · \(task.mode.capitalized)"
             + (task.steps.isEmpty ? "" : " · \(task.steps.count) \(task.steps.count == 1 ? "step" : "steps")")
 
         return Button {
             withAnimation(Theme.Motion.snappy) {
                 selection = task.id
+                expandedTaskID = (expandedTaskID == task.id) ? nil : task.id
             }
         } label: {
             HStack(spacing: 10) {
-                StepGlyph(status: status)
+                StepGlyph(status: badge.glyph)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(task.title)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    Text(conciseTitle)
+                        .font(.system(size: 13, weight: isExpanded ? .semibold : .medium))
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     Text(subtitle)
                         .font(T.caption)
                         .foregroundStyle(P.ink3)
                         .lineLimit(1)
                 }
 
-                Spacer(minLength: 12)
+                Spacer(minLength: 10)
 
-                Text(formatDuration(task.duration))
-                    .font(T.mono.monospacedDigit())
-                    .foregroundStyle(isSelected ? P.ink : P.ink3)
-                    .fixedSize()
+                HStack(spacing: 8) {
+                    ScreenLookBadgePill(text: badge.text, tone: badge.tone)
+
+                    Text(formatDuration(task.duration))
+                        .font(T.mono.monospacedDigit())
+                        .foregroundStyle(isExpanded ? P.ink : P.ink3)
+                        .frame(minWidth: 42, alignment: .trailing)
+                        .fixedSize()
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(P.ink3)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .animation(Theme.Motion.snappy, value: isExpanded)
+                }
             }
-            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.vertical, SettingsMetrics.rowVerticalPadding)
-            .frame(minHeight: SettingsMetrics.rowMinHeight)
+            .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+            .padding(.vertical, ScreenLookMetrics.rowVerticalPadding)
+            .frame(minHeight: ScreenLookMetrics.rowMinHeight)
             .background(
-                isSelected
-                    ? (isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                isExpanded
+                    ? (isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
                     : (isHovered ? (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.025)) : Color.clear)
             )
             .contentShape(Rectangle())
@@ -192,77 +246,99 @@ struct SettingsHistoryPane: View {
             hoveredTaskID = over ? task.id : (hoveredTaskID == task.id ? nil : hoveredTaskID)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityLabel("\(conciseTitle), \(badge.text), \(formatDuration(task.duration))")
+        .accessibilityAddTraits(isExpanded ? .isSelected : [])
     }
 
-    private func selectedTaskDetailSection(_ task: TaskRecord) -> some View {
+    private func expandedTaskDetail(_ task: TaskRecord) -> some View {
+        let isDark = colorScheme == .dark
         let scale = max(1, task.steps.map(\.totalMs).max() ?? 1)
         let waited = task.steps.compactMap(\.waitedMs).reduce(0, +)
-        let status: Step.Status = task.state == "active" ? .active : (task.landed ? .done : .failed)
+        let trimmedFullTitle = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        return SettingsSection(title: "Selected task") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 10) {
-                    StepGlyph(status: status)
-                        .padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(task.title)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(P.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(HistoryView.meta(task, waited: waited))
-                            .font(T.caption)
-                            .foregroundStyle(P.ink3)
-                    }
-                    Spacer(minLength: 8)
-                }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(HistoryView.meta(task, waited: waited))
+                .font(T.caption)
+                .foregroundStyle(P.ink3)
 
-                if !task.notes.isEmpty {
-                    Text(task.notes.joined(separator: " "))
+            if trimmedFullTitle.count > 90 || trimmedFullTitle.contains("\n") {
+                ScrollView(.vertical, showsIndicators: true) {
+                    Text(trimmedFullTitle)
                         .font(T.callout)
-                        .foregroundStyle(P.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(P.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 110)
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                        .fill(isDark ? Color.white.opacity(0.045) : Color.black.opacity(0.035))
+                )
+            }
+
+            if !task.notes.isEmpty {
+                Text(task.notes.joined(separator: " "))
+                    .font(T.callout)
+                    .foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
+            if !task.steps.isEmpty {
+                HistoryClockLegend()
+                    .padding(.top, 2)
+
+                VStack(spacing: 5) {
+                    ForEach(Array(task.steps.enumerated()), id: \.1.id) { index, step in
+                        compactActionRow(index + 1, step, scale: scale)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                ScreenLookTactileButton(title: "Preview replay", symbol: "play", variant: .secondary) {
+                    state.mode = .dryRun
+                    state.ask(task.title, replay: true)
                 }
 
-                if !task.steps.isEmpty {
-                    HistoryClockLegend()
-                        .padding(.top, 2)
-
-                    VStack(spacing: 6) {
-                        ForEach(Array(task.steps.enumerated()), id: \.1.id) { index, step in
-                            compactActionRow(index + 1, step, scale: scale)
+                ScreenLookTactileButton(
+                    title: copiedTaskID == task.id ? "Copied" : "Copy log",
+                    symbol: copiedTaskID == task.id ? "checkmark" : "doc.on.doc",
+                    variant: .secondary,
+                    isActive: copiedTaskID == task.id
+                ) {
+                    let log = task.steps.isEmpty
+                        ? ([task.title] + task.notes).joined(separator: "\n")
+                        : task.steps.map { "\(HistoryView.humanStepLabel(for: $0))\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(log, forType: .string)
+                    withAnimation(ScreenLookMetrics.confirmationSpring(reduceMotion: reduceMotion)) {
+                        copiedTaskID = task.id
+                    }
+                    let id = task.id
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(1800))
+                        if copiedTaskID == id {
+                            withAnimation(ScreenLookMetrics.confirmationSpring(reduceMotion: reduceMotion)) {
+                                copiedTaskID = nil
+                            }
                         }
                     }
                 }
-
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    Button("Replay in Dry-run") {
-                        state.mode = .dryRun
-                        state.ask(task.title, replay: true)
-                    }
-                    .buttonStyle(SecondaryButton())
-
-                    Button(copiedTaskID == task.id ? "Copied" : "Copy log") {
-                        let log = task.steps.isEmpty
-                            ? ([task.title] + task.notes).joined(separator: "\n")
-                            : task.steps.map { "\(HistoryView.humanStepLabel(for: $0))\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(log, forType: .string)
-                        copiedTaskID = task.id
-                    }
-                    .buttonStyle(SecondaryButton())
-                }
-                .padding(.top, 2)
             }
-            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.vertical, 12)
+            .padding(.top, 2)
         }
+        .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
+        .background(isDark ? Color.white.opacity(0.03) : Color.black.opacity(0.02))
     }
 
     private func compactActionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
-        let barWidth: Double = 148
+        let barWidth: Double = 140
         let stepLabel = HistoryView.humanStepLabel(for: s)
         return HStack(spacing: 8) {
             Text("\(n)")
@@ -270,7 +346,7 @@ struct SettingsHistoryPane: View {
                 .foregroundStyle(P.ink3)
                 .frame(width: 16, alignment: .leading)
             Text(stepLabel)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(P.ink)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -307,7 +383,7 @@ struct SettingsHistoryPane: View {
                 .foregroundStyle(P.ink)
                 .frame(width: 50, alignment: .trailing)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Action \(n), \(stepLabel), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
     }
@@ -332,7 +408,7 @@ struct HistoryClockLegend: View {
     }
 }
 
-/// Standalone History view & pure filtering/selection helpers preserved for compatibility and tests.
+/// Standalone History view & pure filtering/selection/pagination helpers preserved for compatibility and tests.
 struct HistoryView: View {
     @ObservedObject var state: AppState
     @ViewState var selection: String?
@@ -349,6 +425,23 @@ struct HistoryView: View {
     static func filter(_ tasks: [TaskRecord], matching query: String) -> [TaskRecord] {
         let term = searchTerm(query)
         return term.isEmpty ? tasks : tasks.filter { $0.title.localizedCaseInsensitiveContains(term) }
+    }
+
+    /// Returns the first `limit` records for fast incremental pagination without copying the full list.
+    static func page(_ tasks: [TaskRecord], limit: Int) -> [TaskRecord] {
+        let clamped = max(1, limit)
+        guard tasks.count > clamped else { return tasks }
+        return Array(tasks.prefix(clamped))
+    }
+
+    /// Collapses multiline or verbose prompt dumps into a clean, scannable single-line row title.
+    static func singleLineTitle(_ raw: String, maxLength: Int = 96) -> String {
+        let collapsed = raw
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !collapsed.isEmpty else { return "Untitled task" }
+        guard collapsed.count > maxLength else { return collapsed }
+        return String(collapsed.prefix(maxLength)).trimmingCharacters(in: .whitespaces) + "…"
     }
 
     static func grouped(_ tasks: [TaskRecord]) -> [(String, [TaskRecord])] {

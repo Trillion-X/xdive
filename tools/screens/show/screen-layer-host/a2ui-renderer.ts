@@ -20,7 +20,7 @@ import {
 } from '../../../build-a-screen-from-patches/read-data/recipe-versions.mjs';
 import {
   XDIVE_A2UI_CATALOG_ID,
-  XDIVE_A2UI_COMPONENT_NAMES,
+  resolveCatalogComponentName,
   xdiveA2UICatalog,
 } from './a2ui-catalog.tsx';
 import type { PlacedItemRecord, RecipeVersionNode, RecipeVersionTree } from './types.ts';
@@ -33,8 +33,6 @@ interface SpecElement {
 }
 
 export type ScreenLevel = 1 | 2 | 3;
-
-const KNOWN_COMPONENTS = new Set<string>(XDIVE_A2UI_COMPONENT_NAMES);
 
 /** Detect canonical screen level (1, 2, or 3) from a placed item's DATA. */
 export function detectScreenLevel(item: PlacedItemRecord): ScreenLevel {
@@ -151,7 +149,7 @@ export function recipeToA2uiMessages(recipe: unknown, item?: PlacedItemRecord): 
             const id = String(comp.id ?? '');
             if (id) allCompIds.add(id);
             const rawType = String(comp.component ?? comp.type ?? 'Card');
-            const component = KNOWN_COMPONENTS.has(rawType) ? rawType : 'Card';
+            const component = resolveCatalogComponentName(rawType);
             const { id: _id, component: _c, type: _t, ...rest } = comp;
             return {
               id,
@@ -202,7 +200,7 @@ export function recipeToA2uiMessages(recipe: unknown, item?: PlacedItemRecord): 
       for (const [elId, el] of Object.entries(elements)) {
         if (!el || typeof el !== 'object') continue;
         const rawType = String(el.type || 'Card');
-        const component = KNOWN_COMPONENTS.has(rawType) ? rawType : 'Card';
+        const component = resolveCatalogComponentName(rawType);
         const props = normalizeComponentProps(el.props ?? {}, el.on);
         const mappedId = elId === rootKey ? 'root' : elId;
         const mappedChildren = Array.isArray(el.children)

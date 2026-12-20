@@ -827,9 +827,126 @@ export class SurfaceRoom {
     return { surface_id, seq: frame.seq, byte_length: frame.bytes.length, updated_at: now_ms };
   }
 
+  /**
+   * Apply a fail-closed ACL-checked interactive input event (`click`, `double_click`, `right_click`,
+   * `mouse_down`, `mouse_up`, `mouse_move`, `drag`, `scroll`, `key_down`, `key_up`, `key_tap`, `text`,
+   * or legacy `control_click` / `control_key` / `control_scroll`) to a shared surface without stealing
+   * host foreground focus.
+   */
+  applyInputEvent(token, event, { now_ms = Date.now() } = {}) {
+    if (!event || typeof event !== 'object') {
+      throw new SurfaceValidationError('input event must be an object');
+    }
+    const surface_id = requireNonEmptyString(event.surface_id || this.active_surface_id, 'surface_id');
+    const claims = this.verifyToken(token, { surface_id, now_ms });
+    const surface = this.surfaces.get(surface_id);
+    if (!surface) {
+      throw new SurfaceValidationError(`unknown surface_id: ${surface_id}`, 'SURFACE_NOT_FOUND');
+    }
+
+    const kind = requireNonEmptyString(event.kind, 'kind').toLowerCase();
+    const validInputKinds = new Set([
+      'click',
+      'double_click',
+      'right_click',
+      'mouse_down',
+      'mouse_up',
+      'mouse_move',
+      'drag',
+      'scroll',
+      'key_down',
+      'key_up',
+      'key_tap',
+      'text',
+      'control_click',
+      'control_key',
+      'control_scroll',
+    ]);
+    if (!validInputKinds.has(kind)) {
+      throw new SurfaceValidationError(`unsupported input event kind: ${kind}`, 'INVALID_INPUT_KIND');
+    }
+
+    const peerAcl = this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode;
+    const isOwner = claims.is_host || claims.actor_id === surface.owner_actor;
+    const acl = evaluateSurfaceAcl({
+      actor_id: claims.actor_id,
+      peer_acl_mode: peerAcl,
+      surface_acl_mode: surface.acl_mode,
+      operation: 'control',
+      is_owner: isOwner,
+      control_approval: this.control_approvals.get(claims.actor_id) ?? null,
+      policy: this.policy,
+      now_ms,
+    });
+
+    const toMappedPoint = (u, v) => {
+      const pt = mapOverlayPrimitiveToHost({ kind: 'cursor', u, v }, surface.bounds);
+      return {
+        ...pt,
+        screen_x: pt.screenX,
+        screen_y: pt.screenY,
+        local_x: pt.localX,
+        local_y: pt.localY,
+        pixel_x: pt.pixelX,
+        pixel_y: pt.pixelY,
+        stream_x: pt.streamX,
+        stream_y: pt.streamY,
+      };
+    };
+
+    let mapped = null;
+    if (kind === 'drag') {
+      const p1 = toMappedPoint(event.u1, event.v1);
+      const p2 = toMappedPoint(event.u2, event.v2);
+      mapped = {
+        start: p1,
+        end: p2,
+        screen_x1: p1.screen_x,
+        screen_y1: p1.screen_y,
+        screen_x2: p2.screen_x,
+        screen_y2: p2.screen_y,
+      };
+    } else if (typeof event.u === 'number' && typeof event.v === 'number') {
+      mapped = toMappedPoint(event.u, event.v);
+    }
+
+    return {
+      room_id: this.room_id,
+      surface_id,
+      target_actor_id: surface.owner_actor,
+      actor_id: claims.actor_id,
+      actor_kind: claims.actor_kind,
+      made_by: claims.actor_id,
+      acl_mode: acl.effective_mode,
+      operation: 'control',
+      kind,
+      steals_focus: false,
+      activates_target_app: false,
+      button: event.button || (kind === 'right_click' ? 'right' : 'left'),
+      modifiers: Array.isArray(event.modifiers) ? event.modifiers.map(String) : [],
+      ...(event.dx !== undefined ? { dx: Number(event.dx) } : {}),
+      ...(event.dy !== undefined ? { dy: Number(event.dy) } : {}),
+      ...(event.key !== undefined ? { key: String(event.key) } : {}),
+      ...(event.text !== undefined ? { text: String(event.text) } : {}),
+      ...(event.u !== undefined ? { u: event.u } : {}),
+      ...(event.v !== undefined ? { v: event.v } : {}),
+      mapped,
+      ts: now_ms,
+    };
+  }
+
   getSnapshotFor(claims) {
     const allowed = claims.allowed_surfaces ? new Set(claims.allowed_surfaces) : null;
-    const surfaces = [...this.surfaces.values()].filter((s) => !allowed || allowed.has(s.surface_id));
+    const surfaces = [...this.surfaces.values()]
+      .filter((s) => !allowed || allowed.has(s.surface_id))
+      .map((s) => {
+        const frame = this.latest_frames.get(s.surface_id);
+        return {
+          ...s,
+          frame_seq: frame?.seq ?? 0,
+          last_frame_at: frame?.updated_at ?? null,
+        };
+      });
     return {
       room_id: this.room_id,
       host_actor: this.host_actor,

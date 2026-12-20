@@ -1,0 +1,24 @@
+[package]
+name = "xdive-daemon"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Standalone native arm64 Rust control-socket & loopback HTTP core daemon for xdive"
+
+[lib]
+name = "xdive_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xdive-daemon"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -47,6 +47,57 @@ export interface LayersHudState {
   liveOperationCount: number;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+type HudIconName = 'minus' | 'plus' | 'eye' | 'eye-off' | 'play' | 'pause';
+
+function createHudIcon(name: HudIconName, size = 13): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const add = (tag: string, attrs: Record<string, string>) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.appendChild(el);
+  };
+
+  if (name === 'minus') {
+    add('line', { x1: '5', y1: '12', x2: '19', y2: '12' });
+  } else if (name === 'plus') {
+    add('line', { x1: '12', y1: '5', x2: '12', y2: '19' });
+    add('line', { x1: '5', y1: '12', x2: '19', y2: '12' });
+  } else if (name === 'eye') {
+    add('path', { d: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z' });
+    add('circle', { cx: '12', cy: '12', r: '3' });
+  } else if (name === 'eye-off') {
+    add('path', { d: 'M9.88 9.88a3 3 0 1 0 4.24 4.24' });
+    add('path', { d: 'M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68' });
+    add('path', { d: 'M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61' });
+    add('line', { x1: '2', y1: '2', x2: '22', y2: '22' });
+  } else if (name === 'play') {
+    add('polygon', { points: '7 4 20 12 7 20 7 4' });
+  } else if (name === 'pause') {
+    add('rect', { x: '6', y: '4', width: '4', height: '16', rx: '1' });
+    add('rect', { x: '14', y: '4', width: '4', height: '16', rx: '1' });
+  }
+  return svg;
+}
+
+function createHudSep(): HTMLSpanElement {
+  const sep = document.createElement('span');
+  sep.className = 'sl-hud-sep';
+  sep.setAttribute('aria-hidden', 'true');
+  return sep;
+}
+
 function formatSessionTimestamp(iso: string): string {
   try {
     const d = new Date(iso);
@@ -89,9 +140,10 @@ export class StackedLayersHud {
 
     const zoomOut = document.createElement('button');
     zoomOut.type = 'button';
-    zoomOut.className = 'sl-hud-btn';
+    zoomOut.className = 'sl-hud-btn is-icon';
     zoomOut.title = 'Zoom out';
-    zoomOut.textContent = '−';
+    zoomOut.setAttribute('aria-label', 'Zoom out');
+    zoomOut.appendChild(createHudIcon('minus'));
     zoomOut.addEventListener('click', () => this.callbacks.onZoomBy(0.8));
 
     const zoomPill = document.createElement('button');
@@ -104,9 +156,10 @@ export class StackedLayersHud {
 
     const zoomIn = document.createElement('button');
     zoomIn.type = 'button';
-    zoomIn.className = 'sl-hud-btn';
+    zoomIn.className = 'sl-hud-btn is-icon';
     zoomIn.title = 'Zoom in';
-    zoomIn.textContent = '+';
+    zoomIn.setAttribute('aria-label', 'Zoom in');
+    zoomIn.appendChild(createHudIcon('plus'));
     zoomIn.addEventListener('click', () => this.callbacks.onZoomBy(1.25));
 
     const modeBtn = document.createElement('button');
@@ -133,7 +186,7 @@ export class StackedLayersHud {
     sessionsBtn.textContent = state.replay.active ? 'Replay' : 'Sessions';
     sessionsBtn.addEventListener('click', () => this.callbacks.onToggleSessionsOpen());
 
-    bar.append(zoomOut, zoomPill, zoomIn, modeBtn, layersBtn, sessionsBtn);
+    bar.append(zoomOut, zoomPill, zoomIn, createHudSep(), modeBtn, createHudSep(), layersBtn, sessionsBtn);
     this.root.appendChild(bar);
 
     if (state.open) {
@@ -236,11 +289,12 @@ export class StackedLayersHud {
 
       const visBtn = document.createElement('button');
       visBtn.type = 'button';
-      visBtn.className = 'sl-mini-btn';
+      visBtn.className = 'sl-mini-btn is-icon';
       visBtn.dataset.testid = 'layer-visibility-btn';
       visBtn.dataset.layerPath = layer.path;
       visBtn.title = effectivelyVisible ? 'Hide layer' : 'Show layer';
-      visBtn.textContent = effectivelyVisible ? '👁' : '◌';
+      visBtn.setAttribute('aria-label', effectivelyVisible ? 'Hide layer' : 'Show layer');
+      visBtn.appendChild(createHudIcon(effectivelyVisible ? 'eye' : 'eye-off', 13));
       visBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.callbacks.onToggleLayerVisibility(layer.path);
@@ -434,10 +488,11 @@ export class StackedLayersHud {
 
     const playBtn = document.createElement('button');
     playBtn.type = 'button';
-    playBtn.className = `sl-mini-btn${state.replay.playing ? ' is-active' : ''}`;
+    playBtn.className = `sl-mini-btn is-icon${state.replay.playing ? ' is-active' : ''}`;
     playBtn.dataset.testid = 'session-replay-play';
     playBtn.title = state.replay.playing ? 'Pause replay' : 'Play session timeline';
-    playBtn.textContent = state.replay.playing ? '❚❚' : '▶';
+    playBtn.setAttribute('aria-label', state.replay.playing ? 'Pause replay' : 'Play session timeline');
+    playBtn.appendChild(createHudIcon(state.replay.playing ? 'pause' : 'play', 12));
     playBtn.addEventListener('click', () => {
       this.callbacks.onReplaySession(activeSessionId, {
         positionRatio: state.replay.playing ? state.replay.positionRatio : 0,

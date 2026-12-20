@@ -49,7 +49,7 @@ def _action(rest: list[str], d: dict) -> tuple[str, float | None] | None:
 def parse(text: str, seat_names: list[str], data: dict) -> Command | None:
     """The speed or join command the words are, or None when they are not one (then the brain hears them)."""
     d = data
-    fillers = set(d["fillers"])
+    fillers = set(d["fillers"]) | set(d.get("legacy_fillers", ()))
     ws = words(text)
     while ws and ws[0] in fillers:
         ws.pop(0)

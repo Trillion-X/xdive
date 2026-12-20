@@ -385,12 +385,30 @@ export function createSignalServer({
         return;
       }
 
+      if (req.method === 'GET' && subPath === 'snapshot') {
+        const token = extractToken(req, url);
+        const claims = room.verifyToken(token);
+        sendJson(res, 200, { ok: true, snapshot: room.getSnapshotFor(claims) });
+        return;
+      }
+
       if (req.method === 'POST' && subPath === 'draw') {
         const body = await readJson(req);
         const token = extractToken(req, url, body);
         const enriched = room.applyOverlayEvent(token, body);
         emitRoomEvent(roomId, 'overlay.event', enriched);
         sendJson(res, 200, { ok: true, event: enriched });
+        return;
+      }
+
+      if (req.method === 'POST' && subPath === 'input') {
+        const body = await readJson(req);
+        const token = extractToken(req, url, body);
+        const routed = room.applyInputEvent(token, body);
+        const delivered = emitRoomEvent(roomId, 'input.event', routed, {
+          targetActorId: routed.target_actor_id || room.host_actor,
+        });
+        sendJson(res, 200, { ok: true, event: routed, delivered });
         return;
       }
 

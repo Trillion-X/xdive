@@ -23,13 +23,15 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import capture_bridge, surface_coords
+    from . import capture_bridge, input_router, surface_coords, webrtc_peer
 except ImportError:
     _HERE = str(Path(__file__).resolve().parent)
     if _HERE not in sys.path:
         sys.path.insert(0, _HERE)
     import capture_bridge  # type: ignore[no-redef]
+    import input_router  # type: ignore[no-redef]
     import surface_coords  # type: ignore[no-redef]
+    import webrtc_peer  # type: ignore[no-redef]
 
 TOOL_ROOT = Path(__file__).resolve().parent.parent
 SHARE_MJS_PATH = TOOL_ROOT / "do-work" / "share-anything.mjs"
@@ -362,6 +364,8 @@ class SharedSurfaceSession:
         self.invites: dict[str, dict[str, Any]] = {}
         self.translator: Any | None = None
         self.grants = ShareAnythingStore(grants_store_path, tool_root=self._tool_root)
+        self.input_router = input_router.InteractiveInputRouter(grant_store=self.grants)
+        self.tiles = webrtc_peer.SurfaceTileRegistry()
 
     def grant_access(self, req: dict[str, Any]) -> dict[str, Any]:
         target_type = str(req.get("target_type") or req.get("scope") or "screen").strip()
@@ -517,6 +521,26 @@ class SharedSurfaceSession:
         )
         surface = res["surface"]
         self.translator.register_surface(surface)
+        grant_addr = share_label_for_target("surface-room", self.room_id, tool_root=self._tool_root)["grant"]
+        self.input_router.register_target(
+            {
+                **surface,
+                "provider_id": spec.get("provider_id") or surface.get("kind") or "desktop_independent_window",
+                "display_id": spec.get("display_id"),
+                "window_id": spec.get("window_id"),
+                "pid": spec.get("pid"),
+                "room_id": self.room_id,
+                "grant_address": grant_addr,
+            }
+        )
+        self.tiles.upsert(
+            webrtc_peer.SurfaceTile.from_remote_surface(
+                surface,
+                room_id=self.room_id,
+                signal_url=self.signal_url,
+                token=self.host_token,
+            )
+        )
         return surface
 
     def join_link(self, req: dict[str, Any]) -> dict[str, Any]:
@@ -596,6 +620,54 @@ class SharedSurfaceSession:
             control_approval=req.get("control_approval"),
         )
 
+    def approve_control(
+        self,
+        actor_id: str,
+        *,
+        approved_by: str = "host",
+        surface_id: str | None = None,
+        ttl_seconds: int = 900,
+    ) -> dict[str, Any]:
+        rec = self.input_router.approvals.approve(
+            actor_id,
+            approved_by=approved_by,
+            surface_id=surface_id,
+            ttl_seconds=ttl_seconds,
+        )
+        if self.signal_url and self.room_id and self.host_token:
+            capture_bridge.http_json(
+                f"{self.signal_url}/rooms/{urllib.parse.quote(self.room_id)}/acl",
+                method="POST",
+                token=self.host_token,
+                payload={
+                    "actor_id": actor_id,
+                    "acl_mode": "control",
+                    "approve_control": True,
+                    "approval_ttl_seconds": ttl_seconds,
+                },
+            )
+        return rec
+
+    def revoke_control(self, actor_id: str, *, surface_id: str | None = None) -> dict[str, Any]:
+        removed = self.input_router.approvals.revoke(actor_id, surface_id=surface_id)
+        if self.signal_url and self.room_id and self.host_token:
+            capture_bridge.http_json(
+                f"{self.signal_url}/rooms/{urllib.parse.quote(self.room_id)}/acl",
+                method="POST",
+                token=self.host_token,
+                payload={"actor_id": actor_id, "approve_control": False},
+            )
+        return {"ok": True, "actor_id": actor_id, "revoked": removed}
+
+    def route_input(self, req: dict[str, Any], *, dispatch: bool = False) -> dict[str, Any]:
+        return self.input_router.route(
+            req,
+            peer_acl_mode=str(req.get("acl_mode") or "control"),
+            is_owner=bool(req.get("is_owner", False)),
+            control_approval=req.get("control_approval"),
+            dispatch=dispatch,
+        )
+
     def stop(self) -> dict[str, Any]:
         proc = self._proc
         self._proc = None
@@ -632,9 +704,11 @@ __all__ = [
     "SharedSurfaceSession",
     "capture_bridge",
     "find_node",
+    "input_router",
     "load_surface_policies",
     "preset_capabilities",
     "run_share_anything",
     "share_label_for_target",
     "surface_coords",
+    "webrtc_peer",
 ]

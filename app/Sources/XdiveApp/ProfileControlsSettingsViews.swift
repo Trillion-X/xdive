@@ -3,7 +3,7 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
-// MARK: - Subtle Party Presence Pill (`Open / Knock / Lock`, Zero-Clutter)
+// MARK: - Subtle Party Presence Pill (`Open / Knock / Lock`, Zero-Clutter, Zero-Truncation)
 
 struct PartyPresencePill: View {
     @ObservedObject var controller: PartyPresenceController
@@ -29,41 +29,55 @@ struct PartyPresencePill: View {
         Button {
             pickerPresented.toggle()
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: descriptor.symbol)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(tintColor)
-                if !compactIconOnly {
-                    Text(descriptor.label)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(hovered ? P.ink : P.ink2)
-                        .lineLimit(1)
+            Group {
+                if compactIconOnly {
+                    Image(systemName: descriptor.symbol)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(hovered || pickerPresented ? P.ink : tintColor)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                .fill(hovered || pickerPresented ? P.glassHover : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+                } else {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: descriptor.symbol)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(tintColor)
+                        Text(descriptor.plainLabel)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(hovered ? P.ink : P.ink2)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                            .fill(hovered || pickerPresented ? P.glassHover : P.glassWell)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                            .strokeBorder(P.glassBorder, lineWidth: 0.5)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
                 }
             }
-            .padding(.horizontal, compactIconOnly ? 5 : 7)
-            .frame(height: 22)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                    .fill(hovered || pickerPresented ? P.glassHover : P.glassWell)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                    .strokeBorder(P.glassBorder, lineWidth: 0.5)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
         }
         .buttonStyle(TactilePressStyle())
+        .fixedSize(horizontal: true, vertical: false)
         .onHover { hovered = $0 }
         .popover(isPresented: $pickerPresented, arrowEdge: .bottom) {
             partyPickerPopover
         }
-        .xdiveTooltip("Party presence: \(descriptor.label) — \(descriptor.summary)", visibleTriggerLabel: compactIconOnly ? nil : descriptor.label)
-        .accessibilityLabel("Party presence: \(descriptor.label)")
+        .xdiveTooltip("Screen access: \(descriptor.plainLabel) — \(descriptor.summary)", visibleTriggerLabel: compactIconOnly ? nil : descriptor.plainLabel)
+        .accessibilityLabel("Screen access: \(descriptor.plainLabel)")
     }
 
     private var partyPickerPopover: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Party presence")
+            Text("Screen access")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(P.ink3)
                 .padding(.horizontal, 8)
@@ -82,7 +96,7 @@ struct PartyPresencePill: View {
                             .frame(width: 16)
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.label)
+                            Text(item.plainLabel)
                                 .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                                 .foregroundStyle(P.ink)
                             if !item.summary.isEmpty {
@@ -103,10 +117,10 @@ struct PartyPresencePill: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                     .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                        RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
                             .fill(selected ? P.glassWell : Color.clear)
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -116,7 +130,7 @@ struct PartyPresencePill: View {
     }
 }
 
-// MARK: - Settings Section 1: Profile Triggers (Infinite Open Trigger -> Operation Bindings)
+// MARK: - Settings Section 1: Profile Triggers (Right-Aligned Controls via Shared Screen Look Primitives)
 
 struct ProfileTriggersSettingsSection: View {
     @ObservedObject var store: ProfileTriggersStore
@@ -136,12 +150,16 @@ struct ProfileTriggersSettingsSection: View {
                 if editingID == item.id {
                     triggerEditorRow(isNew: false, itemID: item.id)
                 } else {
-                    SettingsRow(
+                    ScreenLookSettingsRow(
                         title: item.label,
-                        subtitle: "\(item.modality.replacingOccurrences(of: "_", with: " ")) · \"\(item.match_key)\" → \(item.operation)"
+                        subtitle: "\(ScreenLookLabels.triggerModality(item.modality)) · \"\(item.match_key)\" → \(ScreenLookLabels.triggerOperation(item.operation))"
                     ) {
-                        HStack(spacing: 8) {
-                            Button("Edit") {
+                        HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                            ScreenLookTactileButton(
+                                title: "Edit",
+                                variant: .secondary,
+                                tooltip: "Edit trigger binding"
+                            ) {
                                 editingID = item.id
                                 draftLabel = item.label
                                 draftModality = item.modality
@@ -149,27 +167,25 @@ struct ProfileTriggersSettingsSection: View {
                                 draftOperation = item.operation
                                 showingAddForm = false
                             }
-                            .buttonStyle(SecondaryButton())
-                            .xdiveTooltip("Edit trigger binding", visibleTriggerLabel: "Edit")
 
                             if item.custom {
-                                Button {
+                                ScreenLookTactileButton(
+                                    symbol: "trash",
+                                    variant: .destructive,
+                                    tooltip: "Remove custom trigger",
+                                    accessibilityLabelText: "Remove \(item.label)"
+                                ) {
                                     store.remove(id: item.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 11, weight: .medium))
                                 }
-                                .buttonStyle(SecondaryButton())
-                                .xdiveTooltip("Remove custom trigger")
-                                .accessibilityLabel("Remove \(item.label)")
                             }
 
-                            Toggle("", isOn: Binding(
-                                get: { item.enabled },
-                                set: { store.setEnabled(item.id, enabled: $0) }
-                            ))
-                            .labelsHidden()
-                            .accessibilityLabel("Enable \(item.label)")
+                            ScreenLookSwitchButton(
+                                isOn: Binding(
+                                    get: { item.enabled },
+                                    set: { store.setEnabled(item.id, enabled: $0) }
+                                ),
+                                accessibilityLabel: "Enable \(item.label)"
+                            )
                         }
                     }
                 }
@@ -178,8 +194,15 @@ struct ProfileTriggersSettingsSection: View {
             if showingAddForm {
                 triggerEditorRow(isNew: true, itemID: nil)
             } else {
-                SettingsRow(title: "Custom trigger", subtitle: "Bind any phrase, gesture, sound, or hotkey to any operation") {
-                    Button("+ Add trigger") {
+                ScreenLookSettingsRow(
+                    title: "Custom trigger",
+                    subtitle: "Bind any phrase, gesture, sound, or hotkey to any operation"
+                ) {
+                    ScreenLookTactileButton(
+                        title: "+ Add trigger",
+                        variant: .secondary,
+                        tooltip: "Add a new custom trigger binding"
+                    ) {
                         editingID = nil
                         draftLabel = ""
                         draftModality = "voice_phrase"
@@ -189,8 +212,6 @@ struct ProfileTriggersSettingsSection: View {
                             showingAddForm = true
                         }
                     }
-                    .buttonStyle(SecondaryButton())
-                    .xdiveTooltip("Add a new custom trigger binding", visibleTriggerLabel: "+ Add trigger")
                 }
             }
         }
@@ -199,17 +220,13 @@ struct ProfileTriggersSettingsSection: View {
     private func triggerEditorRow(isNew: Bool, itemID: String?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                TextField("Name (e.g. Float bar)", text: $draftLabel)
-                    .textFieldStyle(.roundedBorder)
-                TextField("Modality (e.g. voice_phrase)", text: $draftModality)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 148)
+                ScreenLookTextField(placeholder: "Name (e.g. Float bar)", text: $draftLabel)
+                ScreenLookTextField(placeholder: "Modality (e.g. voice_phrase)", text: $draftModality)
+                    .frame(width: 156)
             }
             HStack(spacing: 8) {
-                TextField("When (e.g. undock)", text: $draftKey)
-                    .textFieldStyle(.roundedBorder)
-                TextField("Run operation (e.g. undock)", text: $draftOperation)
-                    .textFieldStyle(.roundedBorder)
+                ScreenLookTextField(placeholder: "When (e.g. undock)", text: $draftKey)
+                ScreenLookTextField(placeholder: "Run operation (e.g. undock)", text: $draftOperation)
             }
             HStack(spacing: 6) {
                 ForEach(suggestedModalities, id: \.self) { mod in
@@ -219,12 +236,11 @@ struct ProfileTriggersSettingsSection: View {
                     .buttonStyle(LinkButton(color: draftModality == mod ? P.canopy : P.ink3))
                 }
                 Spacer()
-                Button("Cancel") {
+                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     showingAddForm = false
                     editingID = nil
                 }
-                .buttonStyle(SecondaryButton())
-                Button(isNew ? "Add" : "Save") {
+                ScreenLookTactileButton(title: isNew ? "Add" : "Save", variant: .primary) {
                     if isNew {
                         store.add(label: draftLabel, modality: draftModality, matchKey: draftKey, operation: draftOperation)
                         showingAddForm = false
@@ -237,25 +253,32 @@ struct ProfileTriggersSettingsSection: View {
                         editingID = nil
                     }
                 }
-                .buttonStyle(PrimaryButton())
                 .disabled(draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draftOperation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+        .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
         .padding(.vertical, 10)
     }
 }
 
-// MARK: - Settings Section 2: Chimes & Schedules (N×N Event Chimes + Infinite DND / Out-of-Office Windows)
+// MARK: - Settings Section 2: Chimes & Schedules (Preview Playback, Sound Library & Generator, Aligned Controls)
 
 struct ChimesAndSchedulesSettingsSection: View {
     @ObservedObject var store: ChimesAndSchedulesStore
+
+    @ViewState private var presets: [ChimePresetDescriptor] = ChimeAudioCatalog.loadPresets()
+    @ViewState private var generators: [SoundGeneratorDescriptor] = ChimeAudioCatalog.loadGenerators()
+    @ViewState private var localSoundFiles: [DiscoveredSoundFile] = ChimeAudioCatalog.discoverLocalSoundFiles()
+    @ViewState private var previewingRuleID: String? = nil
+    @ViewState private var soundPickerRuleID: String? = nil
+    @ViewState private var generatorPromptDraft = ""
+    @ViewState private var selectedGeneratorID = "diffusers-audio"
 
     @ViewState private var showingAddChime = false
     @ViewState private var chimeEventDraft = ""
     @ViewState private var chimeScopeDraft = "*"
     @ViewState private var chimeModeDraft = "preconfigured"
-    @ViewState private var chimeAssetDraft = "glass_soft"
+    @ViewState private var chimeAssetDraft = "chime:soft-marimba"
 
     @ViewState private var showingAddSchedule = false
     @ViewState private var schedLabelDraft = ""
@@ -269,51 +292,116 @@ struct ChimesAndSchedulesSettingsSection: View {
         ("silent", "Silent"),
     ]
 
+    private func displayAssetLabel(for rule: ChimeRuleItem) -> String {
+        if rule.sound_mode == "silent" { return "Silent" }
+        if rule.sound_asset.hasPrefix("generate:") {
+            return "Generated SFX"
+        }
+        let canonical = ChimeAudioCatalog.canonicalPresetID(for: rule.sound_asset)
+        if let preset = presets.first(where: { $0.id == canonical }) {
+            return preset.label
+        }
+        if rule.sound_asset.contains("/") {
+            return URL(fileURLWithPath: rule.sound_asset).lastPathComponent
+        }
+        return rule.sound_asset.isEmpty ? "Soft Marimba" : rule.sound_asset
+    }
+
+    private func previewChime(_ rule: ChimeRuleItem) {
+        guard rule.sound_mode != "silent" else { return }
+        _ = ChimeAudioPreviewPlayer.shared.preview(rule: rule, presets: presets)
+        withAnimation(Theme.Motion.snappy) {
+            previewingRuleID = rule.id
+        }
+        let targetID = rule.id
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(650))
+            if previewingRuleID == targetID {
+                withAnimation(Theme.Motion.snappy) {
+                    previewingRuleID = nil
+                }
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
             SettingsSection(title: "Chimes") {
                 ForEach(store.chimes) { rule in
-                    SettingsRow(
-                        title: rule.event_kind.replacingOccurrences(of: "_", with: " ").capitalized,
-                        subtitle: rule.actor_scope == "*" ? "All actors · \(rule.sound_asset.isEmpty ? rule.sound_mode : rule.sound_asset)" : "\(rule.actor_scope) · \(rule.sound_asset.isEmpty ? rule.sound_mode : rule.sound_asset)"
+                    let isSilent = rule.sound_mode == "silent"
+                    let isPlaying = previewingRuleID == rule.id
+                    let scopeLabel = rule.actor_scope == "*" ? "All actors" : rule.actor_scope
+                    let assetLabel = displayAssetLabel(for: rule)
+
+                    ScreenLookSettingsRow(
+                        title: ScreenLookLabels.chimeEvent(rule.event_kind),
+                        subtitle: "\(scopeLabel) · \(assetLabel)"
                     ) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                            ScreenLookTactileButton(
+                                symbol: isPlaying ? "speaker.wave.2.fill" : "play.fill",
+                                variant: .subtle,
+                                isActive: isPlaying,
+                                tooltip: isSilent ? "Muted — switch to Chime or File to preview" : "Play \(assetLabel)",
+                                accessibilityLabelText: "Preview \(rule.event_kind) chime"
+                            ) {
+                                previewChime(rule)
+                            }
+                            .disabled(isSilent)
+
                             SettingsSegmentedControl(
                                 selection: Binding(
                                     get: { rule.sound_mode },
                                     set: { nextMode in
                                         var updated = rule
                                         updated.sound_mode = nextMode
-                                        if nextMode == "silent" { updated.sound_asset = "" }
+                                        if nextMode == "silent" {
+                                            updated.sound_asset = ""
+                                        } else if nextMode == "preconfigured", updated.sound_asset.isEmpty {
+                                            updated.sound_asset = "chime:soft-marimba"
+                                        }
                                         store.updateChime(updated)
                                     }
                                 ),
                                 options: soundModeOptions,
                                 accessibilityLabel: "Chime mode for \(rule.event_kind)"
                             )
-                            .frame(width: 174)
+                            .frame(width: 168)
 
-                            if rule.sound_mode == "custom_file" {
-                                Button("Pick…") {
-                                    pickAudioFile { path in
-                                        var updated = rule
-                                        updated.sound_asset = path
-                                        store.updateChime(updated)
-                                    }
+                            if !isSilent {
+                                ScreenLookTactileButton(
+                                    symbol: rule.sound_mode == "custom_file" ? "folder" : "music.note.list",
+                                    variant: .secondary,
+                                    isActive: soundPickerRuleID == rule.id,
+                                    tooltip: "Choose chime, local sound file, or generate sound effect",
+                                    accessibilityLabelText: "Choose sound for \(rule.event_kind)"
+                                ) {
+                                    localSoundFiles = ChimeAudioCatalog.discoverLocalSoundFiles()
+                                    generatorPromptDraft = ""
+                                    soundPickerRuleID = (soundPickerRuleID == rule.id) ? nil : rule.id
                                 }
-                                .buttonStyle(SecondaryButton())
-                                .xdiveTooltip("Choose a custom WAV, MP3, or AIFF chime file", visibleTriggerLabel: "Pick…")
+                                .popover(
+                                    isPresented: Binding(
+                                        get: { soundPickerRuleID == rule.id },
+                                        set: { if !$0 && soundPickerRuleID == rule.id { soundPickerRuleID = nil } }
+                                    ),
+                                    arrowEdge: .bottom
+                                ) {
+                                    soundLibraryPopover(for: rule)
+                                }
                             }
 
-                            Toggle("", isOn: Binding(
-                                get: { rule.enabled },
-                                set: { on in
-                                    var updated = rule
-                                    updated.enabled = on
-                                    store.updateChime(updated)
-                                }
-                            ))
-                            .labelsHidden()
+                            ScreenLookSwitchButton(
+                                isOn: Binding(
+                                    get: { rule.enabled },
+                                    set: { on in
+                                        var updated = rule
+                                        updated.enabled = on
+                                        store.updateChime(updated)
+                                    }
+                                ),
+                                accessibilityLabel: "Enable \(rule.event_kind) chime"
+                            )
                         }
                     }
                 }
@@ -321,26 +409,32 @@ struct ChimesAndSchedulesSettingsSection: View {
                 if showingAddChime {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            TextField("Event (e.g. build_failed)", text: $chimeEventDraft)
-                                .textFieldStyle(.roundedBorder)
-                            TextField("Actor scope (* = all)", text: $chimeScopeDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 130)
+                            ScreenLookTextField(placeholder: "Event (e.g. build_failed)", text: $chimeEventDraft)
+                            ScreenLookTextField(placeholder: "Actor scope (* = all)", text: $chimeScopeDraft)
+                                .frame(width: 136)
                         }
                         HStack(spacing: 8) {
-                            TextField("Sound preset or file path", text: $chimeAssetDraft)
-                                .textFieldStyle(.roundedBorder)
-                            Button("File…") {
+                            ScreenLookDropdown(
+                                selection: $chimeAssetDraft,
+                                options: presets.map {
+                                    ScreenLookDropdownOption(value: $0.id, label: $0.label, subtitle: $0.description, symbol: "bell")
+                                },
+                                placeholder: "Select chime",
+                                minWidth: 160,
+                                maxWidth: 220,
+                                accessibilityLabel: "Chime preset"
+                            )
+                            ScreenLookTactileButton(title: "File…", symbol: "folder", variant: .secondary, tooltip: "Pick a local audio file") {
                                 pickAudioFile { path in
                                     chimeModeDraft = "custom_file"
                                     chimeAssetDraft = path
                                 }
                             }
-                            .buttonStyle(SecondaryButton())
-                            .xdiveTooltip("Pick a local sound file", visibleTriggerLabel: "File…")
-                            Button("Cancel") { showingAddChime = false }
-                                .buttonStyle(SecondaryButton())
-                            Button("Add") {
+                            Spacer()
+                            ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
+                                showingAddChime = false
+                            }
+                            ScreenLookTactileButton(title: "Add", variant: .primary) {
                                 store.addChime(
                                     eventKind: chimeEventDraft,
                                     actorScope: chimeScopeDraft,
@@ -350,53 +444,58 @@ struct ChimesAndSchedulesSettingsSection: View {
                                 chimeEventDraft = ""
                                 showingAddChime = false
                             }
-                            .buttonStyle(PrimaryButton())
                             .disabled(chimeEventDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                    .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
                     .padding(.vertical, 10)
                 } else {
-                    SettingsRow(title: "Custom event chime", subtitle: "Play a chime or custom audio file for any actor & event") {
-                        Button("+ Add chime") {
+                    ScreenLookSettingsRow(
+                        title: "Custom event chime",
+                        subtitle: "Play a chime, local file from ~/.xdive/sounds, or generated sound effect"
+                    ) {
+                        ScreenLookTactileButton(
+                            title: "+ Add chime",
+                            variant: .secondary,
+                            tooltip: "Add a new event chime rule"
+                        ) {
                             chimeEventDraft = ""
                             chimeScopeDraft = "*"
                             chimeModeDraft = "preconfigured"
-                            chimeAssetDraft = "glass_soft"
+                            chimeAssetDraft = presets.first?.id ?? "chime:soft-marimba"
                             withAnimation(Theme.Motion.snappy) { showingAddChime = true }
                         }
-                        .buttonStyle(SecondaryButton())
-                        .xdiveTooltip("Add a new event chime rule", visibleTriggerLabel: "+ Add chime")
                     }
                 }
             }
 
             SettingsSection(title: "Quiet schedules") {
                 ForEach(store.schedules) { sched in
-                    SettingsRow(
+                    ScreenLookSettingsRow(
                         title: sched.label,
-                        subtitle: "\(sched.start_hhmm)–\(sched.end_hhmm) · \(sched.days.joined(separator: ", ")) · \(sched.posture)"
+                        subtitle: "\(sched.start_hhmm)–\(sched.end_hhmm) · \(ScreenLookLabels.scheduleDays(sched.days)) · \(ScreenLookLabels.schedulePosture(sched.posture))"
                     ) {
-                        HStack(spacing: 8) {
-                            Button {
+                        HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                            ScreenLookTactileButton(
+                                symbol: "trash",
+                                variant: .destructive,
+                                tooltip: "Remove schedule window",
+                                accessibilityLabelText: "Remove \(sched.label)"
+                            ) {
                                 store.removeSchedule(id: sched.id)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 11, weight: .medium))
                             }
-                            .buttonStyle(SecondaryButton())
-                            .xdiveTooltip("Remove schedule window")
-                            .accessibilityLabel("Remove \(sched.label)")
 
-                            Toggle("", isOn: Binding(
-                                get: { sched.enabled },
-                                set: { on in
-                                    var updated = sched
-                                    updated.enabled = on
-                                    store.updateSchedule(updated)
-                                }
-                            ))
-                            .labelsHidden()
+                            ScreenLookSwitchButton(
+                                isOn: Binding(
+                                    get: { sched.enabled },
+                                    set: { on in
+                                        var updated = sched
+                                        updated.enabled = on
+                                        store.updateSchedule(updated)
+                                    }
+                                ),
+                                accessibilityLabel: "Enable \(sched.label)"
+                            )
                         }
                     }
                 }
@@ -404,26 +503,23 @@ struct ChimesAndSchedulesSettingsSection: View {
                 if showingAddSchedule {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            TextField("Window name (e.g. Out of office)", text: $schedLabelDraft)
-                                .textFieldStyle(.roundedBorder)
-                            TextField("Posture (dnd / lock)", text: $schedPostureDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 120)
+                            ScreenLookTextField(placeholder: "Window name (e.g. Out of office)", text: $schedLabelDraft)
+                            ScreenLookTextField(placeholder: "Posture (dnd / lock)", text: $schedPostureDraft)
+                                .frame(width: 132)
                         }
                         HStack(spacing: 8) {
-                            TextField("Start (22:00)", text: $schedStartDraft)
-                                .textFieldStyle(.roundedBorder)
+                            ScreenLookTextField(placeholder: "Start (22:00)", text: $schedStartDraft)
                                 .frame(width: 96)
                             Text("to")
                                 .font(T.caption)
                                 .foregroundStyle(P.ink3)
-                            TextField("End (08:00)", text: $schedEndDraft)
-                                .textFieldStyle(.roundedBorder)
+                            ScreenLookTextField(placeholder: "End (08:00)", text: $schedEndDraft)
                                 .frame(width: 96)
                             Spacer()
-                            Button("Cancel") { showingAddSchedule = false }
-                                .buttonStyle(SecondaryButton())
-                            Button("Add") {
+                            ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
+                                showingAddSchedule = false
+                            }
+                            ScreenLookTactileButton(title: "Add", variant: .primary) {
                                 store.addSchedule(
                                     label: schedLabelDraft,
                                     days: ["mon", "tue", "wed", "thu", "fri"],
@@ -434,27 +530,192 @@ struct ChimesAndSchedulesSettingsSection: View {
                                 schedLabelDraft = ""
                                 showingAddSchedule = false
                             }
-                            .buttonStyle(PrimaryButton())
                             .disabled(schedLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                    .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
                     .padding(.vertical, 10)
                 } else {
-                    SettingsRow(title: "Do Not Disturb & Out of Office", subtitle: "Automatically mute chimes and route drops to inbox") {
-                        Button("+ Add schedule") {
+                    ScreenLookSettingsRow(
+                        title: "Do Not Disturb & Out of Office",
+                        subtitle: "Automatically mute chimes and route drops to inbox"
+                    ) {
+                        ScreenLookTactileButton(
+                            title: "+ Add schedule",
+                            variant: .secondary,
+                            tooltip: "Add a quiet hours or out-of-office schedule"
+                        ) {
                             schedLabelDraft = ""
                             schedStartDraft = "22:00"
                             schedEndDraft = "08:00"
                             schedPostureDraft = "dnd"
                             withAnimation(Theme.Motion.snappy) { showingAddSchedule = true }
                         }
-                        .buttonStyle(SecondaryButton())
-                        .xdiveTooltip("Add a quiet hours or out-of-office schedule", visibleTriggerLabel: "+ Add schedule")
                     }
                 }
             }
         }
+    }
+
+    private func soundLibraryPopover(for rule: ChimeRuleItem) -> some View {
+        let canonical = ChimeAudioCatalog.canonicalPresetID(for: rule.sound_asset)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Sound library")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                Spacer()
+                ScreenLookTactileButton(title: "Browse file…", symbol: "folder", variant: .secondary, height: 24) {
+                    soundPickerRuleID = nil
+                    pickAudioFile { path in
+                        var updated = rule
+                        updated.sound_mode = "custom_file"
+                        updated.sound_asset = path
+                        store.updateChime(updated)
+                        previewChime(updated)
+                    }
+                }
+            }
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Built-in chimes")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(P.ink3)
+                        .padding(.horizontal, 6)
+
+                    ForEach(presets) { preset in
+                        let selected = rule.sound_mode == "preconfigured" && canonical == preset.id
+                        HStack(spacing: 6) {
+                            Button {
+                                var updated = rule
+                                updated.sound_mode = "preconfigured"
+                                updated.sound_asset = preset.id
+                                store.updateChime(updated)
+                                previewChime(updated)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(preset.label)
+                                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                            .foregroundStyle(P.ink)
+                                        if !preset.description.isEmpty {
+                                            Text(preset.description)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(P.ink3)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 6)
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(P.canopy)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: ScreenLookMetrics.nestedCornerRadius, style: .continuous)
+                                        .fill(selected ? P.glassWell : Color.clear)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.nestedCornerRadius, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, height: 24, accessibilityLabelText: "Preview \(preset.label)") {
+                                _ = ChimeAudioPreviewPlayer.shared.playProceduralPreset(preset)
+                            }
+                        }
+                    }
+
+                    if !localSoundFiles.isEmpty {
+                        Text("Local audio files")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(P.ink3)
+                            .padding(.horizontal, 6)
+                            .padding(.top, 6)
+
+                        ForEach(localSoundFiles.prefix(8)) { file in
+                            let selected = rule.sound_mode == "custom_file" && rule.sound_asset == file.path
+                            HStack(spacing: 6) {
+                                Button {
+                                    var updated = rule
+                                    updated.sound_mode = "custom_file"
+                                    updated.sound_asset = file.path
+                                    store.updateChime(updated)
+                                    _ = ChimeAudioPreviewPlayer.shared.playFile(atPath: file.path)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "waveform")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(P.ink2)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(file.name)
+                                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                                .foregroundStyle(P.ink)
+                                                .lineLimit(1)
+                                            Text(file.source)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(P.ink3)
+                                        }
+                                        Spacer()
+                                        if selected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(P.canopy)
+                                        }
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: ScreenLookMetrics.nestedCornerRadius, style: .continuous)
+                                            .fill(selected ? P.glassWell : Color.clear)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+
+                                ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, height: 24, accessibilityLabelText: "Preview \(file.name)") {
+                                    _ = ChimeAudioPreviewPlayer.shared.playFile(atPath: file.path)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 210)
+
+            Rectangle()
+                .fill(P.hairline)
+                .frame(height: 0.5)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Generate sound effect")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(P.ink3)
+                HStack(spacing: 6) {
+                    ScreenLookTextField(
+                        placeholder: "Describe a sound (e.g. crisp bamboo tap)",
+                        text: $generatorPromptDraft,
+                        height: 28
+                    )
+                    ScreenLookTactileButton(title: "Bind", symbol: "sparkles", variant: .primary, height: 28) {
+                        let prompt = generatorPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !prompt.isEmpty else { return }
+                        let encoded = prompt.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? prompt
+                        let engine = generators.first(where: { $0.id == selectedGeneratorID })?.id ?? "diffusers-audio"
+                        var updated = rule
+                        updated.sound_mode = "preconfigured"
+                        updated.sound_asset = "generate:\(engine)?prompt=\(encoded)"
+                        store.updateChime(updated)
+                        soundPickerRuleID = nil
+                    }
+                    .disabled(generatorPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 312)
     }
 
     private func pickAudioFile(completion: @escaping (String) -> Void) {
@@ -469,7 +730,7 @@ struct ChimesAndSchedulesSettingsSection: View {
     }
 }
 
-// MARK: - Settings Section 3: Permissions & Spend (`Auto / Ask / Off` + Daily / Weekly / Monthly Spend Caps)
+// MARK: - Settings Section 3: Tool Permissions (Auto-Approve Rules) & Clarified Spend Caps
 
 struct PermissionsAndSpendSettingsSection: View {
     @ObservedObject var store: PermissionsAndSpendStore
@@ -486,15 +747,53 @@ struct PermissionsAndSpendSettingsSection: View {
         (ToolGateRuleItem.decisionOff, "Off"),
     ]
 
+    private var autoApproveCount: Int {
+        store.rules.filter { $0.decision == ToolGateRuleItem.decisionAuto }.count
+    }
+
+    private var askCount: Int {
+        store.rules.filter { $0.decision == ToolGateRuleItem.decisionAsk }.count
+    }
+
+    private var offCount: Int {
+        store.rules.filter { $0.decision == ToolGateRuleItem.decisionOff }.count
+    }
+
+    private var allReadOnlyAutoApproved: Bool {
+        store.rules
+            .filter { $0.tool_id == "files_read" || $0.tool_id == "screen_drop" }
+            .allSatisfy { $0.decision == ToolGateRuleItem.decisionAuto }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsSection(title: "Tool permissions") {
+            SettingsSection(title: "Auto-approve & tool rules") {
+                ScreenLookSettingsRow(
+                    title: "Auto-approve safe read-only actions",
+                    subtitle: "\(autoApproveCount) auto · \(askCount) ask first · \(offCount) off"
+                ) {
+                    ScreenLookSwitchButton(
+                        isOn: Binding(
+                            get: { allReadOnlyAutoApproved },
+                            set: { on in
+                                let decision = on ? ToolGateRuleItem.decisionAuto : ToolGateRuleItem.decisionAsk
+                                for rule in store.rules where rule.tool_id == "files_read" || rule.tool_id == "screen_drop" {
+                                    store.setDecision(ruleID: rule.id, decision: decision)
+                                }
+                            }
+                        ),
+                        accessibilityLabel: "Auto-approve safe read-only actions"
+                    )
+                }
+
                 ForEach(store.rules) { rule in
-                    SettingsRow(
+                    ScreenLookSettingsRow(
                         title: rule.label,
-                        subtitle: rule.actor_scope == "*" ? "\(rule.tool_id) · all actors" : "\(rule.tool_id) · \(rule.actor_scope)"
+                        subtitle: rule.actor_scope == "*"
+                            ? "\(ScreenLookLabels.toolCategory(rule.tool_id)) · All actors"
+                            : "\(ScreenLookLabels.toolCategory(rule.tool_id)) · \(rule.actor_scope)"
                     ) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
                             SettingsSegmentedControl(
                                 selection: Binding(
                                     get: { rule.decision },
@@ -503,17 +802,16 @@ struct PermissionsAndSpendSettingsSection: View {
                                 options: decisionOptions,
                                 accessibilityLabel: "\(rule.label) permission"
                             )
-                            .frame(width: 186)
+                            .frame(width: 180)
 
-                            Button {
+                            ScreenLookTactileButton(
+                                symbol: "trash",
+                                variant: .destructive,
+                                tooltip: "Remove permission rule",
+                                accessibilityLabelText: "Remove \(rule.label)"
+                            ) {
                                 store.removeRule(id: rule.id)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 11, weight: .medium))
                             }
-                            .buttonStyle(SecondaryButton())
-                            .xdiveTooltip("Remove permission rule")
-                            .accessibilityLabel("Remove \(rule.label)")
                         }
                     }
                 }
@@ -521,13 +819,10 @@ struct PermissionsAndSpendSettingsSection: View {
                 if showingAddRule {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            TextField("Actor (* = all)", text: $ruleActorDraft)
-                                .textFieldStyle(.roundedBorder)
+                            ScreenLookTextField(placeholder: "Actor (* = all)", text: $ruleActorDraft)
                                 .frame(width: 120)
-                            TextField("Tool ID (e.g. git_push)", text: $ruleToolDraft)
-                                .textFieldStyle(.roundedBorder)
-                            TextField("Label", text: $ruleLabelDraft)
-                                .textFieldStyle(.roundedBorder)
+                            ScreenLookTextField(placeholder: "Tool ID (e.g. git_push)", text: $ruleToolDraft)
+                            ScreenLookTextField(placeholder: "Label", text: $ruleLabelDraft)
                         }
                         HStack(spacing: 8) {
                             SettingsSegmentedControl(
@@ -535,11 +830,12 @@ struct PermissionsAndSpendSettingsSection: View {
                                 options: decisionOptions,
                                 accessibilityLabel: "Default permission for new rule"
                             )
-                            .frame(width: 186)
+                            .frame(width: 180)
                             Spacer()
-                            Button("Cancel") { showingAddRule = false }
-                                .buttonStyle(SecondaryButton())
-                            Button("Add") {
+                            ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
+                                showingAddRule = false
+                            }
+                            ScreenLookTactileButton(title: "Add", variant: .primary) {
                                 store.addRule(
                                     actorScope: ruleActorDraft,
                                     toolID: ruleToolDraft,
@@ -550,64 +846,85 @@ struct PermissionsAndSpendSettingsSection: View {
                                 ruleLabelDraft = ""
                                 showingAddRule = false
                             }
-                            .buttonStyle(PrimaryButton())
                             .disabled(ruleToolDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                    .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
                     .padding(.vertical, 10)
                 } else {
-                    SettingsRow(title: "Custom tool rule", subtitle: "Set Auto, Ask, or Off for any actor and tool") {
-                        Button("+ Add rule") {
+                    ScreenLookSettingsRow(
+                        title: "Custom rule",
+                        subtitle: "Set Auto, Ask, or Off for any actor and tool"
+                    ) {
+                        ScreenLookTactileButton(
+                            title: "+ Add rule",
+                            variant: .secondary,
+                            tooltip: "Add a custom 3-state permission rule"
+                        ) {
                             ruleActorDraft = "*"
                             ruleToolDraft = ""
                             ruleLabelDraft = ""
                             ruleDecisionDraft = ToolGateRuleItem.decisionAsk
                             withAnimation(Theme.Motion.snappy) { showingAddRule = true }
                         }
-                        .buttonStyle(SecondaryButton())
-                        .xdiveTooltip("Add a custom 3-state permission rule", visibleTriggerLabel: "+ Add rule")
                     }
                 }
             }
 
             SettingsSection(title: "Spend caps") {
-                spendRow(title: "Daily cap", value: store.spendCaps.daily_usd) { next in
+                ScreenLookSettingsRow(
+                    title: "Pause before spending",
+                    subtitle: "Pause before an AI spends your money on paid API calls or web purchases"
+                ) {
+                    ScreenLookSwitchButton(
+                        isOn: Binding(
+                            get: { store.spendCaps.enabled },
+                            set: { store.setSpendCapsEnabled($0) }
+                        ),
+                        accessibilityLabel: "Enable spend caps"
+                    )
+                }
+
+                spendRow(
+                    title: "Daily limit",
+                    subtitle: "Resets every day",
+                    value: store.spendCaps.daily_usd
+                ) { next in
                     store.updateSpendCaps(daily: next, weekly: store.spendCaps.weekly_usd, monthly: store.spendCaps.monthly_usd)
                 }
-                spendRow(title: "Weekly cap", value: store.spendCaps.weekly_usd) { next in
+                spendRow(
+                    title: "Weekly limit",
+                    subtitle: "Resets every Monday",
+                    value: store.spendCaps.weekly_usd
+                ) { next in
                     store.updateSpendCaps(daily: store.spendCaps.daily_usd, weekly: next, monthly: store.spendCaps.monthly_usd)
                 }
-                spendRow(title: "Monthly cap", value: store.spendCaps.monthly_usd) { next in
+                spendRow(
+                    title: "Monthly limit",
+                    subtitle: "Resets on the 1st of each month",
+                    value: store.spendCaps.monthly_usd
+                ) { next in
                     store.updateSpendCaps(daily: store.spendCaps.daily_usd, weekly: store.spendCaps.weekly_usd, monthly: next)
                 }
             }
         }
     }
 
-    private func spendRow(title: String, value: Double, onCommit: @escaping (Double) -> Void) -> some View {
-        SettingsRow(title: title, subtitle: "Maximum spend allowed before asking for confirmation") {
-            HStack(spacing: 6) {
-                Text("$")
-                    .font(T.mono)
-                    .foregroundStyle(P.ink3)
-                TextField(
-                    title,
-                    value: Binding(
-                        get: { value },
-                        set: { onCommit(max(0, $0)) }
-                    ),
-                    format: .number.precision(.fractionLength(0...2))
-                )
-                .font(T.mono)
-                .textFieldStyle(.roundedBorder)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 88)
-                .accessibilityLabel(title)
-                Text(store.spendCaps.currency)
-                    .font(T.caption)
-                    .foregroundStyle(P.ink3)
-            }
+    private func spendRow(title: String, subtitle: String, value: Double, onCommit: @escaping (Double) -> Void) -> some View {
+        ScreenLookSettingsRow(title: title, subtitle: subtitle) {
+            ScreenLookNumericField(
+                title: title,
+                value: Binding(
+                    get: { value },
+                    set: { onCommit(max(0, $0)) }
+                ),
+                prefix: "$",
+                suffix: store.spendCaps.currency,
+                fieldWidth: 72,
+                accessibilityLabel: title
+            )
+            .disabled(!store.spendCaps.enabled)
         }
+        .opacity(store.spendCaps.enabled ? 1.0 : 0.55)
     }
 }

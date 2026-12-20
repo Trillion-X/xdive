@@ -16,21 +16,31 @@ struct PartyModeDescriptor: Codable, Equatable, Identifiable, Sendable {
             id: "open",
             label: "Open",
             symbol: "door.left.hand.open",
-            summary: "Friends & teammates can join your desktop or drop onto your screen."
+            summary: "Friends & teammates can join your screen or drop notes right in."
         ),
         PartyModeDescriptor(
             id: "knock",
-            label: "Knock",
+            label: "Ask first",
             symbol: "hand.raised",
             summary: "Ask before anyone joins or drops onto your screen."
         ),
         PartyModeDescriptor(
             id: "lock",
-            label: "Lock",
+            label: "Locked",
             symbol: "lock.fill",
             summary: "Quiet mode — incoming drops go straight to your inbox."
         ),
     ]
+
+    /// Normalizes raw backend mode labels (`"Knock"`, `"Lock"`) to plain-English UI copy (`"Ask first"`, `"Locked"`).
+    var plainLabel: String {
+        switch id.lowercased() {
+        case "open": return "Open"
+        case "knock": return "Ask first"
+        case "lock": return "Locked"
+        default: return label
+        }
+    }
 }
 
 struct PartyPresenceDocument: Codable, Equatable, Sendable {
@@ -252,16 +262,31 @@ struct ToolGateRuleItem: Codable, Equatable, Identifiable, Sendable {
 }
 
 struct SpendCapConfig: Codable, Equatable, Sendable {
+    var enabled: Bool
     var daily_usd: Double
     var weekly_usd: Double
     var monthly_usd: Double
     var currency: String
 
-    init(daily_usd: Double = 10, weekly_usd: Double = 40, monthly_usd: Double = 120, currency: String = "USD") {
+    enum CodingKeys: String, CodingKey {
+        case enabled, daily_usd, weekly_usd, monthly_usd, currency
+    }
+
+    init(enabled: Bool = true, daily_usd: Double = 10, weekly_usd: Double = 40, monthly_usd: Double = 120, currency: String = "USD") {
+        self.enabled = enabled
         self.daily_usd = max(0, daily_usd)
         self.weekly_usd = max(0, weekly_usd)
         self.monthly_usd = max(0, monthly_usd)
         self.currency = currency
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.daily_usd = max(0, try c.decodeIfPresent(Double.self, forKey: .daily_usd) ?? 10)
+        self.weekly_usd = max(0, try c.decodeIfPresent(Double.self, forKey: .weekly_usd) ?? 40)
+        self.monthly_usd = max(0, try c.decodeIfPresent(Double.self, forKey: .monthly_usd) ?? 120)
+        self.currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "USD"
     }
 }
 
@@ -737,8 +762,20 @@ final class PermissionsAndSpendStore: ObservableObject {
         saveAndSync()
     }
 
-    func updateSpendCaps(daily: Double, weekly: Double, monthly: Double) {
+    func setSpendCapsEnabled(_ enabled: Bool) {
         spendCaps = SpendCapConfig(
+            enabled: enabled,
+            daily_usd: spendCaps.daily_usd,
+            weekly_usd: spendCaps.weekly_usd,
+            monthly_usd: spendCaps.monthly_usd,
+            currency: spendCaps.currency
+        )
+        saveAndSync()
+    }
+
+    func updateSpendCaps(daily: Double, weekly: Double, monthly: Double, enabled: Bool? = nil) {
+        spendCaps = SpendCapConfig(
+            enabled: enabled ?? spendCaps.enabled,
             daily_usd: max(0, daily),
             weekly_usd: max(0, weekly),
             monthly_usd: max(0, monthly),
@@ -769,4 +806,285 @@ final class PermissionsAndSpendStore: ObservableObject {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(PermissionsAndSpendDocument.self, from: data)
     }
+}
+
+// MARK: - DATA-Driven Capabilities Store (Voice Transports, Nuance Scorers & 3-Tier FTS5 Memory)
+
+struct VoiceTransportAdapterOption: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let description: String
+    let isLocal: Bool
+    let duplex: Bool
+}
+
+struct NuanceScorerDescriptor: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let kind: String
+    let description: String
+    let defaultEnabled: Bool
+    let timeoutMs: Int
+}
+
+struct CapabilitiesSettingsDocument: Codable, Equatable, Sendable {
+    var voice_transport_mode: String
+    var livestream_camera_quiet_mode: Bool
+    var enabled_nuance_scorers: [String: Bool]
+    var long_horizon_fts5_enabled: Bool
+    var remember_quiet_turns: Bool
+
+    init(
+        voice_transport_mode: String = "auto",
+        livestream_camera_quiet_mode: Bool = true,
+        enabled_nuance_scorers: [String: Bool] = [:],
+        long_horizon_fts5_enabled: Bool = true,
+        remember_quiet_turns: Bool = true
+    ) {
+        self.voice_transport_mode = voice_transport_mode
+        self.livestream_camera_quiet_mode = livestream_camera_quiet_mode
+        self.enabled_nuance_scorers = enabled_nuance_scorers
+        self.long_horizon_fts5_enabled = long_horizon_fts5_enabled
+        self.remember_quiet_turns = remember_quiet_turns
+    }
+}
+
+@MainActor
+final class CapabilitiesSettingsStore: ObservableObject {
+    typealias ControlTransport = @Sendable ([String: Any]) async throws -> [String: Any]
+
+    @Published var transportAdapters: [VoiceTransportAdapterOption]
+    @Published var nuanceScorers: [NuanceScorerDescriptor]
+    @Published var selectedTransportMode: String
+    @Published var livestreamCameraQuietMode: Bool
+    @Published var enabledScorers: [String: Bool]
+    @Published var longHorizonFTS5Enabled: Bool
+    @Published var rememberQuietTurns: Bool
+
+    let fileURL: URL
+    var transport: ControlTransport?
+
+    nonisolated static var defaultFileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".xdive/capabilities-settings.json")
+    }
+
+    init(
+        fileURL: URL = CapabilitiesSettingsStore.defaultFileURL,
+        transport: ControlTransport? = nil
+    ) {
+        self.fileURL = fileURL
+        self.transport = transport
+
+        let adapters = Self.loadTransportAdapters()
+        let scorers = Self.loadNuanceScorers()
+        self.transportAdapters = adapters
+        self.nuanceScorers = scorers
+
+        let saved = Self.loadDocument(from: fileURL) ?? CapabilitiesSettingsDocument()
+        self.selectedTransportMode = saved.voice_transport_mode.isEmpty ? "auto" : saved.voice_transport_mode
+        self.livestreamCameraQuietMode = saved.livestream_camera_quiet_mode
+
+        var mergedScorers: [String: Bool] = [:]
+        for s in scorers {
+            mergedScorers[s.id] = saved.enabled_nuance_scorers[s.id] ?? s.defaultEnabled
+        }
+        self.enabledScorers = mergedScorers
+        self.longHorizonFTS5Enabled = saved.long_horizon_fts5_enabled
+        self.rememberQuietTurns = saved.remember_quiet_turns
+    }
+
+    func setTransportMode(_ mode: String) {
+        let clean = mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        selectedTransportMode = clean
+        saveAndSync()
+    }
+
+    func setLivestreamQuietMode(_ enabled: Bool) {
+        livestreamCameraQuietMode = enabled
+        saveAndSync()
+    }
+
+    func isScorerEnabled(_ id: String) -> Bool {
+        enabledScorers[id] ?? nuanceScorers.first(where: { $0.id == id })?.defaultEnabled ?? false
+    }
+
+    func setScorer(_ id: String, enabled: Bool) {
+        enabledScorers[id] = enabled
+        saveAndSync()
+    }
+
+    func setLongHorizonFTS5(_ enabled: Bool) {
+        longHorizonFTS5Enabled = enabled
+        saveAndSync()
+    }
+
+    func setRememberQuietTurns(_ enabled: Bool) {
+        rememberQuietTurns = enabled
+        saveAndSync()
+    }
+
+    var activeScorerCount: Int {
+        nuanceScorers.filter { isScorerEnabled($0.id) }.count
+    }
+
+    private func saveAndSync() {
+        let doc = CapabilitiesSettingsDocument(
+            voice_transport_mode: selectedTransportMode,
+            livestream_camera_quiet_mode: livestreamCameraQuietMode,
+            enabled_nuance_scorers: enabledScorers,
+            long_horizon_fts5_enabled: longHorizonFTS5Enabled,
+            remember_quiet_turns: rememberQuietTurns
+        )
+        let dir = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(doc) {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+        if let transport {
+            Task {
+                _ = try? await transport([
+                    "op": "capabilities_set_preferences",
+                    "voice_transport_mode": doc.voice_transport_mode,
+                    "livestream_camera_quiet_mode": doc.livestream_camera_quiet_mode,
+                    "enabled_nuance_scorers": doc.enabled_nuance_scorers,
+                    "long_horizon_fts5_enabled": doc.long_horizon_fts5_enabled,
+                    "remember_quiet_turns": doc.remember_quiet_turns,
+                ])
+            }
+        }
+    }
+
+    private static func loadDocument(from url: URL) -> CapabilitiesSettingsDocument? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(CapabilitiesSettingsDocument.self, from: data)
+    }
+
+    static func loadTransportAdapters() -> [VoiceTransportAdapterOption] {
+        var options: [VoiceTransportAdapterOption] = [
+            VoiceTransportAdapterOption(
+                id: "auto",
+                label: "Automatic",
+                description: "Picks cascaded duplex locally or native realtime when cloud live is active.",
+                isLocal: true,
+                duplex: true
+            ),
+        ]
+        guard let data = OpenToolDataLocator.discoverJSON(relativePath: "tools/talk-to-my-ais-by-voice/read-data/transport-adapters.json"),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let adapters = root["adapters"] as? [String: [String: Any]] else {
+            options.append(contentsOf: [
+                VoiceTransportAdapterOption(id: "cascaded_duplex", label: "Cascaded duplex", description: "Local full-duplex voice pipeline (VAD + local STT/TTS).", isLocal: true, duplex: true),
+                VoiceTransportAdapterOption(id: "realtime_native", label: "Realtime native", description: "Bidirectional provider Live WebSocket transport.", isLocal: false, duplex: true),
+                VoiceTransportAdapterOption(id: "turn_based", label: "Turn-based", description: "Push-to-talk discrete turns.", isLocal: true, duplex: false),
+            ])
+            return options
+        }
+
+        let preferredOrder = [
+            "cascaded_duplex",
+            "duplex_cascade",
+            "realtime_native",
+            "turn_based",
+            "amphion_live",
+            "gander",
+            "gpt_live",
+            "gemini_live_duplex",
+        ]
+        var decoded: [VoiceTransportAdapterOption] = []
+        for (id, row) in adapters {
+            if let enabled = row["enabled"] as? Bool, !enabled { continue }
+            let friendlyLabel = id
+                .replacingOccurrences(of: "_", with: " ")
+                .split(separator: " ")
+                .map { token -> String in
+                    let low = token.lowercased()
+                    if low == "gpt" { return "GPT" }
+                    return token.prefix(1).uppercased() + token.dropFirst()
+                }
+                .joined(separator: " ")
+            decoded.append(VoiceTransportAdapterOption(
+                id: id,
+                label: friendlyLabel,
+                description: (row["description"] as? String) ?? "",
+                isLocal: (row["local_voice"] as? Bool) ?? true,
+                duplex: (row["duplex"] as? Bool) ?? true
+            ))
+        }
+        decoded.sort { lhs, rhs in
+            let li = preferredOrder.firstIndex(of: lhs.id) ?? Int.max
+            let ri = preferredOrder.firstIndex(of: rhs.id) ?? Int.max
+            if li != ri { return li < ri }
+            return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
+        }
+        options.append(contentsOf: decoded)
+        return options
+    }
+
+    static func loadNuanceScorers() -> [NuanceScorerDescriptor] {
+        guard let data = OpenToolDataLocator.discoverJSON(relativePath: "tools/talk-to-my-ais-by-voice/read-data/live-desk.json"),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let scorersObj = root["nuance_scorers"] as? [String: Any],
+              let chain = scorersObj["chain"] as? [[String: Any]] else {
+            return fallbackNuanceScorers
+        }
+        let parsed: [NuanceScorerDescriptor] = chain.compactMap { row in
+            guard let id = row["id"] as? String, !id.isEmpty else { return nil }
+            let kind = (row["kind"] as? String) ?? id
+            let enabled = (row["enabled"] as? Bool) ?? false
+            let timeout = (row["timeout_ms"] as? Int) ?? 50
+            let (label, desc): (String, String) = {
+                switch id {
+                case "rules_fastpath":
+                    return ("Livestream & gaze fast-path", "Stays quiet during OBS streams or camera monologues (<\(timeout) ms)")
+                case "onnx_speaker_verify":
+                    return ("Speaker verification (ONNX)", "Matches your enrolled voiceprint locally (\(timeout) ms budget)")
+                case "http_or_local_classifier":
+                    return ("Local intent classifier", "Scores addressed vs background speech locally (\(timeout) ms budget)")
+                default:
+                    let clean = id.replacingOccurrences(of: "_", with: " ").capitalized
+                    return (clean, "Fail-closed nuance scorer (\(timeout) ms budget)")
+                }
+            }()
+            return NuanceScorerDescriptor(
+                id: id,
+                label: label,
+                kind: kind,
+                description: desc,
+                defaultEnabled: enabled,
+                timeoutMs: timeout
+            )
+        }
+        return parsed.isEmpty ? fallbackNuanceScorers : parsed
+    }
+
+    private static let fallbackNuanceScorers: [NuanceScorerDescriptor] = [
+        NuanceScorerDescriptor(
+            id: "rules_fastpath",
+            label: "Livestream & gaze fast-path",
+            kind: "rules_fastpath",
+            description: "Stays quiet during OBS streams or camera monologues (<50 ms)",
+            defaultEnabled: true,
+            timeoutMs: 50
+        ),
+        NuanceScorerDescriptor(
+            id: "onnx_speaker_verify",
+            label: "Speaker verification (ONNX)",
+            kind: "onnx_speaker_verify",
+            description: "Matches your enrolled voiceprint locally (40 ms budget)",
+            defaultEnabled: false,
+            timeoutMs: 40
+        ),
+        NuanceScorerDescriptor(
+            id: "http_or_local_classifier",
+            label: "Local intent classifier",
+            kind: "http_or_local_classifier",
+            description: "Scores addressed vs background speech locally (80 ms budget)",
+            defaultEnabled: false,
+            timeoutMs: 80
+        ),
+    ]
 }

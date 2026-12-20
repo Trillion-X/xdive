@@ -1,14 +1,19 @@
 {
   "kind": "tool-card",
   "name": "voice-local-server",
-  "what_it_does": "Speaks lines aloud on this computer through the speech program the caller names: an OpenAI-shaped speech endpoint answers WAV, a say endpoint plays the line in order, and a stop endpoint drops the waiting lines.",
-  "how_to_run_it": "node serve.mjs --speech <folder holding speak.mjs and speak.json of the generate-speech tool> --rows \"<command that prints the voice rows as a JSON array>\" [--port 8179]",
+  "what_it_does": "Speaks lines aloud on this computer through the speech program the caller names using native non-blocking CoreAudio playback or chunked PCM streaming: OpenAI-shaped speech and streaming endpoints, ordered say playback, PR #40 hold/resume pause control, epoch stop, and DATA-driven speaking speed.",
+  "how_to_run_it": "node serve.mjs --speech <folder holding speak.mjs and speak.json of the generate-speech tool> --rows \"<command that prints the voice rows as a JSON array>\" [--port 8179] [--playback coreaudio|stream|mute]",
   "endpoints": [
     "GET /v1/audio/voices",
-    "POST /v1/audio/speech (answers audio/wav)",
+    "GET /v1/audio/playback",
+    "POST /v1/audio/speech (answers audio/wav or streamed audio/pcm)",
+    "POST /v1/audio/speech/stream (chunked non-blocking PCM/WAV stream)",
     "POST /v1/audio/say",
+    "POST /v1/audio/hold",
+    "POST /v1/audio/resume",
     "POST /v1/audio/stop",
-    "GET /v1/audio/speed?path=..."
+    "GET /v1/audio/speed?path=...",
+    "POST /v1/audio/speed/set"
   ],
   "needs_node": "22 or newer"
 }

@@ -356,50 +356,202 @@ public enum BrainLaunch {
     }
 
     /// Voice settings for the brain the app starts. `local` keeps the audio on
-    /// this Mac: speech-to-text goes to a Whisper server on 127.0.0.1 (the
-    /// brain refuses any other host). `language` is an ISO 639-1 code, "" =
-    /// detect. Command and setting names stay English whatever it is.
+    /// this Mac: speech-to-text runs via the staged DATA route row (`answerRoutes`,
+    /// e.g. native `parakeet-mlx`), an on-device speech model (`LocalSpeechModel`,
+    /// default `parakeet:v3`), or an optional DATA/env-configured loopback STT
+    /// endpoint (non-loopback hosts are refused). `language` is an ISO 639-1 code,
+    /// "" = detect. Command and setting names stay English whatever it is.
     public struct Voice: Equatable, Sendable {
         public var local: Bool
         public var language: String
         /// A speech model the brain runs on this Mac (LocalSpeechModel id),
         /// "" = none. When set it is the speech-to-text, whatever `local` says.
         public var model: String
-        /// The answer routes file of the Workshop place this Mac keeps (`answerRoutesFile`), "" = none found. When set,
-        /// `local` hears with the answer row's model in the brain; when "", `local` is the Whisper server.
+        /// The answer routes file staged in the app bundle (`bundledAnswerRoutesFile`), "" = none found.
+        /// When set, `local` hears with the answer row's native model in the brain (`--stt local --answer-routes ...`).
         public var answerRoutes: String
-        public init(local: Bool = false, language: String = "", model: String = "", answerRoutes: String = "") {
+        /// Optional explicit user/DATA STT spec override (e.g. `parakeet:v3`, `local`, or a loopback STT spec).
+        /// Validated so stored values can never inject another CLI flag.
+        public var sttOverride: String
+        /// When `true` and `local` is enabled without a staged `answerRoutes` file or explicit `model`,
+        /// defaults to the native on-device Parakeet model (`nativeLocalSTT` = `parakeet:v3`) rather than
+        /// the legacy loopback compat fallback.
+        public var preferNativeLocal: Bool
+
+        public init(local: Bool = false, language: String = "", model: String = "", answerRoutes: String = "",
+                    sttOverride: String = "", preferNativeLocal: Bool = false) {
             self.local = local
             self.language = language
             self.model = model
             self.answerRoutes = answerRoutes
+            self.sttOverride = sttOverride
+            self.preferNativeLocal = preferNativeLocal
         }
 
-        public static let localSTT = "whisper-local"
-        public static let hearingSTT = "local"
-        public static let localURL = "http://127.0.0.1:8178/v1"
+        /// Canonical local-voice configuration: prefers staged route-row hearing (`parakeet-mlx`),
+        /// falling back to native on-device `parakeet:v3` instead of a legacy loopback Whisper server,
+        /// while still honoring an explicit user `sttOverride`.
+        public static func nativeLocal(language: String = "", model: String = "", answerRoutes: String = "",
+                                       sttOverride: String = "") -> Voice {
+            Voice(local: true, language: language, model: model, answerRoutes: answerRoutes,
+                  sttOverride: sttOverride, preferNativeLocal: true)
+        }
 
-        /// Shown in Settings > Voice; English names, codes as Whisper takes them.
+        /// Native on-device speech-to-text default (`parakeet:v3`).
+        public static let nativeLocalSTT = LocalSpeechModel.defaultID
+        /// Route-row hearing mode (`model-routes.json`, native `parakeet-mlx` on Apple Silicon).
+        public static let hearingSTT = "local"
+        /// Legacy loopback STT vendor alias retained only for backwards compatibility with older callers/configs.
+        public static let legacyLoopbackSTT = "whisper-local"
+        /// Backwards-compatibility alias for legacy callers referencing `BrainLaunch.Voice.localSTT`.
+        public static let localSTT = legacyLoopbackSTT
+
+        /// Canonical environment variable for overriding the optional loopback STT endpoint.
+        public static let sttBaseURLEnv = "XDIVE_STT_BASE_URL"
+        /// Legacy environment variable alias for overriding the optional loopback STT endpoint.
+        public static let legacySTTBaseURLEnv = "XDIVE_WHISPER_LOCAL_BASE_URL"
+
+        /// DATA-configured loopback STT endpoint: checks explicit user env override (`XDIVE_STT_BASE_URL`,
+        /// then legacy `XDIVE_WHISPER_LOCAL_BASE_URL` / `FREEFALL_WHISPER_LOCAL_BASE_URL`), then reads
+        /// `vendors.json` DATA (`stt-local`, falling back to compat alias `whisper-local`).
+        public static var localURL: String { configuredLocalSTTURL() }
+
+        /// Validates that a URL string is a plain loopback HTTP endpoint (127.0.0.1, localhost, or ::1)
+        /// with no userinfo, query, or fragment.
+        public static func validatedLoopbackURL(_ raw: String) -> String? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let components = URLComponents(string: trimmed),
+                  components.scheme?.lowercased() == "http",
+                  let host = components.host?.lowercased(),
+                  ["127.0.0.1", "localhost", "::1"].contains(host),
+                  components.user == nil,
+                  components.password == nil,
+                  components.query == nil,
+                  components.fragment == nil,
+                  components.port.map({ (1...65535).contains($0) }) ?? true
+            else { return nil }
+            var normalized = components
+            if host == "localhost" { normalized.host = "127.0.0.1" }
+            return normalized.url?.absoluteString
+        }
+
+        /// Reads the loopback STT endpoint from a `vendors.json` DATA blob (`stt-local` first, then
+        /// legacy compat key `whisper-local`).
+        public static func sttEndpointFromVendors(_ data: Data, vendor: String = "stt-local",
+                                                  legacyVendor: String = legacyLoopbackSTT) -> String? {
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let vendors = root["vendors"] as? [String: Any] else { return nil }
+            for key in [vendor, legacyVendor] {
+                if let entry = vendors[key] as? [String: Any],
+                   let baseURL = entry["base_url"] as? String,
+                   let valid = validatedLoopbackURL(baseURL) {
+                    return valid
+                }
+            }
+            return nil
+        }
+
+        /// Candidate DATA locations for `vendors.json`: app Resources, staged brain tools in the bundle,
+        /// repo root next to the app, and source-tree checkout during tests.
+        public static func vendorsFileCandidates(resources: URL? = Bundle.main.resourceURL,
+                                                 bundlePath: String = Bundle.main.bundlePath) -> [URL] {
+            var out: [URL] = []
+            if let resources {
+                out.append(resources.appendingPathComponent("vendors.json"))
+            }
+            if bundlePath.hasPrefix("/") {
+                out.append(URL(fileURLWithPath: bundlePath)
+                    .appendingPathComponent("Contents/Resources/brain/tools/route-model-calls/read-data/vendors.json"))
+                let root = URL(fileURLWithPath: BrainLaunch.rootNextTo(bundlePath: bundlePath))
+                out.append(root.appendingPathComponent("src/xdive/vendors.json"))
+                out.append(root.appendingPathComponent("tools/route-model-calls/read-data/vendors.json"))
+            }
+            let sourceRoot = URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            out.append(sourceRoot.appendingPathComponent("src/xdive/vendors.json"))
+            out.append(sourceRoot.appendingPathComponent("tools/route-model-calls/read-data/vendors.json"))
+            return out
+        }
+
+        /// Resolves the loopback STT endpoint from user override env vars first, then `vendors.json` DATA.
+        /// Returns an unpinned loopback base URL (`http://127.0.0.1/v1`) only if no DATA file is readable.
+        public static func configuredLocalSTTURL(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                                 vendorsData: Data? = nil,
+                                                 candidates: [URL]? = nil) -> String {
+            let envCandidates = [
+                environment[sttBaseURLEnv],
+                environment[legacySTTBaseURLEnv],
+                XdiveDataMove.legacyEnv("WHISPER_LOCAL_BASE_URL", in: environment),
+            ]
+            for raw in envCandidates.compactMap({ $0 }) {
+                if let valid = validatedLoopbackURL(raw) { return valid }
+            }
+            if let vendorsData, let fromData = sttEndpointFromVendors(vendorsData) {
+                return fromData
+            }
+            for url in candidates ?? vendorsFileCandidates() {
+                if let data = try? Data(contentsOf: url), let fromFile = sttEndpointFromVendors(data) {
+                    return fromFile
+                }
+            }
+            return "http://127.0.0.1/v1"
+        }
+
+        /// Validates an optional user STT spec override so it can never inject CLI flags.
+        public static func isValidSTTOverride(_ raw: String) -> Bool {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 128, !trimmed.hasPrefix("-") else { return false }
+            guard let first = trimmed.unicodeScalars.first,
+                  CharacterSet.alphanumerics.contains(first) else { return false }
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._:/-"))
+            return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+        }
+
+        /// Resolves the canonical local STT spec: explicit valid override, then selected on-device
+        /// `LocalSpeechModel`, then staged route-row hearing (`local` -> `parakeet-mlx`), then native
+        /// `parakeet:v3` (when `preferNativeLocal` is true) or legacy compat fallback.
+        public static func resolvedLocalSTT(model: String = "", answerRoutes: String = "",
+                                            sttOverride: String = "", preferNativeLocal: Bool = true) -> String {
+            let override = sttOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isValidSTTOverride(override) { return override }
+            if let m = LocalSpeechModel.named(model) { return m.id }
+            if answerRoutes.hasPrefix("/") { return hearingSTT }
+            return preferNativeLocal ? nativeLocalSTT : legacyLoopbackSTT
+        }
+
+        /// Shown in Settings > Voice; English names, ISO 639-1 codes accepted by local and cloud STT engines.
         public static let languages: [(code: String, name: String)] = [
             ("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"),
             ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"),
             ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
         ]
 
-        /// Extra `serve` arguments. Only known codes pass, so a stored value
+        /// Extra `serve` arguments. Only known codes and validated STT specs pass, so a stored value
         /// can never inject another flag.
         public var serveArguments: [String] {
             var out: [String] = []
-            if let m = LocalSpeechModel.named(model) {
-                out += ["--stt", m.id]  // a speech model the brain runs itself
+            let override = sttOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.isValidSTTOverride(override) {
+                out += ["--stt", override]
+                if answerRoutes.hasPrefix("/") {
+                    out += ["--answer-routes", answerRoutes]
+                }
+            } else if let m = LocalSpeechModel.named(model) {
+                out += ["--stt", m.id]  // a speech model the brain runs itself (e.g. parakeet:v3)
                 if answerRoutes.hasPrefix("/") {
                     out += ["--answer-routes", answerRoutes]  // fast local answerer, Silero VAD, end-of-turn model
                 }
             } else if local {
                 if answerRoutes.hasPrefix("/") {
-                    out += ["--stt", Self.hearingSTT, "--answer-routes", answerRoutes]  // the answer row's hearing model
+                    out += ["--stt", Self.hearingSTT, "--answer-routes", answerRoutes]  // the answer row's hearing model (parakeet-mlx)
+                } else if preferNativeLocal {
+                    out += ["--stt", Self.nativeLocalSTT]  // native on-device Parakeet default (no legacy whisper server required)
                 } else {
-                    out += ["--stt", Self.localSTT]  // no routes file on this Mac: the Whisper server (retired in V3.5)
+                    out += ["--stt", Self.localSTT]  // legacy compat fallback when no routes file and preferNativeLocal is false
                 }
             }
             if Self.languages.contains(where: { $0.code == language && !$0.code.isEmpty }) {

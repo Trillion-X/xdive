@@ -134,6 +134,7 @@ class Speaker:
         self._lines: list[dict] = []  # {"text": str, "ended": monotonic time or None while waiting or playing}
         self._queue: list[dict] = []  # {"text", "voice", "task"} of each line not yet finished, in the order said
         self.held = False  # paused (hold): lines said now are kept, not spoken
+        self._server_held = False  # True when the live voice server accepted POST /v1/audio/hold
         self._kept: list[tuple[str, str, LineClock | None]] = []  # (text, voice, clock) kept while held, said again on release()
 
     def set_acoustic_metadata(self, meta: dict | None) -> None:
@@ -291,8 +292,8 @@ class Speaker:
         task.add_done_callback(done)
 
     async def hold(self) -> None:
-        """Pause: silence the line playing now and keep every line not yet finished, in order, for release().
-        Nothing is cancelled for good: the kept lines are said again (lead decision D6)."""
+        """Pause: hold active playback on the voice server (PR #40 V4.1) and keep every line not yet finished, in order, for release().
+        Nothing is cancelled for good: the kept lines are said again (lead decision D6). Falls back to stop() if the server lacks /hold."""
         self.held = True
         for task in list(self._chain_tasks):
             task.cancel()  # a keyed part not acknowledged is said again on release()
@@ -300,14 +301,43 @@ class Speaker:
         self._kept = [(entry["text"], entry["voice"], entry["clock"]) for entry in unfinished] + self._kept
         for entry in unfinished:
             entry["task"].cancel()
+        client = voice_tool.load("speak_client")
         try:
-            await voice_tool.load("speak_client").stop(self.base_url)
+            if hasattr(client, "hold"):
+                try:
+                    await client.hold(self.base_url)
+                    self._server_held = True
+                    return
+                except httpx.HTTPStatusError:
+                    self._server_held = False
+                    await client.stop(self.base_url)
+                    return
+            await client.stop(self.base_url)
         except httpx.TransportError:
-            pass
+            self._server_held = False
+
+    async def _resume_server(self) -> None:
+        """Clear server-side playback hold (PR #40 V4.1) under the FIFO lock before resumed lines post."""
+        client = voice_tool.load("speak_client")
+        if not hasattr(client, "resume"):
+            return
+        async with self._lock:
+            try:
+                await client.resume(self.base_url)
+            except (httpx.TransportError, httpx.HTTPStatusError):
+                pass
 
     def release(self) -> None:
-        """Resume: the lines kept during the pause are said, in the order they were said."""
+        """Resume: release server-side hold if active, then say the lines kept during the pause in order."""
         self.held = False
+        if self._server_held:
+            self._server_held = False
+            try:
+                task = asyncio.get_running_loop().create_task(self._resume_server())
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+            except RuntimeError:
+                pass
         kept, self._kept = self._kept, []
         for text, voice, clock in kept:
             self.say(text, voice, clock)
@@ -388,6 +418,8 @@ class Speaker:
 
     async def stop(self) -> None:
         """Silence the line playing and drop every line waiting, kept ones included."""
+        self.held = False
+        self._server_held = False
         self._kept = []
         self._queue = []
         for task in list(self._tasks):

@@ -1,6 +1,7 @@
 use marks_engine::{
-    format_mark_line, normalize_operation_payload, parse_mark_command, to_frame_command,
-    FormatLineRequest, NormalizeOpRequest, ParseRequest, ToFrameRequest,
+    compute_attention_region, format_mark_line, normalize_operation_payload, parse_mark_command,
+    to_frame_command, AttentionRegionRequest, FormatLineRequest, NormalizeOpRequest, ParseRequest,
+    ToFrameRequest,
 };
 use serde_json::{json, Map};
 use std::env;
@@ -123,6 +124,14 @@ fn main() {
                     "payload": normalize_operation_payload(&req)
                 }))
                 .unwrap()
+            );
+        }
+        "attention-region" => {
+            let req: AttentionRegionRequest =
+                serde_json::from_str(&read_stdin()).expect("invalid json");
+            println!(
+                "{}",
+                serde_json::to_string(&compute_attention_region(&req)).unwrap()
             );
         }
         other => {

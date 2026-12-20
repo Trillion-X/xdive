@@ -153,7 +153,7 @@ public struct ActorSurfaceHoverGlancePolicy: Codable, Equatable, Sendable {
 
     public static let defaultPolicy = ActorSurfaceHoverGlancePolicy(
         delayMs: 180,
-        dismissGraceMs: 90,
+        dismissGraceMs: 250,
         thumbnailMaxEdgePx: 320,
         previewAspectRatio: 1.6,
         fallbackProviderID: "activity_canvas",
@@ -162,7 +162,7 @@ public struct ActorSurfaceHoverGlancePolicy: Codable, Equatable, Sendable {
 
     public init(
         delayMs: Int = 180,
-        dismissGraceMs: Int = 90,
+        dismissGraceMs: Int = 250,
         thumbnailMaxEdgePx: Int = 320,
         previewAspectRatio: Double = 1.6,
         fallbackProviderID: String = "activity_canvas",
@@ -721,7 +721,7 @@ public enum ActorSurfaceGlanceCapturer {
             let hub = ActorSurfaceStreamHub.shared
             return (hub.latestSnapshot(for: actor.id), hub.attachments[actor.id])
         }
-        if let fresh = cachedAndAttachment.0 {
+        if let fresh = cachedAndAttachment.0, !isMostlyBlankOrBlack(fresh.image) {
             return fresh
         }
 
@@ -768,6 +768,8 @@ public enum ActorSurfaceGlanceCapturer {
 
             let candidates: [ActorSurfaceWindowCandidate] = content.windows.compactMap { win in
                 guard let app = win.owningApplication else { return nil }
+                // Exclude tiny status/dot helper windows (e.g. ChatGPT Dot) that produce stale black boxes.
+                guard win.frame.width >= 120, win.frame.height >= 80 else { return nil }
                 return ActorSurfaceWindowCandidate(
                     windowID: win.windowID,
                     appName: app.applicationName,
@@ -806,6 +808,7 @@ public enum ActorSurfaceGlanceCapturer {
 
             let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             guard !Task.isCancelled else { return nil }
+            guard !isMostlyBlankOrBlack(cgImage) else { return nil }
 
             let trimmedTitle = matched.title.trimmingCharacters(in: .whitespacesAndNewlines)
             return ActorGlanceSnapshot(
@@ -819,6 +822,49 @@ public enum ActorSurfaceGlanceCapturer {
         } catch {
             return nil
         }
+    }
+
+    /// Rejects flat black / empty off-screen captures (e.g., occluded Electron or ChatGPT Dot windows)
+    /// so `ActorHoverGlanceCard` never renders a stale black-box preview.
+    public static func isMostlyBlankOrBlack(_ image: CGImage) -> Bool {
+        let w = image.width
+        let h = image.height
+        guard w >= 40, h >= 40 else { return true }
+        let sampleW = 12
+        let sampleH = 12
+        var pixels = [UInt8](repeating: 0, count: sampleW * sampleH * 4)
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: sampleW,
+            height: sampleH,
+            bitsPerComponent: 8,
+            bytesPerRow: sampleW * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return false
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+
+        var sumLuma = 0.0
+        var sumSqLuma = 0.0
+        var visibleCount = 0
+        let count = sampleW * sampleH
+        for i in 0..<count {
+            let r = Double(pixels[i * 4]) / 255.0
+            let g = Double(pixels[i * 4 + 1]) / 255.0
+            let b = Double(pixels[i * 4 + 2]) / 255.0
+            let a = Double(pixels[i * 4 + 3]) / 255.0
+            if a > 0.05 { visibleCount += 1 }
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            sumLuma += luma
+            sumSqLuma += luma * luma
+        }
+        if visibleCount == 0 { return true }
+        let mean = sumLuma / Double(count)
+        let variance = max(0.0, (sumSqLuma / Double(count)) - (mean * mean))
+        return mean < 0.035 && variance < 0.002
     }
 }
 
@@ -1116,10 +1162,6 @@ public struct ActorHoverGlanceCard: View {
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                             Spacer(minLength: 4)
-                            Text(model.surfaceProviderLabel)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(Theme.Palette.ink3)
-                                .lineLimit(1)
                         }
 
                         Rectangle()
@@ -1133,11 +1175,6 @@ public struct ActorHoverGlanceCard: View {
                             .lineSpacing(2)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-                        // Quiet bottom activity bar indicating state peripherally
-                        Capsule(style: .continuous)
-                            .fill(model.status == .idle ? Theme.Palette.hairline : accent.opacity(0.55))
-                            .frame(width: model.status == .idle ? 28 : 48, height: 2)
                     }
                     .padding(10)
                     .frame(width: Self.fixedWidth - 20, height: Self.previewHeight, alignment: .topLeading)
@@ -1145,12 +1182,6 @@ public struct ActorHoverGlanceCard: View {
                     .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
                 }
             }
-
-            // 3. Subtle interaction hint
-            Text(model.hintText)
-                .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(Theme.Palette.ink3)
-                .lineLimit(1)
         }
         .padding(10)
         .frame(width: Self.fixedWidth, alignment: .leading)
@@ -1289,7 +1320,7 @@ final class ActorHoverGlancePanel: NSPanel {
         hasShadow = false
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        ignoresMouseEvents = true
+        ignoresMouseEvents = false
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         sharingType = .readOnly
     }
@@ -1302,6 +1333,7 @@ private struct ActorHoverGlanceHostView: View {
     @ObservedObject var state: ActorHoverGlanceState
     let registry: ActorSurfaceProviderRegistry
     let onCardSizeChange: (CGSize) -> Void
+    let onCardHoverChanged: (Bool) -> Void
 
     var body: some View {
         Group {
@@ -1318,6 +1350,9 @@ private struct ActorHoverGlanceHostView: View {
                     hasVirtualDisplay: state.hasVirtualDisplay,
                     registry: registry
                 )
+                .onHover { hovering in
+                    onCardHoverChanged(hovering)
+                }
                 .background(GeometryReader { g in
                     Color.clear.preference(key: HoverGlanceCardSizeKey.self, value: g.size)
                 })
@@ -1356,6 +1391,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     private var anchorRect: CGRect?
     private var lastCardSize = CGSize(width: ActorHoverGlanceCard.fixedWidth, height: 214)
     private var pendingHoverActorID: String?
+    private var isPointerInsideCard: Bool = false
     private var dwellTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
@@ -1370,7 +1406,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     ) {
         self.registry = registry
         self.hoverDelayMs = hoverDelayMs ?? registry.hoverDelayMs
-        self.dismissGraceMs = dismissGraceMs ?? registry.dismissGraceMs
+        self.dismissGraceMs = dismissGraceMs ?? max(250, registry.dismissGraceMs)
         self.captureSnapshot = captureSnapshot ?? { actor, maxEdge in
             await ActorSurfaceGlanceCapturer.captureThumbnail(for: actor, maxEdgePx: maxEdge)
         }
@@ -1431,7 +1467,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         }
     }
 
-    /// Ends hover for `actorID`, cancelling any pending dwell immediately or starting a short dismiss grace.
+    /// Ends hover for `actorID`, cancelling any pending dwell immediately or starting a hover-bridge grace timer.
     public func endHover(actorID: String) {
         if pendingHoverActorID == actorID {
             pendingHoverActorID = nil
@@ -1440,13 +1476,32 @@ public final class ActorHoverGlanceController: ObservableObject {
         }
 
         guard state.isPresented, state.actor?.id == actorID else { return }
+        scheduleDismissIfUnfocused()
+    }
+
+    /// Keeps the hover card open while the pointer rests inside the card itself,
+    /// and starts the hover-bridge grace timer when the pointer leaves the card.
+    public func cardHoverChanged(_ hovering: Bool) {
+        isPointerInsideCard = hovering
+        if hovering {
+            dismissTask?.cancel()
+            dismissTask = nil
+        } else if state.isPresented, pendingHoverActorID == nil {
+            scheduleDismissIfUnfocused()
+        }
+    }
+
+    private func scheduleDismissIfUnfocused() {
         dismissTask?.cancel()
         let grace = max(0, dismissGraceMs)
         dismissTask = Task { @MainActor [weak self] in
             if grace > 0 {
                 try? await Task.sleep(for: .milliseconds(grace))
             }
-            guard let self, !Task.isCancelled, self.pendingHoverActorID == nil else { return }
+            guard let self,
+                  !Task.isCancelled,
+                  self.pendingHoverActorID == nil,
+                  !self.isPointerInsideCard else { return }
             self.dismissImmediately()
         }
     }
@@ -1454,6 +1509,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     /// Immediately closes the hover card and cancels any pending dwell or capture tasks.
     public func dismissImmediately() {
         pendingHoverActorID = nil
+        isPointerInsideCard = false
         dwellTask?.cancel()
         dwellTask = nil
         dismissTask?.cancel()
@@ -1557,6 +1613,9 @@ public final class ActorHoverGlanceController: ObservableObject {
             registry: registry,
             onCardSizeChange: { [weak self] newSize in
                 self?.reposition(cardSize: newSize)
+            },
+            onCardHoverChanged: { [weak self] hovering in
+                self?.cardHoverChanged(hovering)
             }
         )
         let hosting = NSHostingView(rootView: hostView)

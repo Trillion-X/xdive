@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use turn_router::{
-    decide_dispatch_rust, match_trigger_bindings, route_turn, ActorEntry, DispatchRequest,
-    OperationSpec, RouteRequest, RoutingConfig, TriggerBinding,
+    decide_dispatch_rust, match_trigger_bindings, placed_items, policy, ring, route_turn,
+    ActorEntry, DispatchRequest, OperationSpec, RouteRequest, RoutingConfig, TriggerBinding,
 };
 
 fn run_route(args: &[String]) -> Result<String, String> {
@@ -51,6 +51,14 @@ fn run_dispatch() -> Result<String, String> {
         serde_json::from_str(&raw).map_err(|e| format!("invalid DispatchRequest: {e}"))?;
     let plan = decide_dispatch_rust(&req);
     serde_json::to_string(&plan).map_err(|e| e.to_string())
+}
+
+fn run_stdin_op(handler: fn(&str) -> serde_json::Value) -> Result<String, String> {
+    let mut raw = String::new();
+    io::stdin()
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("stdin read failed: {e}"))?;
+    serde_json::to_string(&handler(&raw)).map_err(|e| e.to_string())
 }
 
 fn run_bench() {
@@ -164,12 +172,124 @@ fn run_bench() {
         trig_hits += match_trigger_bindings(&trig_req).len();
     }
     let trig_avg_ms = (t1.elapsed().as_secs_f64() * 1000.0) / 200.0;
+
+    // Policy gate Decide-Once benchmark (1000 compiled rules, 2000 evals)
+    let mut pol_rules: Vec<policy::PolicyRule> = (0..1000)
+        .map(|i| policy::PolicyRule {
+            rule_id: format!("rule:{i:04}"),
+            pattern: format!("pattern-{i:04}"),
+            match_kind: "exact".to_string(),
+            case_sensitive: false,
+            tool: format!("tool-{}", i % 25),
+            action_kind: "approve".to_string(),
+            title: None,
+            source_decision_id: None,
+            approved_by: Some("actor:bench".to_string()),
+            modality: None,
+            require_modality: None,
+            allowed_modalities: Vec::new(),
+            verdict: "auto_execute".to_string(),
+            priority: 0,
+            enabled: true,
+            expires_at_ms: None,
+            min_confidence: None,
+            require_attributes: std::collections::HashMap::new(),
+            reason: None,
+            created_at: None,
+        })
+        .collect();
+    pol_rules.push(policy::PolicyRule {
+        rule_id: "rule:bench-hit".to_string(),
+        pattern: "run cargo test".to_string(),
+        match_kind: "exact".to_string(),
+        case_sensitive: false,
+        tool: "proactive-next-step".to_string(),
+        action_kind: "approve".to_string(),
+        title: Some("Bench Hit".to_string()),
+        source_decision_id: None,
+        approved_by: Some("actor:bench".to_string()),
+        modality: None,
+        require_modality: None,
+        allowed_modalities: Vec::new(),
+        verdict: "auto_execute".to_string(),
+        priority: 10,
+        enabled: true,
+        expires_at_ms: None,
+        min_confidence: None,
+        require_attributes: std::collections::HashMap::new(),
+        reason: None,
+        created_at: None,
+    });
+    let compiled_pol = policy::compile_rules(&pol_rules);
+    let pol_action = policy::ActionDescriptor {
+        tool: "proactive-next-step".to_string(),
+        action_kind: "approve".to_string(),
+        pattern: "run cargo test".to_string(),
+        ..Default::default()
+    };
+    let _ = policy::evaluate_action(&compiled_pol, &pol_action);
+    let t_pol = Instant::now();
+    let mut pol_hits = 0usize;
+    for _ in 0..2000 {
+        if policy::evaluate_action(&compiled_pol, &pol_action).auto_execute {
+            pol_hits += 1;
+        }
+    }
+    let policy_avg_us = (t_pol.elapsed().as_secs_f64() * 1_000_000.0) / 2000.0;
+
+    // Placed items algebra benchmark (1000 put+filter ops)
+    let pi_cfg = placed_items::PutItemConfig::default();
+    let mut pi_items: Vec<serde_json::Value> = Vec::new();
+    let t_pi = Instant::now();
+    for i in 0..500 {
+        let (_, nxt) = placed_items::put_item(
+            &pi_items,
+            &serde_json::json!({
+                "space": "screen",
+                "item_kind": "card",
+                "item_id": format!("bench:{}", i % 32),
+                "text": "bench item",
+                "made_by": format!("ai:worker-{}", i % 4)
+            }),
+            &pi_cfg,
+            Some("2026-12-20T00:00:00.000Z"),
+        )
+        .unwrap();
+        pi_items = nxt;
+    }
+    let placed_avg_us = (t_pi.elapsed().as_secs_f64() * 1_000_000.0) / 500.0;
+
+    // Live ring benchmark (2000 appends with dedupe + compact)
+    let mut hot_ring = ring::HotRing::new(ring::RingConfig {
+        max_events: 256,
+        window_ms: 60_000,
+        dedupe_window_ms: 1_500,
+        ..Default::default()
+    });
+    let t_ring = Instant::now();
+    for i in 0..2000u64 {
+        hot_ring.append(ring::AppendInput {
+            actor: "person".to_string(),
+            modality: "voice".to_string(),
+            text: format!("bench observation {}", i / 2),
+            monotonic_ms: Some(1000 + i * 50),
+            ..Default::default()
+        });
+    }
+    let _ = hot_ring.compact(Some(101_000), None, None);
+    let ring_avg_us = (t_ring.elapsed().as_secs_f64() * 1_000_000.0) / 2000.0;
+
     println!(
-        "{{\"ok\":true,\"runs\":200,\"targets_per_run\":{},\"avg_ms\":{:.4},\"trigger_bindings\":1001,\"trigger_hits_per_run\":{},\"trigger_avg_ms\":{:.4}}}",
+        "{{\"ok\":true,\"runs\":200,\"targets_per_run\":{},\"avg_ms\":{:.4},\"trigger_bindings\":1001,\"trigger_hits_per_run\":{},\"trigger_avg_ms\":{:.4},\"policy_rules\":{},\"policy_hits\":{},\"policy_avg_us\":{:.3},\"placed_items_avg_us\":{:.3},\"ring_avg_us\":{:.3}}}",
         hits / 200,
         avg_ms,
         trig_hits / 200,
         trig_avg_ms,
+        compiled_pol.compiled_rules,
+        pol_hits,
+        policy_avg_us,
+        placed_avg_us,
+        ring_avg_us,
     );
 }
 
@@ -196,12 +316,42 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some("policy") => match run_stdin_op(policy::handle_policy_op_json) {
+            Ok(out) => {
+                println!("{out}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("turn-router: {err}");
+                ExitCode::from(2)
+            }
+        },
+        Some("placed-items") => match run_stdin_op(placed_items::handle_placed_items_op_json) {
+            Ok(out) => {
+                println!("{out}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("turn-router: {err}");
+                ExitCode::from(2)
+            }
+        },
+        Some("ring") => match run_stdin_op(ring::handle_live_ring_op_json) {
+            Ok(out) => {
+                println!("{out}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("turn-router: {err}");
+                ExitCode::from(2)
+            }
+        },
         Some("bench") => {
             run_bench();
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("Usage: turn-router <route [--config PATH] | dispatch | bench>");
+            eprintln!("Usage: turn-router <route [--config PATH] | dispatch | policy | placed-items | ring | bench>");
             ExitCode::from(2)
         }
     }

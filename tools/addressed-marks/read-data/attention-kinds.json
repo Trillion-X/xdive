@@ -1,0 +1,151 @@
+{
+  "_what": "Open DATA registry for attention-region kinds, surface coordinate spaces, target actor bindings, side-card placement rules, and spoken-drafting mark defaults. No closed enums in code and zero hardcoded app names; any caller or profile may supply additional kinds, spaces, or bindings.",
+  "schema": "trillion.attention-kinds.v1",
+  "defaults": {
+    "padding_px": 12,
+    "underline_band_px": 36,
+    "min_box_px": 8,
+    "default_binding": "pin-mark-to-actor"
+  },
+  "kinds": {
+    "circle": {
+      "label": "Circle",
+      "description": "Closed loop or circle mark focusing attention on a screen region",
+      "padding_px": 12,
+      "default_binding": "circle-to-explain",
+      "side_card_preferred": ["right", "left", "below", "above"]
+    },
+    "lasso": {
+      "label": "Lasso",
+      "description": "Freehand enclosing stroke capturing surrounding context for an actor",
+      "padding_px": 16,
+      "default_binding": "lasso-to-context",
+      "side_card_preferred": ["right", "below", "left", "above"]
+    },
+    "underline": {
+      "label": "Underline",
+      "description": "Horizontal or angled stroke beneath text or a UI element",
+      "padding_px": 8,
+      "underline_band_px": 40,
+      "default_binding": "circle-to-explain",
+      "side_card_preferred": ["below", "right", "above", "left"]
+    },
+    "box": {
+      "label": "Box",
+      "description": "Axis-aligned rectangular region mark",
+      "padding_px": 8,
+      "default_binding": "lasso-to-context",
+      "side_card_preferred": ["right", "left", "below", "above"]
+    },
+    "highlight": {
+      "label": "Highlight",
+      "description": "Translucent highlight stroke over text or content",
+      "padding_px": 6,
+      "default_binding": "lasso-to-context",
+      "side_card_preferred": ["right", "below", "above", "left"]
+    },
+    "point": {
+      "label": "Point",
+      "description": "Direct pointer or fingertip attention location from cursor rows",
+      "padding_px": 16,
+      "default_binding": "pin-mark-to-actor",
+      "side_card_preferred": ["right", "below", "left", "above"]
+    },
+    "hover": {
+      "label": "Hover",
+      "description": "Sustained stationary pointer dwell derived from cursor rows",
+      "padding_px": 20,
+      "default_binding": "pin-mark-to-actor",
+      "side_card_preferred": ["right", "below", "left", "above"]
+    },
+    "gaze": {
+      "label": "Gaze",
+      "description": "Calibrated binocular gaze focus region",
+      "padding_px": 32,
+      "default_binding": "pin-mark-to-actor",
+      "side_card_preferred": ["right", "below", "left", "above"]
+    },
+    "struggle": {
+      "label": "Struggle",
+      "description": "Dwell and back-and-forth hesitation region measured from cursor rows",
+      "padding_px": 24,
+      "default_binding": "circle-to-explain",
+      "side_card_preferred": ["right", "below", "left", "above"]
+    },
+    "draft_circle": {
+      "label": "Draft Circle",
+      "description": "Circle drawn around a line or span of a spoken draft mark",
+      "padding_px": 10,
+      "default_binding": "circle-to-explain",
+      "side_card_preferred": ["right", "below", "left", "above"]
+    }
+  },
+  "bindings": {
+    "circle-to-explain": {
+      "action": "attention.explain_region",
+      "description": "Crop the circled or underlined region, attach OCR/context anchor, and route to the bound actor for explanation",
+      "requires_crop": true,
+      "attach_ocr_anchor": true,
+      "place_answer_card": true,
+      "merge_actors": false
+    },
+    "lasso-to-context": {
+      "action": "attention.attach_context",
+      "description": "Capture the lassoed region and nearby OCR/text items as structured context for the bound actor",
+      "requires_crop": true,
+      "attach_ocr_anchor": true,
+      "place_answer_card": false,
+      "merge_actors": false
+    },
+    "pin-mark-to-actor": {
+      "action": "attention.pin_actor",
+      "description": "Bind a mark or region directly to a named actor without merging across actors",
+      "requires_crop": false,
+      "attach_ocr_anchor": true,
+      "place_answer_card": false,
+      "merge_actors": false
+    }
+  },
+  "surface_spaces": {
+    "display": {
+      "required_fields": ["display_id", "box"],
+      "optional_fields": ["origin_x", "origin_y", "display_width", "display_height", "scale_factor"]
+    },
+    "window": {
+      "required_fields": ["window_id", "box", "rel_box", "window_frame"],
+      "optional_fields": ["display_id", "title"]
+    },
+    "video_frame": {
+      "required_fields": ["media_id", "time_ms", "box"],
+      "optional_fields": ["frame_index", "fps", "duration_ms"]
+    },
+    "pdf_page": {
+      "required_fields": ["document_id", "page_number", "box"],
+      "optional_fields": ["page_width", "page_height", "text_span"]
+    },
+    "phone_surface": {
+      "required_fields": ["device_id", "box", "phone_size", "mirror_rect"],
+      "optional_fields": ["rotation_deg", "scale_factor"]
+    }
+  },
+  "side_card_policy": {
+    "card_width_px": 320,
+    "card_height_px": 180,
+    "gap_px": 16,
+    "margin_px": 12,
+    "preferred_sides": ["right", "left", "below", "above"]
+  },
+  "spoken_draft_policy": {
+    "tool_ref": "tool:text",
+    "style_ref": "style:ink-contrast",
+    "partial_style_ref": "style:primary-line",
+    "font_family": "system-ui",
+    "font_size": 24,
+    "line_height_px": 34,
+    "default_x": 120.0,
+    "default_y": 140.0,
+    "max_line_width_px": 760.0,
+    "char_width_ratio": 0.56,
+    "text_box": false
+  }
+}
