@@ -998,8 +998,8 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
 /// Displays the actor's live identity & status, a real live window thumbnail (when available) OR
 /// a clean native Live Activity Projection (never a blank/black rectangle), and a quiet focus hint.
 public struct ActorHoverGlanceCard: View {
-    public static let fixedWidth: CGFloat = 300
-    public static let previewHeight: CGFloat = 128
+    public static let fixedWidth: CGFloat = 316
+    public static let previewHeight: CGFloat = 148
 
     public let actor: ActorSeen
     public var avatarKey: String?
@@ -1093,16 +1093,14 @@ public struct ActorHoverGlanceCard: View {
         )
     }
 
-    private var cardFill: Color {
-        colorScheme == .dark ? Color(red: 0.085, green: 0.085, blue: 0.095) : Color.white
-    }
-
-    private var cardBorder: Color {
-        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.11)
-    }
-
-    private var projectionWellFill: Color {
-        colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.032)
+    private var meaningfulWorkLine: String? {
+        let raw = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else { return nil }
+        let lower = raw.lowercased()
+        if lower == "connected live" || lower == "standing by" || lower == "on the call" || lower == "ready on their own workspace" {
+            return nil
+        }
+        return raw
     }
 
     private func statusAccentColor(for status: ActorAvatarStatus, isOnCall: Bool) -> Color {
@@ -1120,118 +1118,107 @@ public struct ActorHoverGlanceCard: View {
         let previewShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
         let accent = statusAccentColor(for: model.status, isOnCall: model.isOnCall)
         let resolvedKey = avatarKey ?? model.spokenName
+        let workLine = meaningfulWorkLine
 
-        VStack(alignment: .leading, spacing: 8) {
-            // 1. Actor identity header (avatar + provider logo + spoken name + live status)
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            // 1. Canonical Screen Look identity header (living avatar + provider badge + name + status)
+            HStack(spacing: 10) {
                 AmbientActorIdentityStack(
                     actorId: resolvedKey,
-                    size: 24,
+                    size: 28,
                     status: model.status,
                     speechLevel: model.status == .speaking ? speechLevel : 0,
                     provider: model.providerSlug
                 )
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(model.spokenName)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(Theme.Typography.body.weight(.semibold))
                         .foregroundStyle(Theme.Palette.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
 
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Circle()
                             .fill(accent)
-                            .frame(width: 5, height: 5)
+                            .frame(width: 5.5, height: 5.5)
                             .accessibilityHidden(true)
 
                         Text(model.statusLabel)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(Theme.Typography.caption.weight(.medium))
                             .foregroundStyle(model.status == .idle && !model.isOnCall ? Theme.Palette.ink3 : accent)
                             .lineLimit(1)
+
+                        if let brand = model.providerDisplayName, !brand.isEmpty {
+                            Text("·")
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(Theme.Palette.ink3)
+                            Text(brand)
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(Theme.Palette.ink3)
+                                .lineLimit(1)
+                        }
                     }
                 }
                 .layoutPriority(1)
 
                 Spacer(minLength: 4)
-
-                Image(systemName: model.surfaceProviderIcon)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Theme.Palette.ink3)
-                    .accessibilityHidden(true)
             }
 
-            // 2. Live window thumbnail OR native Live Activity Projection (never blank/black)
-            Group {
-                if let cgImage = thumbnail {
-                    ZStack(alignment: .bottomLeading) {
-                        Image(decorative: cgImage, scale: 1.0)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: Self.fixedWidth - 20, height: Self.previewHeight)
-                            .clipped()
+            // 2. Adaptive visual surface: real live desktop/window frame ONLY when present;
+            //    for headless AI/subagents, show ONLY a tight, clean live-work line (ZERO dead gray box).
+            if let cgImage = thumbnail {
+                ZStack(alignment: .bottomLeading) {
+                    Image(decorative: cgImage, scale: 1.0)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: Self.fixedWidth - 24, height: Self.previewHeight)
+                        .clipped()
 
-                        if let caption = model.windowCaption {
-                            LinearGradient(
-                                colors: [Color.clear, Color.black.opacity(0.68)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            .frame(height: 36)
-                            .overlay(alignment: .bottomLeading) {
-                                Text(caption)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(Color.white.opacity(0.94))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .padding(.horizontal, 8)
-                                    .padding(.bottom, 6)
-                            }
-                        }
-                    }
-                    .frame(width: Self.fixedWidth - 20, height: Self.previewHeight)
-                    .clipShape(previewShape)
-                    .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
-                } else {
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 5) {
-                            Image(systemName: model.contextIcon)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(Theme.Palette.ink2)
-                            Text(model.contextLabel)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(Theme.Palette.ink2)
+                    if let caption = model.windowCaption {
+                        LinearGradient(
+                            colors: [Color.clear, Color.black.opacity(0.68)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 36)
+                        .overlay(alignment: .bottomLeading) {
+                            Text(caption)
+                                .font(Theme.Typography.caption.weight(.medium))
+                                .foregroundStyle(Color.white.opacity(0.94))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                            Spacer(minLength: 4)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 6)
                         }
-
-                        Rectangle()
-                            .fill(Theme.Palette.hairline)
-                            .frame(height: 0.5)
-
-                        Text(model.activitySummary)
-                            .font(.system(size: 11.5, weight: .regular))
-                            .foregroundStyle(Theme.Palette.ink)
-                            .lineLimit(3)
-                            .lineSpacing(2)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
-                    .padding(10)
-                    .frame(width: Self.fixedWidth - 20, height: Self.previewHeight, alignment: .topLeading)
-                    .background(previewShape.fill(projectionWellFill))
-                    .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
                 }
+                .frame(width: Self.fixedWidth - 24, height: Self.previewHeight)
+                .clipShape(previewShape)
+                .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
+            } else if let workLine {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: model.contextIcon)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(accent)
+                        .padding(.top, 1.5)
+                        .accessibilityHidden(true)
+
+                    Text(workLine)
+                        .font(Theme.Typography.callout)
+                        .foregroundStyle(Theme.Palette.ink2)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(previewShape.fill(Theme.Palette.glassWell))
+                .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
             }
 
-            // 3. 0-click integrated action row (Open in / Surface / Chat / Leave) directly inside hover popover
+            // 3. 0-click canonical action row (Open in / Surface / Message / Leave) directly inside hover popover
             if hasInteractiveActions {
-                Rectangle()
-                    .fill(Theme.Palette.hairline)
-                    .frame(height: 0.5)
-                    .padding(.top, 1)
-
                 FocusedActorDetailStrip(
                     actor: actor,
                     connectedNames: connectedNames,
@@ -1252,31 +1239,38 @@ public struct ActorHoverGlanceCard: View {
                 )
             }
         }
-        .padding(10)
+        .padding(12)
         .frame(width: Self.fixedWidth, alignment: .leading)
         .background {
             ZStack(alignment: .top) {
-                outerShape.fill(cardFill)
-                LinearGradient(
-                    colors: [
-                        Color.clear,
-                        colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.92),
-                        Color.clear,
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
+                outerShape.fill(Theme.Palette.popoverGlassBacking)
+                outerShape.fill(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color.white.opacity(0.05), Color.white.opacity(0.015), Color.clear]
+                            : [Color.white.opacity(0.45), Color.white.opacity(0.12), Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
-                .frame(height: 0.75)
-                .padding(.horizontal, 14)
+                LinearGradient(
+                    stops: [
+                        .init(color: Theme.Palette.glassRim.opacity(colorScheme == .dark ? 0.55 : 0.85), location: 0.0),
+                        .init(color: Theme.Palette.glassRim.opacity(colorScheme == .dark ? 0.18 : 0.35), location: 0.20),
+                        .init(color: Color.clear, location: 0.45),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
                 .allowsHitTesting(false)
             }
             .clipShape(outerShape)
         }
-        .overlay(outerShape.strokeBorder(cardBorder, lineWidth: 0.5))
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.40 : 0.14), radius: 16, y: 8)
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.06), radius: 3, y: 1)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(model.spokenName), \(model.statusLabel), \(model.activitySummary)")
+        .overlay(outerShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75))
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.14), radius: 18, y: 8)
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), radius: 3, y: 1)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(model.spokenName), \(model.statusLabel)")
     }
 }
 
@@ -1403,6 +1397,7 @@ final class ActorHoverGlancePanel: NSPanel {
         ignoresMouseEvents = false
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         sharingType = .readOnly
+        setAccessibilityIdentifier("xdive.actorHoverGlancePanel")
     }
 
     override var canBecomeKey: Bool { allowKeyWindow }
@@ -1503,7 +1498,7 @@ public final class ActorHoverGlanceController: ObservableObject {
 
     private var panel: ActorHoverGlancePanel?
     private var anchorRect: CGRect?
-    private var lastCardSize = CGSize(width: ActorHoverGlanceCard.fixedWidth, height: 248)
+    private var lastCardSize = CGSize(width: ActorHoverGlanceCard.fixedWidth, height: 112)
     private var pendingHoverActorID: String?
     private var isPointerInsideCard: Bool = false
     private var dwellTask: Task<Void, Never>?

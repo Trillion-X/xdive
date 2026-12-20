@@ -611,42 +611,44 @@ public struct FocusedActorDetailStrip: View {
     public var body: some View {
         let content = VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(onCall ? Theme.Palette.landed : Theme.Palette.ink3.opacity(0.65))
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
+                if showActorNameInRow || !embeddedInCard {
+                    Circle()
+                        .fill(onCall ? Theme.Palette.landed : Theme.Palette.ink3.opacity(0.65))
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 5) {
-                        if showActorNameInRow {
-                            Text(shortName)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Theme.Palette.ink)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            if showActorNameInRow {
+                                Text(shortName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.Palette.ink)
+                                    .lineLimit(1)
+                                Text("·")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Theme.Palette.ink3)
+                            }
+                            Text(ActiveActors.callStatusLabel(for: actor, connectedNames: connectedNames))
+                                .font(.system(size: 10.5, weight: onCall ? .semibold : .medium))
+                                .foregroundStyle(onCall ? Theme.Palette.landed : Theme.Palette.ink3)
                                 .lineLimit(1)
-                            Text("·")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(Theme.Palette.ink3)
                         }
-                        Text(ActiveActors.callStatusLabel(for: actor, connectedNames: connectedNames))
-                            .font(.system(size: 10.5, weight: onCall ? .semibold : .medium))
-                            .foregroundStyle(onCall ? Theme.Palette.landed : Theme.Palette.ink3)
-                            .lineLimit(1)
+                        if showActorNameInRow,
+                           let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !work.isEmpty {
+                            Text(work)
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(Theme.Palette.ink2)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    if showActorNameInRow,
-                       let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !work.isEmpty {
-                        Text(work)
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(Theme.Palette.ink2)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    .layoutPriority(0)
+
+                    Spacer(minLength: 6)
                 }
-                .layoutPriority(0)
 
-                Spacer(minLength: 6)
-
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     if onOpenIn != nil {
                         Button {
                             onLoadHarnesses?()

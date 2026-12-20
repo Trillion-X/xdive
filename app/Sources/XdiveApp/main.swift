@@ -597,13 +597,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return w.convertToScreen(b.convert(b.bounds, to: nil))
     }
 
+    private func isPopoverOwnedWindow(_ window: NSWindow?, parent panel: PopoverPanel) -> Bool {
+        guard let w = window else { return false }
+        if w === panel { return true }
+        if panel.childWindows?.contains(w) == true { return true }
+        let typeName = String(describing: type(of: w))
+        if w.accessibilityIdentifier() == "xdive.actorHoverGlancePanel"
+            || typeName.contains("ActorHoverGlance")
+            || w.className.contains("Menu")
+            || w.className.contains("Popover") {
+            return true
+        }
+        if let parent = w.parent, parent !== w {
+            return isPopoverOwnedWindow(parent, parent: panel)
+        }
+        return false
+    }
+
     private func installPopoverDismissMonitors(panel: PopoverPanel) {
         removePopoverDismissMonitors()
         let mouseMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self] _ in
-            guard let self else { return }
+        if let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self, weak panel] _ in
+            guard let self, let panel, panel.isVisible else { return }
             if self.popoverAnchor.isFloating { return }
-            if let btn = self.statusItemButtonScreenFrame(), btn.contains(NSEvent.mouseLocation) {
+            let loc = NSEvent.mouseLocation
+            if let btn = self.statusItemButtonScreenFrame(), btn.contains(loc) {
+                return
+            }
+            if NSApp.windows.contains(where: { $0.isVisible && self.isPopoverOwnedWindow($0, parent: panel) && $0.frame.contains(loc) }) {
                 return
             }
             self.closePopover()
@@ -623,7 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return event
             }
-            if let w = event.window, panel.childWindows?.contains(w) == true || w.className.contains("Menu") {
+            if self.isPopoverOwnedWindow(event.window, parent: panel) {
                 return event
             }
             self.closePopover()
