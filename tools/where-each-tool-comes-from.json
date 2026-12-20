@@ -74,6 +74,42 @@
       "module_requests": "relative",
       "tree_blake3": "27062f0b58e5cffcabe27d441cefd8393c922d7f5b2eb0fb532200df1f41889a"
     },
+    "agent-cursor": {
+      "at": "tools/agent-cursor",
+      "from": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools/agent-cursor",
+        "commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5"
+      },
+      "synced": true,
+      "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
+      "copied_at_files_blake3": "242393eec9ebc448b3c866c15ef0416d6b234d3b007f49d1c480d90a94bf3cc6",
+      "closure_blake3": "6d20ef830deff44ffedefd2456491737145cb65f455d1fcde796fec89e59f76b",
+      "needs_tools": [],
+      "files": {
+        "LICENSE-OpenSkydive": "3d9a5f4c42304c8dfc083b76792197d8af769cc212e054be0de3eec22edcfbf6",
+        "README.md": "8b6d8cf8636f0c8c8def2630c3b3e7050ee91a59b26c7c935e34727a349b4f58",
+        "Sources/AgentCursorGlyph.swift": "a0e99ef3cce28f140b72f8065170dac32c48f7fc2f377b7238c3c23a9908862b",
+        "Sources/CursorBezier.swift": "c32ff20ca066607caa5feba53c2ae1eea38476a5da98a448ef2a184b35ee54d8",
+        "Sources/CursorCompanion.swift": "95c1b5777f0c667be3d9b9ef7d079a2cccc9d944279cc423a5d5908ba735999e",
+        "Sources/CursorSkin.swift": "6898bcfd0cefdf135bf0a0d2e609c0679ca8e6b6a2d6663fd6beaa16a258379e",
+        "Sources/CursorTint.swift": "525e45bcedac284d7318ce84291b12465d9630f47c7df75e11bca20e76e2e4d4",
+        "Sources/CursorTrailOverlay.swift": "8e60faaac8a023d6f6668f76716a613ebfcf6068dd982f1e6d4c82eed185e8f1",
+        "Sources/CursorVisibility.swift": "f25ceb9538e5317020ccdc97604393478e27ec8405021e5a3a185e6f490764cf",
+        "Sources/LocalizedRoot.swift": "3d1e146cfa48ad3276598811c032cd5e929bd020477daa58cd740aff9e0e86ea",
+        "Sources/main.swift": "ee09378d14d524bd23ca2194e924ba1bdd973af7e569b3c14a5b9c864db4f04c",
+        "build.sh": "4c3f79015b3fcce740a45c84bce27f419a41560efd60d2c891618ab100ff6e15",
+        "read-data/cursor-collection.json": "b9e8df88b1c47eac235bf312ae9ee2143a3e084188278471192b594db42bfbf8"
+      },
+      "source": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools/agent-cursor"
+      },
+      "executable_files": [
+        "build.sh"
+      ],
+      "module_requests": "relative"
+    },
     "audio-transcription": {
       "at": "tools/audio-transcription",
       "from": {
@@ -105,7 +141,8 @@
         "path": "tools/audio-transcription"
       },
       "executable_files": [],
-      "tree_blake3": "12b63dde0085637806f13c6a437e4080104610e16bb4286dd44c02abc81179a2"
+      "tree_blake3": "12b63dde0085637806f13c6a437e4080104610e16bb4286dd44c02abc81179a2",
+      "module_requests": "relative"
     },
     "build-a-screen-from-patches": {
       "at": "tools/build-a-screen-from-patches",
@@ -1070,6 +1107,40 @@
       "executable_files": [],
       "module_requests": "relative",
       "tree_blake3": "cbf41c2038c53acaa54048da3bb7547a46ff276568f36e9ab028adb8e8a0f0bc"
+    },
+    "quote-untrusted-words": {
+      "at": "tools/quote-untrusted-words",
+      "from": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools/quote-untrusted-words",
+        "commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5"
+      },
+      "synced": true,
+      "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
+      "copied_at_files_blake3": "193b872ddb84cd2dcf49a30dec669cb4d6131c14dbf824347d68510bedfa5a3e",
+      "closure_blake3": "749ce9bf7bf25d91bb682e8e0b7de36bff46c4fc43612a792e55d68cd44d3bdc",
+      "needs_tools": [],
+      "files": {
+        "README.md": "6830c541db1076a9ff6b9aeee0dbf76a4ea83ce2045d76c97e5e261f2c374757",
+        "kits/quote-untrusted-words.json": "ae67a491d104b95ef749606a24a6aa1f0f10e448455b49b929c76e671744c085",
+        "part.json": "542b9882724ed76246d5d8fbd9a70e1d4bb4ffad8023e109ae91bbca28720244",
+        "ports/untrusted-text-door.json": "b13d658b47a9a877831e4567c2cf6369c8730ae2d2b72d09f4ed7bd6007fd269",
+        "ports/untrusted-text.json": "81dc8d055cb8022ca8a892eb1a8e1ed1d459e68aa347113555ac0d395665f908",
+        "read-data/README.md": "0e1f59497ec440985ba3f96dc14c23e55cbcb473519ca33d41449f59e6ecc4fd",
+        "read-data/moved-from.json": "6806aff28dd88e6ea1b8a606264233808d302f18d8fa676fcb86f9bd8e65edd4",
+        "read-data/part.json": "c835fd8439ad85bed0527a7c84c8a3c0a3df517e80c0e364f98c4cde46d1cf53",
+        "read-data/quote-tools.mjs": "cb07604c36379465aa18b6ce84b5ed053078f71dcf08cbe2d147a0fde16ff371",
+        "read-data/untrusted-text.json": "b4bad998e9bab508b551a597dd8305a2757af459dde2fbfcc915539bec74839f",
+        "read-data/untrusted-text.mjs": "bce56b995981b340f3f8ff298dfe4bb766549e79ea1d948d0b96d846ccc745e2",
+        "test/quote-row-has-no-records-door.test.mjs": "e1719032cc019e0ca3e440d42370e763b9211c6903b04ecbf60e710f7cf9d701",
+        "what-this-tool-does-and-how-to-run-it.json": "6a85de3bfeeb80d6b628d9e1c7bacd37557f8de79656d60ebf51c8c5d224b49e"
+      },
+      "source": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools/quote-untrusted-words"
+      },
+      "executable_files": [],
+      "module_requests": "relative"
     },
     "read-silently-mouthed-words-from-headphone-motion": {
       "at": "tools/read-silently-mouthed-words-from-headphone-motion",
@@ -2187,26 +2258,6 @@
       "executable_files": [],
       "module_requests": "relative",
       "tree_blake3": "3c5bf1a46bfc7836ad0eb1444347be69e020c434f662c616fdf11b95d9b153e8"
-    },
-    "quote-untrusted-words": {
-      "source_repo": "Trillion-X/tool-registry",
-      "source_path": "tools/quote-untrusted-words",
-      "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "tree_blake3": "8f3c062d8109051b016d023ec6eebcbcbc31303242dbc7d2e4c82a42b822d84a",
-      "files": {
-        "README.md": "6830c541db1076a9ff6b9aeee0dbf76a4ea83ce2045d76c97e5e261f2c374757",
-        "kits/quote-untrusted-words.json": "ae67a491d104b95ef749606a24a6aa1f0f10e448455b49b929c76e671744c085",
-        "part.json": "542b9882724ed76246d5d8fbd9a70e1d4bb4ffad8023e109ae91bbca28720244",
-        "ports/untrusted-text-door.json": "b13d658b47a9a877831e4567c2cf6369c8730ae2d2b72d09f4ed7bd6007fd269",
-        "ports/untrusted-text.json": "81dc8d055cb8022ca8a892eb1a8e1ed1d459e68aa347113555ac0d395665f908",
-        "read-data/README.md": "0e1f59497ec440985ba3f96dc14c23e55cbcb473519ca33d41449f59e6ecc4fd",
-        "read-data/moved-from.json": "6806aff28dd88e6ea1b8a606264233808d302f18d8fa676fcb86f9bd8e65edd4",
-        "read-data/part.json": "c835fd8439ad85bed0527a7c84c8a3c0a3df517e80c0e364f98c4cde46d1cf53",
-        "read-data/quote-tools.mjs": "cb07604c36379465aa18b6ce84b5ed053078f71dcf08cbe2d147a0fde16ff371",
-        "read-data/untrusted-text.json": "b4bad998e9bab508b551a597dd8305a2757af459dde2fbfcc915539bec74839f",
-        "read-data/untrusted-text.mjs": "bce56b995981b340f3f8ff298dfe4bb766549e79ea1d948d0b96d846ccc745e2",
-        "what-this-tool-does-and-how-to-run-it.json": "6a85de3bfeeb80d6b628d9e1c7bacd37557f8de79656d60ebf51c8c5d224b49e"
-      }
     }
   },
   "module_requests": "relative",
