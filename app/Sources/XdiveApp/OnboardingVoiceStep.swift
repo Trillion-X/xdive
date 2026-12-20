@@ -46,7 +46,7 @@ extension OnboardingView {
         let macSubtitle: String = {
             if case .failed(let why) = modelState { return why }
             if unavailable { return "Unavailable in this build." }
-            return "Keeps your voice private on this Mac."
+            return "Keeps your voice private on this computer."
         }()
 
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
@@ -59,13 +59,13 @@ extension OnboardingView {
             HStack(alignment: .top, spacing: 10) {
                 OnboardingTactilePickerCard(
                     symbol: "laptopcomputer",
-                    title: "On this Mac",
+                    title: "On this computer",
                     subtitle: macSubtitle,
                     selected: macSelected,
                     disabled: unavailable || activeLocalDownload != nil,
                     progress: activeLocalDownload?.progress,
-                    accessibilityLabelText: "On this Mac",
-                    accessibilityHintText: "Keeps your voice private on this Mac using \(model.name)."
+                    accessibilityLabelText: "On this computer",
+                    accessibilityHintText: "Keeps your voice private on this computer using \(model.name)."
                 ) {
                     selectOnThisMac()
                 }
@@ -107,8 +107,8 @@ extension OnboardingView {
 
     var speechNote: String {
         state.speechModel.isEmpty
-            ? "Nothing downloads until you pick On this Mac. You can switch later in Settings > Voice."
-            : "Your voice stays on this Mac, so Live mode stays off. The text of what you say still goes to your model."
+            ? "Nothing downloads until you pick On this computer. You can switch later in Settings > Voice."
+            : "Your voice stays on this computer, so Live mode stays off. The text of what you say still goes to your model."
     }
 
     /// Clean lifted-vs-flat 2-way reply style choice (`Speak replies` vs `Text only`).
@@ -151,7 +151,7 @@ extension OnboardingView {
                 HStack(spacing: 12) {
                     OBSegments(
                         label: "Reply voice",
-                        options: [(SpeechSettings.Engine.voiceServer, "On this Mac"), (.openai, "OpenAI")],
+                        options: [(SpeechSettings.Engine.voiceServer, "On this computer"), (.openai, "OpenAI")],
                         selection: Binding(get: { state.voiceEngine }, set: { e in
                             state.voiceEngine = e
                             state.voiceName = ""

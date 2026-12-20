@@ -22,6 +22,9 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
+import shutil
+import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -1196,14 +1199,86 @@ def gaze_to_attention_row(
     }
 
 
+_FORMULA_NODE_SEARCH = (
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    os.path.expanduser("~/.nvm/versions/node/v25.3.0/bin"),
+)
+
+_FORMULA_EVAL_SCRIPT = """
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const { dir, text, input } = JSON.parse(readFileSync(0, 'utf8'));
+const mod = await import(pathToFileURL(dir + '/formula_engine.js').href);
+mod.initSync({ module: readFileSync(dir + '/formula_engine_bg.wasm') });
+const out = mod.evaluate({ text, input });
+process.stdout.write(JSON.stringify({ ok: true, value: Boolean(out?.value) }));
+"""
+
+
+def _find_formula_engine_dir() -> Path | None:
+    candidates: list[Path] = []
+    env_dir = os.environ.get("FORMULA_ENGINE_DIR")
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser())
+    here = Path(__file__).resolve()
+    candidates.extend([
+        here.parents[2] / "formula-engine" / "built-stored-bytes" / "formula-engine",
+        Path.home() / "dev" / "tool-registry" / "tools" / "formula-engine" / "built-stored-bytes" / "formula-engine",
+    ])
+    for cand in candidates:
+        if (cand / "formula_engine.js").is_file() and (cand / "formula_engine_bg.wasm").is_file():
+            return cand.resolve()
+    return None
+
+
+def _eval_struggle_formula(
+    formula: str,
+    row: Mapping[str, Any],
+    *,
+    use_formula_engine: bool = True,
+) -> tuple[bool, str]:
+    """Evaluate the DATA struggle predicate via canonical `formula-engine` when present,
+    falling back with exact deterministic parity to Python."""
+    def _deterministic_fallback() -> bool:
+        return (
+            float(row["dwell_s"]) + 1e-9 >= float(row["min_dwell_s"])
+            and int(row["direction_reversals"]) >= int(row["min_direction_reversals"])
+            and float(row["path_px"]) >= float(row["min_path_px"])
+            and float(row["spread_px"]) <= float(row["max_spread_px"])
+        )
+
+    if use_formula_engine and formula:
+        engine_dir = _find_formula_engine_dir()
+        node = shutil.which("node", path=os.pathsep.join([os.environ.get("PATH", ""), *_FORMULA_NODE_SEARCH]))
+        if engine_dir is not None and node:
+            try:
+                proc = subprocess.run(
+                    [node, "--input-type=module", "-e", _FORMULA_EVAL_SCRIPT],
+                    input=json.dumps({"dir": str(engine_dir), "text": formula, "input": dict(row)}),
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=True,
+                )
+                parsed = json.loads(proc.stdout.strip())
+                if isinstance(parsed, dict) and parsed.get("ok"):
+                    return bool(parsed.get("value")), "formula-engine"
+            except Exception:
+                pass
+    return _deterministic_fallback(), "python-fallback"
+
+
 def detect_struggle_from_cursors(
     samples: Sequence[Mapping[str, Any]],
     *,
     thresholds: Mapping[str, Any] | None = None,
     display_id: str = "display:primary",
+    use_formula_engine: bool = True,
 ) -> list[dict[str, Any]]:
     """Detect dwell + back-and-forth hesitation (`struggle`) attention rows from cursor samples
-    using pure DATA thresholds from `read-data/default-gestures.json`."""
+    using pure DATA thresholds & formula predicate from `read-data/default-gestures.json`,
+    evaluated via `formula-engine` when available (with deterministic fallback parity)."""
     base = dict((_load_attention_defaults().get("struggle") or {}))
     if thresholds:
         base.update(dict(thresholds))
@@ -1211,6 +1286,10 @@ def detect_struggle_from_cursors(
     dwell_radius = float(base.get("dwell_radius_px", 42.0))
     min_reversals = int(base.get("min_direction_reversals", 3))
     min_path_px = float(base.get("min_path_px", 80.0))
+    formula = str(
+        base.get("formula")
+        or "dwell_s >= min_dwell_s && direction_reversals >= min_direction_reversals && path_px >= min_path_px && spread_px <= max_spread_px"
+    )
 
     by_actor: dict[str, list[dict[str, Any]]] = {}
     for s in samples:
@@ -1228,9 +1307,7 @@ def detect_struggle_from_cursors(
         xs = [float(p["x"]) for p in ordered]
         ys = [float(p["y"]) for p in ordered]
         ts = [float(p.get("updated_at", p.get("time", 0.0))) for p in ordered]
-        span_s = ts[-1] - ts[0]
-        if span_s + 1e-9 < min_dwell_s:
-            continue
+        span_s = round(ts[-1] - ts[0], 6)
 
         reversals = 0
         path_px = 0.0
@@ -1251,13 +1328,30 @@ def detect_struggle_from_cursors(
 
         min_x, max_x = min(xs), max(xs)
         min_y, max_y = min(ys), max(ys)
-        spread = math.hypot(max_x - min_x, max_y - min_y)
-        if reversals >= min_reversals and path_px >= min_path_px and spread <= dwell_radius * 4.0:
+        spread = round(math.hypot(max_x - min_x, max_y - min_y), 6)
+        formula_row = {
+            "dwell_s": span_s,
+            "min_dwell_s": min_dwell_s,
+            "direction_reversals": reversals,
+            "min_direction_reversals": min_reversals,
+            "path_px": round(path_px, 6),
+            "min_path_px": min_path_px,
+            "spread_px": spread,
+            "max_spread_px": round(dwell_radius * 4.0, 6),
+        }
+        matched, evaluated_by = _eval_struggle_formula(
+            formula,
+            formula_row,
+            use_formula_engine=use_formula_engine,
+        )
+        if matched:
             out.append(
                 {
                     "id": _new_attn_id("attn:struggle"),
                     "actor": actor,
                     "kind": "struggle",
+                    "evaluated_by": evaluated_by,
+                    "formula": formula,
                     "region": {
                         "space": "display",
                         "display_id": str(ordered[-1].get("display_id") or display_id),
@@ -1273,6 +1367,7 @@ def detect_struggle_from_cursors(
                         "dwell_s": round(span_s, 3),
                         "direction_reversals": reversals,
                         "path_px": round(path_px, 2),
+                        "spread_px": round(spread, 2),
                     },
                 }
             )

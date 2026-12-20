@@ -282,7 +282,7 @@ struct ShareArt: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 if recipients.isEmpty {
-                    SkyChip(text: "This Mac only", icon: "desktopcomputer", on: true)
+                    SkyChip(text: "This computer only", icon: "desktopcomputer", on: true)
                 } else {
                     ForEach(recipients.prefix(3), id: \.self) { SkyChip(text: $0, icon: "building.2.fill") }
                 }
@@ -321,103 +321,5 @@ struct PermissionsArt: View {
                 .padding(.horizontal, 10).frame(height: 22)
                 .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
         }
-    }
-}
-
-/// The practice directory with xdive doing the search (first try).
-struct PracticeStage: View {
-    let phase: GuidePhase
-
-    static let card = CGRect(x: 150, y: 22, width: 380, height: 126)
-    static let field = CGPoint(x: 150 + 16 + 150, y: 22 + 14 + 17 + 10 + 14)
-    static let search = CGPoint(x: 150 + 16 + 230 + 8 + 66, y: 22 + 14 + 17 + 10 + 20)
-    static let rest = CGPoint(x: 610, y: 116)
-
-    var query: String { phase.rawValue >= GuidePhase.typing.rawValue ? "Jev" : "" }
-    var result: String { phase == .done ? "Results for Jev: Jev Lindqvist" : "No search yet" }
-
-    var target: CGPoint {
-        switch phase {
-        case .idle, .asked: return Self.rest
-        case .clickField, .typing: return Self.field
-        case .pressSearch, .done: return Self.search
-        }
-    }
-
-    var buddy: BuddyState {
-        switch phase {
-        case .idle: return .idle
-        case .asked: return .thinking
-        case .clickField, .typing, .pressSearch: return .working
-        case .done: return .done
-        }
-    }
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Color.clear
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 5) {
-                    Circle().fill(P.cutaway.opacity(0.85)).frame(width: 8, height: 8)
-                    Circle().fill(P.hold.opacity(0.85)).frame(width: 8, height: 8)
-                    Circle().fill(P.landed.opacity(0.85)).frame(width: 8, height: 8)
-                    Text("Practice: Directory").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(P.ink).padding(.leading, 8)
-                }
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(P.ink2)
-                        Text(query.isEmpty ? "Search people" : query).font(.system(size: 12.5))
-                            .foregroundStyle(query.isEmpty ? P.ink2 : P.ink)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 9).frame(width: 230, height: 28)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(P.glassWell))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(phase == .clickField || phase == .typing ? P.canopy : P.glassBorder,
-                                    lineWidth: phase == .clickField || phase == .typing ? 1.75 : 0.75)
-                    )
-                    Text("Search").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(P.ink)
-                        .frame(width: 76, height: 28)
-                        .glassControlFace(elevated: true, cornerRadius: 7)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(phase == .pressSearch ? P.canopy : Color.clear, lineWidth: 1.75)
-                        )
-                }
-                HStack(spacing: 6) {
-                    if phase == .done {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed)
-                    }
-                    Text(result).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(P.ink2)
-                }
-            }
-            .padding(.horizontal, 16).padding(.top, 14)
-            .frame(width: Self.card.width, height: Self.card.height, alignment: .topLeading)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(P.surfaceRaised))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).strokeBorder(P.glassBorder, lineWidth: 0.75))
-            .shadow(color: .black.opacity(0.20), radius: 18, y: 10)
-            .offset(x: Self.card.minX, y: Self.card.minY)
-
-            if phase == .asked {
-                Text("\u{201C}Search the directory for Jev\u{201D}")
-                    .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(P.ink)
-                    .padding(.horizontal, 12).frame(height: 30)
-                    .glassControlFace(elevated: true, cornerRadius: Theme.Radius.button)
-                    .fixedSize()
-                    .offset(x: 470, y: 64)
-            }
-            BuddyView(state: buddy).scaleEffect(1.4)
-                .frame(width: 28, height: 28)
-                .offset(x: target.x - 4, y: target.y - 4)
-            if phase.running && phase != .asked {
-                Text(phase.caption).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(P.buttonPrimaryText)
-                    .padding(.horizontal, 10).frame(height: 26)
-                    .background(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).fill(P.canopy))
-                    .fixedSize()
-                    .offset(x: target.x + 30, y: target.y + 22)
-            }
-        }
-        .frame(width: 720, height: OnboardingView.practiceHeight)
     }
 }

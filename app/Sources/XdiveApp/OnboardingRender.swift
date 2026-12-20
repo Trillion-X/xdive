@@ -12,8 +12,7 @@ enum OnboardingRender {
     struct Shot {
         let name: String
         let step: OnboardingStep
-        var guide: GuidePhase = .idle
-        /// Accessibility, Screen Recording, Microphone; nil = this Mac's real state.
+        /// Accessibility, Screen Recording, Microphone; nil = this computer's real state.
         var grants: [Bool]? = [true, false, false]
         /// The speech installer as shown (no brain is asked).
         var speech: SpeechInstall = OnboardingRender.speech()
@@ -83,8 +82,6 @@ enum OnboardingRender {
         },
         Shot(name: "5-personalize", step: .personalize, withSampleProfile: true),
         Shot(name: "6-practice", step: .practice),
-        Shot(name: "6-practice-typing", step: .practice, guide: .typing),
-        Shot(name: "6-practice-done", step: .practice, guide: .done),
     ]
 
     /// A fresh state shaped like a first launch: OpenAI picked, no key, Live
@@ -127,7 +124,7 @@ enum OnboardingRender {
                 shot.setup(state)
                 let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
                 app.appearance = appearance
-                let view = OnboardingView(state: state, flow: .walked(to: shot.step), guide: shot.guide,
+                let view = OnboardingView(state: state, flow: .walked(to: shot.step),
                                           previewGrants: shot.grants, speechPreview: shot.speech,
                                           keyCheck: shot.keyCheck, manualOpen: shot.manualOpen,
                                           profilePreview: shot.withSampleProfile ? ProfileSetupController.previewSample() : nil)

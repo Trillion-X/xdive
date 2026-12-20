@@ -344,6 +344,10 @@ pub struct FilterLayersRequest {
     pub include_expired: bool,
     #[serde(default)]
     pub include_deleted: bool,
+    #[serde(default)]
+    pub created_after: Option<f64>,
+    #[serde(default)]
+    pub created_before: Option<f64>,
     pub now: f64,
 }
 
@@ -352,6 +356,7 @@ pub struct FilterLayersResponse {
     pub ok: bool,
     pub kept_indices: Vec<usize>,
     pub count: usize,
+    pub time_filtered: bool,
 }
 
 pub fn eval_filter_layers(req: &FilterLayersRequest) -> FilterLayersResponse {
@@ -388,6 +393,24 @@ pub fn eval_filter_layers(req: &FilterLayersRequest) -> FilterLayersResponse {
                 }
             }
         }
+        if req.created_after.is_some() || req.created_before.is_some() {
+            let item_ts = item
+                .get("created_at")
+                .and_then(|v| v.as_f64())
+                .or_else(|| item.get("updated_at").and_then(|v| v.as_f64()));
+            if let Some(ca) = req.created_after {
+                match item_ts {
+                    Some(ts) if ts >= ca => {}
+                    _ => continue,
+                }
+            }
+            if let Some(cb) = req.created_before {
+                match item_ts {
+                    Some(ts) if ts <= cb => {}
+                    _ => continue,
+                }
+            }
+        }
         if let Some(ref ss) = space_set {
             let sid = item.get("space_id").and_then(|v| v.as_str()).unwrap_or("");
             if !ss.contains(sid) {
@@ -421,6 +444,7 @@ pub fn eval_filter_layers(req: &FilterLayersRequest) -> FilterLayersResponse {
         ok: true,
         kept_indices,
         count,
+        time_filtered: true,
     }
 }
 
@@ -1795,9 +1819,35 @@ mod tests {
             include_hidden: false,
             include_expired: false,
             include_deleted: false,
+            created_after: None,
+            created_before: None,
             now: 100.0,
         });
         assert_eq!(res.kept_indices, vec![2]);
+        assert!(res.time_filtered);
+
+        let timed_items = vec![
+            json!({"item_id": "a", "space_id": "s1", "layer_id": "l1", "actor_id": "ai:1", "made_by": "ai:1", "kind": "card", "hidden": false, "deleted": false, "created_at": 10.0})
+                .as_object().unwrap().clone(),
+            json!({"item_id": "b", "space_id": "s1", "layer_id": "l1", "actor_id": "ai:1", "made_by": "ai:1", "kind": "card", "hidden": false, "deleted": false, "updated_at": 50.0})
+                .as_object().unwrap().clone(),
+            json!({"item_id": "c", "space_id": "s1", "layer_id": "l1", "actor_id": "ai:1", "made_by": "ai:1", "kind": "card", "hidden": false, "deleted": false, "created_at": 90.0})
+                .as_object().unwrap().clone(),
+        ];
+        let timed = eval_filter_layers(&FilterLayersRequest {
+            items: timed_items,
+            actor_ids: None,
+            space_ids: None,
+            layer_ids: None,
+            kinds: None,
+            include_hidden: false,
+            include_expired: false,
+            include_deleted: false,
+            created_after: Some(25.0),
+            created_before: Some(75.0),
+            now: 100.0,
+        });
+        assert_eq!(timed.kept_indices, vec![1]);
     }
 
     #[test]

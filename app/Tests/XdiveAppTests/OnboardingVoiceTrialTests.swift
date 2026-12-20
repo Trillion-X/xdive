@@ -135,7 +135,7 @@ struct OnboardingVoiceTrialTests {
 
         #expect(labels.contains { $0.contains("Hold Control and Option to talk, in any app") })
         #expect(labels.contains { $0.contains("Hold ⌃⌥ and say anything to try it out…") })
-        #expect(entries.contains { $0.control && $0.label == "On this Mac" })
+        #expect(entries.contains { $0.control && $0.label == "On this computer" })
         #expect(entries.contains { $0.control && $0.label == "Cloud" })
         #expect(entries.contains { $0.control && $0.label == "Speak replies" })
         #expect(entries.contains { $0.control && $0.label == "Text only" })

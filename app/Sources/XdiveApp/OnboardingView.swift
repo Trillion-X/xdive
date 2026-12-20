@@ -30,10 +30,6 @@ struct OnboardingView: View {
     @ViewState var personalizeNameLoaded: Bool = false
     @ViewState var personalizeNameSaveTask: Task<Void, Never>?
     @ViewState var apps: [String] = []
-    @ViewState var guide: GuidePhase
-    @ViewState var guideTask: Task<Void, Never>?
-    @ViewState var launchAtLogin = false
-    @ViewState var launchNote: String?
     @ViewState var detectedHarnesses: [HarnessStatus] = []
     @ViewState var selectedHarnessID: String?
     @ViewState var connectedAgentIDs: Set<String> = []
@@ -50,16 +46,13 @@ struct OnboardingView: View {
     var finish: () -> Void
 
     static let size = CGSize(width: 720, height: 700)
-    /// The practice stage's height (PracticeStage coordinates).
-    static let practiceHeight: CGFloat = 168
 
-    init(state: AppState, flow: OnboardingFlow = OnboardingFlow(), guide: GuidePhase = .idle,
+    init(state: AppState, flow: OnboardingFlow = OnboardingFlow(),
          previewGrants: [Bool]? = nil, speechPreview: SpeechInstall? = nil, keyCheck: KeyCheckPhase = .idle,
          manualOpen: Bool? = nil, previewHarnesses: [HarnessStatus]? = nil,
          profilePreview: ProfileSetupController? = nil, finish: @escaping () -> Void = {}) {
         self.state = state
         _flow = State(initialValue: flow)
-        _guide = State(initialValue: guide)
         _speech = StateObject(wrappedValue: SpeechModels(preview: speechPreview))
         _profileSetup = StateObject(wrappedValue: profilePreview ?? ProfileSetupController(appState: state))
         _keyCheck = State(initialValue: keyCheck)
@@ -97,16 +90,12 @@ struct OnboardingView: View {
             perms.poll()
             mic.refresh()
             apps = SettingsView.appChoices(state.privateApp)
-            // The login-item query is a macOS call that can block; a static render (--render-onboarding) skips it.
             if !isStatic {
-                launchAtLogin = state.loginItem.isOn
-                launchNote = state.loginItem.note
                 remember(flow.step)
             }
         }
         .onDisappear {
             perms.stopPolling()
-            guideTask?.cancel()
             personalizeNameSaveTask?.cancel()
             state.testVoice?.stop()
         }
@@ -148,7 +137,6 @@ struct OnboardingView: View {
     }
 
     func complete() {
-        guideTask?.cancel()
         state.testVoice?.stop()
         state.onboarded = true
         state.onboardingResumeStep = nil
@@ -389,14 +377,14 @@ struct OnboardingView: View {
         switch flow.step {
         case .welcome: return Copy(title: "Meet xdive", subtitle: "")
         case .agent: return Copy(title: "Connect any AI", subtitle: "Bring as many AIs as you want. Paste one link into any chat you already use.")
-        case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree.")
+        case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves this computer until you agree.")
         case .permissions:
             return grantedCount == 3
                 ? Copy(title: "All allowed", subtitle: "xdive can see, hear and act. Nothing more to do here.")
                 : Copy(title: "Let xdive see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
-        case .voice: return Copy(title: "Talk to it", subtitle: "Private on this Mac, or instant in the cloud.")
+        case .voice: return Copy(title: "Talk to it", subtitle: "Private on this computer, or instant in the cloud.")
         case .personalize: return Copy(title: "Personalize xdive", subtitle: "")
-        case .practice: return Copy(title: "You're ready.", subtitle: "Press Esc twice anytime to stop. xdive always asks before sending, deleting, or paying.")
+        case .practice: return Copy(title: "You're ready.", subtitle: "Press Esc twice to stop anytime.")
         }
     }
 
@@ -603,7 +591,7 @@ struct OnboardingView: View {
     var micNote: String? {
         switch mic.status {
         case .denied: return "Turn on xdive in Privacy & Security > Microphone."
-        case .restricted: return "Your Mac restricts microphone access."
+        case .restricted: return "This computer restricts microphone access."
         default: return nil
         }
     }
@@ -640,72 +628,21 @@ struct OnboardingView: View {
                     .obLabel("You're ready.")
                     .accessibilityAddTraits(.isHeader)
 
-                Text("Press Esc twice anytime to stop. xdive always asks before sending, deleting, or paying.")
-                    .font(.system(size: subtitleSize))
-                    .foregroundStyle(OB.ink2)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 440)
-                    .obLabel("Press Escape twice anytime to stop. xdive always asks before sending, deleting, or paying.")
+                HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                    HStack(spacing: 4) {
+                        ScreenLookBadgePill(text: "esc", tone: P.ink2)
+                        ScreenLookBadgePill(text: "esc", tone: P.ink2)
+                    }
+                    .accessibilityHidden(true)
+                    Text("Press Esc twice to stop anytime.")
+                        .font(.system(size: subtitleSize))
+                        .foregroundStyle(OB.ink2)
+                }
+                .accessibilityElement(children: .ignore)
+                .obLabel("Press Escape twice to stop anytime.")
             }
             .padding(.horizontal, 48)
             Spacer(minLength: 72)
-        }
-    }
-
-    func safetyRow<Lead: View>(lead: Lead, text: String, spoken: String? = nil) -> some View {
-        HStack(spacing: 12) {
-            lead.frame(width: 78, alignment: .leading).accessibilityHidden(true)
-            Text(text).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .ignore)
-        .obLabel(spoken ?? text)
-    }
-
-    /// How to open the command box later, also when the menu-bar icon hides behind the notch.
-    /// Only a shortcut that works on this Mac is offered; a clash is said plainly.
-    var openLine: some View {
-        let open = state.workingOpenShortcut
-        let fallback = "Open xdive any time from its menu-bar icon, or open the app again from Finder."
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                if let open { OBKeycap(text: open.display) }
-                Text(open == nil ? fallback : "opens xdive from any app, even when its menu-bar icon is hidden.")
-                    .font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let note = state.openShortcutNote {
-                Label(note, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(OB.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .obLabel((open.map { "Press \($0.words) to open xdive from any app, even when its menu-bar icon is hidden." }
-                  ?? fallback) + (state.openShortcutNote.map { " " + $0 } ?? ""))
-    }
-
-    var demoLine: String? {
-        switch state.demo {
-        case .idle: return nil
-        case .running: return state.brainNote ?? "Planning on your screen"
-        case .done(let n, _): return state.demoInstant ? "Ran instantly. Dry run, nothing moved." : "Planned \(n) step\(n == 1 ? "" : "s"). Nothing was clicked."
-        case .failed(let why): return why
-        }
-    }
-
-    func runGuide() {
-        guideTask?.cancel()
-        guideTask = Task { @MainActor in
-            for phase in GuidePhase.script {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.8)) { guide = phase }
-                AccessibilityNotification.Announcement(phase.caption).post()
-                do { try await Task.sleep(for: .milliseconds(reduceMotion ? 700 : 1100)) } catch { return }
-            }
-            if state.voiceOn { state.playTestReply("Found one result: Jev Lindqvist.") }
         }
     }
 
@@ -728,29 +665,6 @@ struct AnyButtonStyle: ButtonStyle {
     private let make: (Configuration) -> AnyView
     init<S: ButtonStyle>(_ style: S) { make = { AnyView(style.makeBody(configuration: $0)) } }
     func makeBody(configuration: Configuration) -> some View { make(configuration) }
-}
-
-// MARK: - The practice run
-
-/// The scripted first try: Background mode on a practice directory drawn in
-/// the window. No model, no capture, no event is posted.
-enum GuidePhase: Int, CaseIterable {
-    case idle, asked, clickField, typing, pressSearch, done
-
-    static let script: [GuidePhase] = [.asked, .clickField, .typing, .pressSearch, .done]
-
-    var running: Bool { self != .idle && self != .done }
-
-    var caption: String {
-        switch self {
-        case .idle: return "Watch it search a practice app."
-        case .asked: return "You said: search the directory for Jev."
-        case .clickField: return "Clicking the search field"
-        case .typing: return "Typing Jev"
-        case .pressSearch: return "Pressing Search"
-        case .done: return "Done. Your pointer never moved."
-        }
-    }
 }
 
 // MARK: - Environment

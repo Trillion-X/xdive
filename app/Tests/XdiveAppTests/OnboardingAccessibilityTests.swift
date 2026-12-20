@@ -84,11 +84,11 @@ let expectedLabels: [OnboardingStep: [String]] = [
     .permissions: ["Step 3 of 5: Permissions", "Let xdive see, hear and act", "Accessibility: ", "Screen Recording: ",
                    "Microphone: ", "Back", "Continue"],
     .voice: ["Step 4 of 5: Voice", "Talk to it", "Hold Control and Option to talk, in any app", "Speech to text",
-             "On this Mac", "Cloud", "Replies", "Speak replies", "Text only",
-             "Reply voice: On this Mac", "Reply voice: OpenAI", "Play a test reply", "Back", "Continue"],
+             "On this computer", "Cloud", "Replies", "Speak replies", "Text only",
+             "Reply voice: On this computer", "Reply voice: OpenAI", "Play a test reply", "Back", "Continue"],
     .personalize: ["Step 5 of 5: Personalize", "Personalize xdive", "First name", "Last name",
                    "Voice:", "Face:", "Silent speech:", "Custom gestures:", "Back", "Continue"],
-    .practice: ["All five steps done", "You're ready.", "Press Escape twice anytime to stop", "Back", "Done"],
+    .practice: ["All five steps done", "You're ready.", "Press Escape twice to stop anytime.", "Back", "Done"],
 ]
 
 @MainActor
@@ -177,15 +177,15 @@ let expectedLabels: [OnboardingStep: [String]] = [
     let labels = entries.map(\.label)
 
     #expect(labels.contains("You're ready."))
-    #expect(labels.contains { $0.contains("Press Escape twice anytime to stop") })
-    #expect(labels.contains { $0.contains("asks before sending, deleting, or paying") })
+    #expect(labels.contains { $0.contains("Press Escape twice to stop anytime.") })
     #expect(labels.contains("Done"))
     #expect(labels.contains("Back"))
 
     // Retired 8-widget sensory-overload clutter must never reappear on the finish screen.
     for forbidden in ["Try it safely", "Show me", "Run again", "Typing Jev",
                       "Mode: Background", "Mode: Guide", "Open xdive at login",
-                      "Remember my recent tasks", "on your screen", "to open xdive from any app"] {
+                      "Remember my recent tasks", "on your screen", "to open xdive from any app",
+                      "asks first before sends", "Kept on this Mac"] {
         #expect(!labels.contains { $0.contains(forbidden) }, "Unexpected legacy clutter on finish step: \(forbidden)")
     }
 }

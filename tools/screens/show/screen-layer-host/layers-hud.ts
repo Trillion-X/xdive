@@ -10,7 +10,13 @@
 
 import type { CanvasCamera } from '../../../graph-canvas/show/types.ts';
 import { applyLayerLookToElement } from './theme.ts';
-import type { LayerRecord, ReplayState, SessionSnapshotRecord } from './types.ts';
+import type {
+  FilterTimeWindow,
+  LayerRecord,
+  ReplayState,
+  ScreenLayerFilterState,
+  SessionSnapshotRecord,
+} from './types.ts';
 
 export interface LayersHudCallbacks {
   onZoomBy: (factor: number) => void;
@@ -30,6 +36,7 @@ export interface LayersHudCallbacks {
   onListSessions: () => void;
   onReplaySession: (sessionId: string, opts?: { positionRatio?: number; play?: boolean }) => void;
   onExitReplay: () => void;
+  onUpdateFilters?: (partial: Partial<ScreenLayerFilterState>) => void;
 }
 
 export interface LayersHudState {
@@ -45,6 +52,9 @@ export interface LayersHudState {
   sessions: readonly SessionSnapshotRecord[];
   replay: ReplayState;
   liveOperationCount: number;
+  filters?: ScreenLayerFilterState;
+  availableMakers?: readonly string[];
+  availableKinds?: readonly string[];
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -234,6 +244,10 @@ export class StackedLayersHud {
     actionsRow.append(viewAllBtn, mergeBtn);
     panel.appendChild(actionsRow);
 
+    if (this.callbacks.onUpdateFilters && state.filters) {
+      panel.appendChild(this.renderFilterBar(state));
+    }
+
     const list = document.createElement('div');
     list.className = 'sl-layers-items';
 
@@ -380,6 +394,118 @@ export class StackedLayersHud {
 
     panel.append(list, createForm);
     this.root.appendChild(panel);
+  }
+
+  private renderFilterBar(state: LayersHudState): HTMLDivElement {
+    const filters = state.filters ?? { madeBy: null, kind: null, timeWindow: 'all' as FilterTimeWindow, layerPath: null };
+    const bar = document.createElement('div');
+    bar.className = 'sl-filter-bar';
+    bar.dataset.testid = 'layers-filter-bar';
+
+    const rowTop = document.createElement('div');
+    rowTop.className = 'sl-filter-row';
+
+    // Maker dropdown
+    const makerSel = document.createElement('select');
+    makerSel.className = 'sl-filter-select';
+    makerSel.dataset.testid = 'filter-maker';
+    makerSel.setAttribute('aria-label', 'Filter by maker');
+    const allMakersOpt = document.createElement('option');
+    allMakersOpt.value = '';
+    allMakersOpt.textContent = 'All makers';
+    makerSel.appendChild(allMakersOpt);
+    for (const maker of state.availableMakers ?? []) {
+      const opt = document.createElement('option');
+      opt.value = maker;
+      opt.textContent = maker;
+      if (filters.madeBy === maker) opt.selected = true;
+      makerSel.appendChild(opt);
+    }
+    makerSel.addEventListener('change', () => {
+      this.callbacks.onUpdateFilters?.({ madeBy: makerSel.value || null });
+    });
+
+    // Kind select
+    const kindSel = document.createElement('select');
+    kindSel.className = 'sl-filter-select';
+    kindSel.dataset.testid = 'filter-kind';
+    kindSel.setAttribute('aria-label', 'Filter by kind');
+    const allKindsOpt = document.createElement('option');
+    allKindsOpt.value = '';
+    allKindsOpt.textContent = 'All kinds';
+    kindSel.appendChild(allKindsOpt);
+    for (const kind of state.availableKinds ?? []) {
+      const opt = document.createElement('option');
+      opt.value = kind;
+      opt.textContent = kind;
+      if (filters.kind === kind) opt.selected = true;
+      kindSel.appendChild(opt);
+    }
+    kindSel.addEventListener('change', () => {
+      this.callbacks.onUpdateFilters?.({ kind: kindSel.value || null });
+    });
+
+    rowTop.append(makerSel, kindSel);
+
+    const rowBottom = document.createElement('div');
+    rowBottom.className = 'sl-filter-row';
+
+    // Layer filter
+    const layerSel = document.createElement('select');
+    layerSel.className = 'sl-filter-select';
+    layerSel.dataset.testid = 'filter-layer';
+    layerSel.setAttribute('aria-label', 'Filter by layer');
+    const allLayersOpt = document.createElement('option');
+    allLayersOpt.value = '';
+    allLayersOpt.textContent = 'All layers';
+    layerSel.appendChild(allLayersOpt);
+    for (const l of state.layers) {
+      const opt = document.createElement('option');
+      opt.value = l.path;
+      opt.textContent = l.name || l.path;
+      if (filters.layerPath === l.path) opt.selected = true;
+      layerSel.appendChild(opt);
+    }
+    layerSel.addEventListener('change', () => {
+      this.callbacks.onUpdateFilters?.({ layerPath: layerSel.value || null });
+    });
+
+    // Time window chips: 5m / 1h / all
+    const timeGroup = document.createElement('div');
+    timeGroup.className = 'sl-filter-time-group';
+    const windows: FilterTimeWindow[] = ['5m', '1h', 'all'];
+    for (const win of windows) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `sl-mini-btn${filters.timeWindow === win ? ' is-active' : ''}`;
+      btn.dataset.testid = `filter-time-${win}`;
+      btn.textContent = win;
+      btn.title = win === 'all' ? 'Show all times' : `Last ${win}`;
+      btn.addEventListener('click', () => {
+        this.callbacks.onUpdateFilters?.({ timeWindow: win });
+      });
+      timeGroup.appendChild(btn);
+    }
+
+    rowBottom.append(layerSel, timeGroup);
+
+    const hasActive = Boolean(
+      filters.madeBy || filters.kind || filters.layerPath || filters.timeWindow !== 'all',
+    );
+    if (hasActive) {
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'sl-mini-btn';
+      resetBtn.dataset.testid = 'filter-reset';
+      resetBtn.textContent = 'Clear';
+      resetBtn.addEventListener('click', () => {
+        this.callbacks.onUpdateFilters?.({ madeBy: null, kind: null, timeWindow: 'all', layerPath: null });
+      });
+      rowBottom.appendChild(resetBtn);
+    }
+
+    bar.append(rowTop, rowBottom);
+    return bar;
   }
 
   private renderSessionsPanel(state: LayersHudState): void {

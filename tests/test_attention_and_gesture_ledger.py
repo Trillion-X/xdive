@@ -254,6 +254,23 @@ def test_ledger_attention_003_and_004_and_struggle_from_cursors_and_gaze():
     assert struggles[0]["kind"] == "struggle"
     assert struggles[0]["metrics"]["direction_reversals"] >= 3
     assert struggles[0]["metrics"]["dwell_s"] >= 1.2
+    assert struggles[0]["evaluated_by"] == "formula-engine"
+    assert "dwell_s >=" in struggles[0]["formula"]
+
+    # Deterministic fallback parity against formula-engine (positive & negative cases)
+    fallback_pos = GESTURE.detect_struggle_from_cursors(struggle_samples, use_formula_engine=False)
+    assert len(fallback_pos) == 1
+    assert fallback_pos[0]["evaluated_by"] == "python-fallback"
+    assert fallback_pos[0]["metrics"] == struggles[0]["metrics"]
+
+    calm_samples = [
+        {"actor": "person:alice", "x": 100.0, "y": 100.0, "updated_at": 1.0},
+        {"actor": "person:alice", "x": 140.0, "y": 100.0, "updated_at": 1.5},
+        {"actor": "person:alice", "x": 180.0, "y": 100.0, "updated_at": 2.0},
+        {"actor": "person:alice", "x": 220.0, "y": 100.0, "updated_at": 2.5},
+    ]
+    assert GESTURE.detect_struggle_from_cursors(calm_samples, use_formula_engine=True) == []
+    assert GESTURE.detect_struggle_from_cursors(calm_samples, use_formula_engine=False) == []
 
 
 def test_ledger_attention_009_to_013_multisurface_regions():

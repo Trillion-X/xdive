@@ -31,6 +31,11 @@ import {
   type MarkToolRecord,
 } from '../../../addressed-marks/read-data/addressed-marks.ts';
 import {
+  inkOpacity,
+  inkGoneAt,
+  type InkFade,
+} from '../../../addressed-marks/read-data/ink-fade.ts';
+import {
   DEFAULT_CAMERA,
   cameraTransformCss,
   panCamera,
@@ -57,13 +62,18 @@ import { ScreenLayerToolbar } from './toolbar.ts';
 import { StackedLayersHud } from './layers-hud.ts';
 import { LiveBridgeTransport } from './bridge.ts';
 import type {
+  ActorCursorRecord,
   BridgeEvent,
   BridgeEventListener,
+  ItemCommentRecord,
+  ItemFadePolicy,
+  ItemLinkRecord,
   LayerRecord,
   PlacedItemRecord,
   RecipeVersionNode,
   RecipeVersionTree,
   ReplayState,
+  ScreenLayerFilterState,
   ScreenLayerState,
   SessionSnapshotRecord,
   ToolbarDockEdge,
@@ -156,6 +166,7 @@ export class ScreenLayerHostApp {
   private viewportEl: HTMLDivElement;
   private worldEl: HTMLDivElement;
   private marksSvgEl: SVGSVGElement;
+  private linksSvgEl: SVGSVGElement;
   private itemsLayerEl: HTMLDivElement;
   private draftGroupEl: SVGGElement;
   private toolbar: ScreenLayerToolbar;
@@ -167,6 +178,10 @@ export class ScreenLayerHostApp {
   private panDrag: { pointerId: number; lastX: number; lastY: number } | null = null;
   private moveMarkDrag: { ref: string; startWorldX: number; startWorldY: number; curDx: number; curDy: number } | null = null;
   private replayTimer: number | null = null;
+  private fadeTimer: number | null = null;
+  private openCommentsItemId: string | null = null;
+  private openWhyItemId: string | null = null;
+  private whyTextByItem = new Map<string, string>();
   private explicitThemeOverride = false;
   private seq = 0;
   private itemCleanups: Array<() => void> = [];
@@ -208,6 +223,8 @@ export class ScreenLayerHostApp {
       target: { address: 'screen:primary' },
       interactive: initialInteractive,
       camera: { ...DEFAULT_CAMERA },
+      followActorId: null,
+      cursors: {},
       layers: [
         { path: '/workspace/default', name: 'Default', made_by: 'actor:human', visible: true, opacity: 1, selected: false },
       ],
@@ -219,6 +236,10 @@ export class ScreenLayerHostApp {
       tools: starterTools,
       operations: [],
       items: [],
+      links: [],
+      commentsByItem: {},
+      filters: { madeBy: null, kind: null, timeWindow: 'all', layerPath: null },
+      defaultMarkFade: null,
       selectedToolId: starterTools[0]?.id ?? 'tool:draw',
       selectedStyleId: starterStyles[0]?.id ?? 'style:primary-line',
       strokeWidth: 3,
@@ -275,10 +296,15 @@ export class ScreenLayerHostApp {
     this.marksSvgEl.setAttribute('data-testid', 'addressed-marks-svg');
     this.marksSvgEl.setAttribute('overflow', 'visible');
 
+    this.linksSvgEl = document.createElementNS(SVG_NS, 'svg');
+    this.linksSvgEl.setAttribute('class', 'sl-links-svg');
+    this.linksSvgEl.setAttribute('data-testid', 'item-links-svg');
+    this.linksSvgEl.setAttribute('overflow', 'visible');
+
     this.draftGroupEl = document.createElementNS(SVG_NS, 'g');
     this.draftGroupEl.setAttribute('class', 'sl-draft-group');
 
-    this.worldEl.append(this.itemsLayerEl, this.marksSvgEl);
+    this.worldEl.append(this.linksSvgEl, this.itemsLayerEl, this.marksSvgEl);
     this.viewportEl.appendChild(this.worldEl);
 
     this.toolbar = new ScreenLayerToolbar({
@@ -383,6 +409,7 @@ export class ScreenLayerHostApp {
         this.replaySession(sessionId, opts, true);
       },
       onExitReplay: () => this.exitReplay(),
+      onUpdateFilters: (partial) => this.setFilters(partial),
     });
 
     this.rootEl.append(this.viewportEl, this.layersHud.root, this.toolbar.root);
@@ -898,8 +925,116 @@ export class ScreenLayerHostApp {
     return session ? session.items : this.state.items;
   }
 
+  private filterWindowCutoffMs(): number | null {
+    const win = this.state.filters.timeWindow;
+    if (win === '5m') return Date.now() - 5 * 60 * 1000;
+    if (win === '1h') return Date.now() - 60 * 60 * 1000;
+    return null;
+  }
+
+  private matchesFilters(entry: {
+    madeBy?: string | null;
+    kind?: string | null;
+    layerPath?: string | null;
+    createdAt?: string | null;
+  }): boolean {
+    const f = this.state.filters;
+    if (f.madeBy && entry.madeBy !== f.madeBy) return false;
+    if (f.kind && entry.kind !== f.kind) return false;
+    if (f.layerPath && (entry.layerPath || '/workspace/default') !== f.layerPath) return false;
+    const cutoff = this.filterWindowCutoffMs();
+    if (cutoff !== null) {
+      const ts = entry.createdAt ? Date.parse(entry.createdAt) : Number.NaN;
+      if (Number.isFinite(ts) && ts < cutoff) return false;
+    }
+    return true;
+  }
+
+  private resolveFadePolicy(raw: unknown): InkFade | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Partial<ItemFadePolicy>;
+    const hold = Number(obj.hold_ms);
+    const fade = Number(obj.fade_ms);
+    const tick = Number(obj.tick_ms ?? 250);
+    if (!Number.isFinite(hold) || !Number.isFinite(fade)) return null;
+    return { hold_ms: Math.max(0, hold), fade_ms: Math.max(0, fade), tick_ms: Math.max(50, Number.isFinite(tick) ? tick : 250) };
+  }
+
+  private itemFadeOpacity(item: PlacedItemRecord, nowMs = Date.now()): number {
+    const policy = this.resolveFadePolicy(item.fade_policy ?? item.data?.fade_policy);
+    if (!policy) return 1;
+    const createdAt = item.created_at ?? (typeof item.data?.created_at === 'string' ? item.data.created_at : undefined);
+    return inkOpacity(createdAt, nowMs, policy);
+  }
+
+  private markFadeOpacity(op: MarkOperationRecord, nowMs = Date.now()): number {
+    const rawPolicy = (op.raw as Record<string, unknown> | undefined)?.fade_policy;
+    const policy = this.resolveFadePolicy(rawPolicy) ?? this.resolveFadePolicy(this.state.defaultMarkFade);
+    if (!policy) return 1;
+    return inkOpacity(op.createdAt, nowMs, policy);
+  }
+
+  private ensureFadeTicker(): void {
+    const nowMs = Date.now();
+    let minTickMs: number | null = null;
+
+    for (const item of this.state.items) {
+      const policy = this.resolveFadePolicy(item.fade_policy ?? item.data?.fade_policy);
+      if (!policy) continue;
+      const createdAt = item.created_at ?? (typeof item.data?.created_at === 'string' ? item.data.created_at : undefined);
+      const goneAt = inkGoneAt(createdAt, policy);
+      if (goneAt !== null && goneAt > nowMs) {
+        minTickMs = minTickMs === null ? policy.tick_ms : Math.min(minTickMs, policy.tick_ms);
+      }
+    }
+    for (const op of this.state.operations) {
+      const rawPolicy = (op.raw as Record<string, unknown> | undefined)?.fade_policy;
+      const policy = this.resolveFadePolicy(rawPolicy) ?? this.resolveFadePolicy(this.state.defaultMarkFade);
+      if (!policy) continue;
+      const goneAt = inkGoneAt(op.createdAt, policy);
+      if (goneAt !== null && goneAt > nowMs) {
+        minTickMs = minTickMs === null ? policy.tick_ms : Math.min(minTickMs, policy.tick_ms);
+      }
+    }
+
+    if (this.fadeTimer !== null) {
+      window.clearInterval(this.fadeTimer);
+      this.fadeTimer = null;
+    }
+    if (minTickMs !== null && typeof window !== 'undefined') {
+      this.fadeTimer = window.setInterval(() => {
+        this.renderItems();
+        this.renderMarks();
+        this.ensureFadeTicker();
+      }, minTickMs);
+    }
+  }
+
+  private setFilters(partial: Partial<ScreenLayerFilterState>): void {
+    this.state.filters = {
+      ...this.state.filters,
+      ...partial,
+    };
+    this.renderAll();
+    this.emit('filters:change', { filters: { ...this.state.filters } });
+  }
+
   private visibleMaterial() {
-    const visibleOps = this.activeOperationsForRender().filter((op) => this.isLayerVisible(op.layerPath));
+    const nowMs = Date.now();
+    const visibleOps = this.activeOperationsForRender().filter((op) => {
+      if (!this.isLayerVisible(op.layerPath)) return false;
+      if (
+        !this.matchesFilters({
+          madeBy: op.madeBy,
+          kind: op.toolRef ?? 'mark',
+          layerPath: op.layerPath,
+          createdAt: op.createdAt,
+        })
+      ) {
+        return false;
+      }
+      return this.markFadeOpacity(op, nowMs) > 0;
+    });
     return materializeMarkRecords({
       operations: visibleOps,
       styles: this.state.styles,
@@ -1532,6 +1667,13 @@ export class ScreenLayerHostApp {
       height: Number.isFinite(raw.height) ? raw.height! : defaultSize.height,
       z_index: raw.z_index ?? this.state.items.length + 1,
       selected: raw.selected ?? false,
+      ...(raw.reason !== undefined ? { reason: String(raw.reason) } : {}),
+      ...(raw.step_id !== undefined ? { step_id: String(raw.step_id) } : {}),
+      ...(raw.job_id !== undefined ? { job_id: String(raw.job_id) } : {}),
+      ...(raw.ttl_mode !== undefined ? { ttl_mode: String(raw.ttl_mode) } : {}),
+      ...(raw.fade_policy ? { fade_policy: structuredClone(raw.fade_policy) } : {}),
+      created_at: raw.created_at ?? new Date().toISOString(),
+      updated_at: raw.updated_at ?? new Date().toISOString(),
       data: raw.data ? structuredClone(raw.data) : {},
       ...(raw.version_tree ? { version_tree: structuredClone(raw.version_tree) } : {}),
     };
@@ -1545,6 +1687,7 @@ export class ScreenLayerHostApp {
       : [...this.state.items, item];
     this.renderItems();
     this.renderChrome();
+    this.ensureFadeTicker();
     if (!fromServer) {
       this.transport.postRest('/api/items', { action: 'put', item });
       this.emit('item:put', { item });
@@ -1560,6 +1703,7 @@ export class ScreenLayerHostApp {
       el.style.left = `${x}px`;
       el.style.top = `${y}px`;
     }
+    this.renderLinks();
     if (!fromServer) {
       this.transport.postRest('/api/items', { action: 'move', id, x, y });
       this.emit('item:move', { id, x, y });
@@ -1576,6 +1720,7 @@ export class ScreenLayerHostApp {
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
     }
+    this.renderLinks();
     if (!fromServer) {
       this.transport.postRest('/api/items', { action: 'resize', id, width: w, height: h });
       this.emit('item:resize', { id, width: w, height: h });
@@ -1584,10 +1729,177 @@ export class ScreenLayerHostApp {
 
   private removeItem(id: string, fromServer = false): void {
     this.state.items = this.state.items.filter((i) => i.id !== id);
+    this.state.links = this.state.links.filter((l) => l.from_id !== id && l.to_id !== id);
     this.renderItems();
     if (!fromServer) {
       this.transport.postRest('/api/items', { action: 'remove', id }, 'DELETE');
       this.emit('item:remove', { id });
+    }
+  }
+
+  private linkItems(fromId: string, toId: string, label = '', fromServer = false, explicit?: Partial<ItemLinkRecord>): ItemLinkRecord {
+    const link: ItemLinkRecord = {
+      id: explicit?.id || uid('link'),
+      from_id: fromId,
+      to_id: toId,
+      label: explicit?.label ?? label,
+      made_by: explicit?.made_by ?? this.state.actor,
+      created_at: explicit?.created_at ?? new Date().toISOString(),
+    };
+    this.state.links = [...this.state.links.filter((l) => l.id !== link.id), link];
+    this.renderLinks();
+    if (!fromServer) {
+      this.transport.postRest('/api/links', link, 'POST');
+      this.emit('link:created', { link });
+    }
+    return link;
+  }
+
+  private unlinkItems(linkId: string, fromServer = false): void {
+    this.state.links = this.state.links.filter((l) => l.id !== linkId);
+    this.renderLinks();
+    if (!fromServer) {
+      this.transport.postRest(`/api/links/${encodeURIComponent(linkId)}`, { id: linkId }, 'DELETE');
+      this.emit('link:deleted', { id: linkId });
+    }
+  }
+
+  private addComment(
+    itemId: string,
+    text: string,
+    parentCommentId: string | null = null,
+    fromServer = false,
+    explicit?: Partial<ItemCommentRecord>,
+  ): ItemCommentRecord {
+    const comment: ItemCommentRecord = {
+      id: explicit?.id || uid('comment'),
+      item_id: itemId,
+      text: text.trim(),
+      made_by: explicit?.made_by ?? this.state.actor,
+      parent_comment_id: explicit?.parent_comment_id ?? parentCommentId,
+      created_at: explicit?.created_at ?? new Date().toISOString(),
+    };
+    const existing = this.state.commentsByItem[itemId] ?? [];
+    if (!existing.some((c) => c.id === comment.id)) {
+      this.state.commentsByItem = {
+        ...this.state.commentsByItem,
+        [itemId]: [...existing, comment],
+      };
+    }
+    this.renderItems();
+    if (!fromServer) {
+      this.transport.postRest(`/api/items/${encodeURIComponent(itemId)}/comments`, {
+        id: comment.id,
+        text: comment.text,
+        made_by: comment.made_by,
+        parent_comment_id: comment.parent_comment_id,
+      });
+      this.emit('comment:added', { item_id: itemId, comment });
+    }
+    return comment;
+  }
+
+  private async getItemWhy(itemId: string, question = 'why did you put this here?'): Promise<Record<string, unknown>> {
+    const item = this.state.items.find((i) => i.id === itemId);
+    try {
+      if (typeof fetch === 'function' && typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
+        const res = await fetch(
+          `/api/items/${encodeURIComponent(itemId)}/why?question=${encodeURIComponent(question)}`,
+        );
+        if (res.ok) {
+          const payload = (await res.json()) as Record<string, unknown>;
+          if (typeof payload.text === 'string') {
+            this.whyTextByItem.set(itemId, payload.text);
+          }
+          return payload;
+        }
+      }
+    } catch {
+      // Offline / static host fallback below
+    }
+    const reason = item?.reason ?? (typeof item?.data?.reason === 'string' ? item.data.reason : undefined);
+    const text = reason
+      ? `${item?.made_by ?? 'Actor'} placed ${item?.title ?? itemId}. Why: ${reason.replace(/\.$/, '')}.`
+      : 'No reason was written for this item yet.';
+    this.whyTextByItem.set(itemId, text);
+    return { ok: true, item_id: itemId, text, reason: reason ?? null, step_id: item?.step_id ?? null };
+  }
+
+  private finishJob(jobId: string, fromServer = false): string[] {
+    const removedIds = this.state.items
+      .filter((it) => it.job_id === jobId && it.ttl_mode === 'job')
+      .map((it) => it.id);
+    if (removedIds.length > 0) {
+      const removedSet = new Set(removedIds);
+      this.state.items = this.state.items.filter((it) => !removedSet.has(it.id));
+      this.state.links = this.state.links.filter((l) => !removedSet.has(l.from_id) && !removedSet.has(l.to_id));
+      this.renderItems();
+    }
+    if (!fromServer) {
+      this.transport.postRest(`/api/jobs/${encodeURIComponent(jobId)}/finish`, { made_by: this.state.actor });
+      this.emit('job:finished', { job_id: jobId, removed_ids: removedIds });
+    }
+    return removedIds;
+  }
+
+  private renderLinks(): void {
+    this.linksSvgEl.innerHTML = '';
+    const visibleItems = this.visibleItemsForRender();
+    const byId = new Map<string, PlacedItemRecord>();
+    for (const it of visibleItems) byId.set(it.id, it);
+
+    for (const link of this.state.links) {
+      const src = byId.get(link.from_id);
+      const dst = byId.get(link.to_id);
+      if (!src || !dst) continue;
+
+      const x1 = src.x + src.width / 2;
+      const y1 = src.y + src.height / 2;
+      const x2 = dst.x + dst.width / 2;
+      const y2 = dst.y + dst.height / 2;
+
+      const g = document.createElementNS(SVG_NS, 'g');
+      g.setAttribute('class', 'sl-link-group');
+      g.setAttribute('data-testid', 'item-link-arrow');
+      g.setAttribute('data-link-id', link.id);
+      g.setAttribute('data-from-id', link.from_id);
+      g.setAttribute('data-to-id', link.to_id);
+      g.setAttribute('data-x1', x1.toFixed(1));
+      g.setAttribute('data-y1', y1.toFixed(1));
+      g.setAttribute('data-x2', x2.toFixed(1));
+      g.setAttribute('data-y2', y2.toFixed(1));
+
+      const line = document.createElementNS(SVG_NS, 'line');
+      line.setAttribute('class', 'sl-link-line');
+      line.setAttribute('x1', x1.toFixed(2));
+      line.setAttribute('y1', y1.toFixed(2));
+      line.setAttribute('x2', x2.toFixed(2));
+      line.setAttribute('y2', y2.toFixed(2));
+      g.appendChild(line);
+
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      const headLen = 11;
+      const spread = Math.PI / 7;
+      const ax1 = x2 - headLen * Math.cos(angle - spread);
+      const ay1 = y2 - headLen * Math.sin(angle - spread);
+      const ax2 = x2 - headLen * Math.cos(angle + spread);
+      const ay2 = y2 - headLen * Math.sin(angle + spread);
+      const head = document.createElementNS(SVG_NS, 'path');
+      head.setAttribute('class', 'sl-link-line');
+      head.setAttribute('d', `M ${ax1.toFixed(2)} ${ay1.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)} L ${ax2.toFixed(2)} ${ay2.toFixed(2)}`);
+      g.appendChild(head);
+
+      if (link.label) {
+        const txt = document.createElementNS(SVG_NS, 'text');
+        txt.setAttribute('class', 'sl-link-label');
+        txt.setAttribute('x', ((x1 + x2) / 2).toFixed(2));
+        txt.setAttribute('y', ((y1 + y2) / 2 - 6).toFixed(2));
+        txt.setAttribute('text-anchor', 'middle');
+        txt.textContent = link.label;
+        g.appendChild(txt);
+      }
+
+      this.linksSvgEl.appendChild(g);
     }
   }
 
@@ -1685,12 +1997,14 @@ export class ScreenLayerHostApp {
     const layerPath = path.layerPath || '/workspace/default';
     const layer = this.layerByPath(layerPath);
     const layerAlpha = this.layerOpacity(layerPath);
+    const fadeAlpha = this.markFadeOpacity(path.operation);
+    const effectiveAlpha = Math.max(0, Math.min(1, layerAlpha * fadeAlpha));
 
     g.setAttribute('data-mark-ref', path.ref);
     if (path.madeBy) g.setAttribute('data-made-by', path.madeBy);
     g.setAttribute('data-layer-path', layerPath);
-    g.setAttribute('opacity', String(layerAlpha));
-    g.style.opacity = String(layerAlpha);
+    g.setAttribute('opacity', String(effectiveAlpha));
+    g.style.opacity = String(effectiveAlpha);
     applyLayerLookToElement(g, layer);
     if (path.ref === this.state.selectedMarkRef) g.setAttribute('class', 'sl-mark-selected');
 
@@ -1796,6 +2110,24 @@ export class ScreenLayerHostApp {
     }
   }
 
+  private visibleItemsForRender(): PlacedItemRecord[] {
+    const nowMs = Date.now();
+    return this.activeItemsForRender().filter((item) => {
+      if (!this.isLayerVisible(item.layer_path)) return false;
+      if (
+        !this.matchesFilters({
+          madeBy: item.made_by,
+          kind: item.kind,
+          layerPath: item.layer_path,
+          createdAt: item.created_at,
+        })
+      ) {
+        return false;
+      }
+      return this.itemFadeOpacity(item, nowMs) > 0;
+    });
+  }
+
   private renderItems(): void {
     for (const cleanup of this.itemCleanups) {
       try {
@@ -1806,23 +2138,27 @@ export class ScreenLayerHostApp {
     }
     this.itemCleanups = [];
     this.itemsLayerEl.innerHTML = '';
-    const visibleItems = this.activeItemsForRender().filter((item) => this.isLayerVisible(item.layer_path));
+    const nowMs = Date.now();
+    const visibleItems = this.visibleItemsForRender();
 
     for (const item of visibleItems) {
       const layer = this.layerByPath(item.layer_path);
       const layerAlpha = this.layerOpacity(item.layer_path);
+      const fadeAlpha = this.itemFadeOpacity(item, nowMs);
+      const effectiveAlpha = Math.max(0, Math.min(1, layerAlpha * fadeAlpha));
 
       const card = document.createElement('div');
       card.className = `sl-item-card${this.state.selectedItemId === item.id ? ' is-selected' : ''}`;
       card.dataset.itemId = item.id;
       card.dataset.itemKind = item.kind;
       card.dataset.layerPath = item.layer_path;
-      card.dataset.layerOpacity = String(layerAlpha);
+      card.dataset.layerOpacity = String(effectiveAlpha);
+      card.dataset.fadeOpacity = String(fadeAlpha);
       card.style.left = `${item.x}px`;
       card.style.top = `${item.y}px`;
       card.style.width = `${item.width}px`;
       card.style.height = `${item.height}px`;
-      card.style.opacity = String(layerAlpha);
+      card.style.opacity = String(effectiveAlpha);
       if (item.z_index) card.style.zIndex = String(item.z_index);
       applyLayerLookToElement(card, layer);
 
@@ -1847,6 +2183,46 @@ export class ScreenLayerHostApp {
       badgeSpan.textContent = `${item.kind} · ${item.made_by}`;
       meta.append(titleSpan, badgeSpan);
 
+      const actions = document.createElement('div');
+      actions.className = 'sl-item-actions';
+
+      const whyBtn = document.createElement('button');
+      whyBtn.type = 'button';
+      whyBtn.className = `sl-item-action-btn${this.openWhyItemId === item.id ? ' is-active' : ''}`;
+      whyBtn.dataset.testid = 'item-why-btn';
+      whyBtn.dataset.itemId = item.id;
+      whyBtn.title = 'Ask why this item was placed here';
+      whyBtn.textContent = 'Why?';
+      whyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.openWhyItemId === item.id) {
+          this.openWhyItemId = null;
+          this.renderItems();
+          return;
+        }
+        this.openWhyItemId = item.id;
+        this.openCommentsItemId = null;
+        this.renderItems();
+        void this.getItemWhy(item.id).then(() => {
+          if (this.openWhyItemId === item.id) this.renderItems();
+        });
+      });
+
+      const comments = this.state.commentsByItem[item.id] ?? [];
+      const commentsBtn = document.createElement('button');
+      commentsBtn.type = 'button';
+      commentsBtn.className = `sl-item-action-btn${this.openCommentsItemId === item.id ? ' is-active' : ''}`;
+      commentsBtn.dataset.testid = 'item-comments-toggle';
+      commentsBtn.dataset.itemId = item.id;
+      commentsBtn.title = 'Comment thread';
+      commentsBtn.textContent = comments.length > 0 ? `Comments (${comments.length})` : 'Comment';
+      commentsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openCommentsItemId = this.openCommentsItemId === item.id ? null : item.id;
+        if (this.openCommentsItemId) this.openWhyItemId = null;
+        this.renderItems();
+      });
+
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'sl-item-close';
@@ -1857,7 +2233,8 @@ export class ScreenLayerHostApp {
         this.removeItem(item.id);
       });
 
-      header.append(meta, closeBtn);
+      actions.append(whyBtn, commentsBtn, closeBtn);
+      header.append(meta, actions);
 
       // Header pointer drag to move item in world coordinates with pointer capture
       header.addEventListener('pointerdown', (e) => {
@@ -2000,9 +2377,78 @@ export class ScreenLayerHostApp {
         window.addEventListener('pointercancel', onUp);
       });
 
-      card.append(header, body, resizeHandle);
+      card.append(header);
+
+      if (this.openWhyItemId === item.id) {
+        const whyBox = document.createElement('div');
+        whyBox.className = 'sl-item-why-tooltip';
+        whyBox.dataset.testid = 'item-why-tooltip';
+        whyBox.dataset.itemId = item.id;
+        const cachedWhy = this.whyTextByItem.get(item.id);
+        whyBox.textContent =
+          cachedWhy ??
+          (item.reason ? `Why: ${item.reason}` : 'Loading recorded step reason…');
+        card.appendChild(whyBox);
+      }
+
+      if (this.openCommentsItemId === item.id) {
+        const popover = document.createElement('div');
+        popover.className = 'sl-item-comments-popover';
+        popover.dataset.testid = 'item-comments-popover';
+        popover.dataset.itemId = item.id;
+        popover.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+        const listEl = document.createElement('div');
+        listEl.className = 'sl-item-comments-list';
+        if (comments.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'sl-item-comment-row';
+          empty.textContent = 'No comments yet.';
+          listEl.appendChild(empty);
+        } else {
+          for (const c of comments) {
+            const row = document.createElement('div');
+            row.className = 'sl-item-comment-row';
+            row.dataset.commentId = c.id;
+            const author = document.createElement('span');
+            author.className = 'sl-item-comment-author';
+            author.textContent = c.made_by;
+            const txt = document.createElement('span');
+            txt.textContent = c.text;
+            row.append(author, txt);
+            listEl.appendChild(row);
+          }
+        }
+
+        const form = document.createElement('form');
+        form.className = 'sl-item-comment-form';
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'sl-mini-input';
+        input.dataset.testid = 'item-comment-input';
+        input.placeholder = 'Add comment…';
+        input.setAttribute('aria-label', 'Add comment');
+        const submitBtn = document.createElement('button');
+        submitBtn.type = 'submit';
+        submitBtn.className = 'sl-action-btn is-primary';
+        submitBtn.dataset.testid = 'item-comment-submit';
+        submitBtn.textContent = 'Post';
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const val = input.value.trim();
+          if (!val) return;
+          this.addComment(item.id, val);
+          input.value = '';
+        });
+        form.append(input, submitBtn);
+        popover.append(listEl, form);
+        card.appendChild(popover);
+      }
+
+      card.append(body, resizeHandle);
       this.itemsLayerEl.appendChild(card);
     }
+    this.renderLinks();
   }
 
   private respondDecision(
@@ -2035,6 +2481,17 @@ export class ScreenLayerHostApp {
       textFontFamily: this.state.textFontFamily,
       textFontSize: this.state.textFontSize,
     });
+    const makers = new Set<string>();
+    const kinds = new Set<string>();
+    for (const it of this.state.items) {
+      if (it.made_by) makers.add(it.made_by);
+      if (it.kind) kinds.add(it.kind);
+    }
+    for (const op of this.state.operations) {
+      if (op.madeBy) makers.add(op.madeBy);
+      if (op.toolRef) kinds.add(op.toolRef);
+    }
+
     this.layersHud.render({
       visible: this.state.interactive,
       camera: this.state.camera,
@@ -2048,6 +2505,9 @@ export class ScreenLayerHostApp {
       sessions: this.state.sessions,
       replay: this.state.replay,
       liveOperationCount: this.state.operations.length,
+      filters: this.state.filters,
+      availableMakers: [...makers].sort(),
+      availableKinds: [...kinds].sort(),
     });
   }
 
@@ -2103,6 +2563,22 @@ export class ScreenLayerHostApp {
         this.putItem(raw, true);
       }
     }
+    if (Array.isArray(snap.links)) {
+      this.state.links = structuredClone(snap.links as ItemLinkRecord[]);
+    }
+    if (snap.comments_by_item && typeof snap.comments_by_item === 'object') {
+      this.state.commentsByItem = structuredClone(snap.comments_by_item as Record<string, ItemCommentRecord[]>);
+    }
+    if (snap.filters && typeof snap.filters === 'object') {
+      this.state.filters = {
+        ...this.state.filters,
+        ...(snap.filters as Partial<ScreenLayerFilterState>),
+      };
+    }
+    if (snap.defaultMarkFade !== undefined) {
+      this.state.defaultMarkFade = this.resolveFadePolicy(snap.defaultMarkFade);
+      this.ensureFadeTicker();
+    }
     if (snap.theme && (typeof snap.theme === 'string' || typeof snap.theme === 'object')) {
       this.explicitThemeOverride = true;
       const resolved = applyScreenLookTheme(snap.theme as string | Record<string, unknown>);
@@ -2147,6 +2623,12 @@ export class ScreenLayerHostApp {
         zoom: cam.zoom ?? this.state.camera.zoom,
       };
     }
+    if (snap.followActorId === null || typeof snap.followActorId === 'string') {
+      this.state.followActorId = snap.followActorId;
+    }
+    if (snap.cursors && typeof snap.cursors === 'object' && !Array.isArray(snap.cursors)) {
+      this.state.cursors = structuredClone(snap.cursors as Record<string, ActorCursorRecord>);
+    }
     this.renderAll();
   }
 
@@ -2164,6 +2646,16 @@ export class ScreenLayerHostApp {
       this.putItem(msg.item as Partial<PlacedItemRecord> & { kind: string }, true);
     } else if (type === 'item:remove' && typeof msg.id === 'string') {
       this.removeItem(msg.id, true);
+    } else if (type === 'link:created' && msg.link && typeof msg.link === 'object') {
+      const l = msg.link as ItemLinkRecord;
+      this.linkItems(l.from_id, l.to_id, l.label ?? '', true, l);
+    } else if (type === 'link:deleted' && typeof msg.id === 'string') {
+      this.unlinkItems(msg.id, true);
+    } else if (type === 'comment:added' && typeof msg.item_id === 'string' && msg.comment && typeof msg.comment === 'object') {
+      const c = msg.comment as ItemCommentRecord;
+      this.addComment(msg.item_id, c.text, c.parent_comment_id ?? null, true, c);
+    } else if (type === 'job:finished' && typeof msg.job_id === 'string') {
+      this.finishJob(msg.job_id, true);
     } else if (type === 'layers' && Array.isArray(msg.layers)) {
       this.state.layers = (msg.layers as LayerRecord[]).map((l) => ({
         ...l,
@@ -2181,6 +2673,64 @@ export class ScreenLayerHostApp {
       this.renderAll();
     } else if (type === 'interactive' && typeof msg.interactive === 'boolean') {
       this.setInteractive(msg.interactive);
+    } else if ((type === 'cursor:update' || type === 'space:cursor_updated') && msg.cursor && typeof msg.cursor === 'object') {
+      const c = msg.cursor as Partial<ActorCursorRecord>;
+      if (typeof c.actor_id === 'string' && Number.isFinite(Number(c.x)) && Number.isFinite(Number(c.y))) {
+        this.handleActorCursor({
+          actor_id: c.actor_id,
+          x: Number(c.x),
+          y: Number(c.y),
+          updated_at: typeof c.updated_at === 'number' ? c.updated_at : Date.now() / 1000,
+          label: typeof c.label === 'string' ? c.label : undefined,
+        });
+      }
+    } else if (type === 'space:lead_updated' && msg.active_focus_target && typeof msg.active_focus_target === 'object') {
+      const focus = msg.active_focus_target as { actor_id?: unknown; x?: unknown; y?: unknown };
+      if (typeof focus.actor_id === 'string' && Number.isFinite(Number(focus.x)) && Number.isFinite(Number(focus.y))) {
+        this.handleActorCursor({
+          actor_id: focus.actor_id,
+          x: Number(focus.x),
+          y: Number(focus.y),
+          updated_at: Date.now() / 1000,
+        });
+      }
+    }
+  }
+
+  private centerCameraOnWorldPoint(worldX: number, worldY: number): void {
+    const rect = this.viewportEl.getBoundingClientRect();
+    const vw = rect.width > 0 ? rect.width : (typeof window !== 'undefined' ? window.innerWidth : 1280);
+    const vh = rect.height > 0 ? rect.height : (typeof window !== 'undefined' ? window.innerHeight : 720);
+    const zoom = this.state.camera.zoom || 1;
+    const targetPanX = vw / 2 - worldX * zoom;
+    const targetPanY = vh / 2 - worldY * zoom;
+    this.state.camera = {
+      pan_x: Math.round(targetPanX * 100) / 100,
+      pan_y: Math.round(targetPanY * 100) / 100,
+      zoom,
+    };
+    this.applyCameraTransform();
+    this.renderChrome();
+    this.emit('camera:change', { camera: { ...this.state.camera }, follow_actor_id: this.state.followActorId });
+  }
+
+  private setFollowActor(actorId: string | null): void {
+    const next = actorId && actorId.trim() ? actorId.trim() : null;
+    this.state.followActorId = next;
+    if (next && this.state.cursors[next]) {
+      const c = this.state.cursors[next]!;
+      this.centerCameraOnWorldPoint(c.x, c.y);
+    }
+    this.emit('camera:follow', { follow_actor_id: next });
+  }
+
+  private handleActorCursor(cursor: ActorCursorRecord): void {
+    this.state.cursors = {
+      ...this.state.cursors,
+      [cursor.actor_id]: { ...cursor },
+    };
+    if (this.state.followActorId && this.state.followActorId === cursor.actor_id) {
+      this.centerCameraOnWorldPoint(cursor.x, cursor.y);
     }
   }
 
@@ -2197,6 +2747,17 @@ export class ScreenLayerHostApp {
       moveItem: (id, x, y) => this.moveItem(id, x, y, false),
       resizeItem: (id, w, h) => this.resizeItem(id, w, h, false),
       removeItem: (id) => this.removeItem(id, false),
+      linkItems: (fromId, toId, label) => this.linkItems(fromId, toId, label ?? '', false),
+      unlinkItems: (linkId) => this.unlinkItems(linkId, false),
+      addComment: (itemId, text, parentCommentId) => this.addComment(itemId, text, parentCommentId ?? null, false),
+      getItemWhy: (itemId, question) => this.getItemWhy(itemId, question),
+      setFilters: (partial) => this.setFilters(partial),
+      finishJob: (jobId) => this.finishJob(jobId, false),
+      setDefaultMarkFade: (fade) => {
+        this.state.defaultMarkFade = this.resolveFadePolicy(fade);
+        this.renderMarks();
+        this.ensureFadeTicker();
+      },
       setLayers: (layers) => {
         this.state.layers = layers.map((l) => ({
           ...l,
@@ -2249,6 +2810,8 @@ export class ScreenLayerHostApp {
         this.renderChrome();
       },
       getCamera: () => ({ ...this.state.camera }),
+      setFollowActor: (actorId) => this.setFollowActor(actorId),
+      pushCursor: (cursor) => this.handleActorCursor(cursor),
       setTheme: (theme) => {
         this.explicitThemeOverride = true;
         const resolved = applyScreenLookTheme(theme);

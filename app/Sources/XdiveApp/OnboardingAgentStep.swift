@@ -18,7 +18,7 @@ private enum OnboardingAgentHelp {
     static let connectApps = SettingHelpContent(
         id: "onboarding.connect-apps",
         title: "Auto-connect AI apps",
-        summary: "Adds xdive's MCP server to each local app's config file on this Mac so every future chat connects automatically without pasting an invite."
+        summary: "Adds xdive's MCP server to each local app's config file on this computer so every future chat connects automatically without pasting an invite."
     )
 }
 
@@ -51,7 +51,7 @@ extension OnboardingView {
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
                                       localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
-        return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
+        return r.isEmpty ? "Data stays on this computer" : "Data goes to \(Disclosure.list(r))"
     }
 
     func pick(_ name: String) {
@@ -64,7 +64,7 @@ extension OnboardingView {
     }
 
     /// Kept for regression tests (`OnboardingModelChangeTests`).
-    static let demoLine = "Demo runs on this Mac and never acts. It shows a plan and where it would act. Pick a real model to get work done."
+    static let demoLine = "Demo runs on this computer and never acts. It shows a plan and where it would act. Pick a real model to get work done."
 
     /// Unified list of every detected local app/harness shown for one-click MCP install.
     struct ConnectableApp: Identifiable, Equatable {
@@ -122,9 +122,9 @@ extension OnboardingView {
             } else if checkingAccounts {
                 HStack(spacing: 8) {
                     if isStatic { Image(systemName: "hourglass").foregroundStyle(OB.ink2) } else { ProgressView().controlSize(.small) }
-                    Text("Looking for AI apps on this Mac").font(.callout).foregroundStyle(OB.ink2)
+                    Text("Looking for AI apps on this computer").font(.callout).foregroundStyle(OB.ink2)
                 }
-                .obLabel("Looking for AI apps on this Mac")
+                .obLabel("Looking for AI apps on this computer")
             }
             optionalManualDisclosure
         }
@@ -230,7 +230,7 @@ extension OnboardingView {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
-                        Text("Connect all AI apps on this Mac")
+                        Text("Connect all AI apps on this computer")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(P.ink)
                             .lineLimit(1)
@@ -270,7 +270,7 @@ extension OnboardingView {
                     .fixedSize()
                     .obControl(
                         "Connect all",
-                        hint: "Installs the xdive MCP server into every detected AI app on this Mac at once."
+                        hint: "Installs the xdive MCP server into every detected AI app on this computer at once."
                     )
                 }
             }

@@ -50,7 +50,8 @@ def resolve_item_kind(kind: str, registry: Optional[Dict[str, Any]] = None) -> D
 
 
 class SpaceBoardStore:
-    """Append-only placed-item store speaking ``put``, ``move``, ``resize``, ``select``, ``remove``, ``list``."""
+    """Append-only placed-item store speaking ``put``, ``move``, ``resize``, ``select``, ``remove``, ``list``,
+    plus attached ``links``, per-item ``comments``, provenance ``reason``/``step_id``, and job/age TTLs."""
 
     def __init__(
         self,
@@ -62,6 +63,8 @@ class SpaceBoardStore:
         self._kinds_registry = load_item_kinds(item_kinds_path)
         self._events: List[Dict[str, Any]] = []
         self._items: Dict[str, Dict[str, Any]] = {}
+        self._links: Dict[str, Dict[str, Any]] = {}
+        self._comments: Dict[str, List[Dict[str, Any]]] = {}
         self._z_counter = 0
 
         if self.store_dir is not None:
@@ -79,6 +82,15 @@ class SpaceBoardStore:
         if path is not None:
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(event, separators=(",", ":"), ensure_ascii=False) + "\n")
+
+    def _prune_links_for_item(self, item_id: str) -> None:
+        stale = [
+            lid
+            for lid, link in self._links.items()
+            if link.get("from_id") == item_id or link.get("to_id") == item_id
+        ]
+        for lid in stale:
+            del self._links[lid]
 
     def _apply_event(self, event: Dict[str, Any]) -> None:
         op = event.get("op")
@@ -115,6 +127,36 @@ class SpaceBoardStore:
             self._items[item_id]["updated_at"] = event.get("at")
         elif op == "remove" and item_id in self._items:
             del self._items[item_id]
+            self._prune_links_for_item(item_id)
+        elif op == "link_items":
+            link = copy.deepcopy(event.get("link"))
+            if isinstance(link, dict) and link.get("id"):
+                self._links[str(link["id"])] = link
+        elif op == "unlink_items":
+            lid = str(event.get("link_id") or event.get("id") or "")
+            self._links.pop(lid, None)
+        elif op == "add_comment":
+            comment = copy.deepcopy(event.get("comment"))
+            if isinstance(comment, dict) and comment.get("item_id"):
+                cid_item = str(comment["item_id"])
+                self._comments.setdefault(cid_item, []).append(comment)
+        elif op == "expire_job":
+            removed_ids = event.get("removed_ids")
+            if isinstance(removed_ids, list):
+                for rid in removed_ids:
+                    rid_s = str(rid)
+                    if rid_s in self._items:
+                        del self._items[rid_s]
+                        self._prune_links_for_item(rid_s)
+            else:
+                target_job = str(event.get("job_id") or "")
+                for rid_s in [
+                    iid
+                    for iid, row in list(self._items.items())
+                    if row.get("job_id") == target_job and row.get("ttl_mode") == "job"
+                ]:
+                    del self._items[rid_s]
+                    self._prune_links_for_item(rid_s)
 
     def _load_existing(self) -> None:
         path = self._log_path()
@@ -146,6 +188,11 @@ class SpaceBoardStore:
         layer_path: str = "/default",
         made_by: str = "actor:unknown",
         item_id: Optional[str] = None,
+        reason: Optional[str] = None,
+        step_id: Optional[str] = None,
+        job_id: Optional[str] = None,
+        ttl_mode: Optional[str] = None,
+        fade_policy: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         descriptor = resolve_item_kind(kind, self._kinds_registry)
         default_size = descriptor.get("default_size") or {"width": 360, "height": 240}
@@ -171,10 +218,129 @@ class SpaceBoardStore:
             "created_at": now,
             "updated_at": now,
         }
+        if reason is not None:
+            item["reason"] = str(reason)
+        if step_id is not None:
+            item["step_id"] = str(step_id)
+        if job_id is not None:
+            item["job_id"] = str(job_id)
+        if ttl_mode is not None:
+            mode_norm = str(ttl_mode).strip().lower()
+            if mode_norm not in ("job", "age"):
+                raise ValueError(f"ttl_mode must be 'job' or 'age', got {ttl_mode!r}")
+            item["ttl_mode"] = mode_norm
+        if fade_policy is not None:
+            if not isinstance(fade_policy, dict):
+                raise ValueError("fade_policy must be a dict")
+            item["fade_policy"] = copy.deepcopy(fade_policy)
         ev = {"op": "put", "id": iid, "at": now, "made_by": made_by, "item": item}
         self._append_event(ev)
         self._apply_event(ev)
         return copy.deepcopy(self._items[iid])
+
+    def link_items(
+        self,
+        from_id: str,
+        to_id: str,
+        *,
+        label: str = "",
+        made_by: str = "actor:local",
+        link_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        src = str(from_id or "").strip()
+        dst = str(to_id or "").strip()
+        if src not in self._items:
+            raise KeyError(f"Unknown source board item: {src}")
+        if dst not in self._items:
+            raise KeyError(f"Unknown target board item: {dst}")
+        now = _now_iso()
+        lid = str(link_id or _new_id("link"))
+        link: Dict[str, Any] = {
+            "id": lid,
+            "from_id": src,
+            "to_id": dst,
+            "label": str(label or ""),
+            "made_by": str(made_by or "actor:local"),
+            "created_at": now,
+        }
+        ev = {"op": "link_items", "id": lid, "at": now, "made_by": link["made_by"], "link": link}
+        self._append_event(ev)
+        self._apply_event(ev)
+        return copy.deepcopy(self._links[lid])
+
+    def unlink_items(self, link_id: str, *, made_by: Optional[str] = None) -> bool:
+        lid = str(link_id or "").strip()
+        if lid not in self._links:
+            return False
+        ev = {"op": "unlink_items", "link_id": lid, "at": _now_iso(), "made_by": made_by}
+        self._append_event(ev)
+        self._apply_event(ev)
+        return True
+
+    def list_links(self, *, item_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        rows = list(self._links.values())
+        if item_id is not None:
+            rows = [r for r in rows if r.get("from_id") == item_id or r.get("to_id") == item_id]
+        rows.sort(key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
+        return copy.deepcopy(rows)
+
+    def add_comment(
+        self,
+        item_id: str,
+        text: str,
+        *,
+        made_by: str = "actor:local",
+        parent_comment_id: Optional[str] = None,
+        comment_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        iid = str(item_id or "").strip()
+        if iid not in self._items:
+            raise KeyError(f"Unknown board item: {iid}")
+        body = str(text or "").strip()
+        if not body:
+            raise ValueError("Comment text must be non-empty")
+        now = _now_iso()
+        cid = str(comment_id or _new_id("comment"))
+        comment: Dict[str, Any] = {
+            "id": cid,
+            "item_id": iid,
+            "text": body,
+            "made_by": str(made_by or "actor:local"),
+            "parent_comment_id": str(parent_comment_id) if parent_comment_id is not None else None,
+            "created_at": now,
+        }
+        ev = {"op": "add_comment", "id": cid, "item_id": iid, "at": now, "made_by": comment["made_by"], "comment": comment}
+        self._append_event(ev)
+        self._apply_event(ev)
+        return copy.deepcopy(comment)
+
+    def list_comments(self, item_id: str) -> List[Dict[str, Any]]:
+        return copy.deepcopy(self._comments.get(str(item_id), []))
+
+    def all_comments(self) -> Dict[str, List[Dict[str, Any]]]:
+        return copy.deepcopy(self._comments)
+
+    def expire_job(self, job_id: str, *, made_by: str = "actor:system") -> List[str]:
+        jid = str(job_id or "").strip()
+        if not jid:
+            return []
+        removed_ids = [
+            iid
+            for iid, row in self._items.items()
+            if row.get("job_id") == jid and row.get("ttl_mode") == "job"
+        ]
+        if not removed_ids:
+            return []
+        ev = {
+            "op": "expire_job",
+            "job_id": jid,
+            "removed_ids": removed_ids,
+            "at": _now_iso(),
+            "made_by": str(made_by or "actor:system"),
+        }
+        self._append_event(ev)
+        self._apply_event(ev)
+        return list(removed_ids)
 
     def move(self, item_id: str, x: float, y: float, *, made_by: Optional[str] = None) -> Dict[str, Any]:
         if item_id not in self._items:

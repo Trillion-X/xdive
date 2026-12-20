@@ -69,6 +69,8 @@ fn run_bench() {
         include_hidden: false,
         include_expired: false,
         include_deleted: false,
+        created_after: None,
+        created_before: None,
         now: 100.0,
     };
 

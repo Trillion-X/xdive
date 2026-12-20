@@ -397,6 +397,7 @@ class Brain:
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
+        lead_mode: Callable[[], dict | None] | dict | None = None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
@@ -460,6 +461,7 @@ class Brain:
         self.cfg = config or BrainConfig()
         self.print = printer or Printer(clock)
         self.cursor = cursor
+        self.lead_mode = lead_mode
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
@@ -580,6 +582,20 @@ class Brain:
             if not attempt.ok and attempt.structured:
                 self.action_ladder_failed_rungs.add(attempt.rung_id)
         return outcome
+
+    def active_lead_focus_hint(self) -> str | None:
+        """Return a live leader-cursor focus anchor hint when Lead Mode (`ledger-item-069`) is active."""
+        raw = self.lead_mode() if callable(self.lead_mode) else self.lead_mode
+        if not isinstance(raw, dict) or not raw.get("enabled"):
+            return None
+        leader = str(raw.get("leader_actor_id") or "person")
+        focus = raw.get("active_focus_target") if isinstance(raw.get("active_focus_target"), dict) else raw.get("cursor")
+        if isinstance(focus, dict) and focus.get("x") is not None and focus.get("y") is not None:
+            return (
+                f"Lead mode active (leader: {leader}): follow the person's live cursor focus "
+                f"at ({float(focus['x']):.1f}, {float(focus['y']):.1f})."
+            )
+        return f"Lead mode active (leader: {leader}): follow the person's focus."
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1816,6 +1832,10 @@ class Brain:
                 failed_rungs=self.action_ladder_failed_rungs,
                 config=self.action_ladder_config,
             )
+        turn_hints = list(self.hints)
+        lead_hint = self.active_lead_focus_hint()
+        if lead_hint:
+            turn_hints.append(lead_hint)
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1828,7 +1848,7 @@ class Brain:
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
+            hints=turn_hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,

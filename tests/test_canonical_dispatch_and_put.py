@@ -176,9 +176,9 @@ def test_spawn_command_is_harness_agnostic_across_t3_claude_codex_agy(monkeypatc
     cmd_codex = wake.spawn_command(project="/tmp/proj", title="Codex worker")
     assert cmd_codex == ["/bin/codex", "exec", "--cd", "/tmp/proj", "--json", "-"]
 
-    # Explicit harness="agy" selects Antigravity CLI
+    # Explicit harness="agy" selects Antigravity CLI (headless --print mode from wake.json)
     cmd_agy = wake.spawn_command(project="/tmp/proj", harness="agy")
-    assert cmd_agy == ["/bin/agy", "--add-dir", "/tmp/proj", "--input-format", "text", "--output-format", "json"]
+    assert cmd_agy == ["/bin/agy", "--add-dir", "/tmp/proj", "--print", "--input-format", "text", "--output-format", "json"]
 
     # Unknown harness fails closed (None)
     assert wake.spawn_command(harness="nonexistent") is None

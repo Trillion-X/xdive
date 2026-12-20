@@ -113,6 +113,12 @@ _board_mod = load_tool_file(
 SpaceBoardStore = _board_mod.SpaceBoardStore
 load_item_kinds = _board_mod.load_item_kinds
 
+_room_ask_mod = load_tool_file(
+    "serve-a-page-on-this-computer-with-a-token",
+    "do-work/room_ask.py",
+    module_name="xdive_canonical_room_ask",
+)
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -263,6 +269,7 @@ class ScreenLayerBridge:
         approved_screen_files_path: str | Path | None = None,
         auto_approve_rules_path: str | Path | None = None,
         on_decision_response: Callable[[dict[str, Any]], Any] | None = None,
+        step_rows_provider: Callable[[], list[dict[str, Any]]] | None = None,
     ) -> None:
         base = Path(data_dir).expanduser() if data_dir is not None else (Path.home() / ".xdive")
         self.data_dir = base
@@ -293,6 +300,7 @@ class ScreenLayerBridge:
             else (base / "auto-approve-rules.json")
         )
         self._on_decision_response = on_decision_response
+        self._step_rows_provider = step_rows_provider
 
         self.marks_store = marks_adapter.AddressedMarksStore(base / "addressed-marks")
         self.board_store = SpaceBoardStore(base / "space-board")
@@ -916,6 +924,15 @@ class ScreenLayerBridge:
         x = float(placed.get("x", pos.get("x", 120.0)))
         y = float(placed.get("y", pos.get("y", 120.0)))
         layer_path = str(placed.get("layer_path") or self._active_layer_path)
+        lifecycle_meta: dict[str, Any] = {}
+        for field_name in ("reason", "step_id", "job_id", "ttl_mode", "fade_policy"):
+            val = placed.get(field_name)
+            if val is None:
+                val = meta.get(field_name)
+            if val is None:
+                val = payload.get(field_name)
+            if val is not None:
+                lifecycle_meta[field_name] = val
 
         # Explicit Level 1 or Level 3 screen item
         level = placed.get("level") or meta.get("level") or payload.get("level")
@@ -1032,6 +1049,7 @@ class ScreenLayerBridge:
                     "layer_path": layer_path,
                     "x": x,
                     "y": y,
+                    **lifecycle_meta,
                     "data": {
                         "level": 2,
                         "messages": messages,
@@ -1057,6 +1075,7 @@ class ScreenLayerBridge:
                 "layer_path": layer_path,
                 "x": x,
                 "y": y,
+                **lifecycle_meta,
                 "data": data_obj,
             }
         )
@@ -1128,6 +1147,8 @@ class ScreenLayerBridge:
             "styles": marks_snap["styles"],
             "tools": marks_snap["tools"],
             "items": self._enriched_items(),
+            "links": self.board_store.list_links(),
+            "comments_by_item": self.board_store.all_comments(),
             "item_kinds": copy.deepcopy(self.item_kinds),
             "layers": self.list_layers(),
             "activeLayerPath": self._active_layer_path,
@@ -1299,6 +1320,11 @@ class ScreenLayerBridge:
             layer_path=layer,
             made_by=made_by,
             item_id=raw.get("id"),
+            reason=raw.get("reason") if raw.get("reason") is not None else data.get("reason"),
+            step_id=raw.get("step_id") if raw.get("step_id") is not None else data.get("step_id"),
+            job_id=raw.get("job_id") if raw.get("job_id") is not None else data.get("job_id"),
+            ttl_mode=raw.get("ttl_mode") if raw.get("ttl_mode") is not None else data.get("ttl_mode"),
+            fade_policy=raw.get("fade_policy") if raw.get("fade_policy") is not None else data.get("fade_policy"),
         )
         if isinstance(version_tree, dict):
             self._recipe_trees[item["id"]] = copy.deepcopy(version_tree)
@@ -1630,6 +1656,104 @@ class ScreenLayerBridge:
             except Exception as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
+        async def handle_links(req: Request) -> Response:
+            if req.method == "GET":
+                item_filter = req.query_params.get("item_id")
+                return JSONResponse({"ok": True, "links": self.board_store.list_links(item_id=item_filter)})
+            body = await req.json()
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "link payload must be an object"}, status_code=400)
+            if req.method == "DELETE":
+                link_id = str(body.get("id") or body.get("link_id") or "").strip()
+                removed = self.board_store.unlink_items(link_id, made_by=body.get("made_by"))
+                if not removed:
+                    return JSONResponse({"ok": False, "error": f"unknown link: {link_id}"}, status_code=404)
+                await self.broadcast({"type": "link:deleted", "id": link_id})
+                return JSONResponse({"ok": True, "removed": True, "id": link_id})
+            try:
+                link = self.board_store.link_items(
+                    str(body.get("from_id") or ""),
+                    str(body.get("to_id") or ""),
+                    label=str(body.get("label") or ""),
+                    made_by=str(body.get("made_by") or "actor:local"),
+                    link_id=body.get("id"),
+                )
+            except KeyError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+            except Exception as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            await self.broadcast({"type": "link:created", "link": link})
+            return JSONResponse({"ok": True, "link": link})
+
+        async def delete_link_by_id(req: Request) -> Response:
+            link_id = urllib.parse.unquote(req.path_params["link_id"])
+            removed = self.board_store.unlink_items(link_id)
+            if not removed:
+                return JSONResponse({"ok": False, "error": f"unknown link: {link_id}"}, status_code=404)
+            await self.broadcast({"type": "link:deleted", "id": link_id})
+            return JSONResponse({"ok": True, "removed": True, "id": link_id})
+
+        async def handle_item_comments(req: Request) -> Response:
+            item_id = urllib.parse.unquote(req.path_params["item_id"])
+            if self.board_store.get(item_id) is None:
+                return JSONResponse({"ok": False, "error": f"unknown item: {item_id}"}, status_code=404)
+            if req.method == "GET":
+                return JSONResponse(
+                    {"ok": True, "item_id": item_id, "comments": self.board_store.list_comments(item_id)}
+                )
+            body = await req.json()
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "comment payload must be an object"}, status_code=400)
+            try:
+                comment = self.board_store.add_comment(
+                    item_id,
+                    str(body.get("text") or ""),
+                    made_by=str(body.get("made_by") or "actor:local"),
+                    parent_comment_id=body.get("parent_comment_id"),
+                    comment_id=body.get("id"),
+                )
+            except KeyError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+            except Exception as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            await self.broadcast({"type": "comment:added", "item_id": item_id, "comment": comment})
+            return JSONResponse({"ok": True, "comment": comment, "comments": self.board_store.list_comments(item_id)})
+
+        async def get_item_why(req: Request) -> Response:
+            item_id = urllib.parse.unquote(req.path_params["item_id"])
+            item = self.board_store.get(item_id)
+            if item is None:
+                return JSONResponse({"ok": False, "error": f"unknown item: {item_id}"}, status_code=404)
+            question = str(req.query_params.get("question") or "why did you put this here?")
+            rows: list[dict[str, Any]] = []
+            if self._step_rows_provider is not None:
+                try:
+                    provided = self._step_rows_provider()
+                    if isinstance(provided, list):
+                        rows = provided
+                except Exception:
+                    rows = []
+            ans = _room_ask_mod.answer(question, rows, item=item)
+            return JSONResponse({"ok": True, "item_id": item_id, **ans})
+
+        async def post_job_finish(req: Request) -> Response:
+            job_id = urllib.parse.unquote(req.path_params["job_id"])
+            made_by = "actor:system"
+            try:
+                raw_body = await req.body()
+                if raw_body:
+                    parsed = json.loads(raw_body.decode("utf-8"))
+                    if isinstance(parsed, dict) and parsed.get("made_by"):
+                        made_by = str(parsed["made_by"])
+            except Exception:
+                pass
+            removed_ids = self.board_store.expire_job(job_id, made_by=made_by)
+            for rid in removed_ids:
+                self._recipe_trees.pop(rid, None)
+                await self.broadcast({"type": "item:remove", "id": rid})
+            await self.broadcast({"type": "job:finished", "job_id": job_id, "removed_ids": removed_ids})
+            return JSONResponse({"ok": True, "job_id": job_id, "removed_ids": removed_ids, "count": len(removed_ids)})
+
         async def handle_item_by_id(req: Request) -> Response:
             item_id = urllib.parse.unquote(req.path_params["item_id"])
             if req.method == "DELETE":
@@ -1864,8 +1988,13 @@ class ScreenLayerBridge:
                 Route("/api/marks", post_marks, methods=["POST"]),
                 Route("/api/styles", post_styles, methods=["POST"]),
                 Route("/api/tools", post_tools, methods=["POST"]),
+                Route("/api/links", handle_links, methods=["GET", "POST", "DELETE"]),
+                Route("/api/links/{link_id}", delete_link_by_id, methods=["DELETE"]),
                 Route("/api/items", handle_items, methods=["GET", "POST", "DELETE"]),
+                Route("/api/items/{item_id}/comments", handle_item_comments, methods=["GET", "POST"]),
+                Route("/api/items/{item_id}/why", get_item_why, methods=["GET"]),
                 Route("/api/items/{item_id:path}", handle_item_by_id, methods=["PATCH", "DELETE"]),
+                Route("/api/jobs/{job_id}/finish", post_job_finish, methods=["POST"]),
                 Route("/api/layers", handle_layers, methods=["GET", "POST", "PATCH", "DELETE"]),
                 Route("/api/screens/patch", post_screens_patch, methods=["POST"]),
                 Route("/api/screens/revert", post_screens_revert, methods=["POST"]),

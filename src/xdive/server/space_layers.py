@@ -206,6 +206,8 @@ def space_layer_filter(store: Any, req: dict[str, Any]) -> dict[str, Any]:
             layer_ids=req.get("layer_ids"),
             kinds=req.get("kinds"),
             include_expired=bool(req.get("include_expired", False)),
+            created_after=req.get("created_after"),
+            created_before=req.get("created_before"),
             now=req.get("now"),
         )
         serialized = [it.to_dict() if hasattr(it, "to_dict") else it for it in kept]
@@ -222,6 +224,8 @@ def space_layer_filter(store: Any, req: dict[str, Any]) -> dict[str, Any]:
             kinds=req.get("kinds"),
             include_hidden=bool(req.get("include_hidden", False)),
             include_expired=bool(req.get("include_expired", False)),
+            created_after=req.get("created_after"),
+            created_before=req.get("created_before"),
             now=req.get("now"),
         )
     else:
@@ -233,6 +237,8 @@ def space_layer_filter(store: Any, req: dict[str, Any]) -> dict[str, Any]:
             kinds=req.get("kinds"),
             include_hidden=bool(req.get("include_hidden", False)),
             include_expired=bool(req.get("include_expired", False)),
+            created_after=req.get("created_after"),
+            created_before=req.get("created_before"),
             now=req.get("now"),
         )
     serialized = [it.to_dict() for it in kept]
@@ -256,6 +262,46 @@ def gesture_bindings_resolve(bindings: Any, req: dict[str, Any]) -> dict[str, An
     return {"profile_id": profile_id, "bindings": bindings.list_bindings(profile_id=profile_id)}
 
 
+def normalize_lead_mode(req: dict[str, Any], *, current: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Compute canonical Lead Mode state (`enabled`, `leader_actor_id`, `active_focus_target`)."""
+    import time
+
+    prev = dict(current or {})
+    enabled = bool(req.get("enabled", prev.get("enabled", False)))
+    raw_leader = req.get("leader_actor_id")
+    if raw_leader is None:
+        raw_leader = req.get("actor_id") or prev.get("leader_actor_id")
+    leader_actor_id = str(raw_leader).strip() if raw_leader else None
+    if not enabled:
+        return {
+            "enabled": False,
+            "leader_actor_id": leader_actor_id,
+            "active_focus_target": None,
+        }
+    if not leader_actor_id:
+        raise ValueError("lead_mode with enabled=true requires leader_actor_id")
+
+    cursor = req.get("cursor") if isinstance(req.get("cursor"), dict) else None
+    x_raw = cursor.get("x") if cursor is not None else req.get("x")
+    y_raw = cursor.get("y") if cursor is not None else req.get("y")
+    focus = prev.get("active_focus_target") if isinstance(prev.get("active_focus_target"), dict) else None
+    if x_raw is not None and y_raw is not None:
+        focus = {
+            "actor_id": leader_actor_id,
+            "x": float(x_raw),
+            "y": float(y_raw),
+            "space_id": str(req.get("space_id") or (cursor.get("space_id") if cursor else None) or "xdive-screen-layer"),
+            "updated_at": float(req.get("now") or time.time()),
+        }
+    elif focus is not None and focus.get("actor_id") != leader_actor_id:
+        focus = None
+    return {
+        "enabled": True,
+        "leader_actor_id": leader_actor_id,
+        "active_focus_target": focus,
+    }
+
+
 __all__ = [
     "cursor_tool_root",
     "default_gestures_path",
@@ -263,6 +309,7 @@ __all__ = [
     "gesture_tracker_module",
     "load_gesture_bindings",
     "new_store",
+    "normalize_lead_mode",
     "space_layer_filter",
     "space_layer_grant",
     "space_layer_module",

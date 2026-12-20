@@ -398,6 +398,34 @@ def _field(item: LayerItem | dict[str, Any], name: str, default: Any = None) -> 
     return getattr(item, name, default)
 
 
+def _coerce_timestamp(val: Any) -> float | None:
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            return float(s)
+        except ValueError:
+            pass
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _item_timestamp(item: LayerItem | dict[str, Any]) -> float | None:
+    created = _coerce_timestamp(_field(item, "created_at", None))
+    if created is not None:
+        return created
+    return _coerce_timestamp(_field(item, "updated_at", None))
+
+
 def filter_layers(
     items: Iterable[LayerItem | dict[str, Any]],
     actor_ids: Iterable[str] | None = None,
@@ -408,10 +436,14 @@ def filter_layers(
     kinds: Iterable[str] | None = None,
     include_expired: bool = False,
     include_deleted: bool = False,
+    created_after: float | None = None,
+    created_before: float | None = None,
     now: float | None = None,
 ) -> list[Any]:
-    """Generic lens filter across actor layers, spaces, layer ids, kinds, hidden & expiry flags."""
+    """Generic lens filter across actor layers, spaces, layer ids, kinds, time windows, hidden & expiry flags."""
     ts = time.time() if now is None else float(now)
+    ca = _coerce_timestamp(created_after)
+    cb = _coerce_timestamp(created_before)
     items_list = list(items)
     if _RUST_BRIDGE is not None and _RUST_BRIDGE.is_loaded() and items_list:
         raw_items = [
@@ -424,6 +456,8 @@ def filter_layers(
                 "hidden": bool(_field(it, "hidden", False)),
                 "deleted": bool(_field(it, "deleted", False)),
                 "expires_at": _field(it, "expires_at", None),
+                "created_at": _coerce_timestamp(_field(it, "created_at", None)),
+                "updated_at": _coerce_timestamp(_field(it, "updated_at", None)),
             }
             for it in items_list
         ]
@@ -438,11 +472,24 @@ def filter_layers(
                 "include_hidden": bool(include_hidden),
                 "include_expired": bool(include_expired),
                 "include_deleted": bool(include_deleted),
+                "created_after": ca,
+                "created_before": cb,
                 "now": ts,
             },
         )
         if res is not None and res.get("ok") and isinstance(res.get("kept_indices"), list):
-            return [items_list[i] for i in res["kept_indices"]]
+            kept = [items_list[i] for i in res["kept_indices"]]
+            if (ca is not None or cb is not None) and not res.get("time_filtered"):
+                time_kept: list[Any] = []
+                for it in kept:
+                    its = _item_timestamp(it)
+                    if ca is not None and (its is None or its < ca):
+                        continue
+                    if cb is not None and (its is None or its > cb):
+                        continue
+                    time_kept.append(it)
+                return time_kept
+            return kept
     actor_set = set(actor_ids) if actor_ids is not None else None
     space_set = set(space_ids) if space_ids is not None else None
     layer_set = set(layer_ids) if layer_ids is not None else None
@@ -457,6 +504,12 @@ def filter_layers(
         expires_at = _field(item, "expires_at", None)
         if not include_expired and expires_at is not None and float(expires_at) <= ts:
             continue
+        if ca is not None or cb is not None:
+            its = _item_timestamp(item)
+            if ca is not None and (its is None or its < ca):
+                continue
+            if cb is not None and (its is None or its > cb):
+                continue
         if space_set is not None and _field(item, "space_id") not in space_set:
             continue
         if layer_set is not None and _field(item, "layer_id") not in layer_set:
@@ -1109,6 +1162,8 @@ class SpaceLayer:
         kinds: Iterable[str] | None = None,
         include_hidden: bool = False,
         include_expired: bool = False,
+        created_after: float | None = None,
+        created_before: float | None = None,
         now: float | None = None,
     ) -> list[LayerItem]:
         """Fail-closed read of visible items in `space_id`; revoked actors' layers are hidden immediately."""
@@ -1132,6 +1187,8 @@ class SpaceLayer:
             layer_ids=layer_ids,
             kinds=kinds,
             include_expired=include_expired,
+            created_after=created_after,
+            created_before=created_before,
             now=ts,
         )
         return sorted(filtered, key=lambda x: (x.space_id, x.layer_id, x.item_id))
@@ -1146,6 +1203,8 @@ class SpaceLayer:
         kinds: Iterable[str] | None = None,
         include_hidden: bool = False,
         include_expired: bool = False,
+        created_after: float | None = None,
+        created_before: float | None = None,
         now: float | None = None,
     ) -> list[LayerItem]:
         """Read across M spaces for one actor, failing closed on any unauthorized space."""
@@ -1161,6 +1220,8 @@ class SpaceLayer:
                     kinds=kinds,
                     include_hidden=include_hidden,
                     include_expired=include_expired,
+                    created_after=created_after,
+                    created_before=created_before,
                     now=ts,
                 )
             )

@@ -216,6 +216,7 @@ public final class SpatialCanvasState: ObservableObject {
     @Published public var panOffset: CGSize = .zero
     @Published public var placements: [String: SpatialTilePlacement] = [:]
     @Published public var selectedTileID: String? = nil
+    @Published public var followActorID: String? = nil
 
     private var nextZIndex: Int = 1
 
@@ -354,6 +355,33 @@ public final class SpatialCanvasState: ObservableObject {
     public func resetView() {
         panOffset = .zero
         zoom = 1.0
+        followActorID = nil
+    }
+
+    public func setFollowActor(_ actorID: String?) {
+        let trimmed = actorID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        followActorID = (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+
+    public func toggleFollowActor(_ actorID: String?) {
+        let trimmed = actorID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let candidate = (trimmed?.isEmpty == false ? trimmed : nil) else {
+            followActorID = nil
+            return
+        }
+        followActorID = (followActorID == candidate) ? nil : candidate
+    }
+
+    /// Smoothly pans the spatial camera so `worldPoint` stays centered when following `actorID`.
+    public func applyActorCursor(actorID: String, worldPoint: CGPoint, viewportSize: CGSize) {
+        guard followActorID == actorID,
+              viewportSize.width > 0,
+              viewportSize.height > 0 else { return }
+        let z = SpatialCanvasMath.clampZoom(zoom)
+        panOffset = CGSize(
+            width: -worldPoint.x * z,
+            height: -worldPoint.y * z
+        )
     }
 }
 
@@ -598,6 +626,23 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
             ) {
                 withAnimation(Theme.Motion.snappy) {
                     canvasState.autoArrange(tileIDs: items.map(\.id), viewportSize: viewport)
+                }
+            }
+
+            let followTargetID = canvasState.selectedTileID ?? items.first?.id
+            let isFollowing = canvasState.followActorID != nil
+            hudButton(
+                icon: isFollowing ? "location.fill" : "location",
+                label: showLabels ? (isFollowing ? "Following" : "Follow") : nil,
+                tooltip: isFollowing ? "Stop following actor cursor" : "Follow selected actor's cursor"
+            ) {
+                withAnimation(Theme.Motion.snappy) {
+                    if isFollowing {
+                        canvasState.setFollowActor(nil)
+                    } else if let targetID = followTargetID {
+                        canvasState.setFollowActor(targetID)
+                        canvasState.centerOn(tileID: targetID, viewportSize: viewport)
+                    }
                 }
             }
         }

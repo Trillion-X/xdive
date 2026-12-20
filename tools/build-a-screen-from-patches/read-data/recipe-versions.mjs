@@ -176,12 +176,109 @@ function applyOneOp(doc, rawOp, index) {
   return doc;
 }
 
+export const FORBIDDEN_RECIPE_SEGMENTS = Object.freeze([
+  'screenlook',
+  'screen_look',
+  'stylesheet',
+  'css',
+  'checks',
+  'grade_rules',
+  'graderules',
+  'tokens',
+  'styleoverrides',
+  'style_overrides',
+  'inlinecss',
+  'inline_css',
+  'customcss',
+  'custom_css',
+]);
+
+const FORBIDDEN_SEGMENT_SET = new Set(FORBIDDEN_RECIPE_SEGMENTS);
+const FORBIDDEN_SL_TOKEN_RE = /--sl-[a-z0-9_-]+/i;
+const FORBIDDEN_STYLE_TAG_RE = /<\s*\/?\s*style\b/i;
+const FORBIDDEN_HEX_COLOR_RE = /#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/;
+
+function assertPointerAllowsRecipeOnly(pointer, opIndex, fieldName) {
+  if (typeof pointer !== 'string' || !pointer.startsWith('/')) return;
+  const parts = pointer
+    .slice(1)
+    .split('/')
+    .map((raw) => raw.replace(/~1/g, '/').replace(/~0/g, '~'));
+  for (const part of parts) {
+    const norm = part.trim().toLowerCase();
+    if (FORBIDDEN_SEGMENT_SET.has(norm)) {
+      throw new Error(
+        `Op[${opIndex}] ${fieldName} ${JSON.stringify(pointer)} refuses Screen Look / checks mutation segment ${JSON.stringify(part)}.`,
+      );
+    }
+  }
+}
+
+function assertValueAllowsRecipeOnly(value, opIndex, pathHint) {
+  if (typeof value === 'string') {
+    if (FORBIDDEN_SL_TOKEN_RE.test(value)) {
+      throw new Error(
+        `Op[${opIndex}] at ${JSON.stringify(pathHint)} refuses Screen Look token override (--sl-*) in recipe value.`,
+      );
+    }
+    if (FORBIDDEN_STYLE_TAG_RE.test(value)) {
+      throw new Error(
+        `Op[${opIndex}] at ${JSON.stringify(pathHint)} refuses inline <style> injection in recipe value.`,
+      );
+    }
+    if (FORBIDDEN_HEX_COLOR_RE.test(value)) {
+      throw new Error(
+        `Op[${opIndex}] at ${JSON.stringify(pathHint)} refuses raw hex color override in recipe value.`,
+      );
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertValueAllowsRecipeOnly(value[i], opIndex, `${pathHint}/${i}`);
+    }
+    return;
+  }
+  if (isObject(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      const norm = k.trim().toLowerCase();
+      if (FORBIDDEN_SEGMENT_SET.has(norm)) {
+        throw new Error(
+          `Op[${opIndex}] at ${JSON.stringify(pathHint)} refuses forbidden Screen Look / checks key ${JSON.stringify(k)}.`,
+        );
+      }
+      assertValueAllowsRecipeOnly(v, opIndex, `${pathHint}/${k}`);
+    }
+  }
+}
+
+/**
+ * Fail-closed Recipe-Only Immutability Guard (`ledger-improve-002`):
+ * Refuses any RFC 6902 patch touching Screen Look tokens, stylesheets/CSS,
+ * raw hex color overrides, or checks/grade_rules.
+ */
+export function assertRecipeOnlyOps(ops) {
+  if (!Array.isArray(ops)) throw new Error('RFC 6902 patch must be an array of operations.');
+  for (let i = 0; i < ops.length; i += 1) {
+    const op = ops[i];
+    if (!isObject(op)) continue;
+    assertPointerAllowsRecipeOnly(op.path, i, 'path');
+    if (typeof op.from === 'string') {
+      assertPointerAllowsRecipeOnly(op.from, i, 'from');
+    }
+    if (own(op, 'value')) {
+      assertValueAllowsRecipeOnly(op.value, i, op.path || '/');
+    }
+  }
+}
+
 /**
  * Strictly apply an RFC 6902 patch array to a deep clone of `document`.
  * Throws atomically if ANY operation is invalid — `document` is never mutated.
  */
 export function applyStrictRfc6902(document, ops) {
   if (!Array.isArray(ops)) throw new Error('RFC 6902 patch must be an array of operations.');
+  assertRecipeOnlyOps(ops);
   let working = structuredClone(document);
   for (let i = 0; i < ops.length; i += 1) {
     working = applyOneOp(working, ops[i], i);

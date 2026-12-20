@@ -238,6 +238,11 @@ class Hub:
                 log(f"byo models restore skipped: {exc}")
         self._space_layer_store = None  # canonical SpaceLayer (share-cursors-between-people-and-computers)
         self._session_replay_store = None  # canonical SessionReplayStore (share-cursors-between-people-and-computers)
+        self.lead_mode_state: dict = {
+            "enabled": False,
+            "leader_actor_id": None,
+            "active_focus_target": None,
+        }
         self._gesture_bindings = None  # canonical GestureBindingTable (read-data/default-gestures.json)
         self._shared_surface = None  # canonical SharedSurfaceSession (share-live-screens-and-surfaces)
         self._party_store = None  # canonical PartyRoomStore (tools/share-anything)
@@ -1037,6 +1042,17 @@ class Hub:
             task = loop.create_task(self._tell_placed(s, visible))
             self._telling.add(task)
             task.add_done_callback(self._telling.discard)
+
+    async def _broadcast_lead_mode(self) -> None:
+        state = dict(self.lead_mode_state)
+        for s in list(self.sessions):
+            with suppress(ConnectionClosed):
+                await s.emit("space.lead_updated", **state)
+        if self._screen_layer_bridge is not None:
+            await self._screen_layer_bridge.broadcast({"type": "space:lead_updated", **state})
+            focus = state.get("active_focus_target")
+            if isinstance(focus, dict) and focus.get("actor_id") and focus.get("x") is not None and focus.get("y") is not None:
+                await self._screen_layer_bridge.broadcast({"type": "cursor:update", "cursor": focus})
 
     @staticmethod
     async def _tell_placed(s, items: list[dict]) -> None:
@@ -2649,7 +2665,33 @@ class Hub:
                 elif req.get("op") == "space_layer_revoke":
                     result = {"value": space_layers.space_layer_revoke(self.space_layer_store(), req)}
                 elif req.get("op") == "space_layer_publish":
-                    result = {"value": space_layers.space_layer_publish(self.space_layer_store(), req)}
+                    pub_res = space_layers.space_layer_publish(self.space_layer_store(), req)
+                    item_row = pub_res.get("item") if isinstance(pub_res, dict) else None
+                    if (
+                        isinstance(item_row, dict)
+                        and item_row.get("kind") == "cursor"
+                        and self.lead_mode_state.get("enabled")
+                        and item_row.get("actor_id") == self.lead_mode_state.get("leader_actor_id")
+                    ):
+                        payload = item_row.get("payload") if isinstance(item_row.get("payload"), dict) else {}
+                        if payload.get("x") is not None and payload.get("y") is not None:
+                            self.lead_mode_state = space_layers.normalize_lead_mode(
+                                {
+                                    "enabled": True,
+                                    "leader_actor_id": item_row["actor_id"],
+                                    "space_id": item_row.get("space_id"),
+                                    "x": payload["x"],
+                                    "y": payload["y"],
+                                    "now": item_row.get("updated_at"),
+                                },
+                                current=self.lead_mode_state,
+                            )
+                            await self._broadcast_lead_mode()
+                    result = {"value": pub_res}
+                elif req.get("op") == "lead_mode":
+                    self.lead_mode_state = space_layers.normalize_lead_mode(req, current=self.lead_mode_state)
+                    await self._broadcast_lead_mode()
+                    result = {"value": {"ok": True, **self.lead_mode_state}}
                 elif req.get("op") == "space_layer_sync":
                     result = {"value": space_layers.space_layer_sync(self.space_layer_store(), req)}
                 elif req.get("op") == "space_layer_filter":

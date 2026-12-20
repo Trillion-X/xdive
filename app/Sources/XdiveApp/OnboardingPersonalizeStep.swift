@@ -171,9 +171,9 @@ extension OnboardingView {
         case .voiceSignature:
             return "Opens voice setup so xdive recognizes your voice automatically on any mic."
         case .faceRecognition:
-            return "Opens face and gaze setup privately on this Mac."
+            return "Opens face and gaze setup privately on this computer."
         case .silentSpeech:
-            return "Opens silent speech setup using AirPods head motion privately on this Mac."
+            return "Opens silent speech setup using AirPods head motion privately on this computer."
         case .customGestures:
             return "Opens custom hand gesture setup so you can customize or practice gestures."
         }
