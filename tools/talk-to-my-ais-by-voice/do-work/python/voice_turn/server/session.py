@@ -18,8 +18,10 @@ from io import BytesIO
 from PIL import Image
 
 from .. import _runtime
-from . import answer, fan_out, first_response, turn_router
+from . import answer, fan_out, first_response, live_desk, memory_store, stack_instructions, turn_router
 from .conversation import PLANNER_NAME, Conversation, audio_identity
+from .memory_store import MemoryStore, format_screen_summary
+from .stack_instructions import StackInstructionsLoader
 from .hearing import ASK_WHICH, seat_key
 from .mic import RESUME_PHRASES, Mic
 from ..brain import BrainConfig
@@ -530,7 +532,35 @@ class Session:
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
+        # 3-Tier Long-Horizon Memory (Hot Ring + Warm SQLite FTS5 + Cold public.seeds)
+        self.memory_store = MemoryStore(cfg.data_dir, cfg=cfg)
+        # DATA-driven stack instructions & skills (progressive disclosure; opt-in/empty by default)
+        self.stack_instructions = StackInstructionsLoader(cfg=cfg, data_dir=cfg.data_dir)
         self.conversation = Conversation(cfg.data_dir)  # every line heard and said, one row each
+        if hasattr(self.conversation, "configure"):
+            self.conversation.configure(
+                ring_size=max(256, int(getattr(cfg, "memory_hot_max_events", 512) or 512)),
+                default_recent=self.memory_store.default_recent_turns,
+                memory_store=self.memory_store,
+            )
+        # Live Desk: bounded multimodal hot ring buffer + local-first stay_quiet nuance gate.
+        self.live_desk = live_desk.LiveDesk(cfg=cfg)
+        # Replace hardcoded 5-minute hot window cliff with configurable memory_hot_window_ms / max_events.
+        cfg_hot_win = getattr(cfg, "memory_hot_window_ms", None)
+        if isinstance(cfg_hot_win, int) and cfg_hot_win >= 0:
+            self.live_desk.ring.window_ms = cfg_hot_win if cfg_hot_win > 0 else 86_400_000
+        cfg_hot_max = getattr(cfg, "memory_hot_max_events", None)
+        if isinstance(cfg_hot_max, int) and cfg_hot_max >= 1:
+            self.live_desk.ring.max_events = max(self.live_desk.ring.max_events, cfg_hot_max)
+        self.live_desk_quiet_by_default: bool | None = None
+        self.live_desk_conversation_window_ms: int | None = None
+        # Voice transport mode & cascaded_duplex state (decouples local STT from blocking Live mode).
+        self.voice_transport_mode: str | None = None
+        self.live_transport_mode: str | None = None
+        self.cascaded_live: bool = False
+        self._cascaded_earlybird = None
+        self._cascaded_created_vad: bool = False
+        self._cascaded_early_text: str | None = None
         # Live watch (watch/): words on screen, progress speech and each job's live-watch link, from real events only.
         self.watch = Watch(cfg.data_dir, say=lambda line: self.speaker is not None and self.speaker.say(line, self.agent_voice(PLANNER_NAME)))
         self.fast_words = set()  # fast-first-words answers being spoken now (held so none is collected mid-line)
@@ -709,6 +739,26 @@ class Session:
             ):
                 raise ValueError("invalid fast_tier_policy")
             self.fast_tier_policy = cleaned_fp or None
+        quiet_default = data.get("quiet_by_default_while_unaddressed")
+        if quiet_default is not None:
+            if type(quiet_default) is not bool:
+                raise ValueError("invalid quiet_by_default_while_unaddressed")
+            self.live_desk_quiet_by_default = quiet_default
+            self.live_desk.configure(quiet_by_default_while_unaddressed=quiet_default)
+        conv_win = data.get("conversation_window_ms")
+        if conv_win is not None:
+            if type(conv_win) is not int or not (0 <= conv_win <= 3_600_000):
+                raise ValueError("invalid conversation_window_ms")
+            self.live_desk_conversation_window_ms = conv_win
+            self.live_desk.configure(conversation_window_ms=conv_win)
+        vtm = data.get("voice_transport_mode")
+        if vtm is not None:
+            if not isinstance(vtm, str) or len(vtm) > 64 or not vtm.isprintable():
+                raise ValueError("invalid voice_transport_mode")
+            cleaned_vtm = vtm.strip().lower()
+            if cleaned_vtm and cleaned_vtm not in ("auto", "realtime_native", "cascaded_duplex", "turn_based"):
+                raise ValueError("invalid voice_transport_mode")
+            self.voice_transport_mode = cleaned_vtm or None
         voices = await self.speaker.voices() if self.speaker else None
         await self.emit(
             "session.created",
@@ -722,6 +772,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            voice_transport_mode=self.resolved_voice_transport_mode(),
             # The brain speaks every `say` on this Mac (audio/speak.py): the app does not speak them a second time,
             # and offers these voices for each agent.
             **({"speaks": True, "voices": voices} if voices is not None else {"speaks": False}),
@@ -767,16 +818,27 @@ class Session:
                 for ev in self.silence_vad.feed(payload, emit_speech=False):
                     if ev.kind == "start":
                         self.sounding = True
+                        self._cascaded_early_text = None
+                        if self._cascaded_earlybird is not None:
+                            try:
+                                self._cascaded_earlybird.reset()
+                            except Exception:
+                                pass
                     if ev.kind == "end":
                         self.sounding = False
                         self.onset = None
+                        early_text = self._finish_cascaded_earlybird()
                         clock = LineClock()  # one clock per line (V11.1): the VAD's end minus its hangover is the last voiced sample
                         clock.mark("last_voiced", time.monotonic() - self.silence_vad.hangover_ms / 1000)
                         clock.mark("turn_done")
                         # Without a turn model nothing is held: the hangover ends the line as it always did.
                         finished = ev.finished or self.silence_vad.turn is None
                         self._ends_pending += 1
-                        asyncio.get_running_loop().create_task(self.silence_ended(ev.pcm, clock, finished))
+                        asyncio.get_running_loop().create_task(
+                            self.silence_ended(ev.pcm, clock, finished, early_text=early_text)
+                        )
+                if self.sounding and self._cascaded_earlybird is not None:
+                    self._feed_cascaded_earlybird(payload)
                 # A line that starts while the person is already talking is scored the same way as one they start
                 # talking over (the person, Dec 17 2026 4:08 PM CST: "You're still talking while I'm talking right now").
                 if self.sounding and self.onset is None and self.speaker is not None and self.speaker.busy:
@@ -885,6 +947,40 @@ class Session:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
+    def _feed_cascaded_earlybird(self, payload: bytes) -> None:
+        """Feed live hands-free PCM16 chunks into EarlybirdStream during cascaded_duplex speech."""
+        stream = self._cascaded_earlybird
+        if stream is None or not payload:
+            return
+        try:
+            updates = stream.feed_pcm16(payload, 24000)
+        except Exception:
+            return
+        for upd in updates or ():
+            txt = str(getattr(upd, "committed_text", None) or getattr(upd, "text", "") or "").strip()
+            if txt and txt != self._cascaded_early_text:
+                self._cascaded_early_text = txt
+                self.early_text_seen(txt)
+
+    def _finish_cascaded_earlybird(self) -> str | None:
+        """Flush EarlybirdStream at VAD utterance end and return committed early transcript if ready."""
+        stream = self._cascaded_earlybird
+        if stream is None:
+            return None
+        try:
+            upd = stream.finish()
+        except Exception:
+            self._cascaded_early_text = None
+            return None
+        committed = (
+            getattr(upd, "committed_text", None)
+            or getattr(stream, "committed_transcript", None)
+        )
+        self._cascaded_early_text = None
+        if isinstance(committed, str) and committed.strip():
+            return committed.strip()
+        return None
+
     def early_text_seen(self, text: str) -> None:
         """The early transcript of the line being said (audio/early.py), once it is ready. Only counted: nothing is
         started from it until the measured gate of voice plan V5.5 passes. The words are never logged.
@@ -892,9 +988,12 @@ class Session:
         final transcript replaces them when the line ends (V16)."""
         log(f"early words: {len(text.split())} words at the quiet point")
         if self.ws is not None and text.strip():
-            asyncio.get_running_loop().create_task(
-                self.emit("live.transcript", role="user", text=text[-400:], final=False)
-            )
+            try:
+                asyncio.get_running_loop().create_task(
+                    self.emit("live.transcript", role="user", text=text[-400:], final=False)
+                )
+            except RuntimeError:
+                pass
 
     async def hear_utterance(
         self,
@@ -904,6 +1003,7 @@ class Session:
         finished=True,
         queue_if_busy: bool = False,
         source: str = "live",
+        early_text: str | None = None,
     ):
         """One utterance ended (talk keys or silence): transcribe it, or queue it in order for hands-free speech
         so long multi-clause sentences never drop clauses while the previous chunk is still transcribing.
@@ -912,6 +1012,19 @@ class Session:
         if not pcm:
             await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
             return
+        if early is None and isinstance(early_text, str) and early_text.strip():
+            captured = early_text.strip()
+
+            class _EarlyTextHolder:
+                stats = type("_S", (), {"wait_ms": 0.0})()
+
+                async def take(self_inner):
+                    return captured
+
+                def cancel(self_inner):
+                    pass
+
+            early = _EarlyTextHolder()
         if self.transcription and not self.transcription.done():
             if queue_if_busy and len(self._utterance_queue) < 16:
                 self._utterance_queue.append((pcm, early, clock, finished, source))
@@ -939,11 +1052,18 @@ class Session:
         elif share is not None:
             log(f"onset: not speech ({share:.2f}), the line goes on")
 
-    async def silence_ended(self, pcm, clock=None, finished=True):
+    async def silence_ended(self, pcm, clock=None, finished=True, early_text: str | None = None):
         """The VAD heard the end of an utterance: the client's talk mode closes or keeps its mic (input.audio.ended)."""
         self.request_pointer = None
         self._ends_pending -= 1
-        await self.hear_utterance(pcm, clock=clock, finished=finished, queue_if_busy=True, source="live")
+        await self.hear_utterance(
+            pcm,
+            clock=clock,
+            finished=finished,
+            queue_if_busy=True,
+            source="live",
+            early_text=early_text,
+        )
         await self.emit("input.audio.ended")
 
     def schedule_release(self) -> None:
@@ -1159,6 +1279,31 @@ class Session:
             if len(on_call_sessions) == 1:
                 return "agent_chat"
         return None
+
+    def _live_desk_quiet_active(self, source: str = "live") -> bool:
+        """Whether unaddressed ambient speech defaults to `stay_quiet` for this session & source."""
+        if self.live_desk_quiet_by_default is not None:
+            return self.live_desk_quiet_by_default
+        env_flag = live_desk._parse_bool_env("XDIVE_LIVE_DESK_QUIET_BY_DEFAULT")
+        if env_flag is not None:
+            return env_flag
+        cfg_val = getattr(self.cfg, "live_desk_quiet_by_default", None)
+        if isinstance(cfg_val, bool):
+            return cfg_val
+        if isinstance(cfg_val, str) and cfg_val.strip():
+            lowered = cfg_val.strip().lower()
+            if lowered in ("1", "true", "yes", "on"):
+                return True
+            if lowered in ("0", "false", "no", "off"):
+                return False
+        src = str(source or "live").strip().lower()
+        if src in ("ambient", "livestream"):
+            return True
+        if (self.surface or "").strip().lower() in self.live_desk.quiet_surfaces:
+            return True
+        if self.addressed_only:
+            return True
+        return False
 
     def listener_for(self, row: dict):
         """The listening AI this actor row is, matched by its name; None when it is not listening here."""
@@ -1562,6 +1707,8 @@ class Session:
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
+                self.live_desk.observe("person", "voice", text)
+                self.live_desk.close_conversation()
                 self.conversation.keep("person", None, text, audio=audio_identity(pcm))
                 await self.stop()
                 return
@@ -1602,12 +1749,23 @@ class Session:
             # fast-tier voice replies NEVER silently swallow/skip waking targeted connected actors.
             actor_entries, socket_by_id, live_by_id, fan_by_id, fan_rows = self._collect_route_actors()
             ui_selected_ids = list(getattr(self, "targeted_actor_ids", ()) or ())
+            desk_conv_active, desk_conv_actor, _ = self.live_desk.conversation_active()
+            quiet_gate_active = self._live_desk_quiet_active(source)
             conv_id = None
             conv_age = None
             if self.hearing is not None and getattr(self.hearing, "talking_to", None):
                 cid, ct = self.hearing.talking_to
                 conv_id = f"present:{cid}"
                 conv_age = max(0.0, float(self.hearing.clock() - ct))
+            if conv_id is None and desk_conv_active and desk_conv_actor:
+                match_entry = next(
+                    (a for a in actor_entries if str(a.get("name") or "").casefold() == desk_conv_actor.casefold()),
+                    None,
+                )
+                if match_entry is not None:
+                    conv_id = match_entry["id"]
+                    conv_age = 0.0
+            effective_addressed_only = self.addressed_only and not desk_conv_active
             live_vad_apply = int(LIVE_VAD.get("apply_above_ms", 400))
             now_mono = time.monotonic()
             held_ms_so_far = (
@@ -1621,7 +1779,7 @@ class Session:
             route_payload = {
                 "text": text,
                 "spoken": True,
-                "addressed_only": self.addressed_only,
+                "addressed_only": effective_addressed_only,
                 "ui_selected_ids": ui_selected_ids,
                 "actors": actor_entries,
                 "conversation_actor_id": conv_id,
@@ -1661,6 +1819,46 @@ class Session:
             plan_targets = list(plan.get("targets") or [])
             if plan_targets and ack_mode == "ack_and_deliver" and fast_policy != "ack_and_deliver":
                 ack_mode = "silent_ack"
+
+            # Local-first Live Desk hot ring buffer + stay_quiet nuance gate (zero wakes & zero cloud calls on ambient banter).
+            explicit_addressed = next(
+                (t["name"] for t in plan_targets if t.get("matched_by") in ("name", "all", "hand_out")),
+                None,
+            )
+            if explicit_addressed is None and named is not None and named[1] is not None:
+                explicit_addressed = named[1]
+            known_names = [a["name"] for a in actor_entries if a.get("name")]
+            desk_decision, _ = self.live_desk.handle_event(
+                text,
+                modality="voice",
+                actor="person",
+                source=source,
+                addressed_actor=explicit_addressed,
+                known_actors=known_names,
+                quiet_by_default=quiet_gate_active,
+            )
+            if desk_decision.effect == "stay_quiet" or not desk_decision.should_wake:
+                clock.mark("handoff_done")
+                log(
+                    f"push to talk: live-desk stay_quiet ({desk_decision.reason}, "
+                    f"ring={self.live_desk.ring.stats()['size']})"
+                )
+                await self.emit(
+                    "voice.routing.receipt",
+                    route_kind="stay_quiet",
+                    effect=desk_decision.effect,
+                    ack_mode="silent_ack",
+                    fast_spoke=False,
+                    targets=[],
+                    delivered=[],
+                    reason=desk_decision.reason,
+                    elapsed_us=plan.get("elapsed_us", 0),
+                )
+                return
+            if desk_decision.effect == "cancel_worker":
+                self.conversation.keep("person", None, text, audio=audio_identity(pcm))
+                await self.stop()
+                return
 
             if plan_kind == "hand_out":
                 try:
@@ -1733,7 +1931,18 @@ class Session:
             if plan_targets:
                 if not fast_ready:
                     self.conversation.keep("person", preview_to, text, audio=audio_identity(pcm))
-                receipts = await self._deliver_targets(text, plan_targets, socket_by_id, live_by_id, fan_by_id, fan_rows)
+                delivery_text = (
+                    self.live_desk.format_with_context(text, desk_decision.hot_context)
+                    if desk_decision.references_prior_context
+                    and desk_decision.hot_context
+                    and desk_decision.hot_context.get("count", 0) > 0
+                    else text
+                )
+                receipts = await self._deliver_targets(
+                    delivery_text, plan_targets, socket_by_id, live_by_id, fan_by_id, fan_rows
+                )
+                if plan_targets[0].get("name"):
+                    self.live_desk.touch_conversation(plan_targets[0]["name"])
                 clock.mark("handoff_done")
                 names = [r["actor_name"] for r in receipts if r.get("actor_name")]
                 summary = ", ".join(names) if names else (preview_to or "actors")
@@ -1869,10 +2078,66 @@ class Session:
             log(f"end of turn: {exc}; a line ends after end_on_silence_ms of quiet")
             return None
 
+    def _screen_state_payload(self, *, frame_meta: dict | None = None) -> dict:
+        """Assemble real screen-state metadata (frontmost app, window title, active URL/doc, windows)."""
+        frontmost_app = self.target_app or (
+            self.state.get("frontmost_app") if isinstance(self.state.get("frontmost_app"), str) else None
+        )
+        window_title = None
+        ax_focus = self.state.get("ax_focus")
+        if isinstance(ax_focus, dict) and isinstance(ax_focus.get("title"), str) and ax_focus["title"].strip():
+            window_title = ax_focus["title"].strip()
+
+        frame = self.ring.newest()
+        windows = None
+        if isinstance(frame_meta, dict) and isinstance(frame_meta.get("windows"), list):
+            windows = frame_meta["windows"]
+        elif frame is not None and isinstance(frame.meta.get("windows"), list):
+            windows = frame.meta["windows"]
+
+        if window_title is None and isinstance(windows, list):
+            for win in windows:
+                if not isinstance(win, dict):
+                    continue
+                title = win.get("title") or win.get("name")
+                if isinstance(title, str) and title.strip():
+                    if not frontmost_app or str(win.get("owner") or win.get("app") or "").casefold() == frontmost_app.casefold():
+                        window_title = title.strip()
+                        break
+            if window_title is None:
+                for win in windows:
+                    if isinstance(win, dict):
+                        title = win.get("title") or win.get("name")
+                        if isinstance(title, str) and title.strip():
+                            window_title = title.strip()
+                            break
+
+        payload = {
+            "frontmost_app": frontmost_app,
+            "window_title": window_title,
+            "ax_focus": ax_focus if isinstance(ax_focus, dict) else None,
+            "state": self.state,
+            "windows": windows,
+        }
+        url, doc = memory_store._extract_url_or_doc(payload)
+        if url:
+            payload["active_url"] = url
+        if doc:
+            payload["active_doc"] = doc
+        return payload
+
+    def _record_screen_state(self, *, frame_meta: dict | None = None, payload_ref: str | None = None) -> str | None:
+        """Record a real compact screen-state summary into Hot Ring + Warm FTS5 + Live Desk (never 'display 0 changed')."""
+        payload = self._screen_state_payload(frame_meta=frame_meta)
+        recorded = self.memory_store.observe_screen(payload, payload_ref=payload_ref)
+        if recorded:
+            self.live_desk.observe("screen", "screen_state", recorded, payload_ref=payload_ref)
+        return recorded
+
     def live_context(self) -> dict:
         """Real-time session state passed to the fast voice tier (`answer.py`):
-        cursor (x, y), frontmost app & window title, screen frame availability/bytes,
-        active live actors/tasks, and the last 8 lines of recent conversation."""
+        cursor (x, y), frontmost app & window title & active URL/doc, screen frame availability/bytes,
+        active live actors/tasks, and configurable recent conversation turns."""
         cursor = self.request_pointer
         if cursor is None:
             raw_ptr = self.state.get("pointer")
@@ -1884,34 +2149,15 @@ class Session:
         if cursor is None:
             cursor = _live_cursor_point()
 
-        frontmost_app = self.target_app or (
-            self.state.get("frontmost_app") if isinstance(self.state.get("frontmost_app"), str) else None
-        )
-        window_title = None
-        ax_focus = self.state.get("ax_focus")
-        if isinstance(ax_focus, dict) and isinstance(ax_focus.get("title"), str) and ax_focus["title"].strip():
-            window_title = ax_focus["title"].strip()
+        screen_payload = self._screen_state_payload()
+        frontmost_app = screen_payload.get("frontmost_app")
+        window_title = screen_payload.get("window_title")
+        active_url = screen_payload.get("active_url")
+        active_doc = screen_payload.get("active_doc")
+        screen_summary = format_screen_summary(screen_payload)
 
         frame = self.ring.newest()
         has_frame = frame is not None and self.frames_held is None and not self.guard_tripped()
-        if window_title is None and frame is not None:
-            windows = frame.meta.get("windows")
-            if isinstance(windows, list):
-                for win in windows:
-                    if not isinstance(win, dict):
-                        continue
-                    title = win.get("title") or win.get("name")
-                    if isinstance(title, str) and title.strip():
-                        if not frontmost_app or str(win.get("owner") or win.get("app") or "").casefold() == frontmost_app.casefold():
-                            window_title = title.strip()
-                            break
-                if window_title is None:
-                    for win in windows:
-                        if isinstance(win, dict):
-                            title = win.get("title") or win.get("name")
-                            if isinstance(title, str) and title.strip():
-                                window_title = title.strip()
-                                break
 
         actors: list[str] = []
         seen_actors: set[str] = set()
@@ -1940,12 +2186,15 @@ class Session:
             "cursor": cursor,
             "frontmost_app": frontmost_app,
             "window_title": window_title,
+            "active_url": active_url,
+            "active_doc": active_doc,
+            "screen_summary": screen_summary,
             "has_screen_frame": has_frame,
             "screen_size": [frame.width, frame.height] if has_frame else None,
             "frame_jpeg": frame.jpeg if has_frame else None,
             "active_actors": actors,
             "active_tasks": active_tasks,
-            "recent_conversation": self.conversation.recent(limit=8),
+            "recent_conversation": self.conversation.recent(),
         }
 
     def fast_first_words(self, text, clock=None, *, voice=None):
@@ -2026,6 +2275,8 @@ class Session:
                         # The JPEG comes first: until this arrives, _settle
                         # cannot tell whether the frame says when it was captured.
                         f.meta["meta_received"] = True
+                if "changed_rect" in d or "region" in d or "windows" in d:
+                    self._record_screen_state(frame_meta=d, payload_ref=f"frame:{d['seq']}")
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
@@ -2090,36 +2341,40 @@ class Session:
                     # brain could not transcribe (`speech_fallback`): handled
                     # as speech, with the pointer from its input.audio.end.
                     await self.heard(d["text"])
-                elif not replay and await self.fan_line(d["text"], spoken=False):
-                    pass  # a line for several AIs, or a hand-out, went through the fan-out (V23, V32)
-                elif not replay and self.live_actors is not None and (
-                    (isinstance(d.get("actor_id"), str) and d["actor_id"].strip())
-                    or self.live_actors.find_addressed_actor(d["text"]) is not None
-                ):
-                    explicit_id = d.get("actor_id").strip() if isinstance(d.get("actor_id"), str) else None
-                    if explicit_id:
-                        receipt = await asyncio.to_thread(
-                            self.live_actors.steer_actor,
-                            explicit_id,
-                            d["text"],
-                            modality="text",
-                            refresh_if_missing=False,
-                        )
-                    else:
-                        target = self.live_actors.find_addressed_actor(d["text"])
-                        receipt = await asyncio.to_thread(
-                            self.live_actors.route_to_actor,
-                            target,
-                            d["text"],
-                            modality="text",
-                        )
-                    self.conversation.keep("person", receipt["actor_name"], d["text"])
-                    await self.emit("computer.label.updated", label=self.status, detail=f"Sent to {receipt['actor_name']}")
                 else:
-                    self.request_pointer = _point(d.get("pointer"))
-                    # Typed by the user, unless it is a History replay: a replayed
-                    # title may be model text, so it never becomes a user task.
-                    await self.start(d["text"], user=not replay)
+                    if not replay:
+                        self.live_desk.observe("person", "typed", d["text"])
+                        self.live_desk.touch_conversation(None)
+                    if not replay and await self.fan_line(d["text"], spoken=False):
+                        pass  # a line for several AIs, or a hand-out, went through the fan-out (V23, V32)
+                    elif not replay and self.live_actors is not None and (
+                        (isinstance(d.get("actor_id"), str) and d["actor_id"].strip())
+                        or self.live_actors.find_addressed_actor(d["text"]) is not None
+                    ):
+                        explicit_id = d.get("actor_id").strip() if isinstance(d.get("actor_id"), str) else None
+                        if explicit_id:
+                            receipt = await asyncio.to_thread(
+                                self.live_actors.steer_actor,
+                                explicit_id,
+                                d["text"],
+                                modality="text",
+                                refresh_if_missing=False,
+                            )
+                        else:
+                            target = self.live_actors.find_addressed_actor(d["text"])
+                            receipt = await asyncio.to_thread(
+                                self.live_actors.route_to_actor,
+                                target,
+                                d["text"],
+                                modality="text",
+                            )
+                        self.conversation.keep("person", receipt["actor_name"], d["text"])
+                        await self.emit("computer.label.updated", label=self.status, detail=f"Sent to {receipt['actor_name']}")
+                    else:
+                        self.request_pointer = _point(d.get("pointer"))
+                        # Typed by the user, unless it is a History replay: a replayed
+                        # title may be model text, so it never becomes a user task.
+                        await self.start(d["text"], user=not replay)
             case "session.surface":
                 actor_id = str(d.get("actor_id") or "default")
                 if not hasattr(self, "_virtual_surfaces"):
@@ -2148,6 +2403,8 @@ class Session:
                 self.state.pop("frontmost_bundle", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
+                if any(k in d for k in ("frontmost_app", "ax_focus", "active_url", "url", "active_doc", "document")):
+                    self._record_screen_state()
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
                     if not self.consent and self.mode == "drive":
@@ -2190,7 +2447,11 @@ class Session:
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
                 with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                    await self.live_start(
+                        d.get("provider"),
+                        speak=d.get("speak") is True,
+                        transport_mode=d.get("transport_mode"),
+                    )
             case "live.stop":
                 await self.live_stop()
             case "agent.name":
@@ -2239,6 +2500,12 @@ class Session:
             or not all(isinstance(i, str) and _runtime.marks()._ID.fullmatch(i) for i in ids)
         ):
             raise ValueError("invalid draw ids")
+        self.live_desk.observe(
+            by,
+            "mouse_mark",
+            f"{kind} {', '.join(ids)}".strip(),
+            payload_ref=f"draw:{kind}",
+        )
         if self.planning is not None:
             self.planning.draw_event(kind, ids, by)
         elif (line := _runtime.marks().feedback_line(kind, ids, by)) not in self.draw_notes:
@@ -2409,15 +2676,25 @@ class Session:
             )
         return b
 
+    def _history_ttl_s(self) -> float:
+        raw = getattr(self.cfg, "memory_history_ttl_s", None)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw >= 0:
+            return float(raw)
+        return float(HISTORY_TTL_S)
+
     @property
     def history(self):
         """(request, result, from_user) of earlier tasks that still count:
         none with Memory off, none from another mode, none older than
-        HISTORY_TTL_S. Whatever no longer counts is dropped for good."""
+        configured `memory_history_ttl_s` (0 = never expire during session)."""
         now = self.clock.now()
         if not self.memory:
             self._history.clear()
-        self._history = [h for h in self._history if h[1] == self.mode and now - h[0] <= HISTORY_TTL_S]
+        ttl = self._history_ttl_s()
+        if ttl > 0:
+            self._history = [h for h in self._history if h[1] == self.mode and now - h[0] <= ttl]
+        else:
+            self._history = [h for h in self._history if h[1] == self.mode]
         return [(q, a, user) for _, _, q, a, user in self._history]
 
     def remember(self, t, outcome):
@@ -2828,17 +3105,123 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
-    async def live_start(self, provider=None, speak=False):
+    @property
+    def live_active(self) -> bool:
+        """True while either a native realtime LiveAgent OR local cascaded_duplex Live session is active."""
+        return self.live is not None or self.cascaded_live
+
+    def resolved_voice_transport_mode(self, provider: str | None = None) -> str:
+        """Resolve DATA voice transport mode (`auto` -> `realtime_native` or `cascaded_duplex`, or explicit mode).
+
+        Decouples local STT (e.g. `parakeet:v3`) from hard-blocking Live mode: when voice stays local
+        and no cloud realtime provider is explicitly forced, `auto` selects `cascaded_duplex` instead
+        of refusing Live mode.
+        """
+        raw = (
+            self.voice_transport_mode
+            or str(getattr(self.cfg, "voice_transport_mode", "auto") or "auto")
+        ).strip().lower()
+        if raw in ("realtime_native", "cascaded_duplex", "turn_based"):
+            return raw
+        spec = provider if isinstance(provider, str) and provider.strip() else str(self.cfg.live_provider or "")
+        vendor = split_spec(spec)[0] if spec else ""
+        if vendor == "fake":
+            return "realtime_native"
+        if voice_stays_local(self.cfg):
+            return "cascaded_duplex"
+        return "realtime_native" if spec else "cascaded_duplex"
+
+    def _build_cascaded_vad(self) -> EnergyVAD:
+        """Create hands-free EnergyVAD + Smart Turn + Silero for cascaded_duplex Live mode."""
+        silence = max(200, int(getattr(self.cfg, "live_silence_ms", 300) or 300))
+        apply_above = int(LIVE_VAD.get("apply_above_ms", 400))
+        pref_profile, pref_overrides = self._turn_release_preferences()
+        _, tr_policy = turn_router.resolve_turn_release_profile(
+            surface=self.surface or "live_call",
+            profile=pref_profile,
+            overrides=pref_overrides,
+        )
+        min_hang = int(tr_policy.get("vad_min_hangover_ms") or LIVE_VAD.get("min_hangover_ms", 1350))
+        noise_esc = int(tr_policy.get("vad_noise_escape_ms") or LIVE_VAD.get("noise_escape_ms", 1650))
+        ask_floor = int(tr_policy.get("smart_turn_ask_floor_ms") or LIVE_VAD.get("turn_ask_floor_ms", 450))
+        effective_hang = max(silence, min_hang) if silence >= apply_above else silence
+        effective_esc = max(noise_esc, effective_hang) if silence >= apply_above else 750
+        effective_ask_floor = ask_floor if silence >= apply_above else 0
+        return EnergyVAD(
+            rate=24000,
+            hangover_ms=effective_hang,
+            noise_escape_ms=effective_esc,
+            turn=self.turn_model(),
+            turn_ask_floor_ms=effective_ask_floor,
+            silero=self.silero_model(),
+        )
+
+    async def _start_cascaded_duplex(self) -> None:
+        """Start local full-duplex Live pipeline (EarlybirdStream + hands-free silence_vad + local STT)."""
+        if self.silence_vad is None:
+            self.silence_vad = self._build_cascaded_vad()
+            self._cascaded_created_vad = True
+        else:
+            self._cascaded_created_vad = False
+        try:
+            self._cascaded_earlybird = create_earlybird_stream(allow_fallback=True)
+        except Exception:
+            self._cascaded_earlybird = None
+        self._cascaded_early_text = None
+        self.cascaded_live = True
+        self.live_transport_mode = "cascaded_duplex"
+        self.drop_audio()
+        self.audio_overflow = False
+        provider_label = f"cascaded:{self.cfg.stt}"
+        await self.emit(
+            "live.state",
+            on=True,
+            provider=provider_label,
+            transport="cascaded_duplex",
+            fps=1.0,
+            audio_rate=24000,
+            earlybird=self._cascaded_earlybird is not None,
+        )
+        if not self.turn_busy():
+            await self.label("Listening")
+
+    async def live_start(self, provider=None, speak=False, transport_mode=None):
         _live_mod = _runtime.sibling_pkg("route-model-calls", "live", subpath="src")
         LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend = _live_mod.LiveAgent, _live_mod.ProviderGrounder, _live_mod.Resolver, _live_mod.fallbacks, _live_mod.make_backend
 
-        if self.live is not None or self.guard_tripped():
+        if self.live is not None or self.cascaded_live or self.guard_tripped():
             return
         self.live_starts += 1  # before any await or refusal: this attempt reports for itself
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
+        if transport_mode is not None:
+            if not isinstance(transport_mode, str) or transport_mode.strip().lower() not in (
+                "",
+                "auto",
+                "realtime_native",
+                "cascaded_duplex",
+                "turn_based",
+            ):
+                raise ValueError("invalid voice_transport_mode")
         spec = provider or cfg.live_provider
+        mode = (
+            transport_mode.strip().lower()
+            if isinstance(transport_mode, str) and transport_mode.strip() and transport_mode.strip().lower() != "auto"
+            else self.resolved_voice_transport_mode(provider=provider)
+        )
+        if mode == "turn_based":
+            await self.emit(
+                "live.state",
+                on=False,
+                provider=redact(str(spec or "")[:256]),
+                transport="turn_based",
+                error="voice_transport_mode is set to turn_based",
+            )
+            raise LiveStartError("voice_transport_mode is set to turn_based")
+        if mode == "cascaded_duplex":
+            await self._start_cascaded_duplex()
+            return
         # The app that started the brain sends the user's Live choice; any
         # other client picks only what the brain's config allows (#957/#958).
         if provider and not self.owner:
@@ -2848,19 +3231,6 @@ class Session:
                 log(f"refused live.start: {exc}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
-            # Live streams the microphone to its model; "voice stays on this
-            # Mac" (stt = whisper-local) rules that out, so refuse in code.
-            # A speech model the brain runs itself does too, with that switch
-            # off: name the model then (#1237).
-            why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else "Voice stays on this Mac is on"
-            await self.emit(
-                "live.state",
-                on=False,
-                provider=spec,
-                error=f"{why}: Live mode would stream your voice to its model",
-            )
-            raise ValueError("live mode is off while voice stays on this Mac")
         # The chosen model first, then the same company's fallbacks (a model
         # out of quota or not served yet). A client other than the app gets a
         # fallback only when the brain's config allows it too.
@@ -2907,17 +3277,45 @@ class Session:
         if n:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
         self.live = agent
+        self.live_transport_mode = "realtime_native"
         self.drop_audio()
         self.audio_overflow = False
-        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        await self.emit(
+            "live.state",
+            on=True,
+            provider=backend.name,
+            transport="realtime_native",
+            fps=backend.max_fps,
+            audio_rate=24000,
+        )
         # Listening tells clients to drop pending commands and release held input.
         if not self.turn_busy():
             await self.label("Listening")
 
     async def live_stop(self, notify=True, *, disconnected=False):
+        if self.cascaded_live:
+            starts = self.live_starts
+            self.cascaded_live = False
+            self.live_transport_mode = None
+            self._cascaded_earlybird = None
+            self._cascaded_early_text = None
+            if self._cascaded_created_vad:
+                self.silence_vad = None
+                self._cascaded_created_vad = False
+            if notify and not self.live_active and self.live_starts == starts:
+                detail = {"error": "live session closed"} if disconnected else {}
+                await self.emit(
+                    "live.state",
+                    on=False,
+                    provider=f"cascaded:{self.cfg.stt}",
+                    transport="cascaded_duplex",
+                    **detail,
+                )
+            return
         agent, self.live = self.live, None
         if agent is None:
             return
+        self.live_transport_mode = None
         starts = self.live_starts
         try:
             await agent.close()
@@ -2928,6 +3326,230 @@ class Session:
             if notify and self.live is None and self.live_starts == starts:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+
+    # ------------------------------------ orchestration, memory & skill tools
+    def list_actors(self, *, include_dissolving: bool = False) -> dict:
+        """List all connected/live AI actors across sockets, harnesses, and fan-out routes."""
+        entries, _, _, _, _ = self._collect_route_actors()
+        if include_dissolving and self.live_actors is not None and hasattr(self.live_actors, "actors"):
+            seen = {e["id"] for e in entries}
+            try:
+                for actor in self.live_actors.actors(include_dissolving=True):
+                    if actor.id in seen:
+                        continue
+                    entries.append(
+                        {
+                            "id": actor.id,
+                            "name": actor.name,
+                            "aliases": list(actor.aliases),
+                            "kind": actor.provider,
+                            "client_id": actor.client_id,
+                            "session_id": actor.session_id,
+                            "transport": actor.transport,
+                            "on_call": bool(actor.on_call),
+                            "working_on": actor.working_on,
+                            "status": actor.status,
+                        }
+                    )
+            except Exception:
+                pass
+        return {"ok": True, "count": len(entries), "actors": entries}
+
+    async def steer_actor(self, actor: str, text: str, *, modality: str = "voice") -> dict:
+        """Steer an active actor (by id or name) via live_actors or live Hearing socket."""
+        clean_actor = str(actor or "").strip()
+        clean_text = str(text or "").strip()
+        if not clean_actor or not clean_text:
+            return {"ok": False, "error": "steer_actor requires actor and text"}
+
+        if self.live_actors is not None:
+            resolved = self.live_actors.resolve_actor(clean_actor)
+            if resolved is not None:
+                receipt = await asyncio.to_thread(
+                    self.live_actors.route_to_actor,
+                    resolved,
+                    clean_text,
+                    modality=modality or "voice",
+                )
+                self.conversation.keep("person", receipt.get("actor_name") or resolved.name, clean_text, how="live")
+                return {"ok": True, **receipt}
+
+        entries, socket_by_id, live_by_id, fan_by_id, fan_rows = self._collect_route_actors()
+        low = clean_actor.casefold()
+        target = next(
+            (
+                e
+                for e in entries
+                if str(e.get("id") or "").casefold() == low
+                or str(e.get("name") or "").casefold() == low
+                or any(str(al).casefold() == low for al in (e.get("aliases") or ()))
+            ),
+            None,
+        )
+        if target is None:
+            return {"ok": False, "error": f"actor not found: {clean_actor}"}
+        receipts = await self._deliver_targets(clean_text, [target], socket_by_id, live_by_id, fan_by_id, fan_rows)
+        first = receipts[0] if receipts else {"actor_id": target["id"], "actor_name": target["name"], "status": "delivered"}
+        self.conversation.keep("person", first.get("actor_name") or target["name"], clean_text, how="live")
+        return {"ok": first.get("status") != "error", **first}
+
+    async def dispatch_or_spawn(
+        self,
+        text: str,
+        *,
+        actor: str | None = None,
+        spawn_if_busy: bool = True,
+        harness: str | None = None,
+        project: str | None = None,
+        title: str | None = None,
+    ) -> dict:
+        """Dispatch work to a matching idle actor or spawn a fresh parallel worker when missing/busy."""
+        clean_text = str(text or "").strip()
+        if not clean_text:
+            return {"ok": False, "error": "dispatch_or_spawn requires non-empty text"}
+
+        entries, socket_by_id, live_by_id, fan_by_id, fan_rows = self._collect_route_actors()
+        target = None
+        if actor and actor.strip():
+            low = actor.strip().casefold()
+            target = next(
+                (
+                    e
+                    for e in entries
+                    if str(e.get("id") or "").casefold() == low
+                    or str(e.get("name") or "").casefold() == low
+                    or any(str(al).casefold() == low for al in (e.get("aliases") or ()))
+                ),
+                None,
+            )
+        elif len(entries) == 1:
+            target = entries[0]
+
+        wake_mod = None
+        try:
+            from xdive.server import wake as wake_mod  # type: ignore[import-not-found]
+        except Exception:
+            wake_mod = None
+
+        target_busy = False
+        if target is not None:
+            if str(target.get("status") or "").lower() == "busy":
+                target_busy = True
+            elif wake_mod is not None:
+                chat_key = str(target.get("session_id") or target.get("id") or "")
+                if chat_key and wake_mod.is_busy(chat_key):
+                    target_busy = True
+
+        if target is not None and (not target_busy or not spawn_if_busy):
+            receipts = await self._deliver_targets(
+                clean_text, [target], socket_by_id, live_by_id, fan_by_id, fan_rows
+            )
+            first = receipts[0] if receipts else {"actor_id": target["id"], "actor_name": target["name"], "status": "delivered"}
+            self.conversation.keep("person", first.get("actor_name") or target["name"], clean_text, how="live")
+            return {
+                "ok": first.get("status") != "error",
+                "action": "dispatched",
+                "actor": first.get("actor_name") or target["name"],
+                "actor_id": first.get("actor_id") or target["id"],
+                "receipt": first,
+            }
+
+        if spawn_if_busy and wake_mod is not None:
+            argv = wake_mod.spawn_command(project=project, title=title or clean_text[:60], harness=harness)
+            if argv is not None:
+                worker_id, err = await wake_mod.spawn(argv, clean_text)
+                if err is None:
+                    self.conversation.keep("person", worker_id or (harness or "worker"), clean_text, how="live")
+                    return {
+                        "ok": True,
+                        "action": "spawned",
+                        "worker_id": worker_id,
+                        "harness": harness or "default",
+                        "reason": "target_busy" if target_busy else "no_matching_actor",
+                    }
+                return {"ok": False, "action": "spawn_failed", "error": err}
+
+        if target is not None:
+            receipts = await self._deliver_targets(
+                clean_text, [target], socket_by_id, live_by_id, fan_by_id, fan_rows
+            )
+            first = receipts[0] if receipts else {"actor_id": target["id"], "actor_name": target["name"], "status": "delivered"}
+            return {"ok": first.get("status") != "error", "action": "dispatched", "receipt": first}
+
+        return {
+            "ok": False,
+            "action": "none",
+            "error": f"no matching actor ({actor or 'any'}) and no spawn route available",
+        }
+
+    def actor_status(self, actor: str | None = None) -> dict:
+        """Inspect live status, busy/mailbox state, and active tasks for one actor or all live actors."""
+        listed = self.list_actors()
+        actors = list(listed.get("actors") or [])
+        mailbox: dict = {}
+        try:
+            from xdive.server import wake as _wake  # type: ignore[import-not-found]
+
+            mailbox = _wake.mailbox_state()
+        except Exception:
+            mailbox = {}
+        workers_mb = mailbox.get("workers") if isinstance(mailbox, dict) else {}
+
+        enriched: list[dict] = []
+        for entry in actors:
+            item = dict(entry)
+            chat_key = str(entry.get("session_id") or entry.get("id") or "")
+            if isinstance(workers_mb, dict) and chat_key in workers_mb:
+                item["mailbox"] = workers_mb[chat_key]
+            enriched.append(item)
+
+        if actor and actor.strip():
+            low = actor.strip().casefold()
+            match = next(
+                (
+                    e
+                    for e in enriched
+                    if str(e.get("id") or "").casefold() == low
+                    or str(e.get("name") or "").casefold() == low
+                    or any(str(al).casefold() == low for al in (e.get("aliases") or ()))
+                ),
+                None,
+            )
+            if match is None:
+                return {"ok": False, "error": f"actor not found: {actor}"}
+            return {"ok": True, "actor": match}
+
+        return {
+            "ok": True,
+            "count": len(enriched),
+            "actors": enriched,
+            "mailbox": mailbox,
+            "active_tasks": [self.describe(t) for t in self.tasks.recent(8)],
+        }
+
+    def recall_memory(
+        self,
+        query: str,
+        *,
+        since_hours: float | None = None,
+        limit: int = 10,
+        include_cold: bool | None = None,
+    ) -> dict:
+        """Search 3-Tier Long-Horizon Memory (Hot Ring + Warm FTS5 + optional Cold seeds; zero regex gating)."""
+        return self.memory_store.recall_memory(
+            query,
+            since_hours=since_hours,
+            limit=limit,
+            include_cold=include_cold,
+        )
+
+    def read_skill(self, name: str) -> dict:
+        """Load a skill's full SKILL.md text on demand via the DATA-driven progressive-disclosure loader."""
+        return self.stack_instructions.read_skill(name)
+
+    def read_instructions(self, path: str = "") -> dict:
+        """Load configured stack/workspace instruction file text on demand."""
+        return self.stack_instructions.read_instructions(path)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -3130,6 +3752,7 @@ class Session:
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
+            cleanup.callback(self.memory_store.close)
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)

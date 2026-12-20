@@ -187,4 +187,20 @@ import Testing
             #expect(longImg.height > 60)
         }
     }
+
+    @MainActor
+    @Test func tooltipUsesCleanMacOSPaddingAndCornerRadiusWithoutCrampingLongText() throws {
+        #expect(XdiveTooltip.horizontalPadding == 10)
+        #expect(XdiveTooltip.verticalPadding == 6)
+        #expect(XdiveTooltip.cornerRadius == 8)
+
+        let surfaceTooltip = XdiveTooltip("Choose isolated virtual display or background window for Alec")
+            .environment(\.colorScheme, .dark)
+        let renderer = ImageRenderer(content: surfaceTooltip)
+        renderer.scale = 2.0
+        let img = try #require(renderer.cgImage)
+        #expect(img.width <= Int(XdiveTooltipPolicy.maxWidth * 2) + 4)
+        // Two wrapped lines (~14pt * 2 + 2pt lineSpacing = 30pt) + 12pt vertical padding -> >= 42pt (84px @2x).
+        #expect(img.height >= 76, "multi-line tooltip must retain clean vertical inner padding, got \(img.height)px @2x")
+    }
 }

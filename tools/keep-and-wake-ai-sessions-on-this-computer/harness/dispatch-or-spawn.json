@@ -1,8 +1,9 @@
 {
-  "_what": "DATA for harness/dispatch-or-spawn.mjs: modality-agnostic multi-agent dispatch and auto-spawn in effortless flow state. Trigger modalities (voice, silent speech, gesture, eye gaze, button, typed, webhook, schedule, or any future modality) live here as DATA rows. Zero magic keywords required: an idle matching session wakes; if busy or parallel, a fresh session spawns automatically. Every actor is identical (made_by).",
+  "_what": "DATA for harness/dispatch-or-spawn.mjs: modality-agnostic multi-agent dispatch and auto-spawn in effortless flow state. Trigger modalities (voice, silent speech, gesture, eye gaze, button, typed, webhook, schedule, or any future modality) live here as DATA rows. Zero magic keywords required: an idle matching session wakes; if busy or parallel, a fresh session spawns automatically (or steers if the session supports live mid-turn steering). max_parallel_spawns=null is unbounded by default (optional positive int cap via DATA/options/XDIVE_MAX_PARALLEL_SPAWNS). Every actor is identical (made_by).",
   "require_keyword": false,
   "auto_spawn_when_busy": true,
-  "max_parallel_spawns": 8,
+  "steer_when_busy_if_supported": false,
+  "max_parallel_spawns": null,
   "default_spawn_slot_prefix": "worker",
   "ready_states": [
     "ready",

@@ -1207,3 +1207,141 @@ def test_hub_multi_target_selection_and_batch_actor_steer(tmp_path: Path):
     asyncio.run(run())
 
 
+def test_t3_code_harness_never_overrides_actual_model_provider_for_socket_and_thread_actors(tmp_path: Path):
+    """Regression: T3 Code is a multi-provider IDE harness and must NEVER override an actor's
+    actual model/provider badge (`antigravity` / `gemini` / `claude` / `codex`)."""
+    import sqlite3
+
+    async def run():
+        clock = FakeClock()
+        db_path = tmp_path / "statev2.sqlite"
+        con = sqlite3.connect(db_path)
+        con.executescript(
+            """
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                default_provider TEXT,
+                payload_json TEXT,
+                updated_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_provider_threads (
+                provider_thread_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                provider TEXT,
+                driver TEXT,
+                status TEXT,
+                last_run_ordinal INTEGER,
+                updated_at TEXT,
+                payload_json TEXT
+            );
+            """
+        )
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?)",
+            (
+                "thread-alec-codex",
+                "codex",
+                json.dumps({"modelSelection": {"instanceId": "codex", "model": "gpt-6-luna"}}),
+                "2026-12-20T07:00:00Z",
+            ),
+        )
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("pt-1", "thread-alec-codex", "codex", "codex", "active", 42, "2026-12-20T07:00:00Z", "{}"),
+        )
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?)",
+            (
+                "thread-jennifer-agy",
+                "antigravity",
+                json.dumps({"modelSelection": {"instanceId": "antigravity", "model": "gemini-4-neon"}}),
+                "2026-12-20T07:01:00Z",
+            ),
+        )
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("pt-2", "thread-jennifer-agy", "antigravity", "antigravity", "active", 88, "2026-12-20T07:01:00Z", "{}"),
+        )
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("pt-3", "thread-claude-t3", "claudeAgent", "claudeAgent", "active", 10, "2026-12-20T07:02:00Z", "{}"),
+        )
+        con.commit()
+        con.close()
+
+        registry = LiveActorRegistry(
+            antigravity_roots=[],
+            t3_roots=[],
+            t3_state_dbs=[db_path],
+            process_scanner=lambda: [],
+            inbox_dir=tmp_path / "inbox",
+            signing_key=b"test-signing-key-t3-provider-regression",
+            clock=clock.mono,
+            wall_clock=clock.wall_time,
+            probe_v80_7=False,
+        )
+        hub = Hub(cfg=None, live_actor_registry=registry)
+
+        r1, t1, _ = await _start_present(
+            hub,
+            {
+                "op": "present",
+                "client": "mcp_alec",
+                "name": "Alec",
+                "where": {"T3CODE_THREAD_ID": "thread-alec-codex"},
+            },
+        )
+        r2, t2, _ = await _start_present(
+            hub,
+            {
+                "op": "present",
+                "client": "mcp_jennifer",
+                "name": "Jennifer",
+                "where": {"T3CODE_THREAD_ID": "thread-jennifer-agy"},
+            },
+        )
+        r3, t3, _ = await _start_present(
+            hub,
+            {
+                "op": "present",
+                "client": "mcp_claude",
+                "name": "Sam",
+                "where": {"T3CODE_THREAD_ID": "thread-claude-t3"},
+            },
+        )
+        r4, t4, _ = await _start_present(
+            hub,
+            {
+                "op": "present",
+                "client": "mcp_gemini_kind",
+                "name": "Kai",
+                "kind": "gemini-cli",
+                "where": {"T3CODE_THREAD_ID": "thread-not-in-db"},
+            },
+        )
+        try:
+            res = await _send_control(hub, {"op": "actors_live"})
+            by_name = {a["name"]: a for a in res["value"]["actors"]}
+
+            assert by_name["Alec"]["provider"] == "codex"
+            assert by_name["Alec"]["harness_id"] == "t3-code"
+
+            assert by_name["Jennifer"]["provider"] == "antigravity"
+            assert by_name["Jennifer"]["harness_id"] == "t3-code"
+
+            assert by_name["Sam"]["provider"] == "claude"
+            assert by_name["Sam"]["harness_id"] == "t3-code"
+
+            # MCP client kind also wins over T3CODE_THREAD_ID even without SQLite row.
+            assert by_name["Kai"]["provider"] == "gemini"
+            assert by_name["Kai"]["harness_id"] == "t3-code"
+        finally:
+            for r in (r1, r2, r3, r4):
+                r.feed_eof()
+            for t in (t1, t2, t3, t4):
+                await t
+
+    asyncio.run(run())
+
+
+

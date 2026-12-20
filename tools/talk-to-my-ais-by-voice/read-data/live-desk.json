@@ -1,0 +1,61 @@
+{
+  "about": "DATA-driven Live Desk policy: bounded multimodal hot ring buffer, monotonic conversation window, open effect registry defaults, and local-first stay_quiet nuance gate. Zero hardcoded harnesses or closed modality/effect enums.",
+  "ring": {
+    "max_events": 256,
+    "window_ms": 300000,
+    "max_text_chars": 2000,
+    "max_bytes": 524288,
+    "attach_max_items": 12,
+    "attach_max_chars": 2400
+  },
+  "nuance_gate": {
+    "quiet_by_default_while_unaddressed": true,
+    "conversation_window_ms": 45000,
+    "always_active_modalities": [
+      "typed",
+      "mouse_mark",
+      "file_drop"
+    ],
+    "explicit_sources": [
+      "push_to_talk",
+      "ptt",
+      "typed",
+      "gesture",
+      "control"
+    ],
+    "ambient_sources": [
+      "live",
+      "ambient",
+      "livestream"
+    ],
+    "quiet_surfaces": [
+      "livestream",
+      "ambient",
+      "live_desk",
+      "desk"
+    ],
+    "cancel_patterns": [
+      "^\\s*(?:stop|cancel|abort|never\\s*mind|forget\\s+it)(?:\\s+(?:that|it|now|please|everything|all|worker|the\\s+worker))?\\s*[.!?]*$"
+    ],
+    "hand_out_patterns": [
+      "^\\s*hand\\s+out\\s*:"
+    ],
+    "context_reference_patterns": [
+      "\\b(?:what\\s+i\\s+just\\s+said|what\\s+we\\s+just\\s+talked\\s+about|clip\\s+(?:that|what\\s+i\\s+just\\s+said|the\\s+last)|act\\s+on\\s+that|do\\s+that|fix\\s+that|use\\s+that|send\\s+that|summarize\\s+(?:that|what\\s+i\\s+just\\s+said)|that\\s+last\\s+(?:thing|part|bit|clip|point)|from\\s+earlier|just\\s+now)\\b"
+    ],
+    "monologue_patterns": [
+      "^\\s*(?:chat|guys|y['’]all|stream|viewers|folks)[,!\\s]+",
+      "\\b(?:thinking\\s+out\\s+loud|talking\\s+to\\s+myself|just\\s+thinking)\\b"
+    ]
+  },
+  "effects": {
+    "unaddressed": "stay_quiet",
+    "addressed": "act_now",
+    "conversation": "act_now",
+    "steer": "steer_worker",
+    "busy": "coalesce_pending",
+    "cancel": "cancel_worker",
+    "hand_out": "hand_out_worker"
+  },
+  "custom_rules": []
+}

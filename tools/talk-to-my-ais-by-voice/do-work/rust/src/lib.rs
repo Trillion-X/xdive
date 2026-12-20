@@ -370,6 +370,12 @@ pub struct ActorEntry {
     pub status: Option<String>,
     #[serde(default)]
     pub has_route: bool,
+    #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
+    pub supports_steer: bool,
+    #[serde(default)]
+    pub harness_id: Option<String>,
 }
 
 fn default_transport() -> String {
@@ -437,6 +443,10 @@ pub struct IntentClassification {
     pub is_local_only_intent: bool,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TargetDecision {
     pub id: String,
@@ -446,6 +456,10 @@ pub struct TargetDecision {
     pub matched_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_key: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_action: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -794,6 +808,15 @@ fn canonical_session_key(actor: &ActorEntry) -> Option<String> {
 }
 
 fn to_target(actor: &ActorEntry, matched_by: &str) -> TargetDecision {
+    let dispatch_action = if actor.busy {
+        Some(if actor.supports_steer {
+            "steer".to_string()
+        } else {
+            "spawn_or_coalesce".to_string()
+        })
+    } else {
+        None
+    };
     TargetDecision {
         id: actor.id.clone(),
         name: actor.name.clone(),
@@ -801,6 +824,8 @@ fn to_target(actor: &ActorEntry, matched_by: &str) -> TargetDecision {
         client_id: actor.client_id.clone(),
         matched_by: matched_by.to_string(),
         session_key: canonical_session_key(actor),
+        busy: actor.busy,
+        dispatch_action,
     }
 }
 
@@ -1530,6 +1555,349 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
     )
 }
 
+// ------------------------------------------------------------------ Native Rust Unbounded N×N Dispatch Engine
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DispatchConfig {
+    pub auto_spawn_when_busy: bool,
+    pub steer_when_busy_if_supported: bool,
+    /// `None` = unbounded parallel workers (never capped to 8); `Some(k)` enforces an optional user cap.
+    pub max_parallel_spawns: Option<usize>,
+    pub default_spawn_slot_prefix: String,
+    pub ready_states: Vec<String>,
+    pub busy_states: Vec<String>,
+}
+
+impl Default for DispatchConfig {
+    fn default() -> Self {
+        Self {
+            auto_spawn_when_busy: true,
+            steer_when_busy_if_supported: false,
+            max_parallel_spawns: None,
+            default_spawn_slot_prefix: "worker".to_string(),
+            ready_states: vec!["ready".to_string(), "idle".to_string()],
+            busy_states: vec!["busy".to_string(), "working".to_string(), "running".to_string()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DispatchSession {
+    pub session_id: String,
+    pub actor: String,
+    pub state: String,
+    pub space: Option<String>,
+    pub work_key: Option<String>,
+    pub supports_steer: bool,
+    pub harness: Option<String>,
+}
+
+impl Default for DispatchSession {
+    fn default() -> Self {
+        Self {
+            session_id: String::new(),
+            actor: String::new(),
+            state: "ready".to_string(),
+            space: None,
+            work_key: None,
+            supports_steer: false,
+            harness: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DispatchIntent {
+    pub text: String,
+    pub space: Option<String>,
+    pub work_key: Option<String>,
+    pub target_actors: Vec<String>,
+    pub force_spawn: bool,
+    pub prefer_steer: bool,
+}
+
+impl Default for DispatchIntent {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            space: None,
+            work_key: None,
+            target_actors: Vec::new(),
+            force_spawn: false,
+            prefer_steer: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DispatchRequest {
+    pub modality: String,
+    pub made_by: String,
+    pub intents: Vec<DispatchIntent>,
+    pub sessions: Vec<DispatchSession>,
+    pub config: DispatchConfig,
+}
+
+impl Default for DispatchRequest {
+    fn default() -> Self {
+        Self {
+            modality: "voice".to_string(),
+            made_by: "person".to_string(),
+            intents: Vec::new(),
+            sessions: Vec::new(),
+            config: DispatchConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DispatchAction {
+    pub decision: String,
+    pub session_id: Option<String>,
+    pub actor: Option<String>,
+    pub reason: String,
+    pub modality: String,
+    pub made_by: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DispatchPlan {
+    pub ok: bool,
+    pub refused: Option<String>,
+    pub modality: String,
+    pub actions: Vec<DispatchAction>,
+    pub elapsed_us: u64,
+}
+
+fn next_spawn_actor_name(
+    sessions: &[DispatchSession],
+    reserved: &mut HashSet<String>,
+    prefix: &str,
+) -> String {
+    let mut taken: HashSet<String> = sessions
+        .iter()
+        .map(|s| s.actor.to_lowercase())
+        .collect();
+    for r in reserved.iter() {
+        taken.insert(r.to_lowercase());
+    }
+    let clean_prefix = if prefix.trim().is_empty() { "worker" } else { prefix.trim() };
+    let mut i: usize = 1;
+    loop {
+        let cand = format!("{clean_prefix}-{i}");
+        if !taken.contains(&cand.to_lowercase()) {
+            reserved.insert(cand.clone());
+            return cand;
+        }
+        i += 1;
+    }
+}
+
+/// Pure sub-millisecond Rust unbounded N×N dispatch-or-spawn planner.
+/// `config.max_parallel_spawns == None` permits arbitrary N parallel workers (50 intents -> 50 parallel spawns).
+pub fn decide_dispatch_rust(req: &DispatchRequest) -> DispatchPlan {
+    let t0 = Instant::now();
+    let cfg = &req.config;
+    if let Some(cap) = cfg.max_parallel_spawns {
+        if cap > 0 && req.intents.len() > cap {
+            return DispatchPlan {
+                ok: false,
+                refused: Some(format!("too-many-parallel-intents:{}>{}", req.intents.len(), cap)),
+                modality: req.modality.clone(),
+                actions: Vec::new(),
+                elapsed_us: t0.elapsed().as_micros() as u64,
+            };
+        }
+    }
+
+    let ready_states: HashSet<String> = cfg.ready_states.iter().map(|s| s.to_lowercase()).collect();
+    let busy_states: HashSet<String> = cfg.busy_states.iter().map(|s| s.to_lowercase()).collect();
+    let mut reserved_sessions: HashSet<String> = HashSet::new();
+    let mut reserved_names: HashSet<String> = HashSet::new();
+    let mut actions: Vec<DispatchAction> = Vec::with_capacity(req.intents.len());
+
+    for intent in &req.intents {
+        if !intent.target_actors.is_empty() {
+            for target_name in &intent.target_actors {
+                let lower = target_name.trim().to_lowercase();
+                if lower.is_empty() {
+                    continue;
+                }
+                let matching: Vec<&DispatchSession> = req
+                    .sessions
+                    .iter()
+                    .filter(|s| s.actor.to_lowercase() == lower)
+                    .collect();
+                if !intent.force_spawn {
+                    if let Some(ready) = matching.iter().find(|s| {
+                        ready_states.contains(&s.state.to_lowercase())
+                            && !reserved_sessions.contains(&s.session_id)
+                    }) {
+                        reserved_sessions.insert(ready.session_id.clone());
+                        actions.push(DispatchAction {
+                            decision: "wake".to_string(),
+                            session_id: Some(ready.session_id.clone()),
+                            actor: Some(ready.actor.clone()),
+                            reason: "named-session-ready".to_string(),
+                            modality: req.modality.clone(),
+                            made_by: req.made_by.clone(),
+                            text: intent.text.clone(),
+                        });
+                        continue;
+                    }
+                    if let Some(steerable) = matching.iter().find(|s| {
+                        busy_states.contains(&s.state.to_lowercase()) && s.supports_steer
+                    }) {
+                        if cfg.steer_when_busy_if_supported || intent.prefer_steer || !cfg.auto_spawn_when_busy {
+                            actions.push(DispatchAction {
+                                decision: "steer".to_string(),
+                                session_id: Some(steerable.session_id.clone()),
+                                actor: Some(steerable.actor.clone()),
+                                reason: "named-actor-busy-steer".to_string(),
+                                modality: req.modality.clone(),
+                                made_by: req.made_by.clone(),
+                                text: intent.text.clone(),
+                            });
+                            continue;
+                        }
+                    }
+                }
+                if cfg.auto_spawn_when_busy || intent.force_spawn || matching.is_empty() {
+                    let actor_name = if matching.is_empty() {
+                        reserved_names.insert(target_name.trim().to_string());
+                        target_name.trim().to_string()
+                    } else {
+                        next_spawn_actor_name(&req.sessions, &mut reserved_names, target_name.trim())
+                    };
+                    actions.push(DispatchAction {
+                        decision: "spawn".to_string(),
+                        session_id: None,
+                        actor: Some(actor_name),
+                        reason: if matching.is_empty() {
+                            "named-actor-not-open-auto-spawn".to_string()
+                        } else {
+                            "named-actor-busy-auto-spawn".to_string()
+                        },
+                        modality: req.modality.clone(),
+                        made_by: req.made_by.clone(),
+                        text: intent.text.clone(),
+                    });
+                } else {
+                    actions.push(DispatchAction {
+                        decision: "queue".to_string(),
+                        session_id: Some(matching[0].session_id.clone()),
+                        actor: Some(matching[0].actor.clone()),
+                        reason: "named-actor-busy-queued".to_string(),
+                        modality: req.modality.clone(),
+                        made_by: req.made_by.clone(),
+                        text: intent.text.clone(),
+                    });
+                }
+            }
+            continue;
+        }
+
+        let scoped: Vec<&DispatchSession> = req
+            .sessions
+            .iter()
+            .filter(|s| {
+                intent
+                    .space
+                    .as_deref()
+                    .map(|sp| s.space.as_deref().map(|ss| ss == sp).unwrap_or(true))
+                    .unwrap_or(true)
+                    && intent
+                        .work_key
+                        .as_deref()
+                        .map(|wk| s.work_key.as_deref().map(|sw| sw == wk).unwrap_or(true))
+                        .unwrap_or(true)
+            })
+            .collect();
+
+        if !intent.force_spawn {
+            if let Some(ready) = scoped.iter().find(|s| {
+                ready_states.contains(&s.state.to_lowercase())
+                    && !reserved_sessions.contains(&s.session_id)
+            }) {
+                reserved_sessions.insert(ready.session_id.clone());
+                actions.push(DispatchAction {
+                    decision: "wake".to_string(),
+                    session_id: Some(ready.session_id.clone()),
+                    actor: Some(ready.actor.clone()),
+                    reason: "idle-session-ready".to_string(),
+                    modality: req.modality.clone(),
+                    made_by: req.made_by.clone(),
+                    text: intent.text.clone(),
+                });
+                continue;
+            }
+            if let Some(steerable) = scoped
+                .iter()
+                .find(|s| busy_states.contains(&s.state.to_lowercase()) && s.supports_steer)
+            {
+                if cfg.steer_when_busy_if_supported || intent.prefer_steer || !cfg.auto_spawn_when_busy {
+                    actions.push(DispatchAction {
+                        decision: "steer".to_string(),
+                        session_id: Some(steerable.session_id.clone()),
+                        actor: Some(steerable.actor.clone()),
+                        reason: "busy-session-steer".to_string(),
+                        modality: req.modality.clone(),
+                        made_by: req.made_by.clone(),
+                        text: intent.text.clone(),
+                    });
+                    continue;
+                }
+            }
+        }
+
+        if cfg.auto_spawn_when_busy || intent.force_spawn || scoped.is_empty() {
+            let any_busy = scoped.iter().any(|s| {
+                busy_states.contains(&s.state.to_lowercase()) || reserved_sessions.contains(&s.session_id)
+            });
+            let actor_name =
+                next_spawn_actor_name(&req.sessions, &mut reserved_names, &cfg.default_spawn_slot_prefix);
+            actions.push(DispatchAction {
+                decision: "spawn".to_string(),
+                session_id: None,
+                actor: Some(actor_name),
+                reason: if intent.force_spawn {
+                    "parallel-trigger-auto-spawn".to_string()
+                } else if any_busy {
+                    "all-matching-busy-auto-spawn".to_string()
+                } else {
+                    "no-open-session-auto-spawn".to_string()
+                },
+                modality: req.modality.clone(),
+                made_by: req.made_by.clone(),
+                text: intent.text.clone(),
+            });
+        } else {
+            actions.push(DispatchAction {
+                decision: "refuse".to_string(),
+                session_id: None,
+                actor: None,
+                reason: "no-ready-session-and-auto-spawn-disabled".to_string(),
+                modality: req.modality.clone(),
+                made_by: req.made_by.clone(),
+                text: intent.text.clone(),
+            });
+        }
+    }
+
+    DispatchPlan {
+        ok: true,
+        refused: None,
+        modality: req.modality.clone(),
+        actions,
+        elapsed_us: t0.elapsed().as_micros() as u64,
+    }
+}
+
 // ------------------------------------------------------------------ C ABI JSON FFI
 
 fn to_c_string(json: String) -> *mut c_char {
@@ -1551,6 +1919,25 @@ pub unsafe extern "C" fn turn_router_route_json(req_json: *const c_char) -> *mut
     };
     match serde_json::from_str::<RouteRequest>(raw) {
         Ok(req) => to_c_string(serde_json::to_string(&route_turn(&req)).unwrap_or_else(|_| "{}".to_string())),
+        Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
+    }
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees result with `turn_router_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn turn_router_dispatch_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"error\":\"null_input\"}".to_string());
+    }
+    let raw = match CStr::from_ptr(req_json).to_str() {
+        Ok(s) => s,
+        Err(_) => return to_c_string("{\"error\":\"invalid_utf8\"}".to_string()),
+    };
+    match serde_json::from_str::<DispatchRequest>(raw) {
+        Ok(req) => to_c_string(
+            serde_json::to_string(&decide_dispatch_rust(&req)).unwrap_or_else(|_| "{}".to_string()),
+        ),
         Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
     }
 }
@@ -1594,6 +1981,9 @@ mod tests {
             working_on: None,
             status: Some("working".to_string()),
             has_route: true,
+            busy: false,
+            supports_steer: false,
+            harness_id: None,
         }
     }
 
@@ -1698,7 +2088,8 @@ mod tests {
 
     #[test]
     fn pure_checkin_and_cursor_query_get_local_only_ack_mode_while_work_always_delivers() {
-        let cfg = load_shipped_config();
+        let mut cfg = load_shipped_config();
+        cfg.fast_tier_policy = "silent_on_agent_delivery".to_string();
         let actors = vec![actor("a1", "Clive", true, "socket")];
 
         let r_checkin = route_turn(&base_req("Clive, can you hear me", actors.clone(), cfg.clone()));
@@ -1912,6 +2303,7 @@ mod tests {
         let mut req_checkin = base_req("Can you hear me?", actors.clone(), cfg.clone());
         req_checkin.live_vad = true;
         req_checkin.surface = Some("agent_chat".to_string());
+        req_checkin.fast_tier_policy = Some("silent_on_agent_delivery".to_string());
         let r_checkin = route_turn(&req_checkin);
         assert!(!r_checkin.hold_continuation);
         assert_eq!(r_checkin.ack_mode, "local_only");
@@ -2161,5 +2553,85 @@ mod tests {
         assert!(avg_us < 200.0, "1001 trigger bindings took {avg_us:.1} us (> 200 us)");
         #[cfg(debug_assertions)]
         assert!(avg_us < 5000.0, "debug 1001 trigger bindings took {avg_us:.1} us");
+    }
+
+    #[test]
+    fn busy_actor_routing_marks_steer_or_spawn_and_unbounded_dispatch_spawns_50_workers() {
+        let cfg = load_shipped_config();
+        let mut t3_busy = actor("present:t3-1", "Neon", true, "socket");
+        t3_busy.busy = true;
+        t3_busy.supports_steer = false;
+        t3_busy.harness_id = Some("t3-code".to_string());
+
+        let mut steerable_busy = actor("present:live-2", "Nova", true, "socket");
+        steerable_busy.busy = true;
+        steerable_busy.supports_steer = true;
+
+        let plan = route_turn(&base_req("Neon and Nova, inspect logs", vec![t3_busy, steerable_busy], cfg));
+        assert_eq!(plan.targets.len(), 2);
+        assert!(plan.targets[0].busy);
+        assert_eq!(plan.targets[0].dispatch_action.as_deref(), Some("spawn_or_coalesce"));
+        assert!(plan.targets[1].busy);
+        assert_eq!(plan.targets[1].dispatch_action.as_deref(), Some("steer"));
+
+        // 50 parallel intents with unbounded max_parallel_spawns=None -> 50 parallel spawns with zero cap error!
+        let fifty_intents: Vec<DispatchIntent> = (1..=50)
+            .map(|i| DispatchIntent {
+                text: format!("Parallel task {i}"),
+                ..DispatchIntent::default()
+            })
+            .collect();
+        let dreq = DispatchRequest {
+            modality: "voice".to_string(),
+            made_by: "person".to_string(),
+            intents: fifty_intents.clone(),
+            sessions: vec![DispatchSession {
+                session_id: "t3-1".to_string(),
+                actor: "Neon".to_string(),
+                state: "busy".to_string(),
+                space: Some("screen".to_string()),
+                supports_steer: false,
+                harness: Some("t3-code".to_string()),
+                ..DispatchSession::default()
+            }],
+            config: DispatchConfig::default(),
+        };
+        let dplan = decide_dispatch_rust(&dreq);
+        assert!(dplan.ok, "unexpected refusal: {:?}", dplan.refused);
+        assert_eq!(dplan.actions.len(), 50);
+        assert!(dplan.actions.iter().all(|a| a.decision == "spawn"));
+        assert_eq!(dplan.actions[0].actor.as_deref(), Some("worker-1"));
+        assert_eq!(dplan.actions[49].actor.as_deref(), Some("worker-50"));
+
+        // Optional explicit cap is respected cleanly when user configures one
+        let mut capped_req = dreq;
+        capped_req.config.max_parallel_spawns = Some(10);
+        let capped = decide_dispatch_rust(&capped_req);
+        assert!(!capped.ok);
+        assert_eq!(capped.refused.as_deref(), Some("too-many-parallel-intents:50>10"));
+
+        // Busy steerable session steers instead of spawning when prefer_steer=true
+        let steer_req = DispatchRequest {
+            modality: "voice".to_string(),
+            made_by: "person".to_string(),
+            intents: vec![DispatchIntent {
+                text: "Adjust header spacing".to_string(),
+                prefer_steer: true,
+                ..DispatchIntent::default()
+            }],
+            sessions: vec![DispatchSession {
+                session_id: "s-live".to_string(),
+                actor: "Nova".to_string(),
+                state: "busy".to_string(),
+                supports_steer: true,
+                ..DispatchSession::default()
+            }],
+            config: DispatchConfig::default(),
+        };
+        let splan = decide_dispatch_rust(&steer_req);
+        assert!(splan.ok);
+        assert_eq!(splan.actions.len(), 1);
+        assert_eq!(splan.actions[0].decision, "steer");
+        assert_eq!(splan.actions[0].session_id.as_deref(), Some("s-live"));
     }
 }

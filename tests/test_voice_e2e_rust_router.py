@@ -486,26 +486,29 @@ def test_default_silent_on_agent_delivery_prevents_clueless_fast_tier_replies_wh
                 assert receipts[-1]["ack_mode"] == "silent_ack"
                 assert receipts[-1]["fast_spoke"] is False
 
-                # 2. Pure local check-in ("Can you hear me?") STILL answers locally without waking Neon!
+                # 2. Default `silent_ack` policy silences even local check-ins when Neon is connected
+                #    (so the clueless 1s fast-tier voice NEVER hijacks the mic)!
                 deliveries.clear()
-                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
-                assert said == ["Yes, we are live."]
-                assert deliveries == []
-                assert receipts[-1]["ack_mode"] == "local_only"
-                assert receipts[-1]["fast_spoke"] is True
-
-                # 3. Session override `fast_tier_policy="silent_ack"` silences even local check-ins!
-                said.clear()
-                fast_calls.clear()
-                s.speaker = None
-                await s.create({"modes": ["dry-run"], "fast_tier_policy": "silent_ack"})
-                s.speaker = fake_speaker(said)
                 await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
                 assert said == []
                 assert fast_calls == []
                 assert deliveries == [("Neon", "Can you hear me?")]
                 assert receipts[-1]["ack_mode"] == "silent_ack"
                 assert receipts[-1]["fast_spoke"] is False
+
+                # 3. Explicit session override `fast_tier_policy="silent_on_agent_delivery"` opts back into
+                #    local check-ins answering locally without waking Neon!
+                said.clear()
+                fast_calls.clear()
+                deliveries.clear()
+                s.speaker = None
+                await s.create({"modes": ["dry-run"], "fast_tier_policy": "silent_on_agent_delivery"})
+                s.speaker = fake_speaker(said)
+                await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
+                assert said == ["Yes, we are live."]
+                assert deliveries == []
+                assert receipts[-1]["ack_mode"] == "local_only"
+                assert receipts[-1]["fast_spoke"] is True
 
     asyncio.run(run())
 
@@ -608,11 +611,12 @@ def test_fast_ack_on_agent_delivery_configurable_via_env_config_and_session(monk
                 assert said == []
                 assert deliveries == ["Neon"]
 
-                # Planner fallback (zero connected agents) still allows fast-tier under default policy!
+                # Planner fallback (zero connected agents) allows fast-tier when opted into silent_on_agent_delivery!
                 deliveries.clear()
                 h.hearing.listeners.clear()
                 h.cfg.fast_ack_on_agent_delivery = False
                 s.fast_ack_on_agent_delivery = None
+                s.fast_tier_policy = "silent_on_agent_delivery"
                 await s.listen(b"\x00\x20" * 4800, source="push_to_talk")
                 assert said == ["Fast reply here."]
                 assert deliveries == []

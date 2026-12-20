@@ -249,6 +249,15 @@ struct PopoverView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
+            if !shotStatic && onHeaderDragChanged != nil {
+                PopoverDragHandle(
+                    isFloating: isFloating,
+                    onDragChanged: onHeaderDragChanged,
+                    onDragEnded: onHeaderDragEnded
+                )
+                .frame(width: Self.fixedWidth, height: activeArrowHeight + 16)
+            }
+
             VStack(spacing: 14) {
                 header
 
@@ -462,13 +471,25 @@ struct PopoverView: View {
     var header: some View {
         let status = statusText
         let showProblem = (state.status != .connected) || (state.menuBarActivity.displayLabel == .error)
-        let headerRow = HStack(spacing: 6) {
-            XdiveMark(size: 22)
-            Text("xdive")
-                .font(.system(size: 14.5, weight: .semibold))
-                .tracking(-0.3)
-                .foregroundStyle(P.ink)
-                .fixedSize()
+        return HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                XdiveMark(size: 22)
+                Text("xdive")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .tracking(-0.3)
+                    .foregroundStyle(P.ink)
+                    .fixedSize()
+            }
+            .frame(minHeight: 24)
+            .overlay {
+                if !shotStatic && onHeaderDragChanged != nil {
+                    PopoverDragHandle(
+                        isFloating: isFloating,
+                        onDragChanged: onHeaderDragChanged,
+                        onDragEnded: onHeaderDragEnded
+                    )
+                }
+            }
 
             if showProblem {
                 HStack(spacing: 4) {
@@ -488,7 +509,17 @@ struct PopoverView: View {
                 PartyPresencePill(controller: state.partyPresence)
             }
 
-            Spacer(minLength: 4)
+            Color.clear
+                .frame(minWidth: 4, maxWidth: .infinity, minHeight: 24, maxHeight: 24)
+                .overlay {
+                    if !shotStatic && onHeaderDragChanged != nil {
+                        PopoverDragHandle(
+                            isFloating: isFloating,
+                            onDragChanged: onHeaderDragChanged,
+                            onDragEnded: onHeaderDragEnded
+                        )
+                    }
+                }
 
             Button(action: copyInviteAndAttach) {
                 HStack(spacing: 3.5) {
@@ -539,23 +570,6 @@ struct PopoverView: View {
             }
         }
         .contentShape(Rectangle())
-
-        return Group {
-            if let onHeaderDragChanged {
-                headerRow
-                    .gesture(
-                        DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                            .onChanged { _ in
-                                onHeaderDragChanged(NSEvent.mouseLocation)
-                            }
-                            .onEnded { _ in
-                                onHeaderDragEnded?()
-                            }
-                    )
-            } else {
-                headerRow
-            }
-        }
     }
 
     // MARK: - Living Signal Ribbon (velvety Siri-silk wave with generous vertical breathing room)
@@ -1322,22 +1336,125 @@ final class PopoverAnchorState: ObservableObject {
     @Published var isNearRedockZone: Bool = false
 }
 
+/// AppKit `NSVisualEffectView` backdrop that accepts first mouse on inactive
+/// non-activating panels and cooperates with `isMovableByWindowBackground` so
+/// grabbing any non-interactive margin or card background moves the floating panel.
+final class DraggablePopoverVisualEffectView: NSVisualEffectView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override var mouseDownCanMoveWindow: Bool {
+        window?.isMovableByWindowBackground ?? false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let window, window.isMovable, window.isMovableByWindowBackground {
+            window.performDrag(with: event)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 /// Native macOS AppKit `.popover` visual-effect backdrop behind `P.popoverGlassBacking`
 /// so content behind the menu-bar popover is softly blurred instead of bleeding through
 /// raw transparency while `panel.hasShadow = true` casts a clean unclipped shadow.
 private struct PopoverVisualEffectBackdrop: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
+    func makeNSView(context: Context) -> DraggablePopoverVisualEffectView {
+        let v = DraggablePopoverVisualEffectView()
         v.material = .popover
         v.blendingMode = .behindWindow
         v.state = .active
         return v
     }
 
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+    func updateNSView(_ nsView: DraggablePopoverVisualEffectView, context: Context) {
         nsView.material = .popover
         nsView.blendingMode = .behindWindow
         nsView.state = .active
+    }
+}
+
+/// First-mouse AppKit drag handle placed over non-interactive header / top-strip
+/// regions of `PopoverView`.
+/// - When floating: initiates native WindowServer `performDrag(with:)` on the very
+///   first click (even when `xdive` is not the active app) so the window glides
+///   smoothly across all displays.
+/// - When docked: runs an AppKit `trackEvents` loop so tearing off past the 22pt
+///   threshold never cancels when SwiftUI re-renders without the top arrow caret.
+final class PopoverDragHandleNSView: NSView {
+    var isFloating: Bool = false
+    var onDragChanged: ((CGPoint) -> Void)?
+    var onDragEnded: (() -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override var mouseDownCanMoveWindow: Bool {
+        window?.isMovableByWindowBackground ?? false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else {
+            super.mouseDown(with: event)
+            return
+        }
+        if isFloating && window.isMovable {
+            window.performDrag(with: event)
+            return
+        }
+        guard let onDragChanged else {
+            super.mouseDown(with: event)
+            return
+        }
+        let startScreenPoint = NSEvent.mouseLocation
+        var started = false
+        window.trackEvents(
+            matching: [.leftMouseDragged, .leftMouseUp],
+            timeout: NSEvent.foreverDuration,
+            mode: .eventTracking
+        ) { nextEvent, stop in
+            guard let nextEvent else { return }
+            switch nextEvent.type {
+            case .leftMouseDragged:
+                let current = NSEvent.mouseLocation
+                if !started {
+                    let dist = hypot(current.x - startScreenPoint.x, current.y - startScreenPoint.y)
+                    if dist >= 3 {
+                        started = true
+                        onDragChanged(startScreenPoint)
+                    }
+                }
+                if started {
+                    onDragChanged(current)
+                }
+            case .leftMouseUp:
+                if started {
+                    self.onDragEnded?()
+                }
+                stop.pointee = true
+            default:
+                break
+            }
+        }
+    }
+}
+
+private struct PopoverDragHandle: NSViewRepresentable {
+    let isFloating: Bool
+    let onDragChanged: ((CGPoint) -> Void)?
+    let onDragEnded: (() -> Void)?
+
+    func makeNSView(context: Context) -> PopoverDragHandleNSView {
+        let v = PopoverDragHandleNSView(frame: .zero)
+        v.isFloating = isFloating
+        v.onDragChanged = onDragChanged
+        v.onDragEnded = onDragEnded
+        return v
+    }
+
+    func updateNSView(_ nsView: PopoverDragHandleNSView, context: Context) {
+        nsView.isFloating = isFloating
+        nsView.onDragChanged = onDragChanged
+        nsView.onDragEnded = onDragEnded
     }
 }
 

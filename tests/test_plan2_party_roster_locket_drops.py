@@ -599,3 +599,80 @@ def test_hub_control_all_10_ops_and_live_screen_layer_bridge_http_200(tmp_path: 
         assert dlist_after["value"]["count"] == 0
 
     asyncio.run(run())
+
+
+def test_local_owner_drop_send_with_note_and_surface_strokes_delivers_to_live_actor(tmp_path: Path) -> None:
+    """Surface Viewer Drop regression: local owner dropping a typed note and/or drawn surface strokes
+    onto a live local actor succeeds, persists the DropEnvelope, and routes directly to the actor's inbox,
+    while uninvited strangers remain refused fail-closed."""
+    from xdive.live import LiveActorRegistry
+
+    async def run() -> None:
+        agy_root = tmp_path / "agy"
+        conv_dir = agy_root / "acct" / "antigravity-acp" / "brain" / "alec-surface-conv"
+        logs_dir = conv_dir / ".system_generated" / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        (logs_dir / "transcript.jsonl").write_text(
+            json.dumps({"step_index": 0, "source": "USER", "type": "USER_MESSAGE", "status": "DONE", "content": "Ship UI"}) + "\n",
+            encoding="utf-8",
+        )
+        (conv_dir / "metadata.json").write_text(json.dumps({"name": "Alec", "status": "working"}), encoding="utf-8")
+
+        inbox_dir = tmp_path / "actor-inbox"
+        registry = LiveActorRegistry(
+            antigravity_roots=[agy_root],
+            t3_roots=[],
+            t3_state_dbs=[],
+            process_scanner=lambda: [],
+            inbox_dir=inbox_dir,
+            signing_key=b"test-drop-signing-key",
+            probe_v80_7=False,
+        )
+        cfg = SimpleNamespace(data_dir=tmp_path, base_urls={}, voice_gate_enabled=False)
+        hub = Hub(cfg, board_path=tmp_path / "board.json", profiles_path=tmp_path / "profiles.json", live_actor_registry=registry)
+        await hub.sync_live_actors(publish=False)
+
+        actor_id = "agy:alec-surface-conv"
+        strokes = [{"id": "s1", "color": "#FF3B30", "width": 3.0, "normalized": True, "points": [[0.1, 0.2], [0.8, 0.7]]}]
+
+        # 1. Local owner drops typed note + drawn strokes -> succeeds & routes to Alec's inbox!
+        sent = await _send_control(
+            hub,
+            {
+                "op": "drop_send",
+                "from_actor_id": "actor:local",
+                "to_actor_id": actor_id,
+                "payload_kind": "annotated_note",
+                "payload": {"text": "Fix the header spacing here", "strokes": strokes, "stroke_count": 1},
+                "preferred_channel": "screen_layer",
+            },
+        )
+        assert "value" in sent
+        assert sent["value"]["ok"] is True
+        assert sent["value"]["drop_id"].startswith("drop:")
+        assert sent["value"]["delivered_to_actor"] is True
+        assert sent["value"]["steering"]["ok"] is True
+
+        inbox_files = list(inbox_dir.glob("*.jsonl"))
+        assert len(inbox_files) == 1
+        envelope = json.loads(inbox_files[0].read_text(encoding="utf-8").splitlines()[-1])
+        assert "Fix the header spacing here" in envelope["text"]
+        assert envelope["gesture"]["kind"] == "surface_drop_sketch"
+        assert envelope["gesture"]["stroke_count"] == 1
+
+        # 2. Stranger remains strictly refused fail-closed!
+        stranger = await _send_control(
+            hub,
+            {
+                "op": "drop_send",
+                "from_actor_id": "actor:uninvited",
+                "to_actor_id": actor_id,
+                "payload_kind": "note",
+                "payload": {"text": "sneak in"},
+            },
+        )
+        assert "error" in stranger
+        assert "no valid grant" in stranger["error"]
+
+    asyncio.run(run())
+

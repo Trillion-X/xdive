@@ -15,6 +15,7 @@ the screen; its function calls become command lines.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 import sys
@@ -48,6 +49,13 @@ Tools:
     answer "a written answer with details"    clear
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+- list_actors(): list all connected/live AI actors and workers across sockets, harnesses, and fan-out routes.
+- dispatch_or_spawn(text, actor, spawn_if_busy, harness, project, title): send work to a matching actor or spawn a fresh parallel worker when none is available or the target is busy.
+- steer_actor(actor, text, modality): send a live steering instruction or follow-up to an active AI actor by id or name.
+- actor_status(actor): inspect live status, busy/mailbox state, and active tasks for one actor or all actors.
+- recall_memory(query, since_hours, limit): search long-horizon memory across recent turns, screen summaries, multi-day transcripts/step logs (local FTS5), and optional cold seeds.
+- read_skill(name): load the full SKILL.md instructions for a named skill on demand.
+- read_instructions(path): load full stack/workspace instructions from a configured instruction file on demand.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -60,7 +68,8 @@ NOT_PLAYING = float("-inf")
 BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 
-TOOLS = [
+TOOLS = sorted(
+    [
     ToolSpec(
         "act",
         'Run command lines in order (click @"target", type "text", press KEY, scroll, wait). Use @"description" or a find ref instead of coordinates.',
@@ -114,7 +123,104 @@ TOOLS = [
             "required": ["op"],
         },
     ),
-]
+    ToolSpec(
+        "list_actors",
+        "List all connected and live AI actors/workers with their id, name, status, transport, and current work.",
+        {
+            "type": "object",
+            "properties": {
+                "include_dissolving": {
+                    "type": "boolean",
+                    "description": "Include exiting/dissolving actors (default false).",
+                }
+            },
+        },
+    ),
+    ToolSpec(
+        "dispatch_or_spawn",
+        "Send a task to an existing actor by name/id, or spawn a fresh parallel worker if missing or busy.",
+        {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Task or instruction to deliver."},
+                "actor": {"type": "string", "description": "Optional actor id or name to target."},
+                "spawn_if_busy": {
+                    "type": "boolean",
+                    "description": "Spawn a fresh worker when the target is missing or busy (default true).",
+                },
+                "harness": {"type": "string", "description": "Optional harness id when spawning."},
+                "project": {"type": "string", "description": "Optional project directory when spawning."},
+                "title": {"type": "string", "description": "Optional short title for a spawned worker."},
+            },
+            "required": ["text"],
+        },
+    ),
+    ToolSpec(
+        "steer_actor",
+        "Steer an active AI actor (by id or name) with a follow-up or course correction.",
+        {
+            "type": "object",
+            "properties": {
+                "actor": {"type": "string", "description": "Target actor id or name."},
+                "text": {"type": "string", "description": "Steering instruction to deliver."},
+                "modality": {"type": "string", "description": "Delivery modality (default 'voice')."},
+            },
+            "required": ["actor", "text"],
+        },
+    ),
+    ToolSpec(
+        "actor_status",
+        "Check live status, busy/mailbox state, and current tasks for one actor or all live actors.",
+        {
+            "type": "object",
+            "properties": {
+                "actor": {"type": "string", "description": "Optional actor id or name; omit for all actors."}
+            },
+        },
+    ),
+    ToolSpec(
+        "recall_memory",
+        "Search long-horizon memory (Hot Ring + local Warm FTS5 over multi-day transcripts/step logs/screen summaries + optional Cold seeds).",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search keywords or phrase."},
+                "since_hours": {
+                    "type": "number",
+                    "description": "Optional lookback window in hours (omit to search full multi-day history).",
+                },
+                "limit": {"type": "integer", "description": "Maximum number of timestamped hits (default 10)."},
+            },
+            "required": ["query"],
+        },
+    ),
+    ToolSpec(
+        "read_skill",
+        "Load the full SKILL.md instructions for a named skill on demand (progressive disclosure).",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Skill name from the available skills index."}
+            },
+            "required": ["name"],
+        },
+    ),
+    ToolSpec(
+        "read_instructions",
+        "Load full stack/workspace instructions from a configured instruction file path on demand.",
+        {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Instruction file path or name (omit to list configured instruction files).",
+                }
+            },
+        },
+    ),
+    ],
+    key=lambda t: t.name,
+)
 
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
@@ -319,8 +425,20 @@ class LiveAgent:
             return False
         return bool(await fn(best_effort=best_effort))
 
+    def _system_prompt(self) -> str:
+        prompt = LIVE_PROMPT
+        loader = getattr(self.s, "stack_instructions", None)
+        if loader is not None and hasattr(loader, "prompt_summary"):
+            try:
+                summary = str(loader.prompt_summary() or "").strip()
+            except Exception:
+                summary = ""
+            if summary:
+                prompt = f"{prompt}\n\n{summary}"
+        return prompt
+
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(self._system_prompt(), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -493,9 +611,16 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            if ev.final and ev.text.strip():
+                conv = getattr(s, "conversation", None)
+                if conv is not None and hasattr(conv, "keep"):
+                    try:
+                        conv.keep("person", None, ev.text.strip(), how="live")
+                    except Exception:
+                        pass
             if ev.final and self.duplex and _runtime.get('is_stop')(ev.text):
                 await self._spoken_stop()
-            elif ev.final and s.speaker is not None:
+            elif ev.final and getattr(s, "speaker", None) is not None:
                 await self._speech_speed(ev.text)
         elif ev.kind == "transcript_out":
             if self.heard_stop:
@@ -526,6 +651,12 @@ class LiveAgent:
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
+                conv = getattr(s, "conversation", None)
+                if conv is not None and hasattr(conv, "keep"):
+                    try:
+                        conv.keep("ai", self.backend.name, self.agent_text.strip(), how="live")
+                    except Exception:
+                        pass
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
@@ -556,8 +687,18 @@ class LiveAgent:
         if speed_fn is None:
             return
         try:
-            said = await asyncio.to_thread(speed_fn, text, self.s.speaker.base_url)
-        except (OSError, ValueError) as exc:
+            params = inspect.signature(speed_fn).parameters
+            takes_two = len(params) >= 2 or any(
+                p.kind == inspect.Parameter.VAR_POSITIONAL for p in params.values()
+            )
+        except (TypeError, ValueError):
+            takes_two = True
+        try:
+            if takes_two:
+                said = await asyncio.to_thread(speed_fn, text, self.s.speaker.base_url)
+            else:
+                said = await asyncio.to_thread(speed_fn, text)
+        except (OSError, ValueError, TypeError) as exc:
             print(f"{_runtime.get('log_prefix')} live: speed command not applied: {exc}", file=sys.stderr, flush=True)
             return
         if said is not None:
@@ -587,6 +728,13 @@ class LiveAgent:
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
+            "list_actors": self.tool_list_actors,
+            "dispatch_or_spawn": self.tool_dispatch_or_spawn,
+            "steer_actor": self.tool_steer_actor,
+            "actor_status": self.tool_actor_status,
+            "recall_memory": self.tool_recall_memory,
+            "read_skill": self.tool_read_skill,
+            "read_instructions": self.tool_read_instructions,
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -818,6 +966,116 @@ class LiveAgent:
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
         await self.backend.send_text(f"{_runtime.get('note_prefix')} Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
+
+    @staticmethod
+    async def _invoke_maybe_async(fn, *args, **kwargs):
+        res = fn(*args, **kwargs)
+        if inspect.isawaitable(res):
+            return await res
+        return res
+
+    async def tool_list_actors(self, include_dissolving: bool = False) -> dict:
+        fn = getattr(self.s, "list_actors", None)
+        if callable(fn):
+            return await self._invoke_maybe_async(fn, include_dissolving=bool(include_dissolving))
+        live_actors = getattr(self.s, "live_actors", None)
+        if live_actors is not None and hasattr(live_actors, "to_live_dicts"):
+            actors = await asyncio.to_thread(live_actors.to_live_dicts)
+            return {"ok": True, "count": len(actors), "actors": actors}
+        return {"ok": True, "count": 0, "actors": []}
+
+    async def tool_dispatch_or_spawn(
+        self,
+        text: str = "",
+        actor: str = "",
+        spawn_if_busy: bool = True,
+        harness: str = "",
+        project: str = "",
+        title: str = "",
+    ) -> dict:
+        if not str(text or "").strip():
+            return {"ok": False, "error": "dispatch_or_spawn requires non-empty text"}
+        fn = getattr(self.s, "dispatch_or_spawn", None)
+        if callable(fn):
+            return await self._invoke_maybe_async(
+                fn,
+                text=text,
+                actor=actor or None,
+                spawn_if_busy=bool(spawn_if_busy),
+                harness=harness or None,
+                project=project or None,
+                title=title or None,
+            )
+        live_actors = getattr(self.s, "live_actors", None)
+        if live_actors is not None and actor:
+            try:
+                res = await asyncio.to_thread(live_actors.steer_actor, actor, text, modality="voice")
+                return {"ok": True, "action": "dispatched", **res}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": "dispatch_or_spawn unavailable on this session"}
+
+    async def tool_steer_actor(self, actor: str = "", text: str = "", modality: str = "voice") -> dict:
+        if not str(actor or "").strip() or not str(text or "").strip():
+            return {"ok": False, "error": "steer_actor requires actor and text"}
+        fn = getattr(self.s, "steer_actor", None)
+        if callable(fn):
+            return await self._invoke_maybe_async(fn, actor=actor, text=text, modality=modality or "voice")
+        live_actors = getattr(self.s, "live_actors", None)
+        if live_actors is not None and hasattr(live_actors, "steer_actor"):
+            return await asyncio.to_thread(live_actors.steer_actor, actor, text, modality=modality or "voice")
+        return {"ok": False, "error": "steer_actor unavailable on this session"}
+
+    async def tool_actor_status(self, actor: str = "") -> dict:
+        fn = getattr(self.s, "actor_status", None)
+        if callable(fn):
+            return await self._invoke_maybe_async(fn, actor=actor or None)
+        listed = await self.tool_list_actors()
+        actors = listed.get("actors") or []
+        if actor:
+            low = actor.strip().casefold()
+            matched = [
+                a
+                for a in actors
+                if str(a.get("id") or a.get("actor_id") or "").casefold() == low
+                or str(a.get("name") or "").casefold() == low
+            ]
+            if not matched:
+                return {"ok": False, "error": f"actor not found: {actor}"}
+            return {"ok": True, "actor": matched[0]}
+        return {"ok": True, "count": len(actors), "actors": actors}
+
+    async def tool_recall_memory(
+        self,
+        query: str = "",
+        since_hours: float | None = None,
+        limit: int = 10,
+    ) -> dict:
+        fn = getattr(self.s, "recall_memory", None)
+        if callable(fn):
+            return await self._invoke_maybe_async(fn, query=query, since_hours=since_hours, limit=limit)
+        store = getattr(self.s, "memory_store", None)
+        if store is not None and hasattr(store, "recall_memory"):
+            return await asyncio.to_thread(store.recall_memory, query, since_hours=since_hours, limit=limit)
+        return {"ok": False, "error": "recall_memory unavailable on this session"}
+
+    async def tool_read_skill(self, name: str = "") -> dict:
+        fn = getattr(self.s, "read_skill", None)
+        if callable(fn):
+            return await self._invoke_maybe_async(fn, name=name)
+        loader = getattr(self.s, "stack_instructions", None)
+        if loader is not None and hasattr(loader, "read_skill"):
+            return await asyncio.to_thread(loader.read_skill, name)
+        return {"ok": False, "error": "read_skill unavailable on this session"}
+
+    async def tool_read_instructions(self, path: str = "") -> dict:
+        fn = getattr(self.s, "read_instructions", None)
+        if callable(fn):
+            return await self._invoke_maybe_async(fn, path=path)
+        loader = getattr(self.s, "stack_instructions", None)
+        if loader is not None and hasattr(loader, "read_instructions"):
+            return await asyncio.to_thread(loader.read_instructions, path)
+        return {"ok": False, "error": "read_instructions unavailable on this session"}
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:

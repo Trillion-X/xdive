@@ -1,5 +1,5 @@
 {
-  "_what": "Single canonical DATA catalog of local and protocol-based agent harnesses, MCP config paths/formats, and macOS terminal apps shared by Python (harness_attach.py), Swift (HarnessMCPInstaller.swift), and Node (harnesses-and-byo.mjs). Add a harness here once — zero hardcoded harness registries in code.",
+  "_what": "Single canonical DATA catalog of local and protocol-based agent harnesses, MCP config paths/formats, macOS terminal apps, and unified wake/spawn/steer/busy-probe contracts shared by Python (harness_attach.py, wake.py), Swift (HarnessMCPInstaller.swift), and Node (harnesses-and-byo.mjs). Add a harness here once — zero hardcoded harness registries in code.",
   "schema_version": 2,
   "categories": ["cli", "ide", "orchestrator", "protocol"],
   "protocols": ["mcp", "acp", "unix-socket", "openai-compat"],
@@ -14,7 +14,7 @@
   "harnesses": [
     {
       "id": "claude-code",
-      "aliases": ["cli:claude"],
+      "aliases": ["cli:claude", "claude", "claude-session"],
       "name": "Claude Code",
       "provider": "claude",
       "category": "cli",
@@ -26,6 +26,18 @@
       "cli_resume_flag": ["--resume"],
       "connect_hint": "Connect via MCP server or local Unix socket.",
       "default_socket_env": "CLAUDE_CODE_SOCKET",
+      "session_env_keys": ["CLAUDE_CODE_SESSION_ID"],
+      "send_cmd": ["claude", "--resume", "{CLAUDE_CODE_SESSION_ID}", "--print"],
+      "spawn_cmd": ["claude", "--print", "--output-format", "json"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "claude",
+        "session_arg": "{CLAUDE_CODE_SESSION_ID}"
+      },
       "mcp_config": {
         "config_path": ".claude.json",
         "detect_dirs": [".claude"],
@@ -37,7 +49,7 @@
     },
     {
       "id": "codex",
-      "aliases": ["cli:codex"],
+      "aliases": ["cli:codex", "codex-session"],
       "name": "Codex",
       "provider": "openai",
       "category": "cli",
@@ -49,6 +61,18 @@
       "cli_resume_flag": ["resume"],
       "connect_hint": "Connect via MCP or Codex CLI session.",
       "default_socket_env": "CODEX_SOCKET",
+      "session_env_keys": ["CODEX_SESSION_ID"],
+      "send_cmd": ["codex", "exec", "resume", "{CODEX_SESSION_ID}", "-"],
+      "spawn_cmd": ["codex", "exec", "--cd", "{project}", "--json", "-"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "codex",
+        "session_arg": "{CODEX_SESSION_ID}"
+      },
       "mcp_config": {
         "config_path": ".codex/config.toml",
         "detect_dirs": [".codex"],
@@ -60,7 +84,7 @@
     },
     {
       "id": "antigravity",
-      "aliases": ["cli:antigravity"],
+      "aliases": ["cli:antigravity", "agy", "agy-conversation"],
       "name": "Antigravity",
       "provider": "antigravity",
       "category": "ide",
@@ -71,6 +95,18 @@
       "cli_resume_flag": ["--conversation"],
       "connect_hint": "Connect via ACP or Antigravity MCP settings.",
       "default_socket_env": "ANTIGRAVITY_SOCKET",
+      "session_env_keys": ["AGY_CONVERSATION_ID"],
+      "send_cmd": ["agy", "--conversation", "{AGY_CONVERSATION_ID}", "--print", "--input-format", "text", "--output-format", "json"],
+      "spawn_cmd": ["agy", "--add-dir", "{project}", "--print", "--input-format", "text", "--output-format", "json"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "agy",
+        "session_arg": "{AGY_CONVERSATION_ID}"
+      },
       "mcp_config": {
         "config_path": ".gemini/config/mcp_config.json",
         "detect_dirs": [".gemini"],
@@ -82,6 +118,7 @@
     },
     {
       "id": "t3-code",
+      "aliases": ["t3", "t3-thread"],
       "name": "T3 Code",
       "provider": "t3-code",
       "category": "ide",
@@ -92,6 +129,23 @@
       "cli_resume_flag": ["--thread"],
       "connect_hint": "Connect via ACP or MCP in T3 Code.",
       "default_socket_env": "T3_CODE_SOCKET",
+      "session_env_keys": ["T3CODE_THREAD_ID"],
+      "send_cmd": ["t3", "thread", "send", "{T3CODE_THREAD_ID}", "-"],
+      "spawn_cmd": ["t3", "thread", "start", "{project}", "-", "--title", "{title}", "--json"],
+      "steer_cmd": null,
+      "supports_wait_flag": true,
+      "wait_args": ["--wait"],
+      "wait_args_index": 3,
+      "ok_exit_codes": [0, 2],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "command",
+        "cmd": ["t3", "thread", "show", "{T3CODE_THREAD_ID}", "--json"],
+        "busy_statuses": ["running", "busy", "working", "streaming", "in_progress", "pending"],
+        "idle_statuses": ["idle", "ready", "completed", "done", "waiting", "failed", "cancelled"],
+        "status_paths": ["status", "state", "thread.status", "thread.state", "activeTurn.status", "latestTurn.status"],
+        "timeout_s": 2.0
+      },
       "mcp_config": {
         "config_path": ".t3/userdata/settings.json",
         "detect_dirs": [".t3"],
@@ -113,6 +167,18 @@
       "cli_resume_flag": ["--session"],
       "connect_hint": "Add xdive in opencode.json MCP config or connect via ACP.",
       "default_socket_env": "OPENCODE_SOCKET",
+      "session_env_keys": ["OPENCODE_SESSION_ID"],
+      "send_cmd": ["opencode", "run", "--session", "{OPENCODE_SESSION_ID}"],
+      "spawn_cmd": ["opencode", "run", "--dir", "{project}"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "opencode",
+        "session_arg": "{OPENCODE_SESSION_ID}"
+      },
       "mcp_config": {
         "config_path": ".config/opencode/opencode.json",
         "detect_dirs": [],
@@ -135,6 +201,18 @@
       "cli_resume_flag": ["--session"],
       "connect_hint": "Connect Pi harness via MCP, ACP, or Unix socket.",
       "default_socket_env": "PI_AGENT_SOCKET",
+      "session_env_keys": ["PI_SESSION_ID"],
+      "send_cmd": ["pi", "--session", "{PI_SESSION_ID}", "--print"],
+      "spawn_cmd": ["pi", "--print"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "pi",
+        "session_arg": "{PI_SESSION_ID}"
+      },
       "mcp_config": {
         "config_path": ".pi/agent/mcp.json",
         "detect_dirs": [".pi"],
@@ -156,6 +234,18 @@
       "cli_resume_flag": ["--session"],
       "connect_hint": "Connect Hermes orchestrator via MCP or Unix socket.",
       "default_socket_env": "HERMES_SOCKET",
+      "session_env_keys": ["HERMES_SESSION_ID"],
+      "send_cmd": ["hermes", "run", "--session", "{HERMES_SESSION_ID}"],
+      "spawn_cmd": ["hermes", "run", "--cwd", "{project}"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "hermes",
+        "session_arg": "{HERMES_SESSION_ID}"
+      },
       "mcp_config": {
         "config_path": ".hermes/config.yaml",
         "detect_dirs": [".hermes"],
@@ -178,6 +268,18 @@
       "accepts_workspace_arg": true,
       "connect_hint": "Register xdive in Cursor MCP settings.",
       "default_socket_env": "CURSOR_SOCKET",
+      "session_env_keys": ["CURSOR_SESSION_ID"],
+      "send_cmd": ["cursor-agent", "--resume", "{CURSOR_SESSION_ID}", "--print"],
+      "spawn_cmd": ["cursor-agent", "--print", "--workspace", "{project}"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "cursor-agent",
+        "session_arg": "{CURSOR_SESSION_ID}"
+      },
       "mcp_config": {
         "config_path": ".cursor/mcp.json",
         "detect_dirs": [".cursor"],
@@ -199,6 +301,17 @@
       "accepts_workspace_arg": true,
       "connect_hint": "Add xdive to Windsurf Cascade MCP config.",
       "default_socket_env": "WINDSURF_SOCKET",
+      "session_env_keys": ["WINDSURF_SESSION_ID"],
+      "send_cmd": null,
+      "spawn_cmd": ["windsurf", "{project}"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": false,
+      "busy_probe": {
+        "kind": "socket",
+        "env": "WINDSURF_SOCKET"
+      },
       "mcp_config": {
         "config_path": ".codeium/windsurf/mcp_config.json",
         "detect_dirs": [".codeium/windsurf"],
@@ -219,6 +332,17 @@
       "status_args": [],
       "connect_hint": "Register xdive in Claude Desktop MCP config.",
       "default_socket_env": "CLAUDE_DESKTOP_SOCKET",
+      "session_env_keys": ["CLAUDE_DESKTOP_SESSION_ID"],
+      "send_cmd": null,
+      "spawn_cmd": null,
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": false,
+      "busy_probe": {
+        "kind": "socket",
+        "env": "CLAUDE_DESKTOP_SOCKET"
+      },
       "mcp_config": {
         "config_path": "Library/Application Support/Claude/claude_desktop_config.json",
         "detect_dirs": ["Library/Application Support/Claude"],
@@ -237,7 +361,19 @@
       "protocols": ["mcp"],
       "status_args": ["--version"],
       "connect_hint": "Register xdive inside Cline MCP servers.",
-      "default_socket_env": "CLINE_SOCKET"
+      "default_socket_env": "CLINE_SOCKET",
+      "session_env_keys": ["CLINE_SESSION_ID"],
+      "send_cmd": ["cline", "task", "send", "{CLINE_SESSION_ID}"],
+      "spawn_cmd": ["cline", "task", "new", "--cwd", "{project}"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "cline",
+        "session_arg": "{CLINE_SESSION_ID}"
+      }
     },
     {
       "id": "roo-code",
@@ -248,7 +384,19 @@
       "protocols": ["mcp"],
       "status_args": ["--version"],
       "connect_hint": "Register xdive inside Roo Code MCP settings.",
-      "default_socket_env": "ROO_CODE_SOCKET"
+      "default_socket_env": "ROO_CODE_SOCKET",
+      "session_env_keys": ["ROO_CODE_SESSION_ID"],
+      "send_cmd": ["roo", "task", "send", "{ROO_CODE_SESSION_ID}"],
+      "spawn_cmd": ["roo", "task", "new", "--cwd", "{project}"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "roo",
+        "session_arg": "{ROO_CODE_SESSION_ID}"
+      }
     },
     {
       "id": "aider",
@@ -260,7 +408,18 @@
       "protocols": ["openai-compat", "unix-socket"],
       "status_args": ["--version"],
       "connect_hint": "Point Aider at a local OpenAI-compatible route or socket.",
-      "default_socket_env": "AIDER_SOCKET"
+      "default_socket_env": "AIDER_SOCKET",
+      "session_env_keys": ["AIDER_SESSION_ID"],
+      "send_cmd": ["aider", "--yes", "--no-stream", "--message-file", "-"],
+      "spawn_cmd": ["aider", "--yes", "--no-stream", "--message-file", "-"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "aider"
+      }
     },
     {
       "id": "goose",
@@ -273,7 +432,19 @@
       "status_args": ["--version"],
       "cli_resume_flag": ["session", "--name"],
       "connect_hint": "Enable xdive as a Goose MCP extension.",
-      "default_socket_env": "GOOSE_SOCKET"
+      "default_socket_env": "GOOSE_SOCKET",
+      "session_env_keys": ["GOOSE_SESSION_ID"],
+      "send_cmd": ["goose", "run", "--name", "{GOOSE_SESSION_ID}", "--resume", "--instructions", "-"],
+      "spawn_cmd": ["goose", "run", "--name", "{title}", "--instructions", "-"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "goose",
+        "session_arg": "{GOOSE_SESSION_ID}"
+      }
     },
     {
       "id": "zed-acp",
@@ -286,7 +457,18 @@
       "status_args": ["--version"],
       "accepts_workspace_arg": true,
       "connect_hint": "Connect through Zed Agent Client Protocol (ACP).",
-      "default_socket_env": "ZED_ACP_SOCKET"
+      "default_socket_env": "ZED_ACP_SOCKET",
+      "session_env_keys": ["ZED_ACP_SESSION_ID"],
+      "send_cmd": null,
+      "spawn_cmd": ["zed", "{project}"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": false,
+      "busy_probe": {
+        "kind": "socket",
+        "env": "ZED_ACP_SOCKET"
+      }
     },
     {
       "id": "mastra",
@@ -297,11 +479,23 @@
       "protocols": ["mcp", "openai-compat"],
       "status_args": ["--version"],
       "connect_hint": "Wire Mastra workflows via MCP or OpenAI-compatible API.",
-      "default_socket_env": "MASTRA_SOCKET"
+      "default_socket_env": "MASTRA_SOCKET",
+      "session_env_keys": ["MASTRA_SESSION_ID"],
+      "send_cmd": ["mastra", "run", "--session", "{MASTRA_SESSION_ID}"],
+      "spawn_cmd": ["mastra", "run"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "mastra",
+        "session_arg": "{MASTRA_SESSION_ID}"
+      }
     },
     {
       "id": "gemini-cli",
-      "aliases": ["cli:gemini"],
+      "aliases": ["cli:gemini", "gemini"],
       "name": "Gemini CLI",
       "provider": "gemini",
       "category": "cli",
@@ -312,6 +506,18 @@
       "cli_resume_flag": ["--resume"],
       "connect_hint": "Register xdive in ~/.gemini/settings.json MCP servers or connect via ACP.",
       "default_socket_env": "GEMINI_CLI_SOCKET",
+      "session_env_keys": ["GEMINI_SESSION_ID"],
+      "send_cmd": ["gemini", "--resume", "{GEMINI_SESSION_ID}", "--prompt", "-"],
+      "spawn_cmd": ["gemini", "--prompt", "-"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "gemini",
+        "session_arg": "{GEMINI_SESSION_ID}"
+      },
       "mcp_config": {
         "config_path": ".gemini/settings.json",
         "detect_dirs": [".gemini"],
@@ -331,7 +537,19 @@
       "protocols": ["mcp", "unix-socket"],
       "status_args": ["--version"],
       "connect_hint": "Register xdive inside Amp MCP configuration.",
-      "default_socket_env": "AMP_SOCKET"
+      "default_socket_env": "AMP_SOCKET",
+      "session_env_keys": ["AMP_SESSION_ID"],
+      "send_cmd": ["amp", "threads", "continue", "{AMP_SESSION_ID}", "--execute"],
+      "spawn_cmd": ["amp", "--execute"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "amp",
+        "session_arg": "{AMP_SESSION_ID}"
+      }
     },
     {
       "id": "qwen-code",
@@ -343,7 +561,19 @@
       "protocols": ["mcp", "openai-compat", "unix-socket"],
       "status_args": ["--version"],
       "connect_hint": "Connect Qwen Code via MCP or OpenAI-compatible route.",
-      "default_socket_env": "QWEN_CODE_SOCKET"
+      "default_socket_env": "QWEN_CODE_SOCKET",
+      "session_env_keys": ["QWEN_SESSION_ID"],
+      "send_cmd": ["qwen", "--resume", "{QWEN_SESSION_ID}", "--prompt", "-"],
+      "spawn_cmd": ["qwen", "--prompt", "-"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "qwen",
+        "session_arg": "{QWEN_SESSION_ID}"
+      }
     },
     {
       "id": "github-copilot-cli",
@@ -355,7 +585,19 @@
       "protocols": ["mcp", "unix-socket"],
       "status_args": ["--version"],
       "connect_hint": "Register xdive in GitHub Copilot CLI MCP settings.",
-      "default_socket_env": "GITHUB_COPILOT_SOCKET"
+      "default_socket_env": "GITHUB_COPILOT_SOCKET",
+      "session_env_keys": ["GITHUB_COPILOT_SESSION_ID"],
+      "send_cmd": ["copilot", "--resume", "{GITHUB_COPILOT_SESSION_ID}", "-p", "-"],
+      "spawn_cmd": ["copilot", "-p", "-"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "copilot",
+        "session_arg": "{GITHUB_COPILOT_SESSION_ID}"
+      }
     },
     {
       "id": "custom-mcp",
@@ -366,7 +608,18 @@
       "protocols": ["mcp", "unix-socket"],
       "status_args": [],
       "connect_hint": "Connect any MCP client over stdio, HTTP, or Unix socket.",
-      "default_socket_env": "CUSTOM_MCP_SOCKET"
+      "default_socket_env": "CUSTOM_MCP_SOCKET",
+      "session_env_keys": ["CUSTOM_MCP_SESSION_ID"],
+      "send_cmd": null,
+      "spawn_cmd": null,
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": false,
+      "busy_probe": {
+        "kind": "socket",
+        "env": "CUSTOM_MCP_SOCKET"
+      }
     },
     {
       "id": "custom-acp",
@@ -377,7 +630,18 @@
       "protocols": ["acp", "unix-socket"],
       "status_args": [],
       "connect_hint": "Connect any Agent Client Protocol (ACP) harness.",
-      "default_socket_env": "CUSTOM_ACP_SOCKET"
+      "default_socket_env": "CUSTOM_ACP_SOCKET",
+      "session_env_keys": ["CUSTOM_ACP_SESSION_ID"],
+      "send_cmd": null,
+      "spawn_cmd": null,
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": false,
+      "busy_probe": {
+        "kind": "socket",
+        "env": "CUSTOM_ACP_SOCKET"
+      }
     }
   ]
 }

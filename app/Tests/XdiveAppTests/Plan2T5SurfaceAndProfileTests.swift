@@ -294,11 +294,178 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
                 showArrow: !floating,
                 isFloating: floating,
                 onToggleDock: {},
+                onHeaderDragChanged: { _ in },
+                onHeaderDragEnded: {},
                 onOpenSurfaceViewer: { _ in }
             ).makeController()
             host.view.layoutSubtreeIfNeeded()
             #expect(host.preferredContentSize.width == 360, "floating=\(floating) overflowed 360pt: \(host.preferredContentSize.width)")
             #expect(host.preferredContentSize.height <= 260, "floating=\(floating) exceeded 260pt idle cap: \(host.preferredContentSize.height)")
         }
+    }
+
+    @MainActor
+    @Test func floatingPopoverPanelEnablesWindowDragAndFirstMouseWithoutBreakingDockedMode() {
+        _ = NSApplication.shared
+        let panel = PopoverPanel(
+            contentRect: NSRect(x: 100, y: 100, width: 360, height: 220),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        let backdrop = DraggablePopoverVisualEffectView(frame: NSRect(x: 0, y: 0, width: 360, height: 220))
+        let handle = PopoverDragHandleNSView(frame: NSRect(x: 0, y: 180, width: 120, height: 24))
+        backdrop.addSubview(handle)
+        panel.contentView = backdrop
+
+        // Docked mode: pinned to menu bar, not movable by background drag.
+        panel.applyFloatingMode(false)
+        #expect(panel.isMovable == false)
+        #expect(panel.isMovableByWindowBackground == false)
+        #expect(panel.isFloatingPanel == false)
+        #expect(panel.level == .popUpMenu)
+        #expect(panel.collectionBehavior.contains(.transient))
+        #expect(backdrop.acceptsFirstMouse(for: nil) == true)
+        #expect(handle.acceptsFirstMouse(for: nil) == true)
+        #expect(backdrop.mouseDownCanMoveWindow == false)
+        #expect(handle.mouseDownCanMoveWindow == false)
+
+        // Undocked floating mode: movable anywhere on background & drag handles on first mouse.
+        panel.applyFloatingMode(true)
+        #expect(panel.isMovable == true)
+        #expect(panel.isMovableByWindowBackground == true)
+        #expect(panel.isFloatingPanel == true)
+        #expect(panel.level == .floating)
+        #expect(!panel.collectionBehavior.contains(.transient))
+        #expect(backdrop.mouseDownCanMoveWindow == true)
+        #expect(handle.mouseDownCanMoveWindow == true)
+
+        // Programmatic moves (outside a user drag) must not fire user-drag move callbacks.
+        var dragMovedCount = 0
+        panel.onUserDragMoved = { dragMovedCount += 1 }
+        panel.noteDidMove()
+        #expect(dragMovedCount == 0)
+
+        // Re-docking restores pinned menu-bar behavior.
+        panel.applyFloatingMode(false)
+        #expect(panel.isMovable == false)
+        #expect(panel.isMovableByWindowBackground == false)
+        #expect(backdrop.mouseDownCanMoveWindow == false)
+        #expect(handle.mouseDownCanMoveWindow == false)
+    }
+
+    // MARK: - 6. Surface Viewer Chrome, Responsive Action Buttons, Direct Surface Draw & Quick Drop
+
+    @MainActor
+    @Test func surfaceViewerUnifiedHeaderResponsiveActionsInlineDrawingAndQuickDropSubmission() async throws {
+        _ = NSApplication.shared
+        let (state, store, suite) = makeIsolatedAppState()
+        defer { store.removePersistentDomain(forName: suite) }
+
+        // 1. Unified single titlebar height stays compact (34-38pt target) with zero double bar.
+        #expect(SurfaceViewerChrome.headerHeight >= 34 && SurfaceViewerChrome.headerHeight <= 38)
+        #expect(SurfaceViewerChrome.trafficLightLeadingClearance >= 60)
+
+        // 2. Responsive action buttons switch cleanly to icon-only below compact width so Talk/Drop/Focus/Grid never clip.
+        #expect(SurfaceTileActionLayout.showsTextLabels(forTileWidth: 280) == false)
+        #expect(SurfaceTileActionLayout.showsTextLabels(forTileWidth: 360) == false)
+        #expect(SurfaceTileActionLayout.showsTextLabels(forTileWidth: 380) == true)
+        #expect(SurfaceTileActionLayout.showsTextLabels(forTileWidth: 560) == true)
+
+        // 3. Direct-on-surface drawing state records normalized strokes cleanly, supports undo/clear,
+        //    and NSView input canvas never drags the window while drawing.
+        var draw = SurfaceDrawingState()
+        #expect(draw.hasStrokes == false)
+        draw.beginStroke(at: CGPoint(x: -0.2, y: 0.25))
+        draw.appendPoint(CGPoint(x: 0.5, y: 0.6))
+        draw.appendPoint(CGPoint(x: 1.4, y: 0.9))
+        draw.finishStroke()
+        #expect(draw.hasStrokes == true)
+        #expect(draw.strokeCount == 1)
+        let serialized = draw.serializedPayload()
+        #expect(serialized.count == 1)
+        let pts = try #require(serialized.first?["points"] as? [[Double]])
+        #expect(pts.count == 3)
+        #expect(pts[0][0] == 0.0)
+        #expect(pts[2][0] == 1.0)
+
+        draw.undo()
+        #expect(draw.hasStrokes == false)
+
+        let drawInput = SurfaceDrawInputNSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        #expect(drawInput.mouseDownCanMoveWindow == false)
+        #expect(drawInput.acceptsFirstMouse(for: nil) == true)
+
+        // 4. Quick Drop sends canonical `drop_send` with typed note + drawn strokes, AND stroke-only drops,
+        //    AND falls back cleanly to `actor_steer` if an older brain rejects `drop_send`.
+        let recorder = OpRecorder()
+        let actor = ActorSeen(id: "present:mcp_alec", name: "Alec", voice: "bm_fable", working_on: "Working", speaking: false, provider: "codex", on_call: true)
+        state.controlSocketSend = { _, payload, _ in
+            recorder.record(payload)
+            return ["ok": true, "drop": ["drop_id": "drop:abc123"]]
+        }
+        let okAnnotated = await state.sendQuickDrop(to: actor, text: "Check header", strokes: serialized)
+        #expect(okAnnotated == true)
+        let firstReq = try #require(recorder.ops.first)
+        #expect((firstReq["op"] as? String) == "drop_send")
+        #expect((firstReq["from_actor_id"] as? String) == "actor:local")
+        #expect((firstReq["to_actor_id"] as? String) == "present:mcp_alec")
+        #expect((firstReq["payload_kind"] as? String) == "annotated_note")
+        let innerPayload = try #require(firstReq["payload"] as? [String: Any])
+        #expect((innerPayload["text"] as? String) == "Check header")
+        #expect((innerPayload["stroke_count"] as? Int) == 1)
+
+        let okSketchOnly = await state.sendQuickDrop(to: actor, text: "   ", strokes: serialized)
+        #expect(okSketchOnly == true)
+        #expect((recorder.ops.last?["payload_kind"] as? String) == "drawing")
+
+        // Fallback to `actor_steer` when `drop_send` fails
+        let fallbackRecorder = OpRecorder()
+        state.controlSocketSend = { _, payload, _ in
+            fallbackRecorder.record(payload)
+            if (payload["op"] as? String) == "drop_send" {
+                throw BrainControlSocketError.serverError("unknown op")
+            }
+            return ["ok": true]
+        }
+        let okFallback = await state.sendQuickDrop(to: actor, text: "Fallback note", strokes: serialized)
+        #expect(okFallback == true)
+        #expect(fallbackRecorder.ops.map { $0["op"] as? String } == ["drop_send", "actor_steer"])
+        #expect((fallbackRecorder.ops.last?["modality"] as? String) == "gesture")
+
+        // 5. Single-actor PiP & narrow 2-column grid render cleanly without clipping in both schemes.
+        state.actors = [
+            actor,
+            ActorSeen(id: "present:mcp_jennifer", name: "Jennifer", voice: "af_bella", working_on: "Reviewing", speaking: false, provider: "antigravity", on_call: true),
+        ]
+        let viewer = SurfaceViewerController(appState: state)
+        viewer.open(actors: [actor])
+        let singleImg = try #require({
+            let renderer = ImageRenderer(
+                content: SurfaceViewerView(state: state, controller: viewer)
+                    .frame(width: 640, height: 430)
+                    .environment(\.colorScheme, .dark)
+                    .environment(\.popoverShotStatic, true)
+                    .environment(\.livingAvatarStatic, true)
+            )
+            renderer.scale = 1
+            return renderer.cgImage
+        }())
+        #expect(singleImg.width == 640 && singleImg.height == 430)
+
+        viewer.open(actors: state.actors)
+        let narrowGridImg = try #require({
+            let renderer = ImageRenderer(
+                content: SurfaceViewerView(state: state, controller: viewer)
+                    .frame(width: 560, height: 340)
+                    .environment(\.colorScheme, .light)
+                    .environment(\.popoverShotStatic, true)
+                    .environment(\.livingAvatarStatic, true)
+            )
+            renderer.scale = 1
+            return renderer.cgImage
+        }())
+        #expect(narrowGridImg.width == 560 && narrowGridImg.height == 340)
+        viewer.stop()
     }
 }

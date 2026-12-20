@@ -55,7 +55,18 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "fast_ack_on_agent_delivery",
         "fast_tier_policy",
         "voice_gate_enabled",
+        "live_desk_quiet_by_default",
+        "live_desk_conversation_window_ms",
         "wake_seeds",
+        "voice_transport_mode",
+        "memory_hot_window_ms",
+        "memory_hot_max_events",
+        "memory_recent_turns",
+        "memory_history_ttl_s",
+        "memory_fts_path",
+        "memory_cold_seeds",
+        "instruction_files",
+        "skill_roots",
         "live_provider",
         "grounder",
         "data_dir",
@@ -214,7 +225,22 @@ class Config:
     voice_gate_enabled: bool = True
     turn_release_profile: str = ""
     line_join_ms: int = 0
+    live_desk_quiet_by_default: str = ""
+    live_desk_conversation_window_ms: int = 0
     wake_seeds: bool = False
+    voice_transport_mode: str = "auto"
+
+    # long-horizon memory (3-tier: Hot Ring + Warm SQLite FTS5 + Cold public.seeds)
+    memory_hot_window_ms: int = 3_600_000
+    memory_hot_max_events: int = 512
+    memory_recent_turns: int = 24
+    memory_history_ttl_s: int = 14_400
+    memory_fts_path: str = ""
+    memory_cold_seeds: bool = False
+
+    # DATA-driven stack instructions & skills (progressive disclosure; opt-in/empty by default)
+    instruction_files: list[str] = field(default_factory=list)
+    skill_roots: list[str] = field(default_factory=list)
 
     # live mode
     live_provider: str = field(default_factory=_default_live_provider)
@@ -502,6 +528,13 @@ def load_config(
         raise ConfigError("frames_per_turn must be at least 1")
     if not 0 <= cfg.line_join_ms <= 60000:
         raise ConfigError("line_join_ms must be between 0 and 60000")
+    if cfg.live_desk_conversation_window_ms < 0:
+        raise ConfigError("live_desk_conversation_window_ms must be 0 or more")
+    if isinstance(cfg.live_desk_quiet_by_default, str):
+        ld_q = cfg.live_desk_quiet_by_default.strip().lower()
+        if ld_q and ld_q not in ("1", "0", "true", "false", "yes", "no", "on", "off"):
+            raise ConfigError(f"live_desk_quiet_by_default must be true/false/blank, not {cfg.live_desk_quiet_by_default!r}")
+        cfg.live_desk_quiet_by_default = ld_q
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(f"stt_early must be auto, on or off, not {cfg.stt_early!r}")
@@ -513,6 +546,21 @@ def load_config(
             f"not {cfg.fast_tier_policy!r}"
         )
     cfg.fast_tier_policy = fast_policy
+    vtm = str(cfg.voice_transport_mode or "auto").strip().lower()
+    if vtm not in ("auto", "realtime_native", "cascaded_duplex", "turn_based"):
+        raise ConfigError(
+            "voice_transport_mode must be auto, realtime_native, cascaded_duplex or turn_based, "
+            f"not {cfg.voice_transport_mode!r}"
+        )
+    cfg.voice_transport_mode = vtm
+    if cfg.memory_hot_window_ms < 0:
+        raise ConfigError("memory_hot_window_ms must be 0 or more")
+    if cfg.memory_hot_max_events < 1:
+        raise ConfigError("memory_hot_max_events must be at least 1")
+    if cfg.memory_recent_turns < 1:
+        raise ConfigError("memory_recent_turns must be at least 1")
+    if cfg.memory_history_ttl_s < 0:
+        raise ConfigError("memory_history_ttl_s must be 0 or more")
 
     cfg.kept_local = list(_HOST["keep_local"](cfg))
     return cfg

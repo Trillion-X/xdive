@@ -115,4 +115,25 @@ import Testing
         #expect(ProviderBrand.infer(actorId: "MysteryBot", actorName: "HelperBot", explicitProvider: nil) == nil)
         #expect(ProviderBrand.resolve("   ") == nil)
     }
+
+    @Test func t3CodeHostHarnessNeverOverridesActualModelProvider() {
+        #expect(ProviderBrand.t3Code.isHostHarness == true)
+        #expect(ProviderBrand.gemini.isHostHarness == false)
+        #expect(ProviderBrand.antigravity.isHostHarness == false)
+        #expect(ProviderBrand.openai.isHostHarness == false)
+        #expect(ProviderBrand.anthropic.isHostHarness == false)
+
+        // T3 Code's internal `claudeAgent` driver normalizes to Anthropic/Claude.
+        #expect(ProviderBrand.resolve("claudeAgent") == .anthropic)
+        #expect(ProviderBrand.resolve("claude-agent") == .anthropic)
+
+        // When explicit provider is only the T3 Code host harness, an actual model/provider in
+        // actorId or actorName wins instead of showing a T3 icon.
+        #expect(ProviderBrand.infer(actorId: "agy:conv-1", actorName: "Jennifer", explicitProvider: "t3-code") == .antigravity)
+        #expect(ProviderBrand.infer(actorId: "present:mcp_1", actorName: "Gemini Worker", explicitProvider: "t3-code") == .gemini)
+        #expect(ProviderBrand.infer(actorId: "actor:codex:42", actorName: "Alec", explicitProvider: "t3-code") == .openai)
+
+        // Pure T3 thread with no known model/provider still falls back cleanly to T3 Code.
+        #expect(ProviderBrand.infer(actorId: "t3:thread-42", actorName: "Design Polish", explicitProvider: "t3-code") == .t3Code)
+    }
 }

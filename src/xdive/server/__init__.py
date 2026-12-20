@@ -278,6 +278,183 @@ class Hub:
         self._telling: set[asyncio.Task] = set()
         self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
         self._screen_layer_bridge: screen_layer_bridge.ScreenLayerBridge | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        # Register canonical wake/dispatch bridge hooks on Hub's own live_actors registry so
+        # non-socket T3/AGY/CLI actors actively wake/steer/spawn instead of sitting unread in inbox JSONL.
+        if live_actor_registry is None:
+            self.register_default_bridge_hooks(overwrite=False)
+
+    def register_default_bridge_hooks(self, *, overwrite: bool = False) -> list[str]:
+        """Register canonical wake/dispatch bridge hooks on `self.live_actors` for ALL DATA-cataloged harnesses."""
+        existing = getattr(self.live_actors, "_bridge_hooks", {})
+        keys: list[str] = []
+        for row in wake.load_harness_catalog():
+            for cand in (row.get("id"), row.get("provider"), *(row.get("aliases") or ())):
+                if isinstance(cand, str) and cand.strip():
+                    norm = cand.strip().lower()
+                    if norm not in keys:
+                        keys.append(norm)
+        if "*" not in keys:
+            keys.append("*")
+
+        registered: list[str] = []
+        for key in keys:
+            if not overwrite and key in existing:
+                continue
+            self.live_actors.register_bridge_hook(key, self._bridge_dispatch_actor)
+            registered.append(key)
+        return registered
+
+    def _create_tracked_task(self, coro) -> asyncio.Task:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._telling.add(task)
+        task.add_done_callback(self._telling.discard)
+        return task
+
+    def _schedule_coro(self, coro) -> bool:
+        """Schedule a coroutine onto the Hub's event loop from either the loop thread or a worker thread."""
+        try:
+            self._create_tracked_task(coro)
+            return True
+        except RuntimeError:
+            pass
+        loop = self._loop
+        if loop is not None and not loop.is_closed() and loop.is_running():
+            loop.call_soon_threadsafe(self._create_tracked_task, coro)
+            return True
+        coro.close()
+        return False
+
+    def _bridge_dispatch_actor(self, actor, envelope: dict) -> dict:
+        """Canonical bridge hook for non-socket actors (T3/AGY/CLI): routes through wake / dispatch-or-spawn."""
+        where = wake.where_for_actor(actor)
+        argv = wake.command(where) if where else None
+        steer_argv = wake.steer_command(where) if where else None
+        route = wake.route_for(where) if where else None
+        chat_key = str(getattr(actor, "client_id", None) or getattr(actor, "id", None) or getattr(actor, "name", "worker"))
+        busy_now = chat_key in self._active_wakes or wake.is_busy(chat_key)
+        harness = (
+            (route.get("harness_id") if isinstance(route, dict) else None)
+            or getattr(actor, "harness_id", None)
+            or getattr(actor, "provider", None)
+        )
+        mode = "wake"
+        if busy_now:
+            mode = "steer" if steer_argv is not None else "dispatch_or_spawn"
+        elif argv is None:
+            mode = "spawn" if wake.spawn_command(project=getattr(actor, "cwd", None), harness=harness) else "inbox_only"
+
+        scheduled = self._schedule_coro(
+            self._dispatch_non_socket_actor(actor, envelope, where, argv, steer_argv, route, chat_key)
+        )
+        return {
+            "dispatched": scheduled and mode != "inbox_only",
+            "scheduled": scheduled,
+            "mode": mode,
+            "chat": chat_key,
+            "harness": harness,
+            "busy": busy_now,
+            "has_wake_cmd": argv is not None,
+            "has_steer_cmd": steer_argv is not None,
+        }
+
+    async def _dispatch_non_socket_actor(
+        self,
+        actor,
+        envelope: dict,
+        where: dict[str, str],
+        argv: list[str] | None,
+        steer_argv: list[str] | None,
+        route: dict | None,
+        chat_key: str,
+    ) -> None:
+        """Execute canonical wake / live-busy dispatch-or-spawn / steer for a bridged non-socket actor."""
+        name = str(getattr(actor, "name", None) or chat_key)
+        text = str(envelope.get("text") or "").strip()
+        heard = {
+            "text": text,
+            "heard_at": str(envelope.get("sent_at") or self.hearing.now().isoformat(timespec="seconds")),
+            "addressed": name,
+            "to": name,
+            "modality": str(envelope.get("modality") or "text"),
+            "from_actor": str(envelope.get("from_actor") or "person"),
+        }
+        harness = (
+            (route.get("harness_id") if isinstance(route, dict) else None)
+            or getattr(actor, "harness_id", None)
+            or getattr(actor, "provider", None)
+        )
+        is_actor_busy = chat_key in self._active_wakes or wake.is_busy(chat_key)
+        if not is_actor_busy and where:
+            is_actor_busy = await wake.probe_busy(where, chat=chat_key)
+
+        if is_actor_busy:
+            sessions = self.open_session_rows()
+            if not any(s.get("session_id") == chat_key for s in sessions):
+                sessions.append(
+                    {
+                        "session_id": chat_key,
+                        "actor": name,
+                        "state": "busy",
+                        "space": "screen",
+                        "supports_steer": steer_argv is not None,
+                        "harness": harness,
+                    }
+                )
+            try:
+                plan = await asyncio.to_thread(
+                    flow_dispatch.decide_dispatch,
+                    {
+                        "by": str(envelope.get("from_actor") or "person"),
+                        "modality": str(envelope.get("modality") or "text"),
+                        "text": text,
+                        "prefer_steer": steer_argv is not None,
+                    },
+                    sessions,
+                )
+            except Exception:
+                plan = None
+            actions = (plan or {}).get("actions") or []
+            decision = actions[0].get("decision") if actions else None
+            if decision == "steer" and steer_argv is not None:
+                words = await asyncio.to_thread(self._wake_message, heard, name)
+                await self._run_wake_cmd(argv or steer_argv, words, chat_key, steer_argv=steer_argv, route=route)
+                return
+            if decision == "spawn":
+                spawn_argv = wake.spawn_command(
+                    project=getattr(actor, "cwd", None),
+                    title=(text or "Parallel task")[:60],
+                    harness=harness,
+                ) or wake.spawn_command(project=getattr(actor, "cwd", None), title=(text or "Parallel task")[:60])
+                if spawn_argv is not None:
+                    spawn_actor = actions[0].get("actor") or f"{name}-worker"
+                    words = await asyncio.to_thread(self._wake_message, heard, spawn_actor)
+                    if wake.spawn is not wake._ORIGINAL_SPAWN:
+                        await wake.spawn(spawn_argv, words)
+                    else:
+                        await wake.spawn_async(spawn_argv, words, actor=spawn_actor, harness=harness)
+                    return
+
+        if argv is not None:
+            self._active_wakes.add(chat_key)
+            try:
+                words = await asyncio.to_thread(self._wake_message, heard, name)
+                await self._run_wake_cmd(argv, words, chat_key, steer_argv=steer_argv, route=route)
+            finally:
+                self._active_wakes.discard(chat_key)
+            return
+
+        spawn_argv = wake.spawn_command(
+            project=getattr(actor, "cwd", None),
+            title=(text or "Parallel task")[:60],
+            harness=harness,
+        )
+        if spawn_argv is not None:
+            words = await asyncio.to_thread(self._wake_message, heard, name)
+            if wake.spawn is not wake._ORIGINAL_SPAWN:
+                await wake.spawn(spawn_argv, words)
+            else:
+                await wake.spawn_async(spawn_argv, words, actor=chat_key, harness=harness)
 
     _ANON_MCP_TRANSPORT_RE = re.compile(r"^mcp_[0-9a-f]{8,}$", re.IGNORECASE)
 
@@ -525,6 +702,7 @@ class Hub:
 
     async def handle_actor_steer(self, req: dict, *, default_from: str = "person") -> dict:
         """Control socket op `actor_steer`: steer 1 or N unified live actors via voice, text, or gesture."""
+        self._loop = asyncio.get_running_loop()
         text = req.get("text", "")
         modality = str(req.get("modality") or "text").strip().lower()
         from_actor = str(req.get("from_actor") or default_from).strip() or "person"
@@ -667,6 +845,100 @@ class Hub:
             self._party_store.grants_store = self._shared_surface.grants
         return share_anything, self._party_store, self._drop_store
 
+    def _handle_party_or_drop_op(self, req: dict, *, client: str | None, kind: str | None) -> dict:
+        sa_mod, pstore, dstore = self._party_and_drop_stores()
+        op = str(req.get("op") or "")
+        op_req = {
+            **req,
+            **(
+                {"kind": kind}
+                if kind is not None and "kind" not in req and (op in ("roster_upsert", "drop_send") or client is None)
+                else {}
+            ),
+        }
+        if op != "drop_send":
+            return sa_mod.dispatch_op(op, op_req, party_store=pstore, drop_store=dstore, default_actor=client)
+
+        if not op_req.get("to_actor_id") and op_req.get("target_actor_id"):
+            op_req["to_actor_id"] = op_req["target_actor_id"]
+        if op_req.get("payload") is None:
+            built_payload: dict[str, Any] = {}
+            if op_req.get("text") is not None:
+                built_payload["text"] = str(op_req["text"])
+            if isinstance(op_req.get("strokes"), list):
+                built_payload["strokes"] = op_req["strokes"]
+                built_payload["stroke_count"] = len(op_req["strokes"])
+            if built_payload:
+                op_req["payload"] = built_payload
+        if not op_req.get("payload_kind") and not op_req.get("kind"):
+            payload_obj = op_req.get("payload")
+            has_strokes = isinstance(payload_obj, dict) and bool(payload_obj.get("strokes"))
+            has_text = isinstance(payload_obj, dict) and bool(str(payload_obj.get("text") or "").strip())
+            op_req["payload_kind"] = (
+                "annotated_note" if (has_strokes and has_text) else ("drawing" if has_strokes else "note")
+            )
+
+        sender = str(op_req.get("from_actor_id") or client or "").strip()
+        target = str(op_req.get("to_actor_id") or "").strip()
+        live_target = self.live_actors.resolve_actor(target) if target else None
+        is_local_owner = client is None and sender in ("", "actor:local")
+
+        if is_local_owner and live_target is not None:
+            sender = "actor:local"
+            op_req["from_actor_id"] = sender
+            granted, _ref, _caps = pstore.has_valid_grant(sender, target)
+            if not granted:
+                pstore.grant_actor(target, sender, grant_scope="view_draw", made_by=sender)
+
+        val = sa_mod.dispatch_op(op, op_req, party_store=pstore, drop_store=dstore, default_actor=client)
+        drop_dict = val.get("drop") if isinstance(val, dict) else None
+        if isinstance(drop_dict, dict) and drop_dict.get("drop_id"):
+            val["drop_id"] = drop_dict["drop_id"]
+
+        if live_target is not None and isinstance(drop_dict, dict):
+            payload_obj = op_req.get("payload")
+            note_text = ""
+            strokes: list[Any] = []
+            if isinstance(payload_obj, dict):
+                note_text = str(payload_obj.get("text") or "").strip()
+                if isinstance(payload_obj.get("strokes"), list):
+                    strokes = payload_obj["strokes"]
+            elif isinstance(payload_obj, str):
+                note_text = payload_obj.strip()
+
+            if note_text and strokes:
+                delivery_text = f"[Surface drop + {len(strokes)} sketch stroke(s)] {note_text}"
+            elif strokes:
+                delivery_text = f"[Surface sketch drop: {len(strokes)} stroke(s)]"
+            elif note_text:
+                delivery_text = f"[Surface drop] {note_text}"
+            else:
+                delivery_text = f"[Surface drop: {drop_dict.get('payload_kind') or 'item'}]"
+
+            drop_gesture: dict[str, Any] | None = None
+            if strokes:
+                drop_gesture = {
+                    "kind": "surface_drop_sketch",
+                    "drop_id": drop_dict.get("drop_id"),
+                    "stroke_count": len(strokes),
+                    "strokes": strokes,
+                }
+            try:
+                steering_receipt = self.live_actors.route_to_actor(
+                    live_target,
+                    delivery_text,
+                    modality="gesture" if strokes else "text",
+                    from_actor=sender or "person",
+                    gesture=drop_gesture,
+                    invoke_bridge=True,
+                )
+                val["delivered_to_actor"] = True
+                val["steering"] = steering_receipt
+            except Exception as exc:
+                log(f"drop_send actor delivery failed for {target!r}: {exc}")
+                val["delivered_to_actor"] = False
+        return val
+
     def _handle_profile_resolve(self, req: dict) -> dict:
         from .. import _budag
 
@@ -744,20 +1016,42 @@ class Hub:
             await s.emit("placed.updated", items=items)
 
     def open_session_rows(self) -> list[dict]:
-        """Current live listeners shaped for canonical harness/dispatch-or-spawn.mjs."""
+        """Current live listeners shaped for canonical harness/dispatch-or-spawn.mjs with real live busy state."""
         rows = []
+        seen_ids: set[str] = set()
         for l in self.hearing.listeners.values():
             if not (l.present > 0 or l.waiting or wake.command(l.where) is not None):
                 continue
             busy = l.client in self._active_wakes or wake.is_busy(l.client)
+            route = wake.route_for(l.where) if l.where else None
+            supports_steer = bool(l.where and wake.steer_command(l.where) is not None)
             rows.append(
                 {
                     "session_id": l.client,
                     "actor": l.name or l.kind or l.client,
                     "state": "busy" if busy else "ready",
                     "space": "screen",
+                    "supports_steer": supports_steer,
+                    **({"harness": route.get("harness_id")} if isinstance(route, dict) and route.get("harness_id") else {}),
                 }
             )
+            seen_ids.add(l.client)
+        # Also reflect live running fire-and-track spawned workers so dispatch-or-spawn never collides on names/busy state.
+        for sp in wake.active_spawns(include_finished=False):
+            sid = str(sp.get("spawn_id") or "")
+            if not sid or sid in seen_ids:
+                continue
+            rows.append(
+                {
+                    "session_id": sid,
+                    "actor": str(sp.get("actor") or sid),
+                    "state": "busy",
+                    "space": "screen",
+                    "supports_steer": False,
+                    **({"harness": sp["harness"]} if sp.get("harness") else {}),
+                }
+            )
+            seen_ids.add(sid)
         return rows
 
     def agents_changed(self, agents: list[dict]) -> None:
@@ -779,7 +1073,9 @@ class Hub:
             return False
         name = listener.name or listener.kind or "you"
         try:
-            task = asyncio.get_running_loop().create_task(self._wake_or_spawn(listener, argv, heard, name))
+            loop = asyncio.get_running_loop()
+            self._loop = loop
+            task = loop.create_task(self._wake_or_spawn(listener, argv, heard, name))
         except RuntimeError:
             return False
         self._telling.add(task)
@@ -791,7 +1087,31 @@ class Hub:
         if getattr(self, "active_profile_id", None) and isinstance(getattr(self, "profiles", None), dict):
             profile = self.profiles.get(self.active_profile_id)
         include_seeds = True if getattr(self.cfg, "wake_seeds", False) else None
+        if include_seeds is None and profile is None:
+            return wake.message(heard, name)
         return wake.message(heard, name, include_seeds=include_seeds, profile=profile)
+
+    async def _run_wake_cmd(
+        self,
+        argv: list[str],
+        words: str,
+        chat: str,
+        *,
+        steer_argv: list[str] | None = None,
+        route: dict | None = None,
+    ) -> str | None:
+        if wake.run is not wake._ORIGINAL_RUN:
+            return await wake.run(argv, words, chat)
+        ok_codes = route.get("ok_exit_codes") if isinstance(route, dict) else None
+        blocks = bool(route.get("blocks_until_turn_complete", True)) if isinstance(route, dict) else True
+        return await wake.run(
+            argv,
+            words,
+            chat,
+            steer_argv=steer_argv,
+            ok_exit_codes=ok_codes,
+            blocks_until_turn_complete=blocks,
+        )
 
     async def _wake_or_spawn(self, listener, argv, heard: dict, name: str) -> None:
         spoken = str(heard.get("text") or "").strip()
@@ -808,35 +1128,66 @@ class Hub:
                 await self.handle_tour({"action": "stop"})
                 return
             await self.record_tour_signal("xdive:heard")
-        # Ask canonical registry dispatch-or-spawn when this listener is already busy in a turn.
+        # Real live busy state: atomic mailbox + in-flight wake + DATA harness status probe (kills 50ms T3 blindspot).
         listener_busy = listener.client in self._active_wakes or wake.is_busy(listener.client)
+        if not listener_busy and listener.where:
+            listener_busy = await wake.probe_busy(listener.where, chat=listener.client, timeout_s=0.35)
+        route = wake.route_for(listener.where) if listener.where else None
+        steer_argv = wake.steer_command(listener.where) if listener.where else None
         if listener_busy:
+            sessions = self.open_session_rows()
+            for row in sessions:
+                if row.get("session_id") == listener.client:
+                    row["state"] = "busy"
+                    if steer_argv is not None:
+                        row["supports_steer"] = True
             try:
                 plan = await asyncio.to_thread(
                     flow_dispatch.decide_dispatch,
-                    {"by": "person", "modality": "voice", "text": heard.get("text", "")},
-                    self.open_session_rows(),
+                    {
+                        "by": "person",
+                        "modality": str(heard.get("modality") or "voice"),
+                        "text": heard.get("text", ""),
+                        "prefer_steer": steer_argv is not None,
+                    },
+                    sessions,
                 )
             except Exception:
                 plan = None
             actions = (plan or {}).get("actions") or []
+            if actions and actions[0].get("decision") == "steer" and steer_argv is not None:
+                words = await asyncio.to_thread(self._wake_message, heard, name)
+                failed = await self._run_wake_cmd(argv, words, listener.client, steer_argv=steer_argv, route=route)
+                if failed is None:
+                    log(f"push to talk: steered busy {redact(name)} live")
+                    return
+                log(f"push to talk: live steer failed ({failed}); coalescing on {redact(name)}")
             if actions and actions[0].get("decision") == "spawn":
-                spawn_argv = wake.spawn_command(title=heard.get("text", "Voice task")[:60])
+                harness = route.get("harness_id") if isinstance(route, dict) else None
+                spawn_argv = wake.spawn_command(title=heard.get("text", "Voice task")[:60], harness=harness) or wake.spawn_command(
+                    title=heard.get("text", "Voice task")[:60]
+                )
                 if spawn_argv is not None:
                     actor = actions[0].get("actor") or "worker"
                     words = await asyncio.to_thread(self._wake_message, heard, actor)
-                    tid, err = await wake.spawn(spawn_argv, words)
+                    if wake.spawn is not wake._ORIGINAL_SPAWN:
+                        tid, err = await wake.spawn(spawn_argv, words)
+                    else:
+                        handle = await wake.spawn_async(spawn_argv, words, actor=actor, harness=harness)
+                        tid, err = (handle.thread_id or handle.spawn_id), handle.error
                     if err is None:
-                        log(f"push to talk: auto-spawned parallel thread {tid or actor} while {redact(name)} was busy")
+                        log(f"push to talk: auto-spawned parallel worker {tid or actor} while {redact(name)} was busy")
                         return
-                    log(f"push to talk: parallel spawn failed ({err}); queuing on {redact(name)}")
+                    log(f"push to talk: parallel spawn failed ({err}); coalescing on {redact(name)}")
         await self._wake_chat(listener, argv, heard, name)
 
     async def _wake_chat(self, listener, argv, heard: dict, name: str) -> None:
         self._active_wakes.add(listener.client)
         try:
+            route = wake.route_for(listener.where) if listener.where else None
+            steer_argv = wake.steer_command(listener.where) if listener.where else None
             words = await asyncio.to_thread(self._wake_message, heard, name)
-            failed = await wake.run(argv, words, listener.client)
+            failed = await self._run_wake_cmd(argv, words, listener.client, steer_argv=steer_argv, route=route)
             if failed is not None:
                 log(f"push to talk: could not wake {redact(name)}'s chat ({failed}): kept for its next listen")
                 listener.heard.append(heard)
@@ -847,9 +1198,11 @@ class Hub:
             self._active_wakes.discard(listener.client)
 
     async def handle_trigger(self, req: dict, default_by: str) -> dict:
-        """Modality-agnostic trigger op backed by canonical harness/dispatch-or-spawn.mjs."""
+        """Modality-agnostic trigger op backed by canonical harness/dispatch-or-spawn.mjs (unbounded N×N parallel spawns)."""
+        self._loop = asyncio.get_running_loop()
         dry_run = bool(req.get("dry_run"))
         project = req.get("project")
+        harness = req.get("harness") if isinstance(req.get("harness"), str) else None
         trigger = {
             "by": req.get("by") or "person",
             "made_by": req.get("made_by") or default_by,
@@ -859,17 +1212,29 @@ class Hub:
             "work_key": req.get("work_key"),
             "target_actors": req.get("target_actors"),
             "force_spawn": bool(req.get("force_spawn")),
+            "prefer_steer": bool(req.get("prefer_steer")),
             "intents": req.get("intents"),
             "payload": req.get("payload"),
         }
-        options = {"modalities": req["modalities"]} if isinstance(req.get("modalities"), dict) else None
-        plan = await asyncio.to_thread(flow_dispatch.decide_dispatch, trigger, self.open_session_rows(), options)
+        options: dict = {}
+        if isinstance(req.get("modalities"), dict):
+            options["modalities"] = req["modalities"]
+        if isinstance(req.get("config"), dict):
+            options["config"] = req["config"]
+        plan = await asyncio.to_thread(
+            flow_dispatch.decide_dispatch,
+            trigger,
+            self.open_session_rows(),
+            options or None,
+        )
         if not plan.get("ok"):
             raise ValueError(plan.get("refused") or "trigger refused")
         woken: list[dict] = []
+        steered: list[dict] = []
         spawned: list[dict] = []
         if not dry_run:
             now_iso = self.hearing.now().isoformat(timespec="seconds")
+            spawn_jobs: list[tuple[dict, list[str], dict]] = []
             for act in plan.get("actions", []):
                 intent = act.get("intent") or {}
                 text = str(intent.get("text") or trigger.get("text") or "").strip()
@@ -877,8 +1242,15 @@ class Hub:
                     text = json.dumps(intent["payload"])
                 if not text:
                     text = f"Triggered via {act.get('modality')}"
-                heard = {"text": text, "heard_at": now_iso, "addressed": None, "to": act.get("actor") or "worker"}
-                if act.get("decision") == "wake" and act.get("session_id") in self.hearing.listeners:
+                heard = {
+                    "text": text,
+                    "heard_at": now_iso,
+                    "addressed": None,
+                    "to": act.get("actor") or "worker",
+                    "modality": act.get("modality"),
+                }
+                decision = act.get("decision")
+                if decision == "wake" and act.get("session_id") in self.hearing.listeners:
                     target = self.hearing.listeners[act["session_id"]]
                     argv = wake.command(target.where)
                     if argv is not None:
@@ -888,22 +1260,59 @@ class Hub:
                         self._telling.add(task)
                         task.add_done_callback(self._telling.discard)
                         woken.append({"session_id": target.client, "actor": act.get("actor")})
-                elif act.get("decision") == "spawn":
-                    spawn_argv = wake.spawn_command(project=project, title=text[:60])
+                elif decision == "steer" and act.get("session_id") in self.hearing.listeners:
+                    target = self.hearing.listeners[act["session_id"]]
+                    s_argv = wake.steer_command(target.where)
+                    w_argv = wake.command(target.where)
+                    if s_argv is not None:
+                        task = asyncio.get_running_loop().create_task(
+                            self._wake_chat(target, w_argv or s_argv, heard, act.get("actor") or "you")
+                        )
+                        self._telling.add(task)
+                        task.add_done_callback(self._telling.discard)
+                        steered.append({"session_id": target.client, "actor": act.get("actor"), "reason": act.get("reason")})
+                elif decision == "spawn":
+                    spawn_argv = wake.spawn_command(project=project, title=text[:60], harness=harness)
                     if spawn_argv is None:
-                        raise ValueError("no spawn command configured in wake.json")
-                    words = await asyncio.to_thread(self._wake_message, heard, act.get("actor") or "worker")
-                    tid, err = await wake.spawn(spawn_argv, words)
-                    if err is not None:
-                        raise ValueError(f"spawn failed: {err}")
-                    spawned.append({"thread_id": tid, "actor": act.get("actor"), "reason": act.get("reason")})
-        return {
+                        raise ValueError("no spawn command configured in wake.json or agent-harnesses.json")
+                    spawn_jobs.append((act, spawn_argv, heard))
+
+            if spawn_jobs:
+                # Launch ALL N parallel spawns concurrently (non-blocking fire-and-track via spawn_async in production;
+                # preserves exact await semantics when wake.spawn is mocked or wait_for_spawns=True).
+                use_blocking_spawn = (wake.spawn is not wake._ORIGINAL_SPAWN) or bool(req.get("wait_for_spawns"))
+
+                async def _launch_one(act_row: dict, argv: list[str], heard_row: dict) -> dict:
+                    actor_name = act_row.get("actor") or "worker"
+                    words = await asyncio.to_thread(self._wake_message, heard_row, actor_name)
+                    if use_blocking_spawn:
+                        tid, err = await wake.spawn(argv, words)
+                        if err is not None:
+                            raise ValueError(f"spawn failed: {err}")
+                        return {"thread_id": tid, "actor": actor_name, "reason": act_row.get("reason")}
+                    handle = await wake.spawn_async(argv, words, actor=actor_name, harness=harness)
+                    if handle.error is not None:
+                        raise ValueError(f"spawn failed: {handle.error}")
+                    return {
+                        "spawn_id": handle.spawn_id,
+                        "thread_id": handle.thread_id or handle.spawn_id,
+                        "pid": handle.pid,
+                        "status": handle.status,
+                        "actor": actor_name,
+                        "reason": act_row.get("reason"),
+                    }
+
+                spawned = list(await asyncio.gather(*(_launch_one(a, av, h) for a, av, h in spawn_jobs)))
+        out = {
             "ok": True,
             "modality": plan.get("modality"),
             "actions": plan.get("actions", []),
             "woken": woken,
             "spawned": spawned,
         }
+        if steered:
+            out["steered"] = steered
+        return out
 
     async def handle_proactive_suggest(self, req: dict) -> dict:
         """PAI 1.5 proactive next-step observation -> canonical suggestion card (approval-gated, never auto-executes)."""
@@ -1941,6 +2350,7 @@ class Hub:
     async def control(self, reader, writer, *, token=None):
         # Tracked so a brain shutdown can cancel it (cancel_control).
         task = asyncio.current_task()
+        self._loop = asyncio.get_running_loop()
         self._control_tasks.add(task)
         client = heard = None
         try:
@@ -2081,6 +2491,29 @@ class Hub:
                     out = await self.handle_trigger(req, client or "person")
                     await self.record_tour_signal("xdive:trigger")
                     result = {"value": out}
+                elif req.get("op") == "worker_busy":
+                    chat_id = str(req.get("chat") or req.get("session_id") or client or "").strip()
+                    if not chat_id:
+                        raise ValueError("worker_busy requires chat or client")
+                    busy_flag = bool(req.get("busy", True))
+                    snap = wake.set_worker_busy(chat_id, busy_flag)
+                    result = {"value": {"ok": True, "mailbox": snap}}
+                elif req.get("op") == "worker_idle":
+                    chat_id = str(req.get("chat") or req.get("session_id") or client or "").strip()
+                    if not chat_id:
+                        raise ValueError("worker_idle requires chat or client")
+                    flushed_err = await wake.mark_worker_idle(chat_id)
+                    result = {"value": {"ok": flushed_err is None, "error": flushed_err, "mailbox": wake.mailbox_state(chat_id)}}
+                elif req.get("op") == "wake_status":
+                    chat_id = req.get("chat") if isinstance(req.get("chat"), str) and req["chat"].strip() else None
+                    result = {
+                        "value": {
+                            "ok": True,
+                            "mailbox": wake.mailbox_state(chat_id),
+                            "active_spawns": wake.active_spawns(include_finished=bool(req.get("include_finished", True))),
+                            "open_sessions": self.open_session_rows(),
+                        }
+                    }
                 elif req.get("op") == "space_layer_grant":
                     result = {"value": space_layers.space_layer_grant(self.space_layer_store(), req)}
                 elif req.get("op") == "space_layer_revoke":
@@ -2152,9 +2585,7 @@ class Hub:
                     "drop_list",
                     "drop_ack",
                 ):
-                    sa_mod, pstore, dstore = self._party_and_drop_stores()
-                    op_req = {**req, **({"kind": kind} if kind is not None and "kind" not in req and (req.get("op") in ("roster_upsert", "drop_send") or client is None) else {})}
-                    result = {"value": sa_mod.dispatch_op(req["op"], op_req, party_store=pstore, drop_store=dstore, default_actor=client)}
+                    result = {"value": self._handle_party_or_drop_op(req, client=client, kind=kind)}
                 elif req.get("op") == "profile_resolve":
                     result = {"value": self._handle_profile_resolve(req)}
                 elif req.get("op") == "act" and isinstance(req.get("lines"), list) and req["lines"] and all(

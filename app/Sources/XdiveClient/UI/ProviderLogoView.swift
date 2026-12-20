@@ -99,6 +99,9 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         "claude": "anthropic",
         "claude-code": "anthropic",
         "claude code": "anthropic",
+        "claudeagent": "anthropic",
+        "claude-agent": "anthropic",
+        "claude_agent": "anthropic",
         "gemini": "gemini",
         "google": "gemini",
         "google-gemini": "gemini",
@@ -152,7 +155,7 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
 
     private static let tokenAliases: [(tokens: Set<String>, canonical: String)] = [
         (["antigravity", "agy"], "antigravity"),
-        (["claude", "anthropic", "sonnet", "opus", "haiku"], "anthropic"),
+        (["claude", "claudeagent", "anthropic", "sonnet", "opus", "haiku"], "anthropic"),
         (["openai", "chatgpt", "codex", "gpt"], "openai"),
         (["gemini", "google"], "gemini"),
         (["opencode"], "opencode"),
@@ -209,6 +212,16 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
     private static let originalColorAppIconIds: Set<String> = [
         "t3-code", "aider",
     ]
+
+    /// Multi-provider container IDE/harnesses that host arbitrary AI model providers.
+    /// Never allowed to override a more specific model/provider inferred from actor metadata.
+    public static let hostHarnessIds: Set<String> = [
+        "t3-code",
+    ]
+
+    public var isHostHarness: Bool {
+        Self.hostHarnessIds.contains(rawValue)
+    }
 
     /// Human-readable brand label (uses curated casing when known, else clean title-case of the slug).
     public var displayName: String {
@@ -325,8 +338,27 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
 
     /// Infers a provider brand from an explicit provider tag (open: accepts ANY unseen provider ID),
     /// else passively from known tokens/assets in `actorId` or `actorName`.
+    /// Container host harnesses (such as `t3-code`) never override a known model/provider present
+    /// in `actorId` or `actorName`.
     public static func infer(actorId: String, actorName: String? = nil, explicitProvider: String? = nil) -> ProviderBrand? {
-        if let explicit = resolve(explicitProvider) { return explicit }
+        if let explicit = resolve(explicitProvider) {
+            if !explicit.isHostHarness {
+                return explicit
+            }
+            if let fromId = resolveKnown(actorId), !fromId.isHostHarness, fromId != .custom {
+                return fromId
+            }
+            if let fromName = resolveKnown(actorName), !fromName.isHostHarness, fromName != .custom {
+                return fromName
+            }
+            return explicit
+        }
+        if let fromId = resolveKnown(actorId), !fromId.isHostHarness, fromId != .custom {
+            return fromId
+        }
+        if let fromName = resolveKnown(actorName), !fromName.isHostHarness, fromName != .custom {
+            return fromName
+        }
         if let fromId = resolveKnown(actorId) { return fromId }
         if let fromName = resolveKnown(actorName) { return fromName }
         return nil

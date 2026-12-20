@@ -39,6 +39,7 @@ import os
 import re
 import secrets
 import shlex
+import sqlite3
 import subprocess
 import sys
 import time
@@ -249,7 +250,13 @@ _PROVIDER_ALIASES: dict[str, str] = {
     "claude": "claude",
     "claude-code": "claude",
     "claude code": "claude",
+    "claudeagent": "claude",
+    "claude-agent": "claude",
+    "claude_agent": "claude",
     "anthropic": "claude",
+    "sonnet": "claude",
+    "opus": "claude",
+    "haiku": "claude",
     "codex": "codex",
     "openai": "openai",
     "chatgpt": "openai",
@@ -267,6 +274,8 @@ _PROVIDER_ALIASES: dict[str, str] = {
     "cursor-agent": "cursor",
     "gemini": "gemini",
     "google": "gemini",
+    "google-gemini": "gemini",
+    "google gemini": "gemini",
     "aider": "aider",
     "goose": "goose",
     "windsurf": "windsurf",
@@ -278,12 +287,158 @@ _PROVIDER_ALIASES: dict[str, str] = {
     "groq": "groq",
 }
 
+# Multi-provider container harnesses (IDEs/thread hosts) that run arbitrary underlying models/providers.
+# Their host id is kept in `harness_id`, NEVER allowed to override an actor's actual model/provider badge.
+_HOST_HARNESS_PROVIDERS: frozenset[str] = frozenset({"t3-code"})
+
 _WHERE_PROVIDER_KEYS: tuple[tuple[str, str, str], ...] = (
     ("AGY_CONVERSATION_ID", "antigravity", "antigravity"),
-    ("T3CODE_THREAD_ID", "t3-code", "t3-code"),
     ("CLAUDE_CODE_SESSION_ID", "claude", "claude-code"),
     ("CODEX_SESSION_ID", "codex", "codex"),
+    ("T3CODE_THREAD_ID", "t3-code", "t3-code"),
 )
+
+_T3_STATE_PROVIDER_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
+_T3_STATE_PROVIDER_TTL_S = 5.0
+
+
+def _default_t3_state_dbs() -> list[Path]:
+    env = os.environ.get("ACTOR_T3_STATE_DBS")
+    if env:
+        return [Path(p).expanduser() for p in env.split(os.pathsep) if p.strip()]
+    base = Path.home() / ".t3" / "userdata"
+    return [base / "statev2.sqlite", base / "state.sqlite"]
+
+
+def _is_specific_model_provider(provider: str | None) -> bool:
+    return bool(provider and provider != "custom" and provider not in _HOST_HARNESS_PROVIDERS)
+
+
+def _extract_provider_from_model_json(raw_json: Any) -> str | None:
+    if not raw_json:
+        return None
+    data = raw_json
+    if isinstance(raw_json, str):
+        try:
+            data = json.loads(raw_json)
+        except ValueError:
+            return None
+    if not isinstance(data, dict):
+        return None
+    candidates: list[Any] = []
+    ms = data.get("modelSelection") or data.get("model_selection")
+    if isinstance(ms, dict):
+        candidates.extend([ms.get("provider"), ms.get("instanceId"), ms.get("driver"), ms.get("model")])
+    candidates.extend([data.get("provider"), data.get("defaultProvider"), data.get("driver"), data.get("model")])
+    for cand in candidates:
+        if isinstance(cand, str) and cand.strip():
+            norm = normalize_provider(cand, default="")
+            if _is_specific_model_provider(norm):
+                return norm
+    return None
+
+
+def resolve_t3_thread_provider(
+    thread_id: str | None,
+    *,
+    state_db_paths: Iterable[Path] | None = None,
+    ttl_s: float = _T3_STATE_PROVIDER_TTL_S,
+) -> str | None:
+    """Read-only lookup of the actual model/provider running inside a T3 Code thread.
+
+    Queries T3 Code's local SQLite projection tables (`statev2.sqlite` / `state.sqlite`)
+    in read-only URI mode without blocking or mutating the database.
+    """
+    tid = str(thread_id or "").strip()
+    if not tid:
+        return None
+    dbs = list(state_db_paths) if state_db_paths is not None else _default_t3_state_dbs()
+    now_mono = time.monotonic()
+
+    for db_path in dbs:
+        path = Path(db_path).expanduser()
+        if not path.is_file():
+            continue
+        cache_key = (str(path), tid)
+        cached = _T3_STATE_PROVIDER_CACHE.get(cache_key)
+        if cached is not None and (now_mono - cached[0]) < ttl_s:
+            if cached[1] is not None:
+                return cached[1]
+            continue
+
+        resolved: str | None = None
+        con: sqlite3.Connection | None = None
+        try:
+            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.4)
+            cur = con.cursor()
+            tables = {
+                str(r[0])
+                for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                if r and r[0]
+            }
+
+            if "orchestration_v2_projection_provider_threads" in tables:
+                rows = cur.execute(
+                    "SELECT provider, driver, payload_json FROM orchestration_v2_projection_provider_threads "
+                    "WHERE thread_id = ? "
+                    "ORDER BY (status = 'active') DESC, COALESCE(last_run_ordinal, -1) DESC, updated_at DESC LIMIT 3",
+                    (tid,),
+                ).fetchall()
+                for prov_raw, drv_raw, pj in rows:
+                    for cand in (prov_raw, drv_raw):
+                        norm = normalize_provider(str(cand or ""), default="")
+                        if _is_specific_model_provider(norm):
+                            resolved = norm
+                            break
+                    if resolved is None:
+                        resolved = _extract_provider_from_model_json(pj)
+                    if resolved is not None:
+                        break
+
+            if resolved is None and "orchestration_v2_projection_threads" in tables:
+                row = cur.execute(
+                    "SELECT default_provider, payload_json FROM orchestration_v2_projection_threads "
+                    "WHERE thread_id = ? LIMIT 1",
+                    (tid,),
+                ).fetchone()
+                if row:
+                    norm = normalize_provider(str(row[0] or ""), default="")
+                    if _is_specific_model_provider(norm):
+                        resolved = norm
+                    else:
+                        resolved = _extract_provider_from_model_json(row[1])
+
+            if resolved is None and "projection_thread_sessions" in tables:
+                row = cur.execute(
+                    "SELECT provider_name FROM projection_thread_sessions "
+                    "WHERE thread_id = ? ORDER BY updated_at DESC LIMIT 1",
+                    (tid,),
+                ).fetchone()
+                if row:
+                    norm = normalize_provider(str(row[0] or ""), default="")
+                    if _is_specific_model_provider(norm):
+                        resolved = norm
+
+            if resolved is None and "projection_threads" in tables:
+                row = cur.execute(
+                    "SELECT model_selection_json FROM projection_threads WHERE thread_id = ? LIMIT 1",
+                    (tid,),
+                ).fetchone()
+                if row:
+                    resolved = _extract_provider_from_model_json(row[0])
+        except sqlite3.Error:
+            resolved = None
+        finally:
+            if con is not None:
+                try:
+                    con.close()
+                except sqlite3.Error:
+                    pass
+
+        _T3_STATE_PROVIDER_CACHE[cache_key] = (now_mono, resolved)
+        if resolved is not None:
+            return resolved
+    return None
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._:-]+")
 _ANON_MCP_TRANSPORT_RE = re.compile(r"^mcp_[0-9a-f]{12,}$", re.IGNORECASE)
@@ -1533,6 +1688,7 @@ def discover_t3_threads(
     wall_clock: Callable[[], float] = time.time,
     clock: Callable[[], float] = time.monotonic,
     active_window_s: float = DEFAULT_ACTIVE_WINDOW_S,
+    t3_thread_provider_resolver: Callable[[str], str | None] | None = None,
 ) -> list[LiveActor]:
     """Read-only discovery of active T3 Code threads."""
     wall_now = wall_clock()
@@ -1559,7 +1715,19 @@ def discover_t3_threads(
                 raw_status = str(row.get("status") or "idle").strip().lower()
                 status = "working" if raw_status in ("working", "running", "active", "busy") else "idle"
                 name = str(row.get("name") or row.get("title") or f"T3 Thread · {tid[:8]}").strip()
-                provider = normalize_provider(row.get("provider"), default="t3-code")
+                provider = normalize_provider(row.get("provider"), default="")
+                if not _is_specific_model_provider(provider):
+                    for field_key in ("model_provider", "driver", "model"):
+                        cand = normalize_provider(row.get(field_key), default="")
+                        if _is_specific_model_provider(cand):
+                            provider = cand
+                            break
+                if not _is_specific_model_provider(provider) and t3_thread_provider_resolver is not None:
+                    resolved = t3_thread_provider_resolver(tid)
+                    if _is_specific_model_provider(resolved):
+                        provider = resolved  # type: ignore[assignment]
+                if not provider:
+                    provider = "t3-code"
                 actors.append(
                     LiveActor(
                         id=f"t3:{tid}",
@@ -1591,31 +1759,73 @@ def _session_id_from_where(where: dict[str, str]) -> str | None:
     return None
 
 
-def _provider_from_listener(listener: Any) -> tuple[str, str | None]:
+def _provider_from_listener(
+    listener: Any,
+    *,
+    seat: dict[str, Any] | None = None,
+    t3_thread_provider_resolver: Callable[[str], str | None] | None = None,
+) -> tuple[str, str | None]:
+    host_harness: str | None = None
+    where = listener.where if isinstance(getattr(listener, "where", None), dict) else {}
+    if where.get("T3CODE_THREAD_ID"):
+        host_harness = "t3-code"
+
+    # 1. Explicit non-host provider always wins.
     explicit = getattr(listener, "provider", None)
     if explicit:
         prov = normalize_provider(explicit)
-        return prov, _harness_for_provider(prov)
-    if listener.where:
-        for key, prov, hid in _WHERE_PROVIDER_KEYS:
-            if listener.where.get(key):
-                return prov, hid
+        if _is_specific_model_provider(prov):
+            return prov, host_harness or _harness_for_provider(prov)
+        if prov in _HOST_HARNESS_PROVIDERS and host_harness is None:
+            host_harness = prov
+
+    # 2. Specific non-host session environment keys (AGY_CONVERSATION_ID, CLAUDE_CODE_SESSION_ID, CODEX_SESSION_ID).
+    for key, prov, hid in _WHERE_PROVIDER_KEYS:
+        if prov in _HOST_HARNESS_PROVIDERS:
+            continue
+        if where.get(key):
+            return prov, host_harness or hid
+
+    # 3. MCP clientInfo / listener.kind (e.g. "codex-mcp-client", "claude-code", "antigravity", "gemini").
     if listener.kind:
         prov = normalize_provider(listener.kind, default="")
-        if prov:
-            return prov, _harness_for_provider(prov)
+        if _is_specific_model_provider(prov):
+            return prov, host_harness or _harness_for_provider(prov)
+        if prov in _HOST_HARNESS_PROVIDERS and host_harness is None:
+            host_harness = prov
+
+    # 4. Persisted seat provider metadata when non-host.
+    if isinstance(seat, dict) and seat.get("provider"):
+        prov = normalize_provider(str(seat["provider"]), default="")
+        if _is_specific_model_provider(prov):
+            return prov, host_harness or _harness_for_provider(prov)
+
+    # 5. Live T3 Code thread projection lookup (`statev2.sqlite` / `state.sqlite`) so threads running
+    #    Gemini/Antigravity, Codex, or Claude inside T3 Code show their real model/provider badge.
+    t3_thread_id = where.get("T3CODE_THREAD_ID")
+    if t3_thread_id and t3_thread_provider_resolver is not None:
+        resolved = t3_thread_provider_resolver(str(t3_thread_id))
+        if _is_specific_model_provider(resolved):
+            assert resolved is not None
+            return resolved, host_harness or "t3-code"
+
+    # 6. Actor display name token fallback.
     if listener.name:
         if listener.name.strip().lower() == "neon":
-            return "antigravity", "antigravity"
+            return "antigravity", host_harness or "antigravity"
         prov = normalize_provider(listener.name, default="")
-        if prov:
-            return prov, _harness_for_provider(prov)
+        if _is_specific_model_provider(prov):
+            return prov, host_harness or _harness_for_provider(prov)
+
+    if host_harness:
+        return host_harness, host_harness
     return "custom", None
 
 
 def _harness_for_provider(provider: str) -> str | None:
     return {
         "antigravity": "antigravity",
+        "gemini": "antigravity",
         "claude": "claude-code",
         "codex": "codex",
         "openai": "codex",
@@ -1635,6 +1845,7 @@ def discover_socket_actors(
     active_wakes: set[str] | None = None,
     is_busy: Callable[[str], bool] | None = None,
     clock: Callable[[], float] = time.monotonic,
+    t3_thread_provider_resolver: Callable[[str], str | None] | None = None,
 ) -> list[LiveActor]:
     """Project live socket-connected (`present` / `listen`) listeners into LiveActors."""
     if hearing is None:
@@ -1649,9 +1860,13 @@ def discover_socket_actors(
         # Never show the bare connection as a duplicate when a named agent shares it.
         if "#" not in listener.client and listener.client in named_bases and not listener.listens:
             continue
-        provider, harness_id = _provider_from_listener(listener)
-        session_id = _session_id_from_where(listener.where)
         seat = hearing._seat_shown(listener)  # read-only lookup, never creates a seat
+        provider, harness_id = _provider_from_listener(
+            listener,
+            seat=seat,
+            t3_thread_provider_resolver=t3_thread_provider_resolver,
+        )
+        session_id = _session_id_from_where(listener.where)
         explicit_label = listener.name or (seat or {}).get("name")
         display_name = explicit_label or listener.kind or listener.client
         # Hide unnamed internal `xdive.cli mcp` transport bridge sockets (`mcp_<hex>`).
@@ -1734,6 +1949,7 @@ class LiveActorRegistry:
         active_wakes: set[str] | None = None,
         antigravity_roots: list[Path] | None = None,
         t3_roots: list[Path] | None = None,
+        t3_state_dbs: list[Path] | None = None,
         process_scanner: Callable[[], list[ProcessInfo]] | None = None,
         cwd_reader: Callable[[int], str | None] | None = None,
         harness_catalog: list[dict[str, Any]] | None = None,
@@ -1759,6 +1975,7 @@ class LiveActorRegistry:
             list(antigravity_roots) if antigravity_roots is not None else _default_antigravity_roots()
         )
         self.t3_roots = list(t3_roots) if t3_roots is not None else _default_t3_roots()
+        self.t3_state_dbs = list(t3_state_dbs) if t3_state_dbs is not None else _default_t3_state_dbs()
         self.process_scanner = process_scanner if process_scanner is not None else default_process_scanner
         self.cwd_reader = cwd_reader
         self._harness_catalog = harness_catalog
@@ -1890,7 +2107,9 @@ class LiveActorRegistry:
         if merged.on_call or merged.pinned or primary.active_strip or secondary.active_strip:
             merged.active_strip = True
             merged.is_idle_zombie = False
-        if merged.provider == "custom" and secondary.provider != "custom":
+        if not _is_specific_model_provider(merged.provider) and _is_specific_model_provider(secondary.provider):
+            merged.provider = secondary.provider
+        elif merged.provider == "custom" and secondary.provider != "custom":
             merged.provider = secondary.provider
         if not merged.working_on and secondary.working_on:
             merged.working_on = secondary.working_on
@@ -1987,11 +2206,13 @@ class LiveActorRegistry:
 
     def _collect_fresh(self) -> list[LiveActor]:
         """Collect actors from all real sources in priority order and deduplicate cleanly."""
+        t3_provider_resolver = lambda tid: resolve_t3_thread_provider(tid, state_db_paths=self.t3_state_dbs)
         socket_actors = discover_socket_actors(
             hearing=self.hearing,
             active_wakes=self.active_wakes,
             is_busy=self._is_busy,
             clock=self.clock,
+            t3_thread_provider_resolver=t3_provider_resolver,
         )
         agy_actors = discover_antigravity_actors(
             roots=self.antigravity_roots,
@@ -2005,6 +2226,7 @@ class LiveActorRegistry:
             wall_clock=self.wall_clock,
             clock=self.clock,
             active_window_s=self.active_window_s,
+            t3_thread_provider_resolver=t3_provider_resolver,
         )
         proc_actors = discover_process_actors(
             harness_catalog=self.harness_catalog,

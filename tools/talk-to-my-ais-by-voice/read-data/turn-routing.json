@@ -2,7 +2,7 @@
   "about": "DATA-driven rules for unified voice turn routing, intent classification, addressing, and AckMode x DeliverySet policy. Consumed by native Rust turn-router and thin Python/Swift adapters (zero hardcoded regexes or closed session-id lists in code).",
   "default_scope": "all_on_call",
   "conversation_s": 180.0,
-  "fast_tier_policy": "silent_on_agent_delivery",
+  "fast_tier_policy": "silent_ack",
   "anonymous_mcp_default_policy": "fallback_only",
   "turn_release": {
     "about": "DATA-driven Turn-Release Policy across all voice surfaces (live voice calls, coding/turn-based agent chats, multiplayer rooms, deliberate dictation). Open profile map with zero closed enums: users, profiles, or surfaces can select any profile id or supply custom profiles/overrides in DATA.",
@@ -94,9 +94,9 @@
       ";",
       ":",
       "-",
-      "—",
-      "–",
-      "…"
+      "\u2014",
+      "\u2013",
+      "\u2026"
     ],
     "incomplete_trailing_words": [
       "actually",
@@ -174,7 +174,7 @@
   },
   "all_actor_patterns": [
     "\\b(?:every|all)\\b(?:\\s+of)?(?:\\s+the)?\\s+(?:ai|ais|agent|agents|assistant|assistants|you|team)\\b",
-    "\\b(?:everyone|everybody|tout\\s+le\\s+monde|todos|الجميع)\\b",
+    "\\b(?:everyone|everybody|tout\\s+le\\s+monde|todos|\u0627\u0644\u062c\u0645\u064a\u0639)\\b",
     "^\\s*(?:hey\\s+|hi\\s+|ok(?:ay)?\\s+|to\\s+)?all\\s*[,:!]"
   ],
   "fit": {
@@ -262,8 +262,18 @@
       "modality": "voice_phrase",
       "match_kind": "exact",
       "pattern": "undock",
-      "patterns": ["undock popover", "tear off"],
-      "operations": [{"op": "surface_undock", "params": {"anchor": "floating"}}],
+      "patterns": [
+        "undock popover",
+        "tear off"
+      ],
+      "operations": [
+        {
+          "op": "surface_undock",
+          "params": {
+            "anchor": "floating"
+          }
+        }
+      ],
       "scope": "surface",
       "require_speaker_match": false,
       "enabled": true,
@@ -274,8 +284,18 @@
       "modality": "voice_phrase",
       "match_kind": "exact",
       "pattern": "dock",
-      "patterns": ["dock popover", "snap back"],
-      "operations": [{"op": "surface_dock", "params": {"anchor": "menubar"}}],
+      "patterns": [
+        "dock popover",
+        "snap back"
+      ],
+      "operations": [
+        {
+          "op": "surface_dock",
+          "params": {
+            "anchor": "menubar"
+          }
+        }
+      ],
       "scope": "surface",
       "require_speaker_match": false,
       "enabled": true,
@@ -286,8 +306,17 @@
       "modality": "voice_phrase",
       "match_kind": "exact",
       "pattern": "show everyone",
-      "patterns": ["show all surfaces"],
-      "operations": [{"op": "surface_viewer_mode", "params": {"mode": "all"}}],
+      "patterns": [
+        "show all surfaces"
+      ],
+      "operations": [
+        {
+          "op": "surface_viewer_mode",
+          "params": {
+            "mode": "all"
+          }
+        }
+      ],
       "scope": "surface",
       "require_speaker_match": false,
       "enabled": true,
@@ -298,8 +327,17 @@
       "modality": "voice_phrase",
       "match_kind": "exact",
       "pattern": "quiet mode",
-      "patterns": ["do not disturb"],
-      "operations": [{"op": "profile_overlay_activate", "params": {"overlay": "quiet"}}],
+      "patterns": [
+        "do not disturb"
+      ],
+      "operations": [
+        {
+          "op": "profile_overlay_activate",
+          "params": {
+            "overlay": "quiet"
+          }
+        }
+      ],
       "scope": "profile",
       "require_speaker_match": false,
       "enabled": true,
@@ -310,7 +348,14 @@
       "modality": "voice_phrase",
       "match_kind": "exact",
       "pattern": "party open",
-      "operations": [{"op": "party_set_policy", "params": {"policy": "open"}}],
+      "operations": [
+        {
+          "op": "party_set_policy",
+          "params": {
+            "policy": "open"
+          }
+        }
+      ],
       "scope": "party",
       "require_speaker_match": true,
       "enabled": true,
@@ -321,7 +366,14 @@
       "modality": "voice_phrase",
       "match_kind": "exact",
       "pattern": "party knock",
-      "operations": [{"op": "party_set_policy", "params": {"policy": "knock"}}],
+      "operations": [
+        {
+          "op": "party_set_policy",
+          "params": {
+            "policy": "knock"
+          }
+        }
+      ],
       "scope": "party",
       "require_speaker_match": true,
       "enabled": true,
@@ -332,7 +384,14 @@
       "modality": "voice_phrase",
       "match_kind": "exact",
       "pattern": "party lock",
-      "operations": [{"op": "party_set_policy", "params": {"policy": "lock"}}],
+      "operations": [
+        {
+          "op": "party_set_policy",
+          "params": {
+            "policy": "lock"
+          }
+        }
+      ],
       "scope": "party",
       "require_speaker_match": true,
       "enabled": true,

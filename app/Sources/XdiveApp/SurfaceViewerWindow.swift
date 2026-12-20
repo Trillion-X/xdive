@@ -5,6 +5,158 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
+// MARK: - Surface Viewer Chrome & Responsive Action Layout Constants
+
+/// Pure, unit-testable chrome geometry constants for the unified Surface Viewer window.
+enum SurfaceViewerChrome {
+    /// Single tight unified titlebar/toolbar height (34-38pt target; zero double titlebar).
+    static let headerHeight: CGFloat = 36
+    /// Leading clearance for macOS window traffic lights inside the unified 36pt bar.
+    static let trafficLightLeadingClearance: CGFloat = 68
+}
+
+/// Pure, unit-testable responsive toolbar rule preventing `Talk`, `Drop`, `Focus`, `Grid`
+/// from ever clipping to `T` / `D` / `Fc` or wrapping onto a second line when a tile is narrow.
+enum SurfaceTileActionLayout {
+    /// Below this tile width, tile footer action buttons switch cleanly from icon+label
+    /// to icon-only buttons with crisp hover tooltips.
+    static let compactLabelThresholdWidth: CGFloat = 380
+
+    static func showsTextLabels(forTileWidth width: CGFloat) -> Bool {
+        width >= compactLabelThresholdWidth
+    }
+}
+
+// MARK: - Direct-on-Surface Drawing State (Normalized `0...1` Coordinates Per Actor Surface)
+
+/// One freehand stroke drawn directly over an actor's live surface preview in normalized `0...1` coordinates.
+struct SurfaceDrawingStroke: Equatable, Sendable, Identifiable {
+    let id: UUID
+    let colorHex: String
+    let lineWidth: CGFloat
+    var points: [CGPoint]
+
+    init(id: UUID = UUID(), colorHex: String, lineWidth: CGFloat = 3.0, points: [CGPoint] = []) {
+        self.id = id
+        self.colorHex = colorHex
+        self.lineWidth = lineWidth
+        self.points = points
+    }
+
+    func serialized() -> [String: Any] {
+        [
+            "id": id.uuidString,
+            "color": colorHex,
+            "width": Double(lineWidth),
+            "normalized": true,
+            "points": points.map { [Double(($0.x * 10000).rounded() / 10000), Double(($0.y * 10000).rounded() / 10000)] },
+        ]
+    }
+}
+
+/// Pure, unit-testable state machine for direct-on-surface drawing inside `ActorSurfaceTileView`.
+struct SurfaceDrawingState: Equatable, Sendable {
+    struct Swatch: Equatable, Sendable, Identifiable {
+        let id: String
+        let label: String
+        let hex: String
+        let srgb: UInt32
+    }
+
+    static let swatches: [Swatch] = [
+        Swatch(id: "red", label: "Red ink", hex: "#FF3B30", srgb: 0xFF3B30),
+        Swatch(id: "amber", label: "Amber ink", hex: "#F59E0B", srgb: 0xF59E0B),
+        Swatch(id: "sky", label: "Blue ink", hex: "#0EA5E9", srgb: 0x0EA5E9),
+        Swatch(id: "green", label: "Green ink", hex: "#22C55E", srgb: 0x22C55E),
+    ]
+
+    var selectedColorHex: String = swatches[0].hex
+    var lineWidth: CGFloat = 3.0
+    var strokes: [SurfaceDrawingStroke] = []
+    var activeStroke: SurfaceDrawingStroke? = nil
+
+    var hasStrokes: Bool {
+        !strokes.isEmpty || (activeStroke?.points.isEmpty == false)
+    }
+
+    var strokeCount: Int {
+        strokes.count + (activeStroke != nil ? 1 : 0)
+    }
+
+    static func clampNormalized(_ pt: CGPoint) -> CGPoint {
+        CGPoint(
+            x: min(1, max(0, pt.x.isFinite ? pt.x : 0)),
+            y: min(1, max(0, pt.y.isFinite ? pt.y : 0))
+        )
+    }
+
+    mutating func beginStroke(at normalizedPoint: CGPoint) {
+        let clamped = Self.clampNormalized(normalizedPoint)
+        activeStroke = SurfaceDrawingStroke(
+            colorHex: selectedColorHex,
+            lineWidth: lineWidth,
+            points: [clamped]
+        )
+    }
+
+    mutating func appendPoint(_ normalizedPoint: CGPoint) {
+        let clamped = Self.clampNormalized(normalizedPoint)
+        if activeStroke == nil {
+            beginStroke(at: clamped)
+            return
+        }
+        if let last = activeStroke?.points.last {
+            let dx = clamped.x - last.x
+            let dy = clamped.y - last.y
+            if hypot(dx, dy) < 0.0025 { return }
+        }
+        activeStroke?.points.append(clamped)
+    }
+
+    mutating func finishStroke() {
+        guard let current = activeStroke else { return }
+        activeStroke = nil
+        guard !current.points.isEmpty else { return }
+        strokes.append(current)
+    }
+
+    mutating func undo() {
+        if activeStroke != nil {
+            activeStroke = nil
+            return
+        }
+        if !strokes.isEmpty {
+            strokes.removeLast()
+        }
+    }
+
+    mutating func clear() {
+        activeStroke = nil
+        strokes.removeAll()
+    }
+
+    func serializedPayload() -> [[String: Any]] {
+        var all = strokes
+        if let active = activeStroke, !active.points.isEmpty {
+            all.append(active)
+        }
+        return all.map { $0.serialized() }
+    }
+
+    static func color(forHex hex: String) -> Color {
+        if let swatch = swatches.first(where: { $0.hex.caseInsensitiveCompare(hex) == .orderedSame }) {
+            let h = swatch.srgb
+            return Color(
+                .sRGB,
+                red: Double((h >> 16) & 0xFF) / 255.0,
+                green: Double((h >> 8) & 0xFF) / 255.0,
+                blue: Double(h & 0xFF) / 255.0
+            )
+        }
+        return Color(.sRGB, red: 1.0, green: 0.23, blue: 0.19)
+    }
+}
+
 // MARK: - Adaptive `1 / K / All` Surface Viewer Layout Math
 
 /// Pure, unit-testable adaptive grid calculator for `1 / K / All` live actor surfaces.
@@ -26,8 +178,8 @@ enum SurfaceViewerLayout {
             return SurfaceViewerGridSpec(
                 columns: 1,
                 rows: 1,
-                idealWindowSize: CGSize(width: 560, height: 390),
-                minWindowSize: CGSize(width: 400, height: 290),
+                idealWindowSize: CGSize(width: 640, height: 430),
+                minWindowSize: CGSize(width: 420, height: 300),
                 captureMaxEdgePx: 1280,
                 targetFPS: 30,
                 isSinglePiP: true
@@ -36,7 +188,7 @@ enum SurfaceViewerLayout {
             return SurfaceViewerGridSpec(
                 columns: 2,
                 rows: 1,
-                idealWindowSize: CGSize(width: 820, height: 400),
+                idealWindowSize: CGSize(width: 860, height: 420),
                 minWindowSize: CGSize(width: 560, height: 300),
                 captureMaxEdgePx: 720,
                 targetFPS: 12,
@@ -46,7 +198,7 @@ enum SurfaceViewerLayout {
             return SurfaceViewerGridSpec(
                 columns: 2,
                 rows: 2,
-                idealWindowSize: CGSize(width: 840, height: 580),
+                idealWindowSize: CGSize(width: 860, height: 590),
                 minWindowSize: CGSize(width: 580, height: 420),
                 captureMaxEdgePx: 640,
                 targetFPS: 8,
@@ -56,7 +208,7 @@ enum SurfaceViewerLayout {
             return SurfaceViewerGridSpec(
                 columns: 3,
                 rows: 2,
-                idealWindowSize: CGSize(width: 1060, height: 580),
+                idealWindowSize: CGSize(width: 1080, height: 590),
                 minWindowSize: CGSize(width: 720, height: 420),
                 captureMaxEdgePx: 520,
                 targetFPS: 6,
@@ -91,6 +243,8 @@ final class SurfaceViewerController: ObservableObject {
     @Published var attachments: [String: ActorSurfaceAttachment] = [:]
     @Published var availableWindows: [ActorSurfaceWindowCandidate] = []
     @Published var isVisible: Bool = false
+    /// Actor IDs currently in inline surface-draw mode (disables window-background drag while drawing).
+    @Published var activeDrawingActorIDs: Set<String> = []
 
     let surfaceHub: ActorSurfaceStreamHub
     private var topologyTask: Task<Void, Never>?
@@ -99,6 +253,7 @@ final class SurfaceViewerController: ObservableObject {
 
     var virtualDisplayAvailable: Bool { surfaceHub.virtualDisplayAvailable }
     var screenRecordingGranted: Bool { surfaceHub.screenRecordingGranted }
+    var isDrawingAnySurface: Bool { !activeDrawingActorIDs.isEmpty }
 
     init(appState: AppState, surfaceHub: ActorSurfaceStreamHub? = nil) {
         self.appState = appState
@@ -106,6 +261,14 @@ final class SurfaceViewerController: ObservableObject {
         self.surfaceHub = hub
         bindHub(hub)
         bindActors(appState)
+    }
+
+    func setDrawing(_ active: Bool, for actorID: String) {
+        if active {
+            activeDrawingActorIDs.insert(actorID)
+        } else {
+            activeDrawingActorIDs.remove(actorID)
+        }
     }
 
     private func bindHub(_ hub: ActorSurfaceStreamHub) {
@@ -214,6 +377,7 @@ final class SurfaceViewerController: ObservableObject {
 
     func stop() {
         isVisible = false
+        activeDrawingActorIDs.removeAll()
         topologyTask?.cancel()
         topologyTask = nil
         surfaceHub.stopAll()
@@ -279,7 +443,7 @@ final class SurfaceViewerController: ObservableObject {
 final class SurfaceViewerPanel: NSPanel {
     init(contentViewController: NSViewController) {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 390),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -304,11 +468,17 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
     private let state: AppState
     let controller: SurfaceViewerController
     private(set) var window: NSWindow?
+    private var drawingCancellable: AnyCancellable?
 
     init(state: AppState, surfaceHub: ActorSurfaceStreamHub? = nil) {
         self.state = state
         self.controller = SurfaceViewerController(appState: state, surfaceHub: surfaceHub)
         super.init()
+        self.drawingCancellable = controller.$activeDrawingActorIDs
+            .receive(on: RunLoop.main)
+            .sink { [weak self] activeIDs in
+                self?.window?.isMovableByWindowBackground = activeIDs.isEmpty
+            }
     }
 
     func show(actors: [ActorSeen]) {
@@ -319,6 +489,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         if let existing = window {
             existing.appearance = state.appearanceMode.nsAppearance
             existing.minSize = spec.minWindowSize
+            existing.isMovableByWindowBackground = !controller.isDrawingAnySurface
             existing.orderFront(nil)
             return
         }
@@ -329,6 +500,9 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
             onClose: { [weak self] in self?.close() }
         )
         let host = NSHostingController(rootView: root)
+        // Collapse macOS's default top titlebar safe-area inset so the single 36pt unified
+        // toolbar sits flush with the traffic lights (zero double top bar).
+        host.safeAreaRegions = []
         let panel = SurfaceViewerPanel(contentViewController: host)
         panel.appearance = state.appearanceMode.nsAppearance
         panel.minSize = spec.minWindowSize
@@ -391,55 +565,40 @@ struct SurfaceViewerView: View {
 
             if displayed.isEmpty {
                 emptyState
+            } else if spec.isSinglePiP, let only = displayed.first {
+                // Single-actor PiP fills available window height cleanly with ZERO forced scrollbars.
+                VStack(alignment: .leading, spacing: 8) {
+                    tileView(for: only, fillsAvailableHeight: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if !strip.idleZombies.isEmpty {
+                        quietZombiesDisclosure(strip.idleZombies)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if displayed.count <= 6 && !controller.showIdleZombies {
+                // Adaptive 2x1, 2x2, 3x2 grid fills viewport cleanly without scrollbars.
+                VStack(alignment: .leading, spacing: 8) {
+                    fittedMultiGrid(actors: displayed, columns: spec.columns, rows: spec.rows)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if !strip.idleZombies.isEmpty {
+                        quietZombiesDisclosure(strip.idleZombies)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
                         let gridColumns = Array(
-                            repeating: GridItem(.flexible(minimum: 220), spacing: 12),
+                            repeating: GridItem(.flexible(minimum: 220), spacing: 10),
                             count: spec.columns
                         )
-                        LazyVGrid(columns: gridColumns, spacing: 12) {
+                        LazyVGrid(columns: gridColumns, spacing: 10) {
                             ForEach(displayed, id: \.id) { actor in
-                                ActorSurfaceTileView(
-                                    actor: actor,
-                                    avatarKey: avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor),
-                                    connectedNames: state.connectedActorNames,
-                                    snapshot: controller.snapshots[actor.id],
-                                    feedState: controller.feedStates[actor.id],
-                                    attachment: controller.attachments[actor.id],
-                                    availableWindows: controller.availableWindows,
-                                    virtualDisplayAvailable: controller.virtualDisplayAvailable,
-                                    screenRecordingGranted: controller.screenRecordingGranted,
-                                    isSinglePiP: spec.isSinglePiP,
-                                    onTalk: { text in
-                                        await state.steerActor(actor, text: text)
-                                    },
-                                    onDrop: { note in
-                                        await state.sendQuickDrop(to: actor, text: note)
-                                    },
-                                    onOpenDraw: {
-                                        state.openDrawingAndLayersToolbar()
-                                    },
-                                    onAttachVirtualDisplay: {
-                                        _ = controller.attachVirtualDisplay(for: actor)
-                                    },
-                                    onAttachWindow: { candidate in
-                                        _ = controller.attachWindow(candidate, for: actor)
-                                    },
-                                    onDetachSurface: {
-                                        controller.detachSurface(for: actor.id)
-                                    },
-                                    onRefreshWindows: {
-                                        Task { await controller.refreshAvailableWindows() }
-                                    },
-                                    onFocus: {
-                                        if spec.isSinglePiP && strip.visible.count > 1 {
-                                            controller.showAll()
-                                        } else {
-                                            controller.focusActor(actor)
-                                        }
-                                    }
-                                )
+                                tileView(for: actor, fillsAvailableHeight: false)
                             }
                         }
 
@@ -447,29 +606,98 @@ struct SurfaceViewerView: View {
                             quietZombiesDisclosure(strip.idleZombies)
                         }
                     }
-                    .padding(16)
+                    .padding(10)
                 }
             }
         }
         .background(isDark ? Color(white: 0.08) : Color(white: 0.965))
+        .ignoresSafeArea(.container, edges: .top)
+    }
+
+    @ViewBuilder
+    private func fittedMultiGrid(actors: [ActorSeen], columns: Int, rows: Int) -> some View {
+        let safeCols = max(1, columns)
+        let rowChunks: [[ActorSeen]] = stride(from: 0, to: actors.count, by: safeCols).map { start in
+            Array(actors[start..<min(start + safeCols, actors.count)])
+        }
+        VStack(spacing: 10) {
+            ForEach(Array(rowChunks.enumerated()), id: \.offset) { _, rowActors in
+                HStack(spacing: 10) {
+                    ForEach(rowActors, id: \.id) { actor in
+                        tileView(for: actor, fillsAvailableHeight: true)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    if rowActors.count < safeCols {
+                        ForEach(0..<(safeCols - rowActors.count), id: \.self) { _ in
+                            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func tileView(for actor: ActorSeen, fillsAvailableHeight: Bool) -> some View {
+        ActorSurfaceTileView(
+            actor: actor,
+            avatarKey: avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor),
+            connectedNames: state.connectedActorNames,
+            snapshot: controller.snapshots[actor.id],
+            feedState: controller.feedStates[actor.id],
+            attachment: controller.attachments[actor.id],
+            availableWindows: controller.availableWindows,
+            virtualDisplayAvailable: controller.virtualDisplayAvailable,
+            screenRecordingGranted: controller.screenRecordingGranted,
+            isSinglePiP: spec.isSinglePiP,
+            fillsAvailableHeight: fillsAvailableHeight,
+            onTalk: { text in
+                await state.steerActor(actor, text: text)
+            },
+            onDrop: { note, strokes in
+                await state.sendQuickDrop(to: actor, text: note, strokes: strokes)
+            },
+            onDrawingModeChanged: { active in
+                controller.setDrawing(active, for: actor.id)
+            },
+            onAttachVirtualDisplay: {
+                _ = controller.attachVirtualDisplay(for: actor)
+            },
+            onAttachWindow: { candidate in
+                _ = controller.attachWindow(candidate, for: actor)
+            },
+            onDetachSurface: {
+                controller.detachSurface(for: actor.id)
+            },
+            onRefreshWindows: {
+                Task { await controller.refreshAvailableWindows() }
+            },
+            onFocus: {
+                if spec.isSinglePiP && strip.visible.count > 1 {
+                    controller.showAll()
+                } else {
+                    controller.focusActor(actor)
+                }
+            }
+        )
     }
 
     private var toolbarHeader: some View {
-        HStack(spacing: 10) {
-            Spacer().frame(width: 58) // clear macOS traffic lights cleanly
+        HStack(spacing: 8) {
+            Spacer().frame(width: SurfaceViewerChrome.trafficLightLeadingClearance)
 
-            XdiveMark(size: 18)
+            XdiveMark(size: 15)
 
             Text(headerTitle)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(P.ink)
                 .lineLimit(1)
 
             Text(surfaceCountSummary)
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(P.ink3)
-                .padding(.horizontal, 7)
-                .frame(height: 20)
+                .padding(.horizontal, 6)
+                .frame(height: 18)
                 .background(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).fill(P.glassWell))
 
             Spacer(minLength: 8)
@@ -505,8 +733,8 @@ struct SurfaceViewerView: View {
             .padding(2)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous).fill(P.glassWell))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
+        .frame(height: SurfaceViewerChrome.headerHeight)
     }
 
     private var surfaceCountSummary: String {
@@ -526,10 +754,10 @@ struct SurfaceViewerView: View {
     private func viewerModeButton(title: String, active: Bool, tooltip: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? P.ink : P.ink2)
-                .padding(.horizontal, 9)
-                .frame(height: 22)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
                 .background {
                     if active {
                         TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
@@ -565,7 +793,7 @@ struct SurfaceViewerView: View {
     }
 
     private func quietZombiesDisclosure(_ zombies: [ActorSeen]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(Theme.Motion.snappy) {
                     controller.showIdleZombies.toggle()
@@ -575,7 +803,7 @@ struct SurfaceViewerView: View {
                     Image(systemName: controller.showIdleZombies ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                     Text("Idle background terminals (\(zombies.count))")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                 }
                 .foregroundStyle(P.ink3)
             }
@@ -583,12 +811,12 @@ struct SurfaceViewerView: View {
             .xdiveTooltip("Quiet background terminals hidden from your live strip")
 
             if controller.showIdleZombies {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     ForEach(zombies, id: \.id) { z in
                         HStack(spacing: 8) {
                             Circle().fill(P.ink3.opacity(0.4)).frame(width: 6, height: 6)
                             Text(ActiveActors.shortName(for: z.name))
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(P.ink2)
                             if let work = z.working_on, !work.isEmpty {
                                 Text("· \(work)")
@@ -604,13 +832,87 @@ struct SurfaceViewerView: View {
                             .xdiveTooltip("Inspect \(ActiveActors.shortName(for: z.name))", visibleTriggerLabel: "View")
                         }
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                         .background(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).fill(P.glassWell))
                     }
                 }
             }
         }
-        .padding(.top, 4)
+        .padding(.top, 2)
+    }
+}
+
+// MARK: - AppKit First-Mouse Direct-on-Surface Drawing Input View
+
+/// Captures pointer drags directly over an actor's live surface preview in normalized `0...1` coordinates.
+/// Overrides `mouseDownCanMoveWindow` to `false` and `acceptsFirstMouse` to `true` so drawing NEVER
+/// drags the floating panel and NEVER hijacks the user's main desktop screen.
+final class SurfaceDrawInputNSView: NSView {
+    var onBegin: ((CGPoint) -> Void)?
+    var onDrag: ((CGPoint) -> Void)?
+    var onEnd: (() -> Void)?
+    var onEscape: (() -> Void)?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .crosshair)
+    }
+
+    private func normalizedPoint(for event: NSEvent) -> CGPoint {
+        let local = convert(event.locationInWindow, from: nil)
+        let w = max(1, bounds.width)
+        let h = max(1, bounds.height)
+        let nx = min(1, max(0, local.x / w))
+        // Convert AppKit bottom-left Y into top-left SwiftUI Canvas Y.
+        let ny = min(1, max(0, 1.0 - (local.y / h)))
+        return CGPoint(x: nx, y: ny)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onBegin?(normalizedPoint(for: event))
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        onDrag?(normalizedPoint(for: event))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        onEnd?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Escape
+            onEscape?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+private struct SurfaceDrawInputOverlay: NSViewRepresentable {
+    let onBegin: (CGPoint) -> Void
+    let onDrag: (CGPoint) -> Void
+    let onEnd: () -> Void
+    let onEscape: () -> Void
+
+    func makeNSView(context: Context) -> SurfaceDrawInputNSView {
+        let view = SurfaceDrawInputNSView(frame: .zero)
+        view.onBegin = onBegin
+        view.onDrag = onDrag
+        view.onEnd = onEnd
+        view.onEscape = onEscape
+        return view
+    }
+
+    func updateNSView(_ nsView: SurfaceDrawInputNSView, context: Context) {
+        nsView.onBegin = onBegin
+        nsView.onDrag = onDrag
+        nsView.onEnd = onEnd
+        nsView.onEscape = onEscape
     }
 }
 
@@ -627,9 +929,10 @@ struct ActorSurfaceTileView: View {
     let virtualDisplayAvailable: Bool
     let screenRecordingGranted: Bool
     let isSinglePiP: Bool
+    var fillsAvailableHeight: Bool = true
     let onTalk: (String) async -> Bool
-    let onDrop: (String) async -> Bool
-    let onOpenDraw: () -> Void
+    let onDrop: (String, [[String: Any]]) async -> Bool
+    var onDrawingModeChanged: (Bool) -> Void = { _ in }
     let onAttachVirtualDisplay: () -> Void
     let onAttachWindow: (ActorSurfaceWindowCandidate) -> Void
     let onDetachSurface: () -> Void
@@ -640,7 +943,30 @@ struct ActorSurfaceTileView: View {
     @ViewState private var draftText: String = ""
     @ViewState private var sending: Bool = false
     @ViewState private var flashNote: String? = nil
+    @ViewState private var flashIsError: Bool = false
+    @ViewState private var isDrawingOnSurface: Bool = false
+    @ViewState private var drawingState = SurfaceDrawingState()
+    @ViewState private var escMonitor: Any? = nil
+    @ViewState private var tileWidth: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.popoverShotStatic) private var shotStatic
+
+    private var effectiveTileWidth: CGFloat {
+        tileWidth > 1 ? tileWidth : (isSinglePiP ? 580 : 340)
+    }
+
+    private var showsActionLabels: Bool {
+        SurfaceTileActionLayout.showsTextLabels(forTileWidth: effectiveTileWidth)
+    }
+
+    private var canSubmitComposer: Bool {
+        if sending { return false }
+        let hasText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if activeComposer == "drop" {
+            return hasText || drawingState.hasStrokes
+        }
+        return hasText
+    }
 
     private var hasVirtualDisplay: Bool {
         snapshot?.providerID == "virtual_display"
@@ -689,47 +1015,106 @@ struct ActorSurfaceTileView: View {
     var body: some View {
         let isDark = colorScheme == .dark
         let cardShape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        let previewShape = RoundedRectangle(cornerRadius: Theme.Radius.card - 4, style: .continuous)
 
         VStack(alignment: .leading, spacing: 0) {
-            // Surface preview area (real live isolated frame OR honest live activity canvas — never a black box or mock frame)
-            ZStack(alignment: .top) {
+            // Surface preview area: full aspect-fit frame (ZERO cropping, ZERO forced scrolling)
+            // + direct-on-surface drawing overlay scoped to THIS actor's surface.
+            ZStack {
                 if let snapshot {
-                    Image(decorative: snapshot.image, scale: 1.0)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: isSinglePiP ? 220 : 148, maxHeight: isSinglePiP ? 320 : 196)
-                        .clipped()
+                    ZStack {
+                        (isDark ? Color.black.opacity(0.48) : Color.black.opacity(0.06))
+                        Image(decorative: snapshot.image, scale: 1.0)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: fillsAvailableHeight ? .infinity : nil)
+                    .frame(minHeight: isSinglePiP ? 180 : 128, maxHeight: fillsAvailableHeight ? .infinity : 204)
                 } else {
                     liveActivityCanvas(isDark: isDark)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: isSinglePiP ? 220 : 148, maxHeight: isSinglePiP ? 320 : 196)
+                        .frame(maxWidth: .infinity, maxHeight: fillsAvailableHeight ? .infinity : nil)
+                        .frame(minHeight: isSinglePiP ? 180 : 128, maxHeight: fillsAvailableHeight ? .infinity : 204)
+                }
+
+                // Rendered freehand strokes directly over this actor's live surface preview
+                if drawingState.hasStrokes {
+                    surfaceStrokesCanvas
+                        .allowsHitTesting(false)
+                }
+
+                // Active direct-on-surface input capture (only for this actor's preview, never user's main desktop)
+                if isDrawingOnSurface && !shotStatic {
+                    SurfaceDrawInputOverlay(
+                        onBegin: { pt in drawingState.beginStroke(at: pt) },
+                        onDrag: { pt in drawingState.appendPoint(pt) },
+                        onEnd: { drawingState.finishStroke() },
+                        onEscape: { exitDrawingMode() }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
                 // Top overlay bar: actor status capsule (left) + honest surface source badge (right)
-                HStack(spacing: 6) {
-                    HStack(spacing: 5) {
-                        Circle().fill(statusColor).frame(width: 6, height: 6)
-                        Text(projection.statusLabel)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(P.ink)
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 5) {
+                            Circle().fill(statusColor).frame(width: 6, height: 6)
+                            Text(projection.statusLabel)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(P.ink)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.5))
+
+                        if isDrawingOnSurface {
+                            HStack(spacing: 4) {
+                                Image(systemName: "pencil.tip")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(SurfaceDrawingState.color(forHex: drawingState.selectedColorHex))
+                                Text("Drawing on \(projection.spokenName)")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(P.ink)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(P.canopy.opacity(0.65), lineWidth: 0.75))
+                        }
+
+                        Spacer(minLength: 6)
+
+                        surfaceSourceBadge
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.5))
+                    .padding(8)
 
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 0)
 
-                    surfaceSourceBadge
+                    // Compact in-surface drawing controls bar (swatches, Undo, Clear, Done / Esc)
+                    if isDrawingOnSurface {
+                        surfaceDrawingControlsBar
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 8)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 }
-                .padding(10)
             }
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card - 4, style: .continuous))
+            .overlay {
+                if isDrawingOnSurface {
+                    previewShape
+                        .strokeBorder(P.canopy.opacity(0.8), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(previewShape)
             .padding(6)
+            .frame(maxWidth: .infinity, maxHeight: fillsAvailableHeight ? .infinity : nil)
 
-            // Footer: actor identity + Surface source menu + quick Talk / Drop / Focus controls
-            VStack(alignment: .leading, spacing: 8) {
+            // Footer: actor identity + Surface source menu + responsive Talk / Drop / Focus controls
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
                     ActorIdentityStack(
                         actorId: avatarKey,
@@ -743,12 +1128,16 @@ struct ActorSurfaceTileView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(P.ink)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         Text(projection.windowCaption ?? attachment?.label ?? projection.contextLabel)
                             .font(.system(size: 10.5))
                             .foregroundStyle(P.ink3)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                    Spacer(minLength: 6)
+                    .layoutPriority(0)
+
+                    Spacer(minLength: 4)
 
                     HStack(spacing: 4) {
                         surfaceAttachMenu
@@ -757,10 +1146,16 @@ struct ActorSurfaceTileView: View {
                             icon: "bubble.left",
                             label: "Talk",
                             active: activeComposer == "talk",
+                            showsLabel: showsActionLabels,
                             tooltip: "Send a message to \(projection.spokenName)"
                         ) {
                             withAnimation(Theme.Motion.snappy) {
-                                activeComposer = activeComposer == "talk" ? "" : "talk"
+                                if activeComposer == "talk" {
+                                    activeComposer = ""
+                                } else {
+                                    exitDrawingMode()
+                                    activeComposer = "talk"
+                                }
                             }
                         }
 
@@ -768,10 +1163,16 @@ struct ActorSurfaceTileView: View {
                             icon: "scribble.variable",
                             label: "Drop",
                             active: activeComposer == "drop",
-                            tooltip: "Drop a note or draw on \(projection.spokenName)'s layer"
+                            showsLabel: showsActionLabels,
+                            tooltip: "Drop a note or draw on \(projection.spokenName)'s live surface"
                         ) {
                             withAnimation(Theme.Motion.snappy) {
-                                activeComposer = activeComposer == "drop" ? "" : "drop"
+                                if activeComposer == "drop" {
+                                    exitDrawingMode()
+                                    activeComposer = ""
+                                } else {
+                                    activeComposer = "drop"
+                                }
                             }
                         }
 
@@ -779,10 +1180,13 @@ struct ActorSurfaceTileView: View {
                             icon: isSinglePiP ? "square.grid.2x2" : "arrow.up.left.and.arrow.down.right",
                             label: isSinglePiP ? "Grid" : "Focus",
                             active: false,
+                            showsLabel: showsActionLabels,
                             tooltip: isSinglePiP ? "Return to multi-actor grid" : "Focus \(projection.spokenName) in PiP view",
                             action: onFocus
                         )
                     }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
                 }
 
                 if !activeComposer.isEmpty {
@@ -797,35 +1201,227 @@ struct ActorSurfaceTileView: View {
                         .disabled(sending)
 
                         if activeComposer == "drop" {
-                            Button("Draw") {
-                                onOpenDraw()
+                            Button {
+                                toggleDrawingMode()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: isDrawingOnSurface ? "checkmark" : "pencil.tip")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(drawButtonLabel)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
                             }
                             .buttonStyle(SecondaryButton())
-                            .xdiveTooltip("Open Drawing & Layers toolbar (⌘⇧D)", visibleTriggerLabel: "Draw")
+                            .fixedSize(horizontal: true, vertical: false)
+                            .xdiveTooltip(
+                                isDrawingOnSurface
+                                    ? "Finish drawing on \(projection.spokenName)'s surface (Esc)"
+                                    : "Draw directly on \(projection.spokenName)'s live surface",
+                                visibleTriggerLabel: drawButtonLabel
+                            )
                         }
 
-                        Button(sending ? "…" : (activeComposer == "drop" ? "Drop" : "Send")) {
+                        Button {
                             submitComposer()
+                        } label: {
+                            Text(sending ? "…" : (activeComposer == "drop" ? "Drop" : "Send"))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(PrimaryButton())
-                        .disabled(sending || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .opacity(canSubmitComposer ? 1.0 : 0.45)
+                        .disabled(!canSubmitComposer)
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
                 if let flashNote {
-                    Text(flashNote)
-                        .font(T.caption)
-                        .foregroundStyle(P.landed)
+                    HStack(spacing: 5) {
+                        Image(systemName: flashIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(flashNote)
+                            .font(T.caption)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(flashIsError ? P.hold : P.landed)
+                    .transition(.opacity)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 12)
-            .padding(.top, 4)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+            .padding(.top, 2)
         }
         .background(cardShape.fill(isDark ? Color(white: 0.13) : Color.white))
         .overlay(cardShape.strokeBorder(P.glassBorder, lineWidth: 0.75))
         .shadow(color: Color.black.opacity(isDark ? 0.25 : 0.06), radius: 6, y: 2)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+            if width > 1 { tileWidth = width }
+        }
+        .onDisappear {
+            exitDrawingMode()
+        }
+    }
+
+    private var drawButtonLabel: String {
+        if isDrawingOnSurface { return "Done" }
+        let count = drawingState.strokeCount
+        return count > 0 ? "Draw (\(count))" : "Draw"
+    }
+
+    private var surfaceStrokesCanvas: some View {
+        Canvas { context, size in
+            guard size.width > 1, size.height > 1 else { return }
+            var all = drawingState.strokes
+            if let active = drawingState.activeStroke {
+                all.append(active)
+            }
+            for stroke in all {
+                guard !stroke.points.isEmpty else { continue }
+                let color = SurfaceDrawingState.color(forHex: stroke.colorHex)
+                if stroke.points.count == 1, let only = stroke.points.first {
+                    let pt = CGPoint(x: only.x * size.width, y: only.y * size.height)
+                    let r = stroke.lineWidth * 0.75
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
+                        with: .color(color)
+                    )
+                    continue
+                }
+                var path = Path()
+                for (idx, pt) in stroke.points.enumerated() {
+                    let mapped = CGPoint(x: pt.x * size.width, y: pt.y * size.height)
+                    if idx == 0 {
+                        path.move(to: mapped)
+                    } else {
+                        path.addLine(to: mapped)
+                    }
+                }
+                context.stroke(
+                    path,
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: stroke.lineWidth, lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
+    }
+
+    private var surfaceDrawingControlsBar: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 5) {
+                ForEach(SurfaceDrawingState.swatches) { swatch in
+                    let selected = drawingState.selectedColorHex.caseInsensitiveCompare(swatch.hex) == .orderedSame
+                    Button {
+                        drawingState.selectedColorHex = swatch.hex
+                    } label: {
+                        Circle()
+                            .fill(SurfaceDrawingState.color(forHex: swatch.hex))
+                            .frame(width: 12, height: 12)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.white.opacity(selected ? 0.95 : 0.2), lineWidth: selected ? 1.8 : 0.5)
+                            )
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .xdiveTooltip(swatch.label)
+                    .accessibilityLabel(swatch.label)
+                }
+            }
+
+            Divider().frame(height: 12)
+
+            Button {
+                drawingState.undo()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(drawingState.hasStrokes ? P.ink : P.ink3)
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .disabled(!drawingState.hasStrokes)
+            .xdiveTooltip("Undo last stroke")
+            .accessibilityLabel("Undo stroke")
+
+            Button {
+                drawingState.clear()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(drawingState.hasStrokes ? P.ink : P.ink3)
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .disabled(!drawingState.hasStrokes)
+            .xdiveTooltip("Clear strokes")
+            .accessibilityLabel("Clear strokes")
+
+            Button {
+                exitDrawingMode()
+            } label: {
+                Text("Done")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(P.buttonPrimaryText)
+                    .padding(.horizontal, 9)
+                    .frame(height: 22)
+                    .background(Capsule().fill(P.canopy))
+            }
+            .buttonStyle(.plain)
+            .xdiveTooltip("Finish drawing (Esc)", shortcut: "Esc", visibleTriggerLabel: "Done")
+            .accessibilityLabel("Finish drawing")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.6))
+    }
+
+    private func toggleDrawingMode() {
+        if isDrawingOnSurface {
+            exitDrawingMode()
+        } else {
+            enterDrawingMode()
+        }
+    }
+
+    private func enterDrawingMode() {
+        withAnimation(Theme.Motion.snappy) {
+            isDrawingOnSurface = true
+        }
+        onDrawingModeChanged(true)
+        installEscMonitor()
+    }
+
+    private func exitDrawingMode() {
+        removeEscMonitor()
+        guard isDrawingOnSurface else { return }
+        drawingState.finishStroke()
+        withAnimation(Theme.Motion.snappy) {
+            isDrawingOnSurface = false
+        }
+        onDrawingModeChanged(false)
+    }
+
+    private func installEscMonitor() {
+        guard !shotStatic, escMonitor == nil else { return }
+        escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape exits direct-on-surface draw mode cleanly
+                DispatchQueue.main.async {
+                    self.exitDrawingMode()
+                }
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeEscMonitor() {
+        if let monitor = escMonitor {
+            NSEvent.removeMonitor(monitor)
+            escMonitor = nil
+        }
     }
 
     private var surfaceSourceBadge: some View {
@@ -977,39 +1573,82 @@ struct ActorSurfaceTileView: View {
         icon: String,
         label: String,
         active: Bool,
+        showsLabel: Bool,
         tooltip: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 3.5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(label)
-                    .font(.system(size: 11, weight: .medium))
+            Group {
+                if showsLabel {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: icon)
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(label)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(height: 24)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                }
             }
             .foregroundStyle(active ? P.ink : P.ink2)
-            .padding(.horizontal, 7)
-            .frame(height: 24)
             .buttonFace(primary: false, pressed: active, cornerRadius: Theme.Radius.chip)
         }
         .buttonStyle(TactilePressStyle())
-        .xdiveTooltip(tooltip, visibleTriggerLabel: label)
+        .fixedSize(horizontal: true, vertical: false)
+        .xdiveTooltip(tooltip, visibleTriggerLabel: showsLabel ? label : nil)
         .accessibilityLabel("\(label) \(projection.spokenName)")
     }
 
     private func submitComposer() {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !sending else { return }
         let mode = activeComposer
+        let strokesPayload = (mode == "drop") ? drawingState.serializedPayload() : []
+        let hasText = !trimmed.isEmpty
+        let hasStrokes = !strokesPayload.isEmpty
+        guard !sending, (hasText || (mode == "drop" && hasStrokes)) else { return }
+
+        if isDrawingOnSurface {
+            exitDrawingMode()
+        }
         sending = true
+        flashIsError = false
+
         Task { @MainActor in
-            let ok = mode == "drop" ? await onDrop(trimmed) : await onTalk(trimmed)
+            let ok = mode == "drop"
+                ? await onDrop(trimmed, strokesPayload)
+                : await onTalk(trimmed)
             sending = false
-            draftText = ""
-            activeComposer = ""
-            flashNote = ok ? (mode == "drop" ? "Dropped to \(projection.spokenName)" : "Sent to \(projection.spokenName)") : "Queued locally"
-            try? await Task.sleep(for: .milliseconds(1600))
+            if ok {
+                draftText = ""
+                if mode == "drop" {
+                    drawingState.clear()
+                }
+                activeComposer = ""
+                flashIsError = false
+                if mode == "drop" {
+                    if hasText && hasStrokes {
+                        flashNote = "Dropped note & sketch to \(projection.spokenName)"
+                    } else if hasStrokes {
+                        flashNote = "Dropped sketch to \(projection.spokenName)"
+                    } else {
+                        flashNote = "Dropped to \(projection.spokenName)"
+                    }
+                } else {
+                    flashNote = "Sent to \(projection.spokenName)"
+                }
+            } else {
+                flashIsError = true
+                flashNote = "Could not reach \(projection.spokenName) — try again"
+            }
+            try? await Task.sleep(for: .milliseconds(2000))
             flashNote = nil
+            flashIsError = false
         }
     }
 }

@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use turn_router::{
-    match_trigger_bindings, route_turn, ActorEntry, OperationSpec, RouteRequest, RoutingConfig,
-    TriggerBinding,
+    decide_dispatch_rust, match_trigger_bindings, route_turn, ActorEntry, DispatchRequest,
+    OperationSpec, RouteRequest, RoutingConfig, TriggerBinding,
 };
 
 fn run_route(args: &[String]) -> Result<String, String> {
@@ -42,6 +42,17 @@ fn run_route(args: &[String]) -> Result<String, String> {
     serde_json::to_string(&plan).map_err(|e| e.to_string())
 }
 
+fn run_dispatch() -> Result<String, String> {
+    let mut raw = String::new();
+    io::stdin()
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("stdin read failed: {e}"))?;
+    let req: DispatchRequest =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid DispatchRequest: {e}"))?;
+    let plan = decide_dispatch_rust(&req);
+    serde_json::to_string(&plan).map_err(|e| e.to_string())
+}
+
 fn run_bench() {
     let cfg: RoutingConfig =
         serde_json::from_str(include_str!("../../../read-data/turn-routing.json")).unwrap_or_default();
@@ -62,6 +73,9 @@ fn run_bench() {
             working_on: Some("voice router build".to_string()),
             status: Some("working".to_string()),
             has_route: true,
+            busy: false,
+            supports_steer: false,
+            harness_id: None,
         })
         .collect();
     let req = RouteRequest {
@@ -172,12 +186,22 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some("dispatch") => match run_dispatch() {
+            Ok(out) => {
+                println!("{out}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("turn-router: {err}");
+                ExitCode::from(2)
+            }
+        },
         Some("bench") => {
             run_bench();
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("Usage: turn-router <route [--config PATH] | bench>");
+            eprintln!("Usage: turn-router <route [--config PATH] | dispatch | bench>");
             ExitCode::from(2)
         }
     }

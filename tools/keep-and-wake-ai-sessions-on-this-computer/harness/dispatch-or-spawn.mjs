@@ -22,16 +22,41 @@ function nextSpawnActor(existingSessions, reservedNames, prefix) {
     ...existingSessions.map(s => String(s?.actor ?? '').toLowerCase()),
     ...[...reservedNames].map(n => n.toLowerCase()),
   ]);
-  for (let i = 1; i <= 999; i += 1) {
+  for (let i = 1; ; i += 1) {
     const candidate = `${prefix}-${i}`;
     if (!taken.has(candidate.toLowerCase())) {
       reservedNames.add(candidate);
       return candidate;
     }
   }
-  const fallback = `${prefix}-${Date.now()}`;
-  reservedNames.add(fallback);
-  return fallback;
+}
+
+function parseMaxParallel(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed || trimmed === 'null' || trimmed === 'none' || trimmed === 'unbounded' || trimmed === 'infinite' || trimmed === '0') {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : null;
+  }
+  return null;
+}
+
+function resolveMaxParallelSpawns(options) {
+  const optCfg = options?.config;
+  if (optCfg && typeof optCfg === 'object' && Object.hasOwn(optCfg, 'max_parallel_spawns')) {
+    return parseMaxParallel(optCfg.max_parallel_spawns);
+  }
+  if (typeof process !== 'undefined' && process?.env && Object.hasOwn(process.env, 'XDIVE_MAX_PARALLEL_SPAWNS')) {
+    const rawEnv = String(process.env.XDIVE_MAX_PARALLEL_SPAWNS ?? '').trim();
+    if (rawEnv) return parseMaxParallel(rawEnv);
+  }
+  return parseMaxParallel(dispatchData.max_parallel_spawns);
 }
 
 function resolveModality(modalityName, config) {
@@ -45,6 +70,7 @@ function decideOneIntent(item, sessions, config, reservedSessionIds, reservedSpa
   const readyStates = new Set(config.ready_states ?? dispatchData.ready_states);
   const busyStates = new Set(config.busy_states ?? dispatchData.busy_states);
   const autoSpawnWhenBusy = config.auto_spawn_when_busy ?? dispatchData.auto_spawn_when_busy;
+  const steerWhenBusyIfSupported = Boolean(config.steer_when_busy_if_supported ?? dispatchData.steer_when_busy_if_supported);
   const prefix = config.default_spawn_slot_prefix ?? dispatchData.default_spawn_slot_prefix;
 
   const explicitNames = Array.isArray(item.target_actors) && item.target_actors.length
@@ -64,6 +90,21 @@ function decideOneIntent(item, sessions, config, reservedSessionIds, reservedSpa
           session_id: ready.session_id,
           actor: ready.actor,
           reason: 'named-session-ready',
+          modality: item.modality,
+          made_by: item.made_by,
+          cause: item.cause,
+          intent: item.intent,
+        };
+      }
+      const steerable = !item.force_spawn
+        ? matching.find(s => busyStates.has(s.state) && s.supports_steer === true)
+        : null;
+      if (steerable && (steerWhenBusyIfSupported || item.prefer_steer || !autoSpawnWhenBusy)) {
+        return {
+          decision: 'steer',
+          session_id: steerable.session_id,
+          actor: steerable.actor,
+          reason: 'named-actor-busy-steer',
           modality: item.modality,
           made_by: item.made_by,
           cause: item.cause,
@@ -110,6 +151,22 @@ function decideOneIntent(item, sessions, config, reservedSessionIds, reservedSpa
       session_id: ready.session_id,
       actor: ready.actor,
       reason: 'idle-session-ready',
+      modality: item.modality,
+      made_by: item.made_by,
+      cause: item.cause,
+      intent: item.intent,
+    }];
+  }
+
+  const steerableScoped = !item.force_spawn
+    ? scoped.find(s => busyStates.has(s.state) && s.supports_steer === true)
+    : null;
+  if (steerableScoped && (steerWhenBusyIfSupported || item.prefer_steer || !autoSpawnWhenBusy)) {
+    return [{
+      decision: 'steer',
+      session_id: steerableScoped.session_id,
+      actor: steerableScoped.actor,
+      reason: 'busy-session-steer',
       modality: item.modality,
       made_by: item.made_by,
       cause: item.cause,
@@ -190,8 +247,8 @@ export function decideDispatch(trigger, sessions = [], options = {}) {
         payload: trigger?.payload ?? null,
       }];
 
-  const maxParallel = config.max_parallel_spawns ?? dispatchData.max_parallel_spawns;
-  if (rawIntents.length > maxParallel) {
+  const maxParallel = resolveMaxParallelSpawns(options);
+  if (maxParallel !== null && rawIntents.length > maxParallel) {
     return { ok: false, refused: `too-many-parallel-intents:${rawIntents.length}>${maxParallel}`, actions: [] };
   }
 
@@ -201,13 +258,22 @@ export function decideDispatch(trigger, sessions = [], options = {}) {
 
   for (const intent of rawIntents) {
     const normalized = typeof intent === 'string'
-      ? { text: intent, space: trigger?.space ?? null, work_key: trigger?.work_key ?? null, target_actors: null, force_spawn: Boolean(trigger?.force_spawn), payload: null }
+      ? {
+          text: intent,
+          space: trigger?.space ?? null,
+          work_key: trigger?.work_key ?? null,
+          target_actors: null,
+          force_spawn: Boolean(trigger?.force_spawn),
+          prefer_steer: Boolean(trigger?.prefer_steer),
+          payload: null,
+        }
       : {
           text: intent?.text ?? '',
           space: intent?.space ?? trigger?.space ?? null,
           work_key: intent?.work_key ?? trigger?.work_key ?? null,
           target_actors: intent?.target_actors ?? trigger?.target_actors ?? null,
           force_spawn: Boolean(intent?.force_spawn ?? trigger?.force_spawn),
+          prefer_steer: Boolean(intent?.prefer_steer ?? trigger?.prefer_steer),
           payload: intent?.payload ?? trigger?.payload ?? null,
         };
     actions.push(...decideOneIntent(

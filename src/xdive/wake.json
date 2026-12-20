@@ -1,8 +1,10 @@
 {
-  "about": "How the brain wakes an agent's chat when the person speaks to it and it is not inside xdive_listen. Each route names the environment variables its chat's MCP server inherits (needs) and the command that hands that chat a new turn, its words on standard input. The first route whose needs an agent has is used. A new kind of chat is a new row. Spoken and typed lines share the chat: the message never asks the agent to wait in xdive_listen, which held the chat and kept the person from typing (sources[0]).",
+  "about": "How the brain wakes an agent's chat when the person speaks to it and it is not inside xdive_listen. Each route names the environment variables its chat's MCP server inherits (needs), the command that hands that chat a new turn (words on stdin), and its DATA-driven wait/busy contract (`supports_wait_flag`, `wait_args`, `busy_probe`, `steer`). Unified with canonical `tools/route-model-calls/read-data/agent-harnesses.json` so all 22+ CLI/MCP/ACP harnesses resolve from ONE DATA catalog. Spoken and typed lines share the chat: the message never asks the agent to wait in xdive_listen, which held the chat and kept the person from typing (sources[0]).",
+  "harness_catalog": "route-model-calls/read-data/agent-harnesses.json",
   "routes": [
     {
       "id": "t3-thread",
+      "harness_id": "t3-code",
       "needs": [
         "T3CODE_THREAD_ID"
       ],
@@ -12,10 +14,57 @@
         "send",
         "{T3CODE_THREAD_ID}",
         "-"
-      ]
+      ],
+      "supports_wait_flag": true,
+      "wait_args": [
+        "--wait"
+      ],
+      "wait_args_index": 3,
+      "ok_exit_codes": [
+        0,
+        2
+      ],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "command",
+        "cmd": [
+          "t3",
+          "thread",
+          "show",
+          "{T3CODE_THREAD_ID}",
+          "--json"
+        ],
+        "busy_statuses": [
+          "running",
+          "busy",
+          "working",
+          "streaming",
+          "in_progress",
+          "pending"
+        ],
+        "idle_statuses": [
+          "idle",
+          "ready",
+          "completed",
+          "done",
+          "waiting",
+          "failed",
+          "cancelled"
+        ],
+        "status_paths": [
+          "status",
+          "state",
+          "thread.status",
+          "thread.state",
+          "activeTurn.status",
+          "latestTurn.status"
+        ],
+        "timeout_s": 2.0
+      }
     },
     {
       "id": "claude-session",
+      "harness_id": "claude-code",
       "needs": [
         "CLAUDE_CODE_SESSION_ID"
       ],
@@ -24,10 +73,14 @@
         "--resume",
         "{CLAUDE_CODE_SESSION_ID}",
         "--print"
-      ]
+      ],
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true
     },
     {
       "id": "codex-session",
+      "harness_id": "codex",
       "needs": [
         "CODEX_SESSION_ID"
       ],
@@ -37,10 +90,14 @@
         "resume",
         "{CODEX_SESSION_ID}",
         "-"
-      ]
+      ],
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true
     },
     {
       "id": "agy-conversation",
+      "harness_id": "antigravity",
       "needs": [
         "AGY_CONVERSATION_ID"
       ],
@@ -53,7 +110,10 @@
         "text",
         "--output-format",
         "json"
-      ]
+      ],
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true
     }
   ],
   "search_path": [
@@ -64,6 +124,11 @@
   "spawn_routes": [
     {
       "id": "t3",
+      "harness_id": "t3-code",
+      "aliases": [
+        "t3-code",
+        "t3-thread"
+      ],
       "what_this_is": "Spawn a new parallel thread in T3 Code.",
       "project_default": ".",
       "run": [
@@ -79,6 +144,11 @@
     },
     {
       "id": "claude",
+      "harness_id": "claude-code",
+      "aliases": [
+        "claude-code",
+        "cli:claude"
+      ],
       "what_this_is": "Spawn a standalone headless Claude Code worker (zero T3 dependency).",
       "project_default": ".",
       "run": [
@@ -90,6 +160,10 @@
     },
     {
       "id": "codex",
+      "harness_id": "codex",
+      "aliases": [
+        "cli:codex"
+      ],
       "what_this_is": "Spawn a standalone headless Codex CLI worker (zero T3 dependency).",
       "project_default": ".",
       "run": [
@@ -103,6 +177,11 @@
     },
     {
       "id": "agy",
+      "harness_id": "antigravity",
+      "aliases": [
+        "antigravity",
+        "cli:antigravity"
+      ],
       "what_this_is": "Spawn a standalone headless Antigravity CLI worker (zero T3 dependency).",
       "project_default": ".",
       "run": [
@@ -118,6 +197,11 @@
     }
   ],
   "run_limit_s": 600,
+  "mailbox": {
+    "about": "Per-worker Single Coalesced Mailbox settings (Pattern 74 atomic busy state): at most ONE pending coalesced slot per worker, never an unbounded queue. Any route in `routes` may optionally declare a `steer` argv template for live mid-turn steering; turn-based routes omit `steer` and coalesce automatically.",
+    "max_pending_chars": 8000,
+    "include_monotonic_offsets": true
+  },
   "include_metadata": false,
   "message": "[voice] {text}",
   "message_with_metadata": "[voice · {heard_at_short}] {text}",

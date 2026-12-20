@@ -147,9 +147,13 @@ public struct XdiveTooltipKbd: View {
 }
 
 /// Canonical on-brand native Swift glass tooltip card matching Trillion `Tooltip.tsx`:
-/// `8×12pt` padding, `Theme.Radius.button` (`8pt`) continuous corners, `maxWidth: 320`,
+/// `10×6pt` inner padding, `8pt` continuous corners, `maxWidth: 320`,
 /// `11.5pt` crisp label, optional `XdiveTooltipKbd` shortcut badge, `0.5pt` hairline border, and soft native shadow.
 public struct XdiveTooltip: View {
+    public static let horizontalPadding: CGFloat = 10
+    public static let verticalPadding: CGFloat = 6
+    public static let cornerRadius: CGFloat = 8
+
     public let label: String
     public var shortcut: String?
 
@@ -168,14 +172,34 @@ public struct XdiveTooltip: View {
         colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.11)
     }
 
+    /// Single-line width needed for `label` + optional `shortcut` + horizontal padding,
+    /// capped at `XdiveTooltipPolicy.maxWidth`. Giving SwiftUI a concrete width when text
+    /// wraps guarantees `Text` wraps onto multiple lines instead of squeezing vertical padding
+    /// inside `NSHostingView` or `ImageRenderer`.
+    public static func preferredWidth(for label: String, shortcut: String?) -> CGFloat? {
+        let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let textW = ceil((label as NSString).size(withAttributes: [.font: font]).width)
+        let shortcutW: CGFloat = shortcut.flatMap { raw -> CGFloat? in
+            let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty else { return nil }
+            let sFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
+            let sw = ceil((s as NSString).size(withAttributes: [.font: sFont]).width)
+            return sw + 10 + 8 // keycap padding + HStack spacing
+        } ?? 0
+        let total = textW + shortcutW + horizontalPadding * 2 + 2
+        return total > XdiveTooltipPolicy.maxWidth ? XdiveTooltipPolicy.maxWidth : nil
+    }
+
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let trimmedShortcut = shortcut?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wrappedWidth = Self.preferredWidth(for: label, shortcut: trimmedShortcut)
 
         HStack(alignment: .center, spacing: 8) {
             Text(label)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.Palette.ink)
+                .lineSpacing(2)
                 .lineLimit(10)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -184,10 +208,11 @@ public struct XdiveTooltip: View {
                 XdiveTooltipKbd(trimmedShortcut)
             }
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Self.horizontalPadding)
+        .padding(.vertical, Self.verticalPadding)
+        .frame(width: wrappedWidth, alignment: .leading)
         .frame(maxWidth: XdiveTooltipPolicy.maxWidth, alignment: .leading)
-        .fixedSize(horizontal: true, vertical: true)
+        .fixedSize(horizontal: wrappedWidth == nil, vertical: true)
         .background {
             ZStack(alignment: .top) {
                 shape.fill(surfaceFill)
@@ -510,6 +535,24 @@ public final class XdiveTooltipController: ObservableObject {
         let hosting = NSHostingView(rootView: hostView)
         hosting.frame = CGRect(origin: .zero, size: placement.panelFrameAppKit.size)
         hosting.autoresizingMask = [.width, .height]
+        hosting.layoutSubtreeIfNeeded()
+        let fitted = hosting.fittingSize
+        let measuredCard = CGSize(
+            width: min(XdiveTooltipPolicy.maxWidth, max(lastCardSize.width, ceil(fitted.width - XdiveTooltipPlacement.shadowHorizontal * 2))),
+            height: max(lastCardSize.height, ceil(fitted.height - (XdiveTooltipPlacement.shadowTop + XdiveTooltipPlacement.shadowBottom)))
+        )
+        if abs(measuredCard.width - lastCardSize.width) > 0.5 || abs(measuredCard.height - lastCardSize.height) > 0.5 {
+            lastCardSize = measuredCard
+            let refined = XdiveTooltipPlacement.compute(
+                cardSize: measuredCard,
+                anchorQuartzRect: anchorRect,
+                visibleFrameQuartz: visibleQuartz,
+                mainDisplayHeight: mainH
+            )
+            state.placedAbove = refined.placedAbove
+            p.setFrame(refined.panelFrameAppKit, display: false)
+            hosting.frame = CGRect(origin: .zero, size: refined.panelFrameAppKit.size)
+        }
         p.contentView = hosting
         p.orderFront(nil)
         self.panel = p
@@ -546,19 +589,23 @@ public final class XdiveTooltipController: ObservableObject {
 
     private static func estimatedSize(label: String, shortcut: String?) -> CGSize {
         let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        let maxTextW = XdiveTooltipPolicy.maxWidth - 24 - (shortcut != nil ? 44 : 0)
-        let rect = (label as NSString).boundingRect(
-            with: CGSize(width: max(60, maxTextW), height: 240),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font]
-        )
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2
+        let hPad = XdiveTooltip.horizontalPadding * 2
+        let vPad = XdiveTooltip.verticalPadding * 2
         let shortcutW: CGFloat = shortcut.map { s in
             let sFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
             let sw = (s as NSString).size(withAttributes: [.font: sFont]).width
             return ceil(sw) + 18
         } ?? 0
-        let w = min(XdiveTooltipPolicy.maxWidth, ceil(rect.width) + 24 + shortcutW)
-        let h = max(30, ceil(rect.height) + 16)
+        let maxTextW = XdiveTooltipPolicy.maxWidth - hPad - shortcutW
+        let rect = (label as NSString).boundingRect(
+            with: CGSize(width: max(60, maxTextW), height: 240),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font, .paragraphStyle: para]
+        )
+        let w = min(XdiveTooltipPolicy.maxWidth, ceil(rect.width) + hPad + shortcutW + 4)
+        let h = max(28, ceil(rect.height) + vPad + 4)
         return CGSize(width: w, height: h)
     }
 }

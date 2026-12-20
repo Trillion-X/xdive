@@ -552,7 +552,6 @@ final class AppState: ObservableObject {
         didSet {
             guard speechModel != oldValue else { return }
             defaults.set(speechModel, forKey: "speechModel")
-            if !speechModel.isEmpty && live { endLive(notify: true) }
             brainSettingsChanged()
         }
     }
@@ -1248,11 +1247,10 @@ final class AppState: ObservableObject {
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
             }
-            // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
-            } else if self.live {
-                self.endLive(notify: false)
+            // A reconnect keeps Live on across both cloud realtime_native and local cascaded_duplex transports.
+            if self.live {
+                let localCascaded = self.voiceKeptLocal || self.voiceStaysLocal
+                s.startLive(provider: localCascaded ? nil : LiveProviders.forApp(self.liveProvider))
             }
         }
         s.events.disconnected = { [weak self, weak s] why in
@@ -1696,25 +1694,19 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        // Live on this Mac: with the voice kept local nothing streams to a cloud model; Live is hands-free talking
-        // through the local pipeline (mic, the brain's VAD, local speech-to-text, the agent or the planner).
-        if voiceKeptLocal || voiceStaysLocal { setHandsFree(on); return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
-        // Live streams the mic to its model: refused while the voice stays on
-        // this Mac (the brain refuses it too), before asking for any consent.
-        if voiceKeptLocal || voiceStaysLocal {
-            wantsLive = false
-            notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal), state: .error)
-            return
-        }
-        // The Live model's company must be in what the user accepted; if it
-        // is new, ask first (accepting turns Live on). No audio or frame before.
-        guard consent.covers(recipients(includeLive: true)) else {
-            wantsLive = true
-            needsDisclosure = true
-            showDisclosure()
-            return
+        // Decoupled transport: when local STT is active (e.g. parakeet:v3), Live runs local
+        // `cascaded_duplex` (EarlybirdStream + hands-free silence_vad) without streaming mic audio to cloud.
+        let localCascaded = voiceKeptLocal || voiceStaysLocal
+        // Cloud realtime Live requires consent for the live provider; local cascaded_duplex streams no voice to cloud.
+        if !localCascaded {
+            guard consent.covers(recipients(includeLive: true)) else {
+                wantsLive = true
+                needsDisclosure = true
+                showDisclosure()
+                return
+            }
         }
         if listening { stopListening() }
         mic.deviceID = chosenMicrophone
@@ -1725,8 +1717,9 @@ final class AppState: ObservableObject {
             return
         }
         live = true
-        liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        liveDetail = localCascaded ? "Cascaded Duplex" : "Starting"
+        let provider: String? = localCascaded ? nil : LiveProviders.forApp(liveProvider)
+        if let session, status == .connected { session.startLive(provider: provider) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
 
@@ -2048,22 +2041,71 @@ final class AppState: ObservableObject {
         return (reply?["ok"] as? Bool) ?? false
     }
 
-    /// Sends a quick Locket note/drop to `actor` via `drop_send` (gracefully degrades if backend has not restarted yet).
-    func sendQuickDrop(to actor: ActorSeen, text: String) async -> Bool {
+    /// Sends a quick Locket note and/or inline surface drawing drop to `actor` via `drop_send`,
+    /// falling back cleanly to `actor_steer` if an older brain rejects `drop_send`.
+    func sendQuickDrop(to actor: ActorSeen, text: String, strokes: [[String: Any]] = []) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty || !strokes.isEmpty else { return false }
+
         let socketPath = controlSocketPath
+        let payloadKind: String = {
+            if !trimmed.isEmpty && !strokes.isEmpty { return "annotated_note" }
+            return strokes.isEmpty ? "note" : "drawing"
+        }()
+
+        var dropPayload: [String: Any] = [
+            "actor_name": actor.name,
+            "layer_path": "/surfaces/\(actor.id)",
+        ]
+        if !trimmed.isEmpty {
+            dropPayload["text"] = trimmed
+        }
+        if !strokes.isEmpty {
+            dropPayload["strokes"] = strokes
+            dropPayload["stroke_count"] = strokes.count
+        }
+
         let payload: [String: Any] = [
             "op": "drop_send",
-            "target_actor_id": actor.id,
-            "kind": "note",
-            "text": trimmed,
+            "from_actor_id": "actor:local",
+            "to_actor_id": actor.id,
+            "payload_kind": payloadKind,
+            "kind": payloadKind,
+            "payload": dropPayload,
+            "preferred_channel": "screen_layer",
         ]
-        if let reply = try? await controlSocketSend(socketPath, payload, 5.0),
-           (reply["ok"] as? Bool) == true || reply["drop_id"] != nil {
-            return true
+        if let reply = try? await controlSocketSend(socketPath, payload, 5.0) {
+            let dropDict = reply["drop"] as? [String: Any]
+            if (reply["ok"] as? Bool) == true || reply["drop_id"] != nil || dropDict?["drop_id"] != nil {
+                return true
+            }
         }
-        return await steerActor(actor, text: trimmed)
+
+        // Graceful fallback to direct `actor_steer` if the running brain does not accept local `drop_send` yet.
+        let fallbackText: String = {
+            if !trimmed.isEmpty && !strokes.isEmpty {
+                return "[Surface drop + \(strokes.count) sketch stroke(s)] \(trimmed)"
+            }
+            if !strokes.isEmpty {
+                return "[Surface sketch drop: \(strokes.count) stroke(s)]"
+            }
+            return trimmed
+        }()
+        var steerPayload: [String: Any] = [
+            "op": "actor_steer",
+            "actor_id": actor.id,
+            "text": fallbackText,
+            "modality": strokes.isEmpty ? "text" : "gesture",
+        ]
+        if !strokes.isEmpty {
+            steerPayload["gesture"] = [
+                "kind": "surface_drop_sketch",
+                "stroke_count": strokes.count,
+                "strokes": strokes,
+            ]
+        }
+        let reply = try? await controlSocketSend(socketPath, steerPayload, 5.0)
+        return (reply?["ok"] as? Bool) ?? false
     }
 
     /// Copies the 1-line group call invite to the clipboard and asks the brain to auto-attach installed harnesses.
