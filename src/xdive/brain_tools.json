@@ -269,6 +269,9 @@
     "keep-and-wake-ai-sessions-on-this-computer": {
       "from": "registry",
       "files": [
+        "do-work/_rust_bridge.py",
+        "do-work/rust/target/release/wake-hearing-engine",
+        "do-work/rust/target/release/libwake_hearing_engine.dylib",
         "harness/line-routing.json",
         "harness/line-routing.mjs",
         "harness/dispatch-or-spawn.json",

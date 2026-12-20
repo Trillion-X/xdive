@@ -1,0 +1,25 @@
+[package]
+name = "wake-hearing-engine"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Sub-millisecond native Rust WorkerMailbox/Coalescing state machine and Hearing Presence/Targeting/Deduplication engine"
+
+[lib]
+name = "wake_hearing_engine"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "wake-hearing-engine"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

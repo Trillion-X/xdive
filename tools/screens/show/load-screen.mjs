@@ -18,7 +18,7 @@ function ownedFile(tool, address, origin, extension) {
 export async function linkSharedStyles(document, parts, origin = document.location.origin) {
   const addresses = parts.map(({ tool, address }) => ownedFile(tool, address, origin, styleExtension));
   const alreadyApplied = new Set(Array.from(document.styleSheets)
-    .filter(sheet => !sheet.disabled && ['', 'all'].includes(sheet.media.mediaText))
+    .filter(sheet => !sheet.disabled && ['', 'all'].includes(sheet.media?.mediaText ?? ''))
     .map(sheet => sheet.href));
   let loads = styleLoads.get(document);
   if (!loads) {

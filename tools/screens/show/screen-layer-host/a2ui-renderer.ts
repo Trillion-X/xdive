@@ -1,10 +1,15 @@
 // tools/screens/show/screen-layer-host/a2ui-renderer.ts
 //
-// Interactive A2UI v0.9 & parts-spec screen/widget renderer styled with screen-look tokens.
-// Every placed screen/widget includes an inline "Improve this" prompt box + append-only
-// version history & Revert popover backed directly by build-a-screen-from-patches.
+// Canonical Three-Level Screen Host Renderer (ZERO splintering):
+//   - Level 1: Built tool-owned ES module via canonical `../load-screen.mjs` (`loadScreen` + `sharedStyles`).
+//   - Level 2: Declarative A2UI v0.9 via canonical `../a2ui.ts` (`mountA2UIScreen` + `createCatalog` + CopilotKit React `A2uiSurface` + `@a2ui/web_core/v0_9`),
+//              with seamless normalization for legacy `parts-spec` recipes + `build-a-screen-from-patches` inline "Improve this" & append-only Revert.
+//   - Level 3: Reviewed custom HTML/JS/CSS served at `/pages/level3/<tool>/<path>` with per-load SHA-256 verification,
+//              rendered inside `<iframe sandbox="allow-scripts">` (NO `allow-same-origin` — distinct opaque browser origin).
 
 import { isA2UIv09 } from '../a2ui-messages.mjs';
+import { mountA2UIScreen } from '../a2ui.ts';
+import { loadScreen } from '../load-screen.mjs';
 import {
   applyChildPatch,
   createVersionTree,
@@ -13,6 +18,11 @@ import {
   listHistory,
   revertToVersion,
 } from '../../../build-a-screen-from-patches/read-data/recipe-versions.mjs';
+import {
+  XDIVE_A2UI_CATALOG_ID,
+  XDIVE_A2UI_COMPONENT_NAMES,
+  xdiveA2UICatalog,
+} from './a2ui-catalog.tsx';
 import type { PlacedItemRecord, RecipeVersionNode, RecipeVersionTree } from './types.ts';
 
 interface SpecElement {
@@ -22,113 +32,280 @@ interface SpecElement {
   on?: Record<string, unknown>;
 }
 
-interface NormalizedSpec {
-  root: string | null;
-  elements: Record<string, SpecElement>;
-  state: Record<string, unknown>;
-}
+export type ScreenLevel = 1 | 2 | 3;
 
-function getByPointer(obj: unknown, path: string): unknown {
-  if (!path || path === '/') return obj;
-  const parts = path.replace(/^\//, '').split('/');
-  let cur: unknown = obj;
-  for (const part of parts) {
-    if (cur && typeof cur === 'object' && part in (cur as Record<string, unknown>)) {
-      cur = (cur as Record<string, unknown>)[part];
-    } else {
-      return undefined;
-    }
+const KNOWN_COMPONENTS = new Set<string>(XDIVE_A2UI_COMPONENT_NAMES);
+
+/** Detect canonical screen level (1, 2, or 3) from a placed item's DATA. */
+export function detectScreenLevel(item: PlacedItemRecord): ScreenLevel {
+  const data = item.data ?? {};
+  const explicit = Number(data.level);
+  if (explicit === 1 || explicit === 2 || explicit === 3) {
+    return explicit;
   }
-  return cur;
-}
-
-function setByPointer(obj: Record<string, unknown>, path: string, value: unknown): void {
-  const parts = path.replace(/^\//, '').split('/').filter(Boolean);
-  if (parts.length === 0) return;
-  let cur: Record<string, unknown> = obj;
-  for (let i = 0; i < parts.length - 1; i += 1) {
-    const k = parts[i]!;
-    if (!cur[k] || typeof cur[k] !== 'object') cur[k] = {};
-    cur = cur[k] as Record<string, unknown>;
+  if (typeof data.level3_url === 'string' || typeof data.custom_path === 'string') {
+    return 3;
   }
-  cur[parts[parts.length - 1]!] = value;
+  if (typeof data.tool === 'string' && typeof data.address === 'string') {
+    return 1;
+  }
+  return 2;
 }
 
-function resolveProp(value: unknown, state: Record<string, unknown>): unknown {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const rec = value as Record<string, unknown>;
-    if (typeof rec.$state === 'string') return getByPointer(state, rec.$state);
-    if (typeof rec.$bindState === 'string') return getByPointer(state, rec.$bindState);
-    if (typeof rec.$template === 'string') {
-      return rec.$template.replace(/\$\{([^}]+)\}/g, (_, p: string) => {
-        const found = getByPointer(state, p.trim());
-        return found == null ? '' : String(found);
-      });
-    }
+function translateLegacyPropValue(val: unknown): unknown {
+  if (val && typeof val === 'object' && !Array.isArray(val)) {
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.$state === 'string') return { path: rec.$state };
+    if (typeof rec.$bindState === 'string') return { path: rec.$bindState };
     if (typeof rec.literalString === 'string') return rec.literalString;
     if (typeof rec.literalNumber === 'number') return rec.literalNumber;
     if (typeof rec.literalBoolean === 'boolean') return rec.literalBoolean;
-    if (typeof rec.path === 'string') return getByPointer(state, rec.path);
+    if (typeof rec.$template === 'string') return rec.$template;
   }
-  return value;
+  return val;
 }
 
-/** Convert either A2UI v0.9 message stream OR a parts-spec recipe into a normalized renderable spec. */
-export function normalizeScreenRecipe(recipe: unknown): NormalizedSpec {
+function normalizeComponentProps(
+  rawProps: Record<string, unknown>,
+  onHandlers?: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawProps)) {
+    if (value === undefined) continue;
+    if (key === 'source_refs' && !('sourceRefs' in rawProps)) {
+      out.sourceRefs = value;
+      continue;
+    }
+    if (key === 'decision_id' && !('decisionId' in rawProps)) {
+      out.decisionId = String(value);
+      continue;
+    }
+    if (key === 'made_by' && !('madeBy' in rawProps)) {
+      out.madeBy = String(value);
+      continue;
+    }
+    if (key === 'worker_id' && !('workerId' in rawProps)) {
+      out.workerId = String(value);
+      continue;
+    }
+    if (key === 'rule_pattern' && !('rulePattern' in rawProps)) {
+      out.rulePattern = String(value);
+      continue;
+    }
+    if (key === 'chosen_id' && !('chosenId' in rawProps)) {
+      out.chosenId = String(value);
+      continue;
+    }
+    if (key === 'action' && typeof value === 'string') {
+      out.action = { event: { name: value } };
+      continue;
+    }
+    out[key] = translateLegacyPropValue(value);
+  }
+  if (onHandlers && typeof onHandlers.press === 'object' && onHandlers.press !== null && !out.action) {
+    const press = onHandlers.press as { action?: string; context?: Record<string, unknown> };
+    if (typeof press.action === 'string') {
+      out.action = {
+        event: {
+          name: press.action,
+          ...(press.context ? { context: press.context } : {}),
+        },
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * Convert ANY Level-2 recipe (native A2UI v0.9 message array, legacy `parts-spec`,
+ * or plain decision/card object) into a guaranteed valid A2UI v0.9 message array
+ * targeting `xdiveA2UICatalog` with root component `id: "root"` so EVERY Level-2
+ * screen mounts through the single canonical `mountA2UIScreen` / `A2uiSurface` renderer.
+ */
+export function recipeToA2uiMessages(recipe: unknown, item?: PlacedItemRecord): Array<Record<string, unknown>> {
+  const surfaceId = `surface:${item?.id || 'screen'}`;
+
+  // Case 1: Already a native A2UI v0.9 message array
   if (isA2UIv09(recipe)) {
-    const elements: Record<string, SpecElement> = {};
-    const state: Record<string, unknown> = {};
-    let root: string | null = null;
-    for (const msg of recipe as Array<Record<string, unknown>>) {
+    const cloned = structuredClone(recipe) as Array<Record<string, unknown>>;
+    let hasSurface = false;
+    let activeSurfaceId = surfaceId;
+    const allCompIds = new Set<string>();
+    let firstUpdateIdx = -1;
+
+    for (let i = 0; i < cloned.length; i += 1) {
+      const msg = cloned[i]!;
+      if (msg.createSurface && typeof msg.createSurface === 'object') {
+        hasSurface = true;
+        const cs = msg.createSurface as Record<string, unknown>;
+        activeSurfaceId = typeof cs.surfaceId === 'string' && cs.surfaceId ? cs.surfaceId : surfaceId;
+        cs.surfaceId = activeSurfaceId;
+        cs.catalogId = XDIVE_A2UI_CATALOG_ID;
+      }
       if (msg.updateComponents && typeof msg.updateComponents === 'object') {
-        const upd = msg.updateComponents as Record<string, unknown>;
-        const list = Array.isArray(upd.components) ? upd.components : [];
-        for (const comp of list as Array<Record<string, unknown>>) {
-          const id = String(comp.id ?? '');
-          if (!id) continue;
-          if (!root || id === 'root') root = id;
-          const type = String(comp.component ?? comp.type ?? 'Card');
-          const { id: _id, component: _c, type: _t, children, ...rest } = comp;
-          elements[id] = {
-            type,
-            props: rest,
-            children: Array.isArray(children) ? children.map(String) : undefined,
-          };
+        if (firstUpdateIdx === -1) firstUpdateIdx = i;
+        const uc = msg.updateComponents as Record<string, unknown>;
+        if (typeof uc.surfaceId !== 'string' || !uc.surfaceId) uc.surfaceId = activeSurfaceId;
+        if (Array.isArray(uc.components)) {
+          uc.components = (uc.components as Array<Record<string, unknown>>).map((comp) => {
+            const id = String(comp.id ?? '');
+            if (id) allCompIds.add(id);
+            const rawType = String(comp.component ?? comp.type ?? 'Card');
+            const component = KNOWN_COMPONENTS.has(rawType) ? rawType : 'Card';
+            const { id: _id, component: _c, type: _t, ...rest } = comp;
+            return {
+              id,
+              component,
+              ...normalizeComponentProps(rest),
+            };
+          });
         }
       }
       if (msg.updateDataModel && typeof msg.updateDataModel === 'object') {
         const dm = msg.updateDataModel as Record<string, unknown>;
-        if (typeof dm.path === 'string') {
-          setByPointer(state, dm.path, dm.value);
-        } else if (dm.value && typeof dm.value === 'object') {
-          Object.assign(state, dm.value as Record<string, unknown>);
+        if (typeof dm.surfaceId !== 'string' || !dm.surfaceId) dm.surfaceId = activeSurfaceId;
+      }
+    }
+
+    if (!hasSurface) {
+      cloned.unshift({
+        version: 'v0.9',
+        createSurface: { surfaceId: activeSurfaceId, catalogId: XDIVE_A2UI_CATALOG_ID },
+      });
+      if (firstUpdateIdx >= 0) firstUpdateIdx += 1;
+    }
+
+    // Ensure A2uiSurface's fixed ROOT_COMPONENT_ID ("root") exists
+    if (!allCompIds.has('root') && firstUpdateIdx >= 0) {
+      const uc = cloned[firstUpdateIdx]!.updateComponents as { components?: Array<Record<string, unknown>> };
+      if (Array.isArray(uc.components) && uc.components.length > 0) {
+        const firstId = String(uc.components[0]!.id ?? '');
+        if (firstId) {
+          uc.components.unshift({ id: 'root', component: 'Column', children: [firstId] });
         }
       }
     }
-    return { root, elements, state };
+
+    return cloned;
   }
 
+  // Case 2: Legacy `parts-spec` object ({ root, elements, state })
   if (recipe && typeof recipe === 'object' && !Array.isArray(recipe)) {
     const rec = recipe as Record<string, unknown>;
-    if (rec.elements && typeof rec.elements === 'object') {
-      return {
-        root: typeof rec.root === 'string' ? rec.root : Object.keys(rec.elements as Record<string, unknown>)[0] ?? null,
-        elements: rec.elements as Record<string, SpecElement>,
-        state: (rec.state && typeof rec.state === 'object' ? structuredClone(rec.state) : {}) as Record<string, unknown>,
-      };
+    if (rec.elements && typeof rec.elements === 'object' && !Array.isArray(rec.elements)) {
+      const elements = rec.elements as Record<string, SpecElement>;
+      const rootKey = typeof rec.root === 'string' && elements[rec.root]
+        ? rec.root
+        : Object.keys(elements)[0] ?? null;
+
+      const components: Array<Record<string, unknown>> = [];
+      for (const [elId, el] of Object.entries(elements)) {
+        if (!el || typeof el !== 'object') continue;
+        const rawType = String(el.type || 'Card');
+        const component = KNOWN_COMPONENTS.has(rawType) ? rawType : 'Card';
+        const props = normalizeComponentProps(el.props ?? {}, el.on);
+        const mappedId = elId === rootKey ? 'root' : elId;
+        const mappedChildren = Array.isArray(el.children)
+          ? el.children.map((cid) => (cid === rootKey ? 'root' : String(cid)))
+          : undefined;
+        components.push({
+          id: mappedId,
+          component,
+          ...props,
+          ...(mappedChildren ? { children: mappedChildren } : {}),
+        });
+      }
+
+      if (components.length === 0) {
+        components.push({
+          id: 'root',
+          component: 'Card',
+          title: item?.title || 'Screen',
+        });
+      }
+
+      const messages: Array<Record<string, unknown>> = [
+        { version: 'v0.9', createSurface: { surfaceId, catalogId: XDIVE_A2UI_CATALOG_ID } },
+        { version: 'v0.9', updateComponents: { surfaceId, components } },
+      ];
+      if (rec.state && typeof rec.state === 'object' && Object.keys(rec.state as Record<string, unknown>).length > 0) {
+        messages.push({
+          version: 'v0.9',
+          updateDataModel: { surfaceId, path: '/', value: structuredClone(rec.state) },
+        });
+      }
+      return messages;
     }
+
+    // Case 3: Plain decision or summary object
+    if (typeof rec.decision_id === 'string' || Array.isArray(rec.choices)) {
+      return [
+        { version: 'v0.9', createSurface: { surfaceId, catalogId: XDIVE_A2UI_CATALOG_ID } },
+        {
+          version: 'v0.9',
+          updateComponents: {
+            surfaceId,
+            components: [
+              {
+                id: 'root',
+                component: 'DecisionCard',
+                decisionId: String(rec.decision_id ?? item?.id ?? 'decision'),
+                title: String(rec.title ?? item?.title ?? 'Decision Required'),
+                summary: String(rec.summary ?? rec.text ?? ''),
+                madeBy: String(rec.made_by ?? item?.made_by ?? ''),
+                ...(rec.worker_id ? { workerId: String(rec.worker_id) } : {}),
+                ...(rec.rule_pattern ? { rulePattern: String(rec.rule_pattern) } : {}),
+                status: String(rec.status ?? 'pending'),
+                ...(rec.chosen_id ? { chosenId: String(rec.chosen_id) } : {}),
+                ...(Array.isArray(rec.source_refs) ? { sourceRefs: rec.source_refs } : {}),
+                ...(Array.isArray(rec.choices) ? { choices: rec.choices } : {}),
+              },
+            ],
+          },
+        },
+      ];
+    }
+
+    // Case 4: Plain `{ title, text/count/nodes }` object (e.g. unit test recipes)
+    const title = typeof rec.title === 'string' ? rec.title : (item?.title || 'Screen');
+    const summaryText = typeof rec.text === 'string'
+      ? rec.text
+      : typeof rec.summary === 'string'
+        ? rec.summary
+        : typeof rec.count === 'number'
+          ? `Count: ${rec.count}`
+          : 'Interactive screen ready.';
+    return [
+      { version: 'v0.9', createSurface: { surfaceId, catalogId: XDIVE_A2UI_CATALOG_ID } },
+      {
+        version: 'v0.9',
+        updateComponents: {
+          surfaceId,
+          components: [
+            { id: 'root', component: 'Card', title, children: ['body'] },
+            { id: 'body', component: 'Text', text: summaryText },
+          ],
+        },
+      },
+    ];
   }
 
-  return {
-    root: 'fallback',
-    elements: {
-      fallback: {
-        type: 'Text',
-        props: { text: typeof recipe === 'string' ? recipe : JSON.stringify(recipe ?? {}, null, 2) },
+  return [
+    { version: 'v0.9', createSurface: { surfaceId, catalogId: XDIVE_A2UI_CATALOG_ID } },
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId,
+        components: [
+          {
+            id: 'root',
+            component: 'Text',
+            text: typeof recipe === 'string' ? recipe : JSON.stringify(recipe ?? {}, null, 2),
+          },
+        ],
       },
     },
-    state: {},
-  };
+  ];
 }
 
 /** Ensure a placed screen item has an initialized append-only RecipeVersionTree. */
@@ -136,14 +313,19 @@ export function ensureItemVersionTree(item: PlacedItemRecord): RecipeVersionTree
   if (item.version_tree && item.version_tree.versions && item.version_tree.headId) {
     return item.version_tree;
   }
-  const initial = item.data.messages ?? item.data.recipe ?? item.data.spec ?? {
-    root: 'card',
-    elements: {
-      card: { type: 'Card', props: { title: item.title || 'Screen' }, children: ['body'] },
-      body: { type: 'Text', props: { text: 'Interactive screen ready.' } },
+  const initial = item.data.messages ?? item.data.recipe ?? item.data.spec ?? [
+    { version: 'v0.9', createSurface: { surfaceId: `surface:${item.id}`, catalogId: XDIVE_A2UI_CATALOG_ID } },
+    {
+      version: 'v0.9',
+      updateComponents: {
+        surfaceId: `surface:${item.id}`,
+        components: [
+          { id: 'root', component: 'Card', title: item.title || 'Screen', children: ['body'] },
+          { id: 'body', component: 'Text', text: 'Interactive screen ready.' },
+        ],
+      },
     },
-    state: {},
-  };
+  ];
   item.version_tree = createVersionTree(initial, {
     actor: item.made_by || 'actor:system',
     note: 'initial',
@@ -154,6 +336,7 @@ export function ensureItemVersionTree(item: PlacedItemRecord): RecipeVersionTree
 /**
  * Derive a concrete RFC 6902 patch from an inline "Improve this" prompt when no remote
  * agent intercepts it (or if the user types raw JSON RFC 6902 ops directly).
+ * Supports BOTH native A2UI v0.9 message arrays AND legacy `parts-spec` objects.
  */
 export function buildLocalImprovePatch(recipe: unknown, prompt: string): unknown[] | null {
   const trimmed = prompt.trim();
@@ -166,8 +349,48 @@ export function buildLocalImprovePatch(recipe: unknown, prompt: string): unknown
       return null;
     }
   }
-  // If recipe is a parts-spec object, allow safe live text/title/note additions locally
-  // while emitting the improve event to the host bridge so an AI agent can also respond.
+
+  // Native A2UI v0.9 message array
+  if (isA2UIv09(recipe)) {
+    const msgs = recipe as Array<Record<string, unknown>>;
+    const updateIdx = msgs.findIndex((m) => m.updateComponents && typeof m.updateComponents === 'object');
+    if (updateIdx >= 0) {
+      const uc = msgs[updateIdx]!.updateComponents as { components?: Array<Record<string, unknown>> };
+      const comps = Array.isArray(uc.components) ? uc.components : [];
+      const rootIdx = comps.findIndex((c) => c.id === 'root');
+      const targetIdx = rootIdx >= 0 ? rootIdx : 0;
+      if (comps[targetIdx]) {
+        const renameMatch = /^(?:rename|title)\s*[:=]\s*(.+)$/i.exec(trimmed);
+        if (renameMatch) {
+          return [
+            {
+              op: 'add',
+              path: `/${updateIdx}/updateComponents/components/${targetIdx}/title`,
+              value: renameMatch[1]!.trim(),
+            },
+          ];
+        }
+        const noteId = `note_${Date.now().toString(36)}`;
+        const existingChildren = Array.isArray(comps[targetIdx]!.children)
+          ? [...(comps[targetIdx]!.children as string[])]
+          : [];
+        return [
+          {
+            op: 'add',
+            path: `/${updateIdx}/updateComponents/components/-`,
+            value: { id: noteId, component: 'Badge', text: trimmed },
+          },
+          {
+            op: 'add',
+            path: `/${updateIdx}/updateComponents/components/${targetIdx}/children`,
+            value: [...existingChildren, noteId],
+          },
+        ];
+      }
+    }
+  }
+
+  // Legacy parts-spec object
   if (recipe && typeof recipe === 'object' && !Array.isArray(recipe)) {
     const rec = recipe as Record<string, unknown>;
     const elements = rec.elements as Record<string, SpecElement> | undefined;
@@ -205,224 +428,175 @@ export interface RenderA2uiWidgetOptions {
   onAction: (itemId: string, action: string, detail: Record<string, unknown>) => void;
 }
 
-export function renderA2uiWidget(container: HTMLElement, opts: RenderA2uiWidgetOptions): void {
+function renderLevel1Screen(container: HTMLElement, opts: RenderA2uiWidgetOptions): () => void {
+  const { item, onAction } = opts;
+  const data = item.data ?? {};
+  const rawTool = String(data.tool ?? '').trim();
+  const tool = rawTool.startsWith('tool:') ? rawTool : `tool:${rawTool}`;
+  const address = String(data.address ?? '').trim();
+  const answer = data.answer ?? {};
+  const rawShared = Array.isArray(data.sharedStyles)
+    ? data.sharedStyles
+    : Array.isArray(data.shared_styles)
+      ? data.shared_styles
+      : [];
+  const sharedStyles = rawShared
+    .filter((s): s is { tool: string; address: string } => Boolean(s && typeof s === 'object' && 'tool' in s && 'address' in s))
+    .map((s) => ({
+      tool: s.tool.startsWith('tool:') ? s.tool : `tool:${s.tool}`,
+      address: String(s.address),
+    }));
+
+  container.innerHTML = '';
+  container.className = 'sl-screen-level-wrap sl-level1-wrap';
+  container.dataset.screenLevel = '1';
+
+  const mountEl = document.createElement('div');
+  mountEl.className = 'sl-level1-mount';
+  mountEl.dataset.noDrag = 'true';
+  mountEl.dataset.screenTool = tool;
+  mountEl.dataset.screenAddress = address;
+  container.appendChild(mountEl);
+
+  let disposed = false;
+  let unmountModule: (() => void) | null = null;
+
+  void loadScreen({
+    element: mountEl,
+    tool,
+    address,
+    answer,
+    sharedStyles,
+    action: (request: Record<string, unknown> | string) => {
+      const actionName = typeof request === 'string'
+        ? request
+        : String(request?.action ?? request?.name ?? 'level1:action');
+      const detail = typeof request === 'object' && request !== null
+        ? { level: 1, tool, ...request }
+        : { level: 1, tool, request };
+      onAction(item.id, actionName, detail);
+    },
+  })
+    .then((cleanup) => {
+      if (disposed) {
+        if (typeof cleanup === 'function') cleanup();
+      } else if (typeof cleanup === 'function') {
+        unmountModule = cleanup as () => void;
+      }
+    })
+    .catch((err) => {
+      if (disposed) return;
+      mountEl.innerHTML = '';
+      const errBox = document.createElement('div');
+      errBox.className = 'sl-a2ui-alert is-tone-error';
+      errBox.textContent = `Level 1 screen failed to load (${address}): ${err instanceof Error ? err.message : String(err)}`;
+      mountEl.appendChild(errBox);
+    });
+
+  return () => {
+    disposed = true;
+    try {
+      unmountModule?.();
+    } catch {
+      // ignore module cleanup errors
+    }
+  };
+}
+
+function renderLevel3Screen(container: HTMLElement, opts: RenderA2uiWidgetOptions): () => void {
+  const { item } = opts;
+  const data = item.data ?? {};
+  const rawTool = String(data.tool ?? '').replace(/^tool:/, '').trim();
+  const customPath = String(data.custom_path ?? data.path ?? '').replace(/^\/+/, '').trim();
+  const explicitUrl = typeof data.level3_url === 'string' ? data.level3_url.trim() : '';
+  const src = explicitUrl.startsWith('/pages/level3/')
+    ? explicitUrl
+    : rawTool && customPath
+      ? `/pages/level3/${encodeURIComponent(rawTool)}/${customPath}`
+      : '';
+
+  container.innerHTML = '';
+  container.className = 'sl-screen-level-wrap sl-level3-wrap';
+  container.dataset.screenLevel = '3';
+
+  const bar = document.createElement('div');
+  bar.className = 'sl-level3-bar';
+  const pill = document.createElement('span');
+  pill.className = 'sl-a2ui-badge';
+  pill.textContent = `L3 · isolated origin · ${String(data.made_by ?? item.made_by ?? 'reviewed')}`;
+  bar.appendChild(pill);
+  container.appendChild(bar);
+
+  if (!src) {
+    const err = document.createElement('div');
+    err.className = 'sl-a2ui-alert is-tone-error';
+    err.textContent = 'Level 3 custom screen requires tool + custom_path or /pages/level3/... address.';
+    container.appendChild(err);
+    return () => {};
+  }
+
+  // Strictly NO `allow-same-origin` so the Level 3 document gets a distinct opaque origin
+  // and cannot read host cookies, localStorage, sessionStorage, or parent DOM.
+  const iframe = document.createElement('iframe');
+  iframe.className = 'sl-level3-frame';
+  iframe.setAttribute('sandbox', 'allow-scripts');
+  iframe.setAttribute('referrerpolicy', 'no-referrer');
+  iframe.title = String(item.title || 'Reviewed Level 3 Screen');
+  iframe.src = src;
+  iframe.dataset.noDrag = 'true';
+  iframe.dataset.screenLevel = '3';
+  container.appendChild(iframe);
+
+  return () => {
+    iframe.src = 'about:blank';
+  };
+}
+
+export function renderA2uiWidget(container: HTMLElement, opts: RenderA2uiWidgetOptions): () => void {
+  const level = detectScreenLevel(opts.item);
+  if (level === 1) {
+    return renderLevel1Screen(container, opts);
+  }
+  if (level === 3) {
+    return renderLevel3Screen(container, opts);
+  }
+
   const { item, actor, onPatch, onRevert, onImproveRequested, onAction } = opts;
   const tree = ensureItemVersionTree(item);
   const head = getHead(tree) as RecipeVersionNode | null;
-  const spec = normalizeScreenRecipe(head?.recipe);
-  const localState: Record<string, unknown> = structuredClone(spec.state);
+  const messages = recipeToA2uiMessages(head?.recipe, item);
 
   container.innerHTML = '';
   container.className = 'sl-a2ui-wrap';
+  container.dataset.screenLevel = '2';
 
   const bodyEl = document.createElement('div');
   bodyEl.className = 'sl-a2ui-body';
+  bodyEl.dataset.testid = 'a2ui-surface-host';
   container.appendChild(bodyEl);
 
-  const renderElementTree = () => {
-    bodyEl.innerHTML = '';
-    const renderNode = (id: string, depth = 0): HTMLElement => {
-      const el = spec.elements[id];
-      if (!el || depth > 24) {
-        const miss = document.createElement('div');
-        miss.className = 'sl-a2ui-muted';
-        miss.textContent = `Missing element: ${id}`;
-        return miss;
-      }
-      const props = el.props ?? {};
-      const type = String(el.type || 'Text');
-      const appendChildren = (parent: HTMLElement) => {
-        for (const childId of el.children ?? []) {
-          parent.appendChild(renderNode(childId, depth + 1));
-        }
-      };
-
-      const renderers: Record<string, () => HTMLElement> = {
-        Card: () => {
-          const card = document.createElement('div');
-          card.className = 'sl-a2ui-card';
-          const title = resolveProp(props.title, localState);
-          if (title) {
-            const h = document.createElement('div');
-            h.className = 'sl-a2ui-card-title';
-            h.textContent = String(title);
-            card.appendChild(h);
-          }
-          const sub = resolveProp(props.subtitle, localState);
-          if (sub) {
-            const s = document.createElement('div');
-            s.className = 'sl-a2ui-muted';
-            s.textContent = String(sub);
-            card.appendChild(s);
-          }
-          appendChildren(card);
-          return card;
-        },
-        Column: () => {
-          const col = document.createElement('div');
-          col.className = 'sl-a2ui-col';
-          appendChildren(col);
-          return col;
-        },
-        Stack: () => {
-          const col = document.createElement('div');
-          col.className = 'sl-a2ui-col';
-          appendChildren(col);
-          return col;
-        },
-        Row: () => {
-          const row = document.createElement('div');
-          row.className = 'sl-a2ui-row';
-          appendChildren(row);
-          return row;
-        },
-        Heading: () => {
-          const h = document.createElement('div');
-          h.className = 'sl-a2ui-heading';
-          h.textContent = String(resolveProp(props.text ?? props.label ?? '', localState) ?? '');
-          return h;
-        },
-        Text: () => {
-          const p = document.createElement('div');
-          p.className = 'sl-a2ui-text';
-          p.textContent = String(resolveProp(props.text ?? props.value ?? '', localState) ?? '');
-          return p;
-        },
-        Badge: () => {
-          const b = document.createElement('span');
-          b.className = 'sl-a2ui-badge';
-          b.textContent = String(resolveProp(props.text ?? props.label ?? '', localState) ?? '');
-          return b;
-        },
-        Metric: () => {
-          const box = document.createElement('div');
-          box.className = 'sl-a2ui-metric';
-          const lbl = document.createElement('div');
-          lbl.className = 'sl-a2ui-metric-label';
-          lbl.textContent = String(resolveProp(props.label ?? '', localState) ?? '');
-          const val = document.createElement('div');
-          val.className = 'sl-a2ui-metric-value';
-          val.textContent = String(resolveProp(props.value ?? '', localState) ?? '');
-          box.append(lbl, val);
-          return box;
-        },
-        Progress: () => {
-          const wrap = document.createElement('div');
-          wrap.className = 'sl-a2ui-progress';
-          const bar = document.createElement('div');
-          bar.className = 'sl-a2ui-progress-fill';
-          const rawVal = Number(resolveProp(props.value ?? 0, localState) ?? 0);
-          const max = Number(resolveProp(props.max ?? 100, localState) ?? 100) || 100;
-          bar.style.width = `${Math.max(0, Math.min(100, (rawVal / max) * 100))}%`;
-          wrap.appendChild(bar);
-          return wrap;
-        },
-        Button: () => {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'sl-a2ui-btn';
-          btn.textContent = String(resolveProp(props.label ?? props.text ?? 'Action', localState) ?? 'Action');
-          btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const actionName = String(props.action ?? (el.on?.press as { action?: string } | undefined)?.action ?? 'click');
-            onAction(item.id, actionName, { elementId: id, state: structuredClone(localState) });
-          });
-          return btn;
-        },
-        TextField: () => {
-          const wrap = document.createElement('label');
-          wrap.className = 'sl-a2ui-field';
-          if (props.label) {
-            const lbl = document.createElement('span');
-            lbl.className = 'sl-a2ui-field-label';
-            lbl.textContent = String(resolveProp(props.label, localState) ?? '');
-            wrap.appendChild(lbl);
-          }
-          const input = document.createElement('input');
-          input.type = 'text';
-          input.className = 'sl-a2ui-input';
-          input.value = String(resolveProp(props.value ?? '', localState) ?? '');
-          input.placeholder = String(resolveProp(props.placeholder ?? '', localState) ?? '');
-          input.addEventListener('input', () => {
-            const bind = (props.value as { $bindState?: string } | undefined)?.$bindState;
-            if (bind) setByPointer(localState, bind, input.value);
-          });
-          wrap.appendChild(input);
-          return wrap;
-        },
-        Slider: () => {
-          const wrap = document.createElement('label');
-          wrap.className = 'sl-a2ui-field';
-          const lbl = document.createElement('span');
-          lbl.className = 'sl-a2ui-field-label';
-          const currentVal = Number(resolveProp(props.value ?? 50, localState) ?? 50);
-          lbl.textContent = `${String(resolveProp(props.label ?? 'Value', localState) ?? 'Value')}: ${currentVal}`;
-          const input = document.createElement('input');
-          input.type = 'range';
-          input.min = String(props.min ?? 0);
-          input.max = String(props.max ?? 100);
-          input.value = String(currentVal);
-          input.addEventListener('input', () => {
-            const num = Number(input.value);
-            lbl.textContent = `${String(resolveProp(props.label ?? 'Value', localState) ?? 'Value')}: ${num}`;
-            const bind = (props.value as { $bindState?: string } | undefined)?.$bindState;
-            if (bind) {
-              setByPointer(localState, bind, num);
-              renderElementTree();
-            }
-          });
-          wrap.append(lbl, input);
-          return wrap;
-        },
-        Checkbox: () => {
-          const wrap = document.createElement('label');
-          wrap.className = 'sl-a2ui-check';
-          const input = document.createElement('input');
-          input.type = 'checkbox';
-          input.checked = Boolean(resolveProp(props.checked ?? props.value ?? false, localState));
-          input.addEventListener('change', () => {
-            const bind = ((props.checked ?? props.value) as { $bindState?: string } | undefined)?.$bindState;
-            if (bind) setByPointer(localState, bind, input.checked);
-            onAction(item.id, 'toggle', { elementId: id, checked: input.checked });
-          });
-          const txt = document.createElement('span');
-          txt.textContent = String(resolveProp(props.label ?? '', localState) ?? '');
-          wrap.append(input, txt);
-          return wrap;
-        },
-        Divider: () => {
-          const hr = document.createElement('hr');
-          hr.className = 'sl-a2ui-divider';
-          return hr;
-        },
-        Image: () => {
-          const img = document.createElement('img');
-          img.className = 'sl-a2ui-img';
-          img.src = String(resolveProp(props.src ?? props.url ?? '', localState) ?? '');
-          img.alt = String(resolveProp(props.alt ?? '', localState) ?? '');
-          return img;
-        },
-      };
-
-      const builder = renderers[type];
-      if (builder) return builder();
-      const generic = document.createElement('div');
-      generic.className = 'sl-a2ui-col';
-      if (props.text || props.label) {
-        const span = document.createElement('span');
-        span.textContent = String(resolveProp(props.text ?? props.label, localState) ?? '');
-        generic.appendChild(span);
-      }
-      appendChildren(generic);
-      return generic;
-    };
-
-    if (spec.root) {
-      bodyEl.appendChild(renderNode(spec.root));
-    }
-  };
-
-  renderElementTree();
+  let unmountSurface: (() => void) | null = null;
+  try {
+    unmountSurface = mountA2UIScreen(bodyEl, messages, {
+      catalog: xdiveA2UICatalog,
+      onAction: (action) => {
+        const name = String(action?.name ?? 'action');
+        const detail: Record<string, unknown> = {
+          level: 2,
+          surfaceId: action?.surfaceId,
+          sourceComponentId: action?.sourceComponentId,
+          timestamp: action?.timestamp,
+          ...(action?.context && typeof action.context === 'object' ? action.context : {}),
+        };
+        onAction(item.id, name, detail);
+      },
+    });
+  } catch (err) {
+    const errBox = document.createElement('div');
+    errBox.className = 'sl-a2ui-alert is-tone-error';
+    errBox.textContent = `A2UI render error: ${err instanceof Error ? err.message : String(err)}`;
+    bodyEl.appendChild(errBox);
+  }
 
   // Inline "Improve this" footer + append-only version history & Revert popover
   const footer = document.createElement('div');
@@ -520,6 +694,14 @@ export function renderA2uiWidget(container: HTMLElement, opts: RenderA2uiWidgetO
   form.append(input, sendBtn, historyBtn);
   footer.append(form, statusLine, historyPanel);
   container.appendChild(footer);
+
+  return () => {
+    try {
+      unmountSurface?.();
+    } catch {
+      // ignore unmount errors
+    }
+  };
 }
 
-export { applyChildPatch, revertToVersion };
+export { applyChildPatch, revertToVersion, XDIVE_A2UI_CATALOG_ID, xdiveA2UICatalog };

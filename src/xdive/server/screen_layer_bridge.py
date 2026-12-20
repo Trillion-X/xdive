@@ -5,24 +5,41 @@ Composes all canonical BUDAG owners on one loopback HTTP+WebSocket port
 and control-socket `status`/`hello`):
 
 - `tools/screens/show/built/screen-layer-host.{html,js,css}` served at `/`
+- ALL THREE CANONICAL SCREEN LEVELS (`tools/screens/README.md`):
+  - Level 1: Built tool-owned browser modules served at `/pages/tool:<name>/<path>`
+    with strict path-traversal & symlink protection (`show/load-screen.mjs` + `sharedStyles`).
+  - Level 2: Declarative A2UI v0.9 surfaces (`show/a2ui.ts`: `mountA2UIScreen` + `createCatalog`
+    + CopilotKit React `A2uiSurface` + `@a2ui/web_core/v0_9`) + `build-a-screen-from-patches`
+    RFC 6902 append-only version tree & Revert.
+  - Level 3: Reviewed custom HTML/JS/CSS served at `/pages/level3/<tool>/<path>` with
+    per-load lowercase `sha256` verification against `approved-screen-files.json`,
+    separate opaque browser origin (`sandbox allow-scripts`, NO `allow-same-origin`),
+    and optional single declared loopback `stylesheet`.
+- Unified `decisions` + `put` + `proactive-next-step` cards flowing into `SpaceBoardStore`
+  as canonical A2UI v0.9 `DecisionCard` surfaces with `source_refs[]`, open DATA `choices[]`,
+  deterministic `~/.xdive/auto-approve-rules.json` rules, and modality-agnostic `decision_respond`.
 - `tools/addressed-marks/do-work/marks_store.py` (`AddressedMarksStore` at `~/.xdive/addressed-marks/`)
 - `tools/keep-a-space-board/do-work/board_store.py` (`SpaceBoardStore` at `~/.xdive/space-board/` + `item-kinds.json`)
 - `src/xdive/server/space_layers.py` (canonical `tools/share-cursors-between-people-and-computers/do-work/space_layer.py`)
-- `tools/build-a-screen-from-patches/read-data/recipe-versions.mjs` (strict atomic RFC 6902 child versions + append-only revert)
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
+import hmac
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import urllib.parse
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import uvicorn
 from starlette.applications import Starlette
@@ -31,14 +48,62 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from .. import marks_adapter, tools_root
 from .._budag import load_tool_file, tool_dir
-from .. import marks_adapter
 from . import space_layers
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8766
 DEFAULT_SPACE_ID = "xdive-screen-layer"
+XDIVE_A2UI_CATALOG_ID = "urn:xdive:screen-layer:v0.9"
 _NODE_SEARCH = ("/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.nvm/versions/node/v25.3.0/bin"))
+
+_CARD_NAME = "what-this-tool-does-and-how-to-run-it.json"
+_TOOL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_FILE_PART_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_. -]*$")
+_SHA256_LOWER_RE = re.compile(r"^[0-9a-f]{64}$")
+_STYLESHEET_ADDR_RE = re.compile(r"^/pages/tool:[a-z0-9][a-z0-9-]*/[A-Za-z0-9_./-]+\.css$")
+_MAX_PAGE_BYTES = 32 * 1024 * 1024
+
+_CONTENT_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".wasm": "application/wasm",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+_PAGE_SECURITY_HEADERS: dict[str, str] = {
+    "cache-control": "no-store",
+    "content-security-policy": (
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+        "base-uri 'none'; object-src 'none'; img-src 'self' data:; "
+        "frame-ancestors 'self'; form-action 'self'"
+    ),
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+}
+
+DEFAULT_DECISION_CHOICES: list[dict[str, Any]] = [
+    {"id": "approve", "label": "Approve", "kind": "approve", "variant": "primary", "shortcut": "Enter"},
+    {
+        "id": "always_auto_run",
+        "label": "Approve & always auto-run this rule",
+        "kind": "always_auto_run",
+        "variant": "secondary",
+    },
+    {"id": "jump_to_worker", "label": "Jump to worker", "kind": "jump_to_worker", "variant": "ghost"},
+    {"id": "dismiss", "label": "Dismiss", "kind": "dismiss", "variant": "danger", "shortcut": "Esc"},
+]
 
 _board_mod = load_tool_file(
     "keep-a-space-board",
@@ -47,6 +112,10 @@ _board_mod = load_tool_file(
 )
 SpaceBoardStore = _board_mod.SpaceBoardStore
 load_item_kinds = _board_mod.load_item_kinds
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _find_node() -> str | None:
@@ -62,7 +131,7 @@ const m = await import(pathToFileURL(mod).href);
 try {
   let out;
   if (op === 'create') {
-    out = { ok: true, tree: m.createVersionTree(args.recipe, args.actor, { note: args.note || '' }) };
+    out = { ok: true, tree: m.createVersionTree(args.recipe, { actor: args.actor, note: args.note || '' }) };
   } else if (op === 'patch') {
     const res = m.applyChildPatch(tree, args.parent_version_id || tree.headId, args.actor, args.ops, { note: args.note || '' });
     out = { ok: true, tree: res.tree, version: res.version };
@@ -114,8 +183,72 @@ def _pick_free_port(host: str, preferred: int) -> int:
         return int(sock.getsockname()[1])
 
 
+def _normalize_tool_id(tool: str) -> str:
+    s = str(tool or "").strip()
+    return s if s.startswith("tool:") else f"tool:{s}"
+
+
+def _is_valid_stylesheet_address(address: str | None) -> bool:
+    if not address or not isinstance(address, str):
+        return False
+    s = address.strip()
+    if ".." in s or "%2f" in s.lower() or "%5c" in s.lower():
+        return False
+    return bool(_STYLESHEET_ADDR_RE.match(s))
+
+
+def _is_a2ui_v09(messages: Any) -> bool:
+    return (
+        isinstance(messages, list)
+        and len(messages) > 0
+        and all(isinstance(m, dict) and m.get("version") == "v0.9" for m in messages)
+    )
+
+
+def build_decision_a2ui_messages(decision: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build canonical Level-2 A2UI v0.9 messages for a DecisionCard surface."""
+    decision_id = str(decision.get("decision_id") or decision.get("id") or f"dec:{uuid.uuid4().hex[:10]}")
+    surface_id = f"surface:{decision_id}"
+    comp: dict[str, Any] = {
+        "id": "root",
+        "component": "DecisionCard",
+        "decisionId": decision_id,
+        "title": str(decision.get("title") or "Decision Required"),
+        "summary": str(decision.get("summary") or decision.get("text") or ""),
+        "madeBy": str(decision.get("made_by") or "actor:system"),
+        "status": str(decision.get("status") or "pending"),
+        "sourceRefs": copy.deepcopy(decision.get("source_refs") or []),
+        "choices": copy.deepcopy(decision.get("choices") or DEFAULT_DECISION_CHOICES),
+    }
+    if decision.get("worker_id"):
+        comp["workerId"] = str(decision["worker_id"])
+    if decision.get("rule_pattern"):
+        comp["rulePattern"] = str(decision["rule_pattern"])
+    if decision.get("chosen_id"):
+        comp["chosenId"] = str(decision["chosen_id"])
+    if isinstance(decision.get("confidence"), (int, float)):
+        comp["confidence"] = float(decision["confidence"])
+
+    return [
+        {
+            "version": "v0.9",
+            "createSurface": {
+                "surfaceId": surface_id,
+                "catalogId": XDIVE_A2UI_CATALOG_ID,
+            },
+        },
+        {
+            "version": "v0.9",
+            "updateComponents": {
+                "surfaceId": surface_id,
+                "components": [comp],
+            },
+        },
+    ]
+
+
 class ScreenLayerBridge:
-    """Loopback HTTP + WebSocket bridge uniting addressed-marks, space-board, space-layers, and screens."""
+    """Loopback HTTP + WebSocket bridge uniting addressed-marks, space-board, space-layers, screens (L1/L2/L3), and decisions."""
 
     def __init__(
         self,
@@ -125,6 +258,10 @@ class ScreenLayerBridge:
         port: int = DEFAULT_PORT,
         url_file: str | Path | None = None,
         space_store: Any | None = None,
+        tools_roots: list[str | Path] | None = None,
+        approved_screen_files_path: str | Path | None = None,
+        auto_approve_rules_path: str | Path | None = None,
+        on_decision_response: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         base = Path(data_dir).expanduser() if data_dir is not None else (Path.home() / ".xdive")
         self.data_dir = base
@@ -132,6 +269,28 @@ class ScreenLayerBridge:
         self.preferred_port = int(port)
         self.port: int = 0
         self.url_file = Path(url_file).expanduser() if url_file is not None else (base / "screen-layer-url")
+
+        # Tool roots for Level 1 (/pages/tool:<name>/<path>) and Level 3 (/pages/level3/<tool>/<path>)
+        roots: list[Path] = []
+        if tools_roots:
+            for r in tools_roots:
+                roots.append(Path(r).expanduser().resolve())
+        default_tools_root = tools_root.root().resolve()
+        if default_tools_root not in roots:
+            roots.append(default_tools_root)
+        self.tools_roots: list[Path] = roots
+
+        self.approved_screen_files_path: Path = (
+            Path(approved_screen_files_path).expanduser()
+            if approved_screen_files_path is not None
+            else (base / "approved-screen-files.json")
+        )
+        self.auto_approve_rules_path: Path = (
+            Path(auto_approve_rules_path).expanduser()
+            if auto_approve_rules_path is not None
+            else (base / "auto-approve-rules.json")
+        )
+        self._on_decision_response = on_decision_response
 
         self.marks_store = marks_adapter.AddressedMarksStore(base / "addressed-marks")
         self.board_store = SpaceBoardStore(base / "space-board")
@@ -157,6 +316,7 @@ class ScreenLayerBridge:
         ]
         self._active_layer_path: str = "/workspace/default"
         self._recipe_trees: dict[str, dict[str, Any]] = {}
+        self._decisions: dict[str, dict[str, Any]] = {}
         self._hydrate_recipes_from_board()
 
         self._ws_clients: set[WebSocket] = set()
@@ -168,8 +328,27 @@ class ScreenLayerBridge:
     def _hydrate_recipes_from_board(self) -> None:
         for item in self.board_store.list():
             data = item.get("data")
-            if isinstance(data, dict) and isinstance(data.get("version_tree"), dict):
-                self._recipe_trees[item["id"]] = copy.deepcopy(data["version_tree"])
+            if isinstance(data, dict):
+                if isinstance(data.get("version_tree"), dict):
+                    self._recipe_trees[item["id"]] = copy.deepcopy(data["version_tree"])
+                dec_id = data.get("decision_id")
+                if isinstance(dec_id, str) and dec_id:
+                    self._decisions[dec_id] = {
+                        "decision_id": dec_id,
+                        "item_id": item["id"],
+                        "title": item.get("title") or "Decision Required",
+                        "summary": str(data.get("summary") or ""),
+                        "made_by": item.get("made_by") or "actor:system",
+                        "worker_id": data.get("worker_id"),
+                        "rule_pattern": data.get("rule_pattern"),
+                        "tool": data.get("tool"),
+                        "action_kind": data.get("action_kind"),
+                        "source_refs": copy.deepcopy(data.get("source_refs") or []),
+                        "choices": copy.deepcopy(data.get("choices") or DEFAULT_DECISION_CHOICES),
+                        "status": str(data.get("status") or "pending"),
+                        "chosen_id": data.get("chosen_id"),
+                        "responses": copy.deepcopy(data.get("responses") or []),
+                    }
 
     @property
     def url(self) -> str:
@@ -178,6 +357,707 @@ class ScreenLayerBridge:
     @property
     def ws_url(self) -> str:
         return f"ws://{self.host}:{self.port}/ws" if self.port else ""
+
+    # ---------------------------------------------------------------- Level 1 & Level 3 file security & approvals
+
+    def _find_tool_pages_descriptor(self, tool_name: str) -> tuple[Path, Path, dict[str, Any]] | None:
+        """Locate owning tool folder and validate its `what-this-tool-does-and-how-to-run-it.json` declaration."""
+        if not _TOOL_NAME_RE.match(tool_name):
+            return None
+        tool_id = f"tool:{tool_name}"
+        for root_dir in self.tools_roots:
+            if not root_dir.is_dir():
+                continue
+            candidate = root_dir / tool_name
+            if not candidate.exists() or candidate.is_symlink():
+                continue
+            try:
+                root_real = root_dir.resolve(strict=True)
+                tool_real = candidate.resolve(strict=True)
+                tool_real.relative_to(root_real)
+            except (OSError, ValueError):
+                continue
+            if tool_real != (root_real / tool_name):
+                continue
+            card_path = tool_real / _CARD_NAME
+            if not card_path.is_file() or card_path.is_symlink():
+                continue
+            try:
+                declaration = json.loads(card_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            row: dict[str, Any] | None = None
+            records = declaration.get("records")
+            if isinstance(records, list):
+                for rec in records:
+                    payload = rec.get("payload") if isinstance(rec, dict) else None
+                    if (
+                        isinstance(payload, dict)
+                        and payload.get("id") == tool_id
+                        and isinstance((payload.get("invoke") or {}).get("pages"), dict)
+                    ):
+                        row = payload
+                        break
+            if row is None and isinstance(declaration, dict):
+                row = declaration
+            pages = (row or {}).get("invoke", {}).get("pages") if isinstance(row, dict) else None
+            if not isinstance(pages, dict):
+                continue
+            if pages.get("package") != tool_name:
+                continue
+            folder_name = pages.get("folder")
+            if not isinstance(folder_name, str) or not folder_name.strip():
+                continue
+            folder_parts = folder_name.split("/")
+            if any(not _FILE_PART_RE.match(p) for p in folder_parts):
+                continue
+            folder_candidate = tool_real.joinpath(*folder_parts)
+            # Refuse symlinked intermediate/target directories
+            cur = tool_real
+            symlink_found = False
+            for part in folder_parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    symlink_found = True
+                    break
+            if symlink_found or not folder_candidate.is_dir():
+                continue
+            try:
+                folder_real = folder_candidate.resolve(strict=True)
+                folder_real.relative_to(tool_real)
+            except (OSError, ValueError):
+                continue
+            return tool_real, folder_real, pages
+        return None
+
+    def _resolve_safe_page_file(
+        self,
+        tool_name: str,
+        rel_path: str,
+        *,
+        raw_url_path: str = "",
+    ) -> tuple[Path, str, dict[str, Any], dict[str, Any] | None] | None:
+        """Resolve a file inside an owning tool's declared pages folder with strict traversal & symlink checks."""
+        if not rel_path or not isinstance(rel_path, str):
+            return None
+        if "%2f" in raw_url_path.lower() or "%5c" in raw_url_path.lower() or "\\" in rel_path:
+            return None
+        if rel_path.startswith("/") or ".." in rel_path.split("/"):
+            return None
+        parts = rel_path.split("/")
+        if not parts or any(not _FILE_PART_RE.match(p) for p in parts):
+            return None
+
+        found = self._find_tool_pages_descriptor(tool_name)
+        if found is None:
+            return None
+        _tool_real, folder_real, pages = found
+
+        cur = folder_real
+        for part in parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return None
+        if not cur.is_file():
+            return None
+        try:
+            file_real = cur.resolve(strict=True)
+            file_real.relative_to(folder_real)
+        except (OSError, ValueError):
+            return None
+        if file_real != cur:
+            return None
+        try:
+            st = file_real.stat()
+            if st.st_size > _MAX_PAGE_BYTES:
+                return None
+        except OSError:
+            return None
+
+        requested = "/".join(parts)
+        screens = pages.get("screens") if isinstance(pages.get("screens"), dict) else {}
+        screen_meta = screens.get(requested) if requested in screens and isinstance(screens[requested], dict) else None
+        return file_real, requested, pages, screen_meta
+
+    def load_approved_screen_files(self) -> list[dict[str, Any]]:
+        """Read `approved-screen-files.json` freshly from disk on every check."""
+        path = self.approved_screen_files_path
+        if not path.is_file():
+            return []
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        entries = raw if isinstance(raw, list) else raw.get("approvals", []) if isinstance(raw, dict) else []
+        out: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            tool = _normalize_tool_id(str(entry.get("tool") or ""))
+            rel = str(entry.get("path") or "").strip().lstrip("/")
+            made_by = str(entry.get("made_by") or "").strip()
+            sha = str(entry.get("sha256") or "")
+            if not tool or not rel or not made_by or not _SHA256_LOWER_RE.match(sha):
+                continue
+            row: dict[str, Any] = {
+                "tool": tool,
+                "path": rel,
+                "made_by": made_by,
+                "sha256": sha,
+            }
+            if isinstance(entry.get("stylesheet"), str) and entry["stylesheet"].strip():
+                row["stylesheet"] = entry["stylesheet"].strip()
+            out.append(row)
+        return out
+
+    def accept_custom_screen(
+        self,
+        *,
+        tool: str,
+        path: str,
+        made_by: str,
+        sha256: str,
+    ) -> dict[str, Any] | None:
+        """Canonical Level-3 admission check: match `(tool, path, made_by, lowercase sha256)` against `approved-screen-files.json`."""
+        norm_tool = _normalize_tool_id(tool)
+        norm_path = str(path or "").strip().lstrip("/")
+        norm_maker = str(made_by or "").strip()
+        if not _SHA256_LOWER_RE.match(sha256):
+            return None
+        for entry in self.load_approved_screen_files():
+            if (
+                entry["tool"] == norm_tool
+                and entry["path"] == norm_path
+                and entry["made_by"] == norm_maker
+                and hmac.compare_digest(entry["sha256"], sha256)
+            ):
+                return entry
+        return None
+
+    def _level3_csp_header(self, *, request_origin: str, stylesheet: str | None = None) -> str:
+        """Strict separate-origin CSP for Level-3 custom HTML (`sandbox allow-scripts`, NEVER `allow-same-origin`)."""
+        style_src = "'unsafe-inline'"
+        if stylesheet and _is_valid_stylesheet_address(stylesheet):
+            origin = request_origin.rstrip("/")
+            style_src = f"'unsafe-inline' {origin}{stylesheet}"
+        return (
+            f"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+            f"style-src {style_src}; img-src data:; base-uri 'none'; form-action 'none'; "
+            f"frame-ancestors 'self'"
+        )
+
+    def _serve_level3_response(
+        self,
+        *,
+        tool_name: str,
+        rel_path: str,
+        raw_url_path: str,
+        request_origin: str,
+    ) -> Response:
+        resolved = self._resolve_safe_page_file(tool_name, rel_path, raw_url_path=raw_url_path)
+        if resolved is None:
+            return JSONResponse(
+                {"ok": False, "error": "level3_screen_not_found_or_invalid_path"},
+                status_code=404,
+                headers={"cache-control": "no-store", "x-content-type-options": "nosniff"},
+            )
+        file_real, requested, _pages, screen_meta = resolved
+        if file_real.suffix.lower() != ".html":
+            return JSONResponse(
+                {"ok": False, "error": "level3_requires_html_document"},
+                status_code=403,
+                headers={"cache-control": "no-store", "x-content-type-options": "nosniff"},
+            )
+        if not isinstance(screen_meta, dict) or screen_meta.get("level") != 3:
+            return JSONResponse(
+                {"ok": False, "error": "level3_not_declared_on_tool_card"},
+                status_code=403,
+                headers={"cache-control": "no-store", "x-content-type-options": "nosniff"},
+            )
+        made_by = str(screen_meta.get("made_by") or "").strip()
+        if not made_by:
+            return JSONResponse(
+                {"ok": False, "error": "level3_missing_made_by"},
+                status_code=403,
+                headers={"cache-control": "no-store", "x-content-type-options": "nosniff"},
+            )
+
+        body = file_real.read_bytes()
+        live_sha256 = hashlib.sha256(body).hexdigest()
+        approval = self.accept_custom_screen(
+            tool=f"tool:{tool_name}",
+            path=requested,
+            made_by=made_by,
+            sha256=live_sha256,
+        )
+        if approval is None:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": "level3_sha256_mismatch_or_unapproved",
+                    "tool": f"tool:{tool_name}",
+                    "path": requested,
+                    "made_by": made_by,
+                    "sha256": live_sha256,
+                },
+                status_code=403,
+                headers={"cache-control": "no-store", "x-content-type-options": "nosniff"},
+            )
+
+        stylesheet = approval.get("stylesheet")
+        if stylesheet and not _is_valid_stylesheet_address(stylesheet):
+            return JSONResponse(
+                {"ok": False, "error": "level3_invalid_stylesheet_address"},
+                status_code=403,
+                headers={"cache-control": "no-store", "x-content-type-options": "nosniff"},
+            )
+
+        csp = self._level3_csp_header(request_origin=request_origin, stylesheet=stylesheet)
+        headers = {
+            "cache-control": "no-store",
+            "content-security-policy": csp,
+            "referrer-policy": "no-referrer",
+            "x-content-type-options": "nosniff",
+            "x-xdive-screen-level": "3",
+            "x-xdive-screen-sha256": live_sha256,
+        }
+        if stylesheet:
+            headers["x-xdive-screen-stylesheet"] = stylesheet
+        return Response(content=body, media_type="text/html; charset=utf-8", headers=headers)
+
+    # ---------------------------------------------------------------- Auto-approve rules & unified decisions
+
+    def list_auto_approve_rules(self) -> list[dict[str, Any]]:
+        path = self.auto_approve_rules_path
+        if not path.is_file():
+            return []
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        if isinstance(raw, list):
+            return [r for r in raw if isinstance(r, dict)]
+        if isinstance(raw, dict) and isinstance(raw.get("rules"), list):
+            return [r for r in raw["rules"] if isinstance(r, dict)]
+        return []
+
+    def record_auto_approve_rule(
+        self,
+        *,
+        decision: dict[str, Any],
+        choice: dict[str, Any],
+        actor: str,
+        modality: str,
+    ) -> dict[str, Any]:
+        """Persist a deterministic auto-approve rule row to `~/.xdive/auto-approve-rules.json`."""
+        rules = self.list_auto_approve_rules()
+        pattern = str(
+            decision.get("rule_pattern")
+            or (choice.get("metadata") or {}).get("rule_pattern")
+            or decision.get("title")
+            or decision.get("decision_id")
+        ).strip()
+        tool = str(decision.get("tool") or decision.get("made_by") or "proactive-next-step").strip()
+        action_kind = str(decision.get("action_kind") or choice.get("kind") or "approve").strip()
+        digest = hashlib.sha256(f"{tool}|{action_kind}|{pattern}".encode("utf-8")).hexdigest()[:12]
+        rule_id = f"rule:{digest}"
+
+        row = {
+            "rule_id": rule_id,
+            "pattern": pattern,
+            "tool": tool,
+            "action_kind": action_kind,
+            "title": str(decision.get("title") or pattern),
+            "source_decision_id": str(decision.get("decision_id") or ""),
+            "approved_by": str(actor),
+            "modality": str(modality),
+            "enabled": True,
+            "created_at": _now_iso(),
+        }
+        updated = [r for r in rules if r.get("rule_id") != rule_id]
+        updated.append(row)
+
+        path = self.auto_approve_rules_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(
+            json.dumps({"version": 1, "rules": updated}, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+        return row
+
+    def list_decisions(self) -> list[dict[str, Any]]:
+        return [copy.deepcopy(d) for d in self._decisions.values()]
+
+    def put_decision_card(
+        self,
+        *,
+        decision_id: str | None = None,
+        title: str = "Decision Required",
+        summary: str = "",
+        made_by: str = "actor:system",
+        source_refs: list[dict[str, Any]] | None = None,
+        choices: list[dict[str, Any]] | None = None,
+        worker_id: str | None = None,
+        rule_pattern: str | None = None,
+        tool: str | None = None,
+        action_kind: str | None = None,
+        confidence: float | None = None,
+        layer_path: str | None = None,
+        x: float = 120.0,
+        y: float = 120.0,
+        width: float | None = 460.0,
+        height: float | None = 340.0,
+        item_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Place a canonical Level-2 A2UI v0.9 DecisionCard onto the screen-layer board."""
+        dec_id = str(decision_id or f"decision:{uuid.uuid4().hex[:10]}")
+        board_item_id = str(item_id or dec_id)
+        open_choices = copy.deepcopy(choices) if isinstance(choices, list) and len(choices) > 0 else copy.deepcopy(DEFAULT_DECISION_CHOICES)
+        refs = copy.deepcopy(source_refs) if isinstance(source_refs, list) else []
+
+        decision: dict[str, Any] = {
+            "decision_id": dec_id,
+            "item_id": board_item_id,
+            "title": str(title or "Decision Required"),
+            "summary": str(summary or ""),
+            "made_by": str(made_by or "actor:system"),
+            "worker_id": str(worker_id) if worker_id else None,
+            "rule_pattern": str(rule_pattern or title or dec_id),
+            "tool": str(tool) if tool else None,
+            "action_kind": str(action_kind) if action_kind else None,
+            "confidence": float(confidence) if isinstance(confidence, (int, float)) else None,
+            "source_refs": refs,
+            "choices": open_choices,
+            "status": "pending",
+            "chosen_id": None,
+            "responses": [],
+            "metadata": copy.deepcopy(metadata) if isinstance(metadata, dict) else {},
+            "created_at": _now_iso(),
+        }
+        messages = build_decision_a2ui_messages(decision)
+        item = self._put_board_item(
+            {
+                "id": board_item_id,
+                "kind": "screen",
+                "title": decision["title"],
+                "layer_path": layer_path or self._active_layer_path,
+                "made_by": decision["made_by"],
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "data": {
+                    "level": 2,
+                    "card_type": "decision",
+                    "decision_id": dec_id,
+                    "summary": decision["summary"],
+                    "worker_id": decision["worker_id"],
+                    "rule_pattern": decision["rule_pattern"],
+                    "tool": decision["tool"],
+                    "action_kind": decision["action_kind"],
+                    "source_refs": refs,
+                    "choices": open_choices,
+                    "status": "pending",
+                    "chosen_id": None,
+                    "responses": [],
+                    "metadata": decision["metadata"],
+                    "messages": messages,
+                    "recipe": messages,
+                },
+            }
+        )
+        decision["item_id"] = item["id"]
+        self._decisions[dec_id] = decision
+        return {"decision": copy.deepcopy(decision), "item": item}
+
+    def decision_respond(
+        self,
+        decision_id: str,
+        choice_id: str,
+        *,
+        modality: str = "click",
+        actor: str = "actor:local",
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Modality-agnostic decision response handler (click, voice, gesture, keyboard — identical semantics)."""
+        dec_id = str(decision_id or "").strip()
+        cid = str(choice_id or "").strip()
+        if not dec_id or dec_id not in self._decisions:
+            # Also allow matching by prefixed board item_id (e.g. proactive:<sid>)
+            alt = next(
+                (d for d in self._decisions.values() if d.get("item_id") == dec_id),
+                None,
+            )
+            if alt is None:
+                raise KeyError(f"unknown decision: {dec_id or '(missing)'}")
+            dec_id = alt["decision_id"]
+
+        decision = self._decisions[dec_id]
+        choices = decision.get("choices") or DEFAULT_DECISION_CHOICES
+        choice = next(
+            (c for c in choices if str(c.get("id") or "") == cid or str(c.get("kind") or "") == cid),
+            None,
+        )
+        if choice is None:
+            raise ValueError(f"unknown choice {cid!r} for decision {dec_id!r}")
+
+        norm_modality = str(modality or "click").strip() or "click"
+        norm_actor = str(actor or "actor:local").strip() or "actor:local"
+        choice_kind = str(choice.get("kind") or choice.get("id") or cid).strip().lower()
+
+        auto_rule: dict[str, Any] | None = None
+        worker_jump: dict[str, Any] | None = None
+
+        if choice_kind == "always_auto_run":
+            auto_rule = self.record_auto_approve_rule(
+                decision=decision,
+                choice=choice,
+                actor=norm_actor,
+                modality=norm_modality,
+            )
+            decision["status"] = "approved"
+            decision["chosen_id"] = str(choice["id"])
+        elif choice_kind == "jump_to_worker":
+            worker_jump = {
+                "worker_id": decision.get("worker_id"),
+                "decision_id": dec_id,
+                "actor": norm_actor,
+                "modality": norm_modality,
+            }
+            decision["status"] = "jumped"
+            decision["chosen_id"] = str(choice["id"])
+        elif choice_kind in ("approve", "approved"):
+            decision["status"] = "approved"
+            decision["chosen_id"] = str(choice["id"])
+        elif choice_kind in ("dismiss", "dismissed", "reject", "rejected"):
+            decision["status"] = "dismissed"
+            decision["chosen_id"] = str(choice["id"])
+        else:
+            decision["status"] = str(choice["id"])
+            decision["chosen_id"] = str(choice["id"])
+
+        response_record = {
+            "decision_id": dec_id,
+            "choice_id": str(choice["id"]),
+            "choice_kind": choice_kind,
+            "choice_label": str(choice.get("label") or choice["id"]),
+            "modality": norm_modality,
+            "actor": norm_actor,
+            "at": _now_iso(),
+            "metadata": copy.deepcopy(metadata) if isinstance(metadata, dict) else {},
+        }
+        decision.setdefault("responses", []).append(response_record)
+
+        # Refresh the canonical A2UI v0.9 messages on the board item
+        messages = build_decision_a2ui_messages(decision)
+        item_id = decision["item_id"]
+        updated_item = None
+        if self.board_store.get(item_id) is not None:
+            updated_item = self.board_store.patch_data(
+                item_id,
+                {
+                    "status": decision["status"],
+                    "chosen_id": decision["chosen_id"],
+                    "responses": copy.deepcopy(decision["responses"]),
+                    "messages": messages,
+                    "recipe": messages,
+                },
+                made_by=norm_actor,
+            )
+            if item_id in self._recipe_trees:
+                # Keep version tree head aligned so A2UI renderer shows the updated state
+                tree = self._recipe_trees[item_id]
+                head_id = tree.get("headId")
+                if isinstance(head_id, str) and isinstance(tree.get("versions", {}).get(head_id), dict):
+                    tree["versions"][head_id]["recipe"] = copy.deepcopy(messages)
+                    updated_item = self.board_store.patch_data(
+                        item_id,
+                        {"version_tree": copy.deepcopy(tree)},
+                        made_by=norm_actor,
+                    )
+                    updated_item["version_tree"] = copy.deepcopy(tree)
+
+        result = {
+            "ok": True,
+            "decision_id": dec_id,
+            "choice_id": str(choice["id"]),
+            "choice_kind": choice_kind,
+            "status": decision["status"],
+            "modality": norm_modality,
+            "actor": norm_actor,
+            "response": response_record,
+            "decision": copy.deepcopy(decision),
+            "auto_rule": auto_rule,
+            "worker_jump": worker_jump,
+            "item": updated_item,
+        }
+        if callable(self._on_decision_response):
+            try:
+                self._on_decision_response(result)
+            except Exception:
+                pass
+        return result
+
+    def sync_placed_item(self, placed: dict[str, Any]) -> dict[str, Any]:
+        """Bridge a `drive-the-screen` `put` item or proactive card into `ScreenLayerBridge`."""
+        item_id = str(placed.get("item_id") or placed.get("id") or f"item:{uuid.uuid4().hex[:10]}")
+        raw_kind = str(placed.get("item_kind") or placed.get("kind") or "card").strip().lower()
+        made_by = str(placed.get("made_by") or "actor:local")
+        title = str(placed.get("title") or (placed.get("payload") or {}).get("title") or raw_kind.title())
+        text = str(placed.get("text") or (placed.get("payload") or {}).get("text") or "")
+        meta = placed.get("metadata") if isinstance(placed.get("metadata"), dict) else {}
+        payload = placed.get("payload") if isinstance(placed.get("payload"), dict) else {}
+        pos = placed.get("position") if isinstance(placed.get("position"), dict) else {}
+        x = float(placed.get("x", pos.get("x", 120.0)))
+        y = float(placed.get("y", pos.get("y", 120.0)))
+        layer_path = str(placed.get("layer_path") or self._active_layer_path)
+
+        # Explicit Level 1 or Level 3 screen item
+        level = placed.get("level") or meta.get("level") or payload.get("level")
+        if level == 1 or (isinstance(payload.get("tool"), str) and isinstance(payload.get("address"), str)):
+            return self._put_board_item(
+                {
+                    "id": item_id,
+                    "kind": "screen",
+                    "title": title,
+                    "made_by": made_by,
+                    "layer_path": layer_path,
+                    "x": x,
+                    "y": y,
+                    "data": {
+                        "level": 1,
+                        "tool": payload.get("tool") or meta.get("tool") or placed.get("tool"),
+                        "address": payload.get("address") or meta.get("address") or placed.get("address"),
+                        "answer": payload.get("answer") or meta.get("answer") or {},
+                        "sharedStyles": payload.get("sharedStyles") or meta.get("sharedStyles") or [],
+                    },
+                }
+            )
+
+        if level == 3 or isinstance(payload.get("custom_path"), str) or isinstance(meta.get("custom_path"), str):
+            return self._put_board_item(
+                {
+                    "id": item_id,
+                    "kind": "screen",
+                    "title": title,
+                    "made_by": made_by,
+                    "layer_path": layer_path,
+                    "x": x,
+                    "y": y,
+                    "data": {
+                        "level": 3,
+                        "tool": payload.get("tool") or meta.get("tool") or placed.get("tool"),
+                        "custom_path": payload.get("custom_path") or meta.get("custom_path") or placed.get("custom_path"),
+                        "made_by": made_by,
+                    },
+                }
+            )
+
+        # Decision / proactive card -> canonical Level-2 A2UI v0.9 DecisionCard
+        is_decision = (
+            raw_kind in ("decision", "proactive")
+            or bool(meta.get("suggestion_id") or payload.get("suggestion_id") or placed.get("decision_id"))
+            or isinstance(placed.get("choices") or payload.get("choices") or meta.get("choices"), list)
+            or item_id.startswith("proactive:")
+        )
+        if is_decision:
+            dec_id = str(
+                placed.get("decision_id")
+                or meta.get("decision_id")
+                or meta.get("suggestion_id")
+                or payload.get("suggestion_id")
+                or item_id
+            )
+            source_refs = (
+                placed.get("source_refs")
+                or payload.get("source_refs")
+                or meta.get("source_refs")
+                or []
+            )
+            choices = (
+                placed.get("choices")
+                or payload.get("choices")
+                or meta.get("choices")
+                or DEFAULT_DECISION_CHOICES
+            )
+            res = self.put_decision_card(
+                decision_id=dec_id,
+                item_id=item_id,
+                title=title,
+                summary=text,
+                made_by=made_by,
+                source_refs=source_refs if isinstance(source_refs, list) else [],
+                choices=choices if isinstance(choices, list) else DEFAULT_DECISION_CHOICES,
+                worker_id=meta.get("worker_id") or payload.get("worker_id") or placed.get("worker_id"),
+                rule_pattern=meta.get("rule_pattern") or payload.get("rule_pattern") or title,
+                tool=meta.get("tool") or payload.get("tool") or made_by,
+                action_kind=meta.get("action_kind") or payload.get("action_kind") or "proactive_next_step",
+                confidence=payload.get("confidence") if isinstance(payload.get("confidence"), (int, float)) else meta.get("confidence"),
+                layer_path=layer_path,
+                x=x,
+                y=y,
+                metadata=meta,
+            )
+            return res["item"]
+
+        # Generic card / screen -> canonical Level-2 A2UI v0.9 Card
+        if raw_kind in ("card", "screen"):
+            messages = placed.get("messages") or payload.get("messages")
+            if not _is_a2ui_v09(messages):
+                surface_id = f"surface:{item_id}"
+                messages = [
+                    {"version": "v0.9", "createSurface": {"surfaceId": surface_id, "catalogId": XDIVE_A2UI_CATALOG_ID}},
+                    {
+                        "version": "v0.9",
+                        "updateComponents": {
+                            "surfaceId": surface_id,
+                            "components": [
+                                {"id": "root", "component": "Card", "title": title, "children": ["body"]},
+                                {"id": "body", "component": "Text", "text": text or title},
+                            ],
+                        },
+                    },
+                ]
+            return self._put_board_item(
+                {
+                    "id": item_id,
+                    "kind": "screen",
+                    "title": title,
+                    "made_by": made_by,
+                    "layer_path": layer_path,
+                    "x": x,
+                    "y": y,
+                    "data": {
+                        "level": 2,
+                        "messages": messages,
+                        "recipe": messages,
+                        "metadata": meta,
+                    },
+                }
+            )
+
+        # Native non-screen board item kinds (note, text, image, video, pdf, code, markdown, url)
+        mapped_kind = "note" if raw_kind == "text" else raw_kind
+        data_obj: dict[str, Any] = {**payload, **meta}
+        if text and "text" not in data_obj:
+            data_obj["text"] = text
+        if placed.get("url") and "url" not in data_obj:
+            data_obj["url"] = placed["url"]
+        return self._put_board_item(
+            {
+                "id": item_id,
+                "kind": mapped_kind,
+                "title": title,
+                "made_by": made_by,
+                "layer_path": layer_path,
+                "x": x,
+                "y": y,
+                "data": data_obj,
+            }
+        )
 
     # ---------------------------------------------------------------- state snapshot
 
@@ -251,6 +1131,8 @@ class ScreenLayerBridge:
             "activeLayerPath": self._active_layer_path,
             "active_layer": self._active_layer_path,
             "screen_recipes": copy.deepcopy(self._recipe_trees),
+            "decisions": self.list_decisions(),
+            "auto_approve_rules": self.list_auto_approve_rules(),
         }
 
     # ---------------------------------------------------------------- WebSocket fan-out
@@ -317,7 +1199,6 @@ class ScreenLayerBridge:
 
         raw_op = payload.get("operation") if isinstance(payload.get("operation"), dict) else payload
         if "body" in raw_op or "tool_ref" in raw_op:
-            # Deduplicate by id if already recorded (REST + WS double-send from client).
             op_id = raw_op.get("id")
             if op_id and any(o.get("id") == op_id for o in self.marks_store.list_operations()):
                 existing = next(o for o in self.marks_store.list_operations() if o.get("id") == op_id)
@@ -386,6 +1267,17 @@ class ScreenLayerBridge:
 
     # ---------------------------------------------------------------- board items
 
+    @staticmethod
+    def _is_level2_screen_data(data: dict[str, Any]) -> bool:
+        explicit = data.get("level")
+        if explicit in (1, 3):
+            return False
+        if isinstance(data.get("level3_url"), str) or isinstance(data.get("custom_path"), str):
+            return False
+        if isinstance(data.get("tool"), str) and isinstance(data.get("address"), str):
+            return False
+        return True
+
     def _put_board_item(self, raw: dict[str, Any]) -> dict[str, Any]:
         layer = str(raw.get("layer_path") or self._active_layer_path)
         made_by = str(raw.get("made_by") or "actor:local")
@@ -409,11 +1301,19 @@ class ScreenLayerBridge:
         if isinstance(version_tree, dict):
             self._recipe_trees[item["id"]] = copy.deepcopy(version_tree)
             item["version_tree"] = copy.deepcopy(version_tree)
-        elif item.get("supports_improve"):
-            base_recipe = data.get("recipe") if isinstance(data.get("recipe"), dict) else {"title": item["title"], "nodes": []}
+        elif item.get("supports_improve") and self._is_level2_screen_data(data):
+            raw_recipe = data.get("messages") if _is_a2ui_v09(data.get("messages")) else data.get("recipe")
+            if isinstance(raw_recipe, (dict, list)):
+                base_recipe: Any = raw_recipe
+            else:
+                base_recipe = {"title": item["title"], "nodes": []}
             created = _run_recipe_versions("create", None, {"recipe": base_recipe, "actor": made_by, "note": "initial"})
             self._recipe_trees[item["id"]] = created["tree"]
-            self.board_store.patch_data(item["id"], {"recipe": base_recipe, "version_tree": created["tree"]}, made_by=made_by)
+            self.board_store.patch_data(
+                item["id"],
+                {"recipe": base_recipe, "version_tree": created["tree"]},
+                made_by=made_by,
+            )
             item = self.board_store.get(item["id"])
             item["version_tree"] = copy.deepcopy(created["tree"])
         return item
@@ -434,8 +1334,9 @@ class ScreenLayerBridge:
             raise KeyError(f"unknown board item: {item_id}")
         tree = self._recipe_trees.get(item_id)
         if tree is None:
-            base_recipe = (item.get("data") or {}).get("recipe")
-            if not isinstance(base_recipe, dict):
+            data = item.get("data") or {}
+            base_recipe = data.get("messages") if _is_a2ui_v09(data.get("messages")) else data.get("recipe")
+            if not isinstance(base_recipe, (dict, list)):
                 base_recipe = {"title": item.get("title") or "Screen", "nodes": []}
             tree = _run_recipe_versions("create", None, {"recipe": base_recipe, "actor": actor, "note": "initial"})["tree"]
         res = _run_recipe_versions(
@@ -449,11 +1350,10 @@ class ScreenLayerBridge:
             },
         )
         self._recipe_trees[item_id] = res["tree"]
-        updated = self.board_store.patch_data(
-            item_id,
-            {"recipe": res["version"]["recipe"], "version_tree": res["tree"]},
-            made_by=actor,
-        )
+        patch_payload: dict[str, Any] = {"recipe": res["version"]["recipe"], "version_tree": res["tree"]}
+        if _is_a2ui_v09(res["version"]["recipe"]):
+            patch_payload["messages"] = res["version"]["recipe"]
+        updated = self.board_store.patch_data(item_id, patch_payload, made_by=actor)
         updated["version_tree"] = copy.deepcopy(res["tree"])
         return {"item": updated, "version": res["version"], "version_tree": res["tree"]}
 
@@ -477,11 +1377,10 @@ class ScreenLayerBridge:
             {"target_version_id": target_version_id, "actor": actor, "note": note},
         )
         self._recipe_trees[item_id] = res["tree"]
-        updated = self.board_store.patch_data(
-            item_id,
-            {"recipe": res["version"]["recipe"], "version_tree": res["tree"]},
-            made_by=actor,
-        )
+        patch_payload: dict[str, Any] = {"recipe": res["version"]["recipe"], "version_tree": res["tree"]}
+        if _is_a2ui_v09(res["version"]["recipe"]):
+            patch_payload["messages"] = res["version"]["recipe"]
+        updated = self.board_store.patch_data(item_id, patch_payload, made_by=actor)
         updated["version_tree"] = copy.deepcopy(res["tree"])
         return {"item": updated, "version": res["version"], "version_tree": res["tree"]}
 
@@ -503,8 +1402,151 @@ class ScreenLayerBridge:
         async def get_css(_req: Request) -> Response:
             return self._serve_built("screen-layer-host.css", "text/css; charset=utf-8")
 
+        async def get_tool_page(req: Request) -> Response:
+            """Serve Level 1 (& Level 2 saved JSON) files from `/pages/tool:<name>/<path>`."""
+            tool_name = str(req.path_params.get("tool_name") or "")
+            rel_path = str(req.path_params.get("rel_path") or "")
+            raw_path = req.scope.get("raw_path", b"").decode("latin-1", errors="ignore")
+            resolved = self._resolve_safe_page_file(tool_name, rel_path, raw_url_path=raw_path)
+            if resolved is None:
+                return Response(
+                    "This tool has no screen at that address.",
+                    status_code=404,
+                    media_type="text/plain; charset=utf-8",
+                    headers=_PAGE_SECURITY_HEADERS,
+                )
+            file_real, requested, _pages, screen_meta = resolved
+            if requested.endswith(".custom.html") and (not isinstance(screen_meta, dict) or screen_meta.get("level") != 3):
+                return Response(
+                    "This tool has no screen at that address.",
+                    status_code=404,
+                    media_type="text/plain; charset=utf-8",
+                    headers=_PAGE_SECURITY_HEADERS,
+                )
+            if isinstance(screen_meta, dict) and screen_meta.get("level") == 3:
+                return self._serve_level3_response(
+                    tool_name=tool_name,
+                    rel_path=requested,
+                    raw_url_path=raw_path,
+                    request_origin=str(req.base_url),
+                )
+            content_type = _CONTENT_TYPES.get(file_real.suffix.lower())
+            if not content_type:
+                return Response(
+                    "This tool has no screen at that address.",
+                    status_code=404,
+                    media_type="text/plain; charset=utf-8",
+                    headers=_PAGE_SECURITY_HEADERS,
+                )
+            body = file_real.read_bytes()
+            if isinstance(screen_meta, dict) and screen_meta.get("level") == 2 and content_type == "application/json":
+                try:
+                    parsed = json.loads(body.decode("utf-8"))
+                except Exception:
+                    return Response(
+                        "This tool has no screen at that address.",
+                        status_code=404,
+                        media_type="text/plain; charset=utf-8",
+                        headers=_PAGE_SECURITY_HEADERS,
+                    )
+                if not _is_a2ui_v09(parsed):
+                    return Response(
+                        "This tool has no screen at that address.",
+                        status_code=404,
+                        media_type="text/plain; charset=utf-8",
+                        headers=_PAGE_SECURITY_HEADERS,
+                    )
+            return Response(content=body, media_type=content_type, headers=_PAGE_SECURITY_HEADERS)
+
+        async def get_level3_page(req: Request) -> Response:
+            """Serve Level 3 reviewed custom HTML at `/pages/level3/<tool>/<path>` with per-load SHA-256 check."""
+            raw_tool = str(req.path_params.get("tool_name") or "")
+            tool_name = raw_tool[5:] if raw_tool.startswith("tool:") else raw_tool
+            rel_path = str(req.path_params.get("rel_path") or "")
+            raw_path = req.scope.get("raw_path", b"").decode("latin-1", errors="ignore")
+            return self._serve_level3_response(
+                tool_name=tool_name,
+                rel_path=rel_path,
+                raw_url_path=raw_path,
+                request_origin=str(req.base_url),
+            )
+
         async def get_state(_req: Request) -> Response:
             return JSONResponse(self.snapshot())
+
+        async def handle_decisions(req: Request) -> Response:
+            if req.method == "GET":
+                return JSONResponse(
+                    {
+                        "ok": True,
+                        "decisions": self.list_decisions(),
+                        "auto_approve_rules": self.list_auto_approve_rules(),
+                    }
+                )
+            body = await req.json()
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "decision payload must be an object"}, status_code=400)
+            try:
+                created = self.put_decision_card(
+                    decision_id=body.get("decision_id"),
+                    title=str(body.get("title") or "Decision Required"),
+                    summary=str(body.get("summary") or body.get("text") or ""),
+                    made_by=str(body.get("made_by") or "actor:system"),
+                    source_refs=body.get("source_refs"),
+                    choices=body.get("choices"),
+                    worker_id=body.get("worker_id"),
+                    rule_pattern=body.get("rule_pattern"),
+                    tool=body.get("tool"),
+                    action_kind=body.get("action_kind"),
+                    confidence=body.get("confidence"),
+                    layer_path=body.get("layer_path"),
+                    x=float(body.get("x", 120.0)),
+                    y=float(body.get("y", 120.0)),
+                    width=float(body["width"]) if body.get("width") is not None else 460.0,
+                    height=float(body["height"]) if body.get("height") is not None else 340.0,
+                    item_id=body.get("item_id"),
+                    metadata=body.get("metadata"),
+                )
+            except Exception as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            await self.broadcast({"type": "item:put", "item": created["item"]})
+            await self.broadcast({"type": "decision:put", "decision": created["decision"], "item": created["item"]})
+            return JSONResponse({"ok": True, **created})
+
+        async def post_decision_respond(req: Request) -> Response:
+            body = await req.json()
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "decision response must be an object"}, status_code=400)
+            try:
+                res = self.decision_respond(
+                    str(body.get("decision_id") or ""),
+                    str(body.get("choice_id") or ""),
+                    modality=str(body.get("modality") or "click"),
+                    actor=str(body.get("actor") or "actor:local"),
+                    metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
+                )
+            except KeyError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+            except Exception as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            if res.get("item") is not None:
+                await self.broadcast({"type": "item:put", "item": res["item"]})
+            await self.broadcast(
+                {
+                    "type": "decision:resolved",
+                    "decision_id": res["decision_id"],
+                    "choice_id": res["choice_id"],
+                    "status": res["status"],
+                    "modality": res["modality"],
+                    "actor": res["actor"],
+                    "auto_rule": res["auto_rule"],
+                    "worker_jump": res["worker_jump"],
+                }
+            )
+            return JSONResponse(res)
+
+        async def get_auto_approve_rules(_req: Request) -> Response:
+            return JSONResponse({"ok": True, "rules": self.list_auto_approve_rules()})
 
         async def post_marks(req: Request) -> Response:
             body = await req.json()
@@ -774,6 +1816,30 @@ class ScreenLayerBridge:
                         self.board_store.remove(msg["id"])
                         self._recipe_trees.pop(msg["id"], None)
                         await self.broadcast({"type": "item:remove", "id": msg["id"]}, exclude=ws)
+                    elif mtype == "decision:respond" and isinstance(msg.get("decision_id"), str) and isinstance(msg.get("choice_id"), str):
+                        try:
+                            res = self.decision_respond(
+                                msg["decision_id"],
+                                msg["choice_id"],
+                                modality=str(msg.get("modality") or "click"),
+                                actor=str(msg.get("actor") or "actor:local"),
+                            )
+                            if res.get("item") is not None:
+                                await self.broadcast({"type": "item:put", "item": res["item"]})
+                            await self.broadcast(
+                                {
+                                    "type": "decision:resolved",
+                                    "decision_id": res["decision_id"],
+                                    "choice_id": res["choice_id"],
+                                    "status": res["status"],
+                                    "modality": res["modality"],
+                                    "actor": res["actor"],
+                                    "auto_rule": res["auto_rule"],
+                                    "worker_jump": res["worker_jump"],
+                                }
+                            )
+                        except Exception:
+                            pass
                     elif mtype in ("interactive", "screen:improve", "screen:action"):
                         await self.broadcast(msg, exclude=ws)
             except WebSocketDisconnect:
@@ -787,7 +1853,12 @@ class ScreenLayerBridge:
                 Route("/screen-layer-host.html", get_index, methods=["GET"]),
                 Route("/screen-layer-host.js", get_js, methods=["GET"]),
                 Route("/screen-layer-host.css", get_css, methods=["GET"]),
+                Route("/pages/tool:{tool_name}/{rel_path:path}", get_tool_page, methods=["GET"]),
+                Route("/pages/level3/{tool_name}/{rel_path:path}", get_level3_page, methods=["GET"]),
                 Route("/api/state", get_state, methods=["GET"]),
+                Route("/api/decisions", handle_decisions, methods=["GET", "POST"]),
+                Route("/api/decisions/respond", post_decision_respond, methods=["POST"]),
+                Route("/api/auto-approve-rules", get_auto_approve_rules, methods=["GET"]),
                 Route("/api/marks", post_marks, methods=["POST"]),
                 Route("/api/styles", post_styles, methods=["POST"]),
                 Route("/api/tools", post_tools, methods=["POST"]),

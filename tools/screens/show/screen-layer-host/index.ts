@@ -169,9 +169,13 @@ export class ScreenLayerHostApp {
   private replayTimer: number | null = null;
   private explicitThemeOverride = false;
   private seq = 0;
+  private itemCleanups: Array<() => void> = [];
 
   constructor(mount: HTMLElement) {
     const initialResolved = applyScreenLookTheme(detectPreferredOverlayLook());
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.add('screen-look-page');
+    }
 
     const starterStyles = [...readMarkStyles(startingMarks.styles)];
     const starterTools = [...readMarkTools(startingMarks.tools)];
@@ -1531,7 +1535,7 @@ export class ScreenLayerHostApp {
       data: raw.data ? structuredClone(raw.data) : {},
       ...(raw.version_tree ? { version_tree: structuredClone(raw.version_tree) } : {}),
     };
-    if (descriptor.supports_improve) {
+    if (descriptor.supports_improve && Number(item.data.level ?? 2) === 2 && !(typeof item.data.tool === 'string' && typeof item.data.address === 'string') && typeof item.data.custom_path !== 'string' && typeof item.data.level3_url !== 'string') {
       ensureItemVersionTree(item);
     }
     this.ensureLayerExists(item.layer_path, item.made_by);
@@ -1793,6 +1797,14 @@ export class ScreenLayerHostApp {
   }
 
   private renderItems(): void {
+    for (const cleanup of this.itemCleanups) {
+      try {
+        cleanup();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    this.itemCleanups = [];
     this.itemsLayerEl.innerHTML = '';
     const visibleItems = this.activeItemsForRender().filter((item) => this.isLayerVisible(item.layer_path));
 
@@ -1908,7 +1920,7 @@ export class ScreenLayerHostApp {
 
       const body = document.createElement('div');
       body.className = 'sl-item-body';
-      const { rendererOwner } = renderPlacedItemContent(body, item, {
+      const { rendererOwner, cleanup } = renderPlacedItemContent(body, item, {
         actor: this.state.actor,
         onPatchScreen: (id, ops, actor, note) => this.patchScreenItem(id, ops, actor, note),
         onRevertScreen: (id, targetId, actor) => this.revertScreenItem(id, targetId, actor),
@@ -1919,8 +1931,17 @@ export class ScreenLayerHostApp {
         onScreenAction: (id, action, detail) => {
           this.emit('screen:action', { item_id: id, action, detail });
           this.transport.sendWs({ type: 'screen:action', item_id: id, action, detail });
+          if (action === 'decision:respond' && typeof detail.decision_id === 'string' && typeof detail.choice_id === 'string') {
+            this.respondDecision(
+              detail.decision_id,
+              detail.choice_id,
+              typeof detail.modality === 'string' ? detail.modality : 'click',
+              this.state.actor,
+            );
+          }
         },
       });
+      if (cleanup) this.itemCleanups.push(cleanup);
       card.dataset.rendererOwner = rendererOwner;
 
       // Bottom-right resize handle with pointer capture
@@ -1982,6 +2003,23 @@ export class ScreenLayerHostApp {
       card.append(header, body, resizeHandle);
       this.itemsLayerEl.appendChild(card);
     }
+  }
+
+  private respondDecision(
+    decisionId: string,
+    choiceId: string,
+    modality = 'click',
+    actor = this.state.actor,
+  ): void {
+    const payload = {
+      decision_id: decisionId,
+      choice_id: choiceId,
+      modality,
+      actor,
+    };
+    this.transport.postRest('/api/decisions/respond', payload);
+    this.transport.sendWs({ type: 'decision:respond', ...payload });
+    this.emit('decision:respond', payload);
   }
 
   private renderChrome(): void {
@@ -2195,6 +2233,7 @@ export class ScreenLayerHostApp {
       exitReplay: () => this.exitReplay(),
       patchScreenItem: (itemId, ops, actor, note) => this.patchScreenItem(itemId, ops, actor, note),
       revertScreenItem: (itemId, targetVersionId, actor) => this.revertScreenItem(itemId, targetVersionId, actor),
+      respondDecision: (decisionId, choiceId, modality, actor) => this.respondDecision(decisionId, choiceId, modality, actor),
       setCamera: (cam) => {
         this.state.camera = {
           pan_x: cam.pan_x ?? this.state.camera.pan_x,

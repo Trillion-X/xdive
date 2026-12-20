@@ -1,6 +1,10 @@
 {
   "private": true,
   "dependencies": {
-    "@noble/hashes": "2.4.0"
+    "@a2ui/web_core": "0.10.4",
+    "@noble/hashes": "2.4.0",
+    "react": "19.2.5",
+    "react-dom": "19.2.5",
+    "zod": "3.25.76"
   }
 }

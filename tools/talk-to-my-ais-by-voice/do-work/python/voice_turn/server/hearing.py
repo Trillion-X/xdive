@@ -20,15 +20,45 @@ waiting, or goes quiet).
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import re
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from .. import _runtime
 from . import turn_router
-from typing import Callable
+from typing import Any, Callable
+
+
+def _load_rust_bridge():
+    mod = sys.modules.get("xdive_wake_hearing_rust_bridge")
+    if mod is not None:
+        return mod
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[5] / "keep-and-wake-ai-sessions-on-this-computer" / "do-work" / "_rust_bridge.py",
+        here.parents[6] / "tools" / "keep-and-wake-ai-sessions-on-this-computer" / "do-work" / "_rust_bridge.py",
+    ]
+    for path in candidates:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("xdive_wake_hearing_rust_bridge", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules["xdive_wake_hearing_rust_bridge"] = mod
+                spec.loader.exec_module(mod)
+                return mod
+    raise RuntimeError("keep-and-wake-ai-sessions-on-this-computer/do-work/_rust_bridge.py not found")
+
+
+_RUST_BRIDGE = _load_rust_bridge()
+
+
+def rust_bridge():
+    return _RUST_BRIDGE
 
 # How long a queued line stays new speech (hearing.json `fresh_s`, measured from real turn gaps). A line
 # older than this when a listener asks is never handed out: it was kept as a seed when it was said, and answering it
@@ -77,15 +107,89 @@ def session_id_keys() -> tuple[str, ...]:
     return turn_router.session_id_keys()
 
 
+def _snapshot_listener(listener: Listener, *, can_wake: bool = False) -> dict[str, Any]:
+    return {
+        "client": listener.client,
+        "kind": listener.kind,
+        "chosen": listener.chosen,
+        "given": listener.given,
+        "active": float(listener.active),
+        "listens": bool(listener.listens),
+        "waiting": int(listener.waiting),
+        "where": dict(listener.where) if isinstance(listener.where, dict) else {},
+        "present": int(listener.present),
+        "can_wake": bool(can_wake),
+        "has_heard": bool(listener.heard),
+        "provider": listener.provider,
+        "ephemeral": bool(listener.ephemeral),
+        "working_on": listener.working_on,
+    }
+
+
 def seat_key(listener) -> str:
-    """The seat a listener sits in: its session id (the actor row's `session`) when it has one, else its chat
-    ids, else its client name."""
-    for name in session_id_keys():
-        if listener.where and listener.where.get(name):
-            return "session:" + listener.where[name]
-    if listener.where:
-        return "chat:" + json.dumps(listener.where, sort_keys=True)
-    return "client:" + listener.client.split("#")[0]
+    """The seat a listener sits in (computed via native Rust `hearing_roster_op_json`)."""
+    snap = listener if isinstance(listener, dict) else _snapshot_listener(listener)
+    return _RUST_BRIDGE.hearing_op(
+        "seat_key",
+        listeners=[snap],
+        session_id_keys=list(session_id_keys()),
+    )["seat_key"]
+
+
+def dedupe_shared_thread_listeners(
+    listeners: list[Any],
+    *,
+    session_id_keys_override: list[str] | None = None,
+) -> dict[str, Any]:
+    """Deduplicate listeners sharing a session/thread key via native Rust engine."""
+    snaps = [x if isinstance(x, dict) else _snapshot_listener(x) for x in listeners]
+    keys = list(session_id_keys_override) if session_id_keys_override is not None else list(session_id_keys())
+    return _RUST_BRIDGE.hearing_op("dedupe_shared_thread_listeners", listeners=snaps, session_id_keys=keys)
+
+
+def anonymous_mcp_fallback_policy(
+    listeners: list[Any],
+    *,
+    policy: str = "fallback_only",
+) -> dict[str, Any]:
+    """Apply anonymous-MCP fallback policy via native Rust engine."""
+    snaps = [x if isinstance(x, dict) else _snapshot_listener(x) for x in listeners]
+    return _RUST_BRIDGE.hearing_op("anonymous_mcp_fallback_policy", listeners=snaps, policy=policy)
+
+
+def select_targets_for_utterance(
+    listeners: list[Any],
+    text: str,
+    *,
+    now_s: float = 0.0,
+    ttl_s: float = LISTENER_TTL_S,
+    conversation_s: float = CONVERSATION_S,
+    named_only: bool = False,
+    talking_to: tuple[str, float] | None = None,
+    multi_target: bool = False,
+    ui_selected_ids: list[str] | None = None,
+    anonymous_policy: str = "fallback_only",
+    dedupe_shared_threads: bool | None = None,
+    session_id_keys_override: list[str] | None = None,
+) -> dict[str, Any]:
+    """Select target listener(s) for an utterance via native Rust engine."""
+    snaps = [x if isinstance(x, dict) else _snapshot_listener(x) for x in listeners]
+    keys = list(session_id_keys_override) if session_id_keys_override is not None else list(session_id_keys())
+    return _RUST_BRIDGE.hearing_op(
+        "select_targets_for_utterance",
+        listeners=snaps,
+        text=text,
+        now_s=float(now_s),
+        ttl_s=float(ttl_s),
+        conversation_s=float(conversation_s),
+        named_only=bool(named_only),
+        talking_to={"client": talking_to[0], "at": float(talking_to[1])} if talking_to else None,
+        multi_target=bool(multi_target),
+        ui_selected_ids=list(ui_selected_ids or ()),
+        anonymous_policy=anonymous_policy,
+        dedupe_shared_threads=bool(multi_target if dedupe_shared_threads is None else dedupe_shared_threads),
+        session_id_keys=keys,
+    )
 
 
 def clean_name(name, what: str = "name") -> str | None:
@@ -155,11 +259,24 @@ class Hearing:
             for listener in self.listeners.values():
                 listener.wake.set()
 
+    def _snapshots(self, *, include_can_wake: bool = False) -> list[dict[str, Any]]:
+        return [
+            _snapshot_listener(x, can_wake=bool(self.can_wake(x)) if include_can_wake else False)
+            for x in self.listeners.values()
+        ]
+
     def agent_of(self, client: str) -> Listener | None:
-        """The agent behind connection `client`: the one listening under a name there (most recent), else the
-        connection itself."""
-        mine = [x for x in self.listeners.values() if x.client == client or x.client.startswith(client + "#")]
-        return max(mine, key=lambda x: (x.listens, x.active)) if mine else None
+        """The agent behind connection `client` (resolved via native Rust engine)."""
+        if not self.listeners:
+            return None
+        res = _RUST_BRIDGE.hearing_op(
+            "whoami",
+            client=client,
+            listeners=self._snapshots(include_can_wake=False),
+        )
+        if not res.get("ok"):
+            return None
+        return self.listeners.get(res["whoami"]["id"])
 
     def voice_for(self, client: str | None) -> str | None:
         """The voice row for `client`: the one the app set for its name (voices.set), else its seat's voice."""
@@ -187,12 +304,26 @@ class Hearing:
         return {**seat, "key": key} if seat else None
 
     def agents(self) -> list[dict]:
-        """Every agent present, in the order each first called the brain."""
+        """Every agent present, in the order each first called the brain (computed via native Rust engine)."""
+        if not self.listeners:
+            return []
+        res = _RUST_BRIDGE.hearing_op(
+            "active_listeners",
+            listeners=self._snapshots(include_can_wake=False),
+            now_s=float(self.clock()),
+            ttl_s=float(self.ttl_s),
+            session_id_keys=list(session_id_keys()),
+        )
         return [
-            dict(id=x.client, name=x.name, kind=x.kind, listening=x.waiting > 0,
-                 seat=self._seat_shown(x))
-            for x in self.listeners.values()
-            if self.present(x)
+            dict(
+                id=row["id"],
+                name=row["name"],
+                kind=row["kind"],
+                listening=row["listening"],
+                seat=self._seat_shown(self.listeners[row["id"]]),
+            )
+            for row in res["agents"]
+            if row["id"] in self.listeners
         ]
 
     def changed(self) -> None:
@@ -204,9 +335,16 @@ class Hearing:
                 self.on_change(agents)
 
     def sweep(self) -> None:
-        """Forget agents gone quiet (nothing held for them) and say so."""
-        for client in [c for c, x in self.listeners.items() if not self.present(x) and not x.heard]:
-            del self.listeners[client]
+        """Forget agents gone quiet (nothing held for them) via native Rust engine and say so."""
+        if self.listeners:
+            res = _RUST_BRIDGE.hearing_op(
+                "sweep",
+                listeners=self._snapshots(include_can_wake=False),
+                now_s=float(self.clock()),
+                ttl_s=float(self.ttl_s),
+            )
+            for client in res.get("remove_clients", ()):
+                self.listeners.pop(client, None)
         self.changed()
 
     def touch(self, client: str, kind=None, name: str | None = None, where=None) -> Listener:
@@ -243,52 +381,61 @@ class Hearing:
         return dict(id=listener.client, name=listener.name, given=listener.given, kind=listener.kind)
 
     def alive(self) -> list[Listener]:
-        """The agents speech can go to: each that listens, and each open chat that can be woken though it never
-        listened (its words become a new turn in that chat). A connection that also listens under a name is that
-        named agent, never a second one."""
-        out = [
-            x for x in self.listeners.values() if self.present(x) and (x.listens or (self.held(x) and self.can_wake(x)))
-        ]
-        named = {x.client.split("#", 1)[0] for x in out if "#" in x.client}
-        return [x for x in out if x.listens or x.client not in named]
+        """The agents speech can go to (computed via native Rust `active_listeners`)."""
+        if not self.listeners:
+            return []
+        res = _RUST_BRIDGE.hearing_op(
+            "active_listeners",
+            listeners=self._snapshots(include_can_wake=True),
+            now_s=float(self.clock()),
+            ttl_s=float(self.ttl_s),
+            session_id_keys=list(session_id_keys()),
+        )
+        return [self.listeners[cid] for cid in res["alive_clients"] if cid in self.listeners]
+
+    def select_targets(
+        self,
+        text: str,
+        *,
+        named_only: bool = False,
+        multi_target: bool = False,
+        ui_selected_ids: list[str] | None = None,
+        anonymous_policy: str = "fallback_only",
+        dedupe_shared_threads: bool | None = None,
+    ) -> dict[str, Any]:
+        """Run native Rust utterance target selection over live listeners."""
+        return select_targets_for_utterance(
+            self._snapshots(include_can_wake=True),
+            text,
+            now_s=float(self.clock()),
+            ttl_s=float(self.ttl_s),
+            conversation_s=CONVERSATION_S,
+            named_only=named_only,
+            talking_to=self.talking_to,
+            multi_target=multi_target,
+            ui_selected_ids=ui_selected_ids,
+            anonymous_policy=anonymous_policy,
+            dedupe_shared_threads=dedupe_shared_threads,
+        )
 
     def addressee(self, text: str, named_only: bool = False) -> tuple[Listener, str | None] | None:
-        """The listener the user named (earliest name in the text), else the
-        most recently active one (never with `named_only`, the talk mode's
-        `addressed_only`: an agent's name is the wake word); None when
-        nobody listens."""
-        listeners = self.alive()
-        if not listeners:
+        """The listener the user named (earliest name in text), else active conversation or waiting/recent (Rust)."""
+        if not self.listeners:
             return None
-        named = [(m.start(), -len(x.name), x) for x in listeners if x.name and (m := name_pattern(x.name).search(text))]
-        if named:
-            x = min(named, key=lambda n: n[:2])[2]
-            return x, x.name
-        if named_only:
+        res = self.select_targets(text, named_only=named_only, multi_target=False, dedupe_shared_threads=False)
+        cid = res.get("target_client") or res.get("first_client")
+        if not cid or cid not in self.listeners:
             return None
-        # The conversation the user is in keeps what they say next.
-        if self.talking_to and self.clock() - self.talking_to[1] <= CONVERSATION_S:
-            current = next((x for x in listeners if x.client == self.talking_to[0]), None)
-            if current is not None:
-                return current, None
-        # An agent waiting in listen right now is the one being talked to; a
-        # listener that stopped waiting never takes speech from one that waits.
-        waiting = [x for x in listeners if x.waiting] or listeners
-        return max(waiting, key=lambda x: x.active), None
+        addressed = res.get("addressed") if res.get("target_client") else res.get("first_name")
+        return self.listeners[cid], addressed
 
     def which_one(self, text: str) -> list[str] | None:
-        """The live listeners the first spoken name fits, when two or more of them listen under that same name
-        (V7.2): the person is asked which one, and nothing is picked. None when no listener's name is spoken or
-        only one listener answers to it."""
-        listeners = self.alive()
-        named = [(m.start(), -len(x.name), x) for x in listeners if x.name and (m := name_pattern(x.name).search(text))]
-        if not named:
+        """The live listeners the first spoken name fits when 2+ share that name (Rust)."""
+        if not self.listeners:
             return None
-        first = min(named, key=lambda n: n[:2])[2].name
-        same = [x for x in listeners if x.name == first]
-        if len(same) < 2:
-            return None
-        return [f"{x.name} ({x.kind or 'agent'})" for x in same]
+        res = self.select_targets(text, named_only=True, multi_target=False, dedupe_shared_threads=False)
+        amb = res.get("ambiguous")
+        return list(amb) if isinstance(amb, list) and len(amb) >= 2 else None
 
     def deliver(self, text: str, named_only: bool = False) -> dict | None:
         """Queue `text` for its addressee; the utterance, or None when no agent listens (or none is named). A name

@@ -797,12 +797,36 @@ class Hub:
     def screen_layer_bridge(self) -> screen_layer_bridge.ScreenLayerBridge:
         """Lazily initialize the Screen-Layer HTTP + WebSocket Host Bridge."""
         if self._screen_layer_bridge is None:
-            data_dir = Path(getattr(self.cfg, "data_dir", Path.home() / ".xdive")).expanduser() if self.cfg is not None else (Path.home() / ".xdive")
+            if self.cfg is not None and getattr(self.cfg, "data_dir", None):
+                data_dir = Path(getattr(self.cfg, "data_dir")).expanduser()
+            elif self.board_path is not None:
+                data_dir = self.board_path.parent
+            else:
+                data_dir = Path.home() / ".xdive"
             self._screen_layer_bridge = screen_layer_bridge.ScreenLayerBridge(
                 data_dir=data_dir,
                 space_store=self.space_layer_store(),
             )
+            for existing in self.placed_items:
+                try:
+                    self._screen_layer_bridge.sync_placed_item(existing)
+                except Exception:
+                    pass
         return self._screen_layer_bridge
+
+    async def _sync_placed_to_bridge(self, placed: dict | None) -> dict | None:
+        if placed is None or self._screen_layer_bridge is None:
+            return None
+        item = self._screen_layer_bridge.sync_placed_item(placed)
+        await self._screen_layer_bridge.broadcast({"type": "item:put", "item": item})
+        return item
+
+    async def _remove_from_bridge(self, item_id: str) -> None:
+        if self._screen_layer_bridge is None or not item_id:
+            return
+        if self._screen_layer_bridge.board_store.remove(item_id):
+            self._screen_layer_bridge._recipe_trees.pop(item_id, None)
+            await self._screen_layer_bridge.broadcast({"type": "item:remove", "id": item_id})
 
     def _party_and_drop_stores(self):
         from .. import _budag
@@ -1333,18 +1357,47 @@ class Hub:
         if isinstance(suggestion, dict) and suggestion.get("suggestion_id"):
             sid = str(suggestion["suggestion_id"])
             self.pending_suggestions[sid] = suggestion
+            source_refs = req.get("source_refs") or suggestion.get("source_refs") or []
+            if not source_refs and obs.get("app"):
+                source_refs = [
+                    {
+                        "label": f"{obs.get('app')}{': ' + str(obs.get('window_title')) if obs.get('window_title') else ''}",
+                        "kind": "observation",
+                    }
+                ]
+            choices = req.get("choices") or suggestion.get("choices") or screen_layer_bridge.DEFAULT_DECISION_CHOICES
             card_req = {
                 "space": "screen",
                 "item_kind": "card",
                 "item_id": f"proactive:{sid}",
                 "title": suggestion.get("title") or "Suggested Next Step",
-                "text": f"{suggestion.get('summary') or suggestion.get('action_text') or ''}\n(Approval required — never runs on its own)",
+                "text": f"{suggestion.get('summary') or suggestion.get('action_summary') or suggestion.get('action_text') or ''}\n(Approval required — never runs on its own)",
                 "persistence": "persistent",
                 "made_by": "proactive-next-step",
-                "metadata": {"suggestion_id": sid, "status": suggestion.get("status", "pending_approval")},
+                "metadata": {
+                    "suggestion_id": sid,
+                    "decision_id": sid,
+                    "status": suggestion.get("status", "pending_approval"),
+                    "source_refs": source_refs,
+                    "choices": choices,
+                    "worker_id": req.get("worker_id") or suggestion.get("worker_id"),
+                    "rule_pattern": req.get("rule_pattern") or suggestion.get("rule_pattern") or suggestion.get("title"),
+                    "confidence": suggestion.get("confidence"),
+                },
             }
             placed, next_items = await asyncio.to_thread(placed_items.put_item, self.placed_items, card_req)
             self.set_placed_items(next_items)
+            await self._sync_placed_to_bridge(
+                {
+                    **placed,
+                    "decision_id": sid,
+                    "source_refs": source_refs,
+                    "choices": choices,
+                    "worker_id": req.get("worker_id") or suggestion.get("worker_id"),
+                    "rule_pattern": req.get("rule_pattern") or suggestion.get("rule_pattern") or suggestion.get("title"),
+                    "metadata": card_req["metadata"],
+                }
+            )
         return {"ok": True, "suggestion": suggestion, "placed": placed, "redacted": out.get("redacted")}
 
     async def handle_proactive_decide(self, req: dict) -> dict:
@@ -1353,11 +1406,39 @@ class Hub:
         decision = str(req.get("decision") or "").strip().lower()
         if not sid or sid not in self.pending_suggestions:
             raise ValueError(f"unknown pending suggestion: {sid or '(missing)'}")
-        if decision not in ("approve", "dismiss"):
-            raise ValueError("decision must be 'approve' or 'dismiss'")
-        suggestion = self.pending_suggestions.pop(sid)
+        if decision not in ("approve", "dismiss", "always_auto_run", "jump_to_worker"):
+            raise ValueError("decision must be 'approve', 'dismiss', 'always_auto_run', or 'jump_to_worker'")
         actor = str(req.get("actor") or "person")
-        canonical_verdict = "approved" if decision == "approve" else "dismissed"
+        modality = str(req.get("modality") or "proactive_approved")
+        bridge_res = None
+        if self._screen_layer_bridge is not None and (
+            sid in self._screen_layer_bridge._decisions
+            or any(d.get("item_id") == f"proactive:{sid}" for d in self._screen_layer_bridge._decisions.values())
+        ):
+            bridge_res = self._screen_layer_bridge.decision_respond(
+                sid,
+                decision,
+                modality=modality,
+                actor=actor,
+            )
+            if bridge_res.get("item") is not None:
+                await self._screen_layer_bridge.broadcast({"type": "item:put", "item": bridge_res["item"]})
+            await self._screen_layer_bridge.broadcast(
+                {
+                    "type": "decision:resolved",
+                    "decision_id": bridge_res["decision_id"],
+                    "choice_id": bridge_res["choice_id"],
+                    "status": bridge_res["status"],
+                    "modality": bridge_res["modality"],
+                    "actor": bridge_res["actor"],
+                    "auto_rule": bridge_res["auto_rule"],
+                    "worker_jump": bridge_res["worker_jump"],
+                }
+            )
+        if decision == "jump_to_worker":
+            return {"ok": True, "decision": decision, "verdict": None, "dispatched": None, "bridge": bridge_res}
+        suggestion = self.pending_suggestions.pop(sid)
+        canonical_verdict = "approved" if decision in ("approve", "always_auto_run") else "dismissed"
         verdict = await asyncio.to_thread(proactive.decide_suggestion, suggestion, canonical_verdict, actor)
         _, next_items = await asyncio.to_thread(
             placed_items.clear_items, self.placed_items, {"item_id": f"proactive:{sid}"}
@@ -1372,14 +1453,51 @@ class Hub:
             if action_text:
                 dispatched = await self.handle_trigger(
                     {
-                        "modality": trig.get("modality") or "proactive_approved",
+                        "modality": trig.get("modality") or modality,
                         "text": action_text,
                         "dry_run": bool(req.get("dry_run")),
                     },
                     actor,
                 )
         await self.record_tour_signal("xdive:proactive_decided")
-        return {"ok": True, "decision": decision, "verdict": verdict, "dispatched": dispatched}
+        return {"ok": True, "decision": decision, "verdict": verdict, "dispatched": dispatched, "bridge": bridge_res}
+
+    async def handle_decision_respond(self, req: dict, *, fallback_actor: str = "actor:local") -> dict:
+        """Modality-agnostic decision response handler over control socket / voice / gesture / keyboard / click."""
+        decision_id = str(req.get("decision_id") or req.get("suggestion_id") or "").strip()
+        choice_id = str(req.get("choice_id") or req.get("decision") or "").strip()
+        modality = str(req.get("modality") or "click").strip() or "click"
+        actor = str(req.get("actor") or fallback_actor or "actor:local").strip() or "actor:local"
+        bridge = self.screen_layer_bridge()
+        res = bridge.decision_respond(
+            decision_id,
+            choice_id,
+            modality=modality,
+            actor=actor,
+            metadata=req.get("metadata") if isinstance(req.get("metadata"), dict) else None,
+        )
+        if res.get("item") is not None:
+            await bridge.broadcast({"type": "item:put", "item": res["item"]})
+        await bridge.broadcast(
+            {
+                "type": "decision:resolved",
+                "decision_id": res["decision_id"],
+                "choice_id": res["choice_id"],
+                "status": res["status"],
+                "modality": res["modality"],
+                "actor": res["actor"],
+                "auto_rule": res["auto_rule"],
+                "worker_jump": res["worker_jump"],
+            }
+        )
+        # Keep pending_suggestions in sync if this decision originated from proactive_suggest
+        if decision_id in self.pending_suggestions and res["choice_kind"] in ("approve", "always_auto_run", "dismiss"):
+            self.pending_suggestions.pop(decision_id, None)
+            _, next_items = await asyncio.to_thread(
+                placed_items.clear_items, self.placed_items, {"item_id": f"proactive:{decision_id}"}
+            )
+            self.set_placed_items(next_items)
+        return res
 
     async def _render_tour_card(
         self, tour: dict, step: dict | None, cursor: dict, demo_note: str | None = None
@@ -1461,6 +1579,7 @@ class Hub:
                 },
             )
             self.set_placed_items(next_items)
+            await self._sync_placed_to_bridge({**placed, "decision_id": sid})
             return {"kind": kind, "suggestion_id": sid, "placed": placed}
         return None
 
@@ -2401,13 +2520,18 @@ class Hub:
                         put_req["made_by"] = (agent.name or agent.kind) if agent else (client or "person")
                     placed, next_items = await asyncio.to_thread(placed_items.put_item, self.placed_items, put_req)
                     self.set_placed_items(next_items)
+                    await self._sync_placed_to_bridge({**put_req, **placed})
                     if not str(placed.get("item_id") or "").startswith("tour:"):
                         await self.record_tour_signal("xdive:put")
                     result = {"value": {"placed": placed, "count": len(next_items)}}
                 elif req.get("op") == "clear_placed":
                     filt = {k: v for k, v in req.items() if k != "op"}
+                    prev_ids = {str(it.get("item_id") or "") for it in self.placed_items}
                     removed, next_items = await asyncio.to_thread(placed_items.clear_items, self.placed_items, filt)
                     self.set_placed_items(next_items)
+                    kept_ids = {str(it.get("item_id") or "") for it in next_items}
+                    for removed_id in prev_ids - kept_ids:
+                        await self._remove_from_bridge(removed_id)
                     result = {"value": {"removed": removed, "count": len(next_items)}}
                 elif req.get("op") == "list_placed":
                     filt = {k: v for k, v in req.items() if k != "op"}
@@ -2431,6 +2555,8 @@ class Hub:
                     result = {"value": await self.handle_proactive_suggest(req)}
                 elif req.get("op") == "proactive_decide":
                     result = {"value": await self.handle_proactive_decide(req)}
+                elif req.get("op") == "decision_respond":
+                    result = {"value": await self.handle_decision_respond(req, fallback_actor=client or "actor:local")}
                 elif req.get("op") == "tour":
                     result = {"value": await self.handle_tour(req)}
                 elif req.get("op") == "moment_tour_brief":

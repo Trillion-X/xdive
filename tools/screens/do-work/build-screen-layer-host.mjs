@@ -7,15 +7,17 @@
 //   - screen-layer-host.html
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildOverlayThemeStylesheet } from '../../screen-look/read-data/overlay-look-tokens.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCREENS_ROOT = resolve(HERE, '..');
+const REPO_ROOT = resolve(SCREENS_ROOT, '..', '..');
 const SRC_DIR = resolve(SCREENS_ROOT, 'show', 'screen-layer-host');
 const OUT_DIR = resolve(SCREENS_ROOT, 'show', 'built');
+const APP_RES_DIR = resolve(REPO_ROOT, 'app', 'Sources', 'XdiveClient', 'Resources', 'ScreenLayer');
 
 const ENTRY_TS = resolve(SRC_DIR, 'index.ts');
 const SRC_CSS = resolve(SRC_DIR, 'screen-layer-host.css');
@@ -27,9 +29,9 @@ function resolveEsbuildBin() {
   const candidates = [
     process.env.ESBUILD_BIN,
     resolve(SCREENS_ROOT, 'node_modules', '.bin', 'esbuild'),
-    resolve(SCREENS_ROOT, '..', '..', 'node_modules', '.bin', 'esbuild'),
-    resolve(SCREENS_ROOT, '..', '..', '..', 'trillion-apps', 'node_modules', '.bin', 'esbuild'),
-    resolve(SCREENS_ROOT, '..', '..', '..', 'trillion-workshop', 'node_modules', '.bin', 'esbuild'),
+    resolve(REPO_ROOT, 'node_modules', '.bin', 'esbuild'),
+    resolve(REPO_ROOT, '..', 'trillion-apps', 'node_modules', '.bin', 'esbuild'),
+    resolve(REPO_ROOT, '..', 'trillion-workshop', 'node_modules', '.bin', 'esbuild'),
   ].filter(Boolean);
 
   for (const candidate of candidates) {
@@ -41,6 +43,7 @@ function resolveEsbuildBin() {
 export function buildScreenLayerHost() {
   mkdirSync(OUT_DIR, { recursive: true });
   const esbuildBin = resolveEsbuildBin();
+  const screensNodeModules = resolve(SCREENS_ROOT, 'node_modules');
 
   execFileSync(
     esbuildBin,
@@ -50,10 +53,18 @@ export function buildScreenLayerHost() {
       '--format=iife',
       '--platform=browser',
       '--target=es2022',
+      '--jsx=automatic',
+      '--define:process.env.NODE_ENV="production"',
       '--minify',
       `--outfile=${OUT_JS}`,
     ],
-    { stdio: 'inherit' },
+    {
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        NODE_PATH: [screensNodeModules, process.env.NODE_PATH].filter(Boolean).join(':'),
+      },
+    },
   );
 
   // Compose built CSS directly from canonical tools/screen-look tokens + component stylesheet.
@@ -76,6 +87,14 @@ export function buildScreenLayerHost() {
 </html>
 `;
   writeFileSync(OUT_HTML, html, 'utf8');
+
+  // Keep offline WKWebView fallback bundle 100% synced with tools/screens/show/built/.
+  if (existsSync(dirname(APP_RES_DIR))) {
+    mkdirSync(APP_RES_DIR, { recursive: true });
+    for (const filename of ['screen-layer-host.js', 'screen-layer-host.css', 'screen-layer-host.html']) {
+      copyFileSync(resolve(OUT_DIR, filename), resolve(APP_RES_DIR, filename));
+    }
+  }
 
   return {
     js: { path: OUT_JS, bytes: statSync(OUT_JS).size },

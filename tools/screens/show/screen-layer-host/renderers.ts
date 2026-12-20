@@ -27,7 +27,7 @@ export interface ItemRendererContext {
   onNestedCameraChange?: (itemId: string, camera: CanvasCamera) => void;
 }
 
-type RendererFn = (body: HTMLElement, item: PlacedItemRecord, ctx: ItemRendererContext) => void;
+type RendererFn = (body: HTMLElement, item: PlacedItemRecord, ctx: ItemRendererContext) => void | (() => void);
 
 function escapeHtml(text: string): string {
   return text
@@ -359,7 +359,7 @@ const RENDERER_TABLE: Record<string, RendererFn> = {
   },
 
   'a2ui-screen'(body, item, ctx) {
-    renderA2uiWidget(body, {
+    return renderA2uiWidget(body, {
       item,
       actor: ctx.actor,
       onPatch: ctx.onPatchScreen,
@@ -378,13 +378,14 @@ export function renderPlacedItemContent(
   body: HTMLElement,
   item: PlacedItemRecord,
   ctx: ItemRendererContext,
-): { rendererOwner: string; renderer: string } {
+): { rendererOwner: string; renderer: string; cleanup?: () => void } {
   const descriptor = resolveItemKind(item.kind);
   const rendererFn = RENDERER_TABLE[descriptor.renderer] ?? RENDERER_TABLE['link-card']!;
   body.innerHTML = '';
-  rendererFn(body, item, ctx);
+  const cleanup = rendererFn(body, item, ctx);
   return {
     rendererOwner: descriptor.renderer_owner,
     renderer: descriptor.renderer,
+    ...(typeof cleanup === 'function' ? { cleanup } : {}),
   };
 }

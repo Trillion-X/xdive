@@ -166,6 +166,7 @@ export interface XdiveLayerBridge {
   exitReplay(): void;
   patchScreenItem(itemId: string, ops: unknown[], actor?: string, note?: string): RecipeVersionNode;
   revertScreenItem(itemId: string, targetVersionId: string, actor?: string): RecipeVersionNode;
+  respondDecision(decisionId: string, choiceId: string, modality?: string, actor?: string): void;
   setCamera(camera: Partial<CanvasCamera>): void;
   resetCamera(): void;
   getCamera(): CanvasCamera;

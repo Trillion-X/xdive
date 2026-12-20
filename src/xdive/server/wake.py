@@ -51,6 +51,25 @@ _BUSY_PROBE_CACHE: dict[str, tuple[float, bool]] = {}
 DEFAULT_BUSY_PROBE_CACHE_TTL_S = 1.0
 
 
+def _load_rust_bridge():
+    mod = sys.modules.get("xdive_wake_hearing_rust_bridge")
+    if mod is not None:
+        return mod
+    for base in (tools_root.root(), PROJECT_ROOT / "tools"):
+        path = base / "keep-and-wake-ai-sessions-on-this-computer" / "do-work" / "_rust_bridge.py"
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("xdive_wake_hearing_rust_bridge", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules["xdive_wake_hearing_rust_bridge"] = mod
+                spec.loader.exec_module(mod)
+                return mod
+    raise RuntimeError("keep-and-wake-ai-sessions-on-this-computer/do-work/_rust_bridge.py not found")
+
+
+_RUST_BRIDGE = _load_rust_bridge()
+
+
 def _harness_catalog_path(*, catalog_path: Path | None = None) -> Path | None:
     if catalog_path is not None:
         p = Path(catalog_path)
@@ -268,25 +287,23 @@ def _interpolate_argv(template: list[str], values: dict[str, str]) -> list[str]:
 
 
 def _apply_wait_args(argv: list[str], route: dict[str, Any], *, wait: bool = True) -> list[str]:
-    """Inject DATA-declared `wait_args` (e.g. `--wait` for `t3-thread`) when `supports_wait_flag` is True."""
+    """Inject DATA-declared `wait_args` (e.g. `--wait` for `t3-thread`) via native Rust engine."""
     if not wait or not route.get("supports_wait_flag"):
         return list(argv)
     raw_wait = route.get("wait_args")
     if not isinstance(raw_wait, list) or not raw_wait:
         return list(argv)
-    to_add = [str(flag) for flag in raw_wait if str(flag) and str(flag) not in argv]
-    if not to_add:
-        return list(argv)
-    out = list(argv)
     idx = route.get("wait_args_index")
-    if isinstance(idx, int) and 1 <= idx <= len(out):
-        out[idx:idx] = to_add
-        return out
-    if len(out) >= 2 and out[-1] == "-":
-        out[-1:-1] = to_add
-        return out
-    out.extend(to_add)
-    return out
+    return list(
+        _RUST_BRIDGE.mailbox_op(
+            "apply_wait_args",
+            argv=list(argv),
+            supports_wait_flag=True,
+            wait_args=[str(f) for f in raw_wait if str(f)],
+            wait_args_index=idx if isinstance(idx, int) else None,
+            wait=True,
+        )["argv"]
+    )
 
 
 def resolve_harness(
@@ -511,54 +528,14 @@ def busy_probe_command(where: dict[str, str]) -> tuple[list[str], dict[str, Any]
     return argv, probe
 
 
-def _extract_json_path(obj: Any, dotted_path: str) -> Any:
-    cur = obj
-    for part in dotted_path.split("."):
-        if isinstance(cur, dict) and part in cur:
-            cur = cur[part]
-        else:
-            return None
-    return cur
-
-
 def _interpret_probe_output(raw: str, probe_cfg: dict[str, Any]) -> bool | None:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    busy_vals = {str(s).strip().lower() for s in (probe_cfg.get("busy_statuses") or ("running", "busy", "working"))}
-    idle_vals = {str(s).strip().lower() for s in (probe_cfg.get("idle_statuses") or ("idle", "ready", "completed", "done"))}
-    paths = [str(p) for p in (probe_cfg.get("status_paths") or ("status", "state"))]
-
-    parsed: Any = None
-    try:
-        parsed = json.loads(text[text.find("{"):] if "{" in text else text)
-    except ValueError:
-        parsed = None
-
-    if isinstance(parsed, dict):
-        if isinstance(parsed.get("busy"), bool):
-            return parsed["busy"]
-        if isinstance(parsed.get("in_flight"), bool):
-            return parsed["in_flight"]
-        for p in paths:
-            val = _extract_json_path(parsed, p)
-            if isinstance(val, bool):
-                return val
-            if isinstance(val, str) and val.strip():
-                norm = val.strip().lower()
-                if norm in busy_vals:
-                    return True
-                if norm in idle_vals:
-                    return False
-    else:
-        low = text.lower()
-        for b in busy_vals:
-            if re.search(rf"\b{re.escape(b)}\b", low):
-                return True
-        for i in idle_vals:
-            if re.search(rf"\b{re.escape(i)}\b", low):
-                return False
-    return None
+    return _RUST_BRIDGE.mailbox_op(
+        "interpret_probe_output",
+        raw=raw or "",
+        busy_statuses=[str(s) for s in (probe_cfg.get("busy_statuses") or ())],
+        idle_statuses=[str(s) for s in (probe_cfg.get("idle_statuses") or ())],
+        status_paths=[str(p) for p in (probe_cfg.get("status_paths") or ())],
+    ).get("verdict")
 
 
 async def _run_busy_probe(argv: list[str], timeout_s: float) -> str | None:
@@ -616,11 +593,12 @@ async def probe_busy(
     if verdict is not None:
         _BUSY_PROBE_CACHE[cache_key] = (now, verdict)
         if chat:
-            box = _mailbox(chat)
             if verdict:
                 set_worker_busy(chat, True)
-            elif box.external_busy and not box.in_flight:
-                await mark_worker_idle(chat)
+            else:
+                st = _RUST_BRIDGE.mailbox_op("is_busy", chat=chat)
+                if st.get("external_busy") and not st.get("in_flight"):
+                    await mark_worker_idle(chat)
         return bool(verdict or (chat and is_busy(chat)))
     return bool(chat and is_busy(chat))
 
@@ -709,31 +687,12 @@ def reset_spawns() -> None:
 
 
 def _parse_spawn_output(raw: str) -> str | None:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    try:
-        parsed = json.loads(text[text.find("{"):] if "{" in text else text)
-        if isinstance(parsed, dict):
-            tid = (
-                parsed.get("threadId")
-                or parsed.get("thread_id")
-                or parsed.get("session_id")
-                or parsed.get("conversation_id")
-                or parsed.get("id")
-            )
-            return str(tid) if tid else None
-        if isinstance(parsed, str) and parsed.strip():
-            return parsed.strip()
-    except ValueError:
-        return text.splitlines()[-1].strip()
-    return None
+    return _RUST_BRIDGE.mailbox_op("parse_spawn_output", raw=raw or "").get("thread_id")
 
 
 def is_busy(chat: str) -> bool:
-    """True while `chat` currently has an in-flight turn or running async spawn (atomic Pattern 74 busy state)."""
-    box = _mailboxes.get(chat)
-    if box is not None and (box.in_flight or box.external_busy):
+    """True while `chat` currently has an in-flight Rust mailbox turn or running async spawn."""
+    if _RUST_BRIDGE.mailbox_op("is_busy", chat=chat).get("busy"):
         return True
     return any(h.actor == chat and h.status in ("starting", "running") for h in _active_spawns.values())
 
@@ -1261,12 +1220,7 @@ def message(
     return rendered
 
 
-# Per-worker Single Coalesced Mailbox + Atomic Quiescence (Pattern 74 + Pattern 67):
-# Each worker tracks `in_flight` (monotonic `started_at_ms`) + at most ONE `pending: CoalescedIntent | None` slot.
-# While a turn-based worker is busy, rapid utterances NEVER fire additional `wake.command` calls or build a 35-item
-# queue — they merge cleanly into the single `pending` slot (capped by size with monotonic timestamps) and flush ONCE
-# when the in-flight wake completes or the worker reports idle. If a route declares a DATA `steer` command, busy
-# utterances steer immediately.
+# Per-worker Mailbox & Coalescing State Machine (delegated to native Rust `libwake_hearing_engine`).
 _MAILBOX_CFG = RULES.get("mailbox") if isinstance(RULES.get("mailbox"), dict) else {}
 DEFAULT_PENDING_MAX_CHARS = int(_MAILBOX_CFG.get("max_pending_chars", 8000))
 DEFAULT_INCLUDE_MONOTONIC_OFFSETS = bool(_MAILBOX_CFG.get("include_monotonic_offsets", True))
@@ -1279,187 +1233,38 @@ def _default_clock_ms() -> int:
 _clock_ms: Callable[[], int] = _default_clock_ms
 
 
-@dataclass
-class CoalescedIntent:
-    """Single bounded pending slot merging all utterances that arrived while a worker was busy."""
-
-    parts: list[tuple[int, str]] = field(default_factory=list)
-    coalesced_turns: int = 0
-    dropped_turns: int = 0
-    first_at_ms: int = 0
-    updated_at_ms: int = 0
-    max_chars: int = DEFAULT_PENDING_MAX_CHARS
-    argv: list[str] | None = None
-
-    def merge(self, words: str, now_ms: int, *, argv: list[str] | None = None) -> None:
-        text = str(words or "").strip()
-        if not self.parts and self.coalesced_turns == 0:
-            self.first_at_ms = now_ms
-        self.updated_at_ms = max(now_ms, self.first_at_ms)
-        self.coalesced_turns += 1
-        if argv is not None:
-            self.argv = list(argv)
-        if text:
-            self.parts.append((self.updated_at_ms, text))
-        self._enforce_cap()
-
-    def _enforce_cap(self) -> None:
-        cap = max(64, int(self.max_chars))
-        while len(self.parts) > 1 and len(self.render()) > cap:
-            self.parts.pop(0)
-            self.dropped_turns += 1
-        if len(self.parts) == 1 and len(self.parts[0][1]) > cap:
-            ts, body = self.parts[0]
-            self.parts[0] = (ts, body[: cap - 1].rstrip() + "…")
-
-    def render(self, *, include_monotonic_offsets: bool = DEFAULT_INCLUDE_MONOTONIC_OFFSETS) -> str:
-        if not self.parts:
-            return ""
-        if len(self.parts) == 1 and self.dropped_turns == 0:
-            return self.parts[0][1]
-        span_s = max(0.0, (self.updated_at_ms - self.first_at_ms) / 1000.0)
-        header = f"[coalesced {self.coalesced_turns} turns over {span_s:.1f}s"
-        if self.dropped_turns:
-            header += f"; {self.dropped_turns} earlier trimmed"
-        header += "]"
-        lines = [header]
-        for ts, text in self.parts:
-            if include_monotonic_offsets:
-                delta_s = max(0.0, (ts - self.first_at_ms) / 1000.0)
-                lines.append(f"[+{delta_s:.1f}s] {text}")
-            else:
-                lines.append(text)
-        rendered = "\n".join(lines)
-        cap = max(64, int(self.max_chars))
-        if len(rendered) > cap:
-            rendered = rendered[: cap - 1].rstrip() + "…"
-        return rendered
-
-
-@dataclass
-class WorkerMailbox:
-    """Atomic per-worker busy state with at most ONE pending coalesced slot."""
-
-    chat: str
-    in_flight: bool = False
-    started_at_ms: int | None = None
-    pending: CoalescedIntent | None = None
-    external_busy: bool = False
-    last_argv: list[str] | None = None
-    last_error: str | None = None
-    total_dispatches: int = 0
-    total_coalesced: int = 0
-    total_steered: int = 0
-
-    def coalesce(
-        self,
-        words: str,
-        now_ms: int,
-        *,
-        argv: list[str] | None = None,
-        max_chars: int = DEFAULT_PENDING_MAX_CHARS,
-    ) -> CoalescedIntent:
-        if self.pending is None:
-            self.pending = CoalescedIntent(max_chars=max_chars)
-        self.pending.merge(words, now_ms, argv=argv)
-        self.total_coalesced += 1
-        return self.pending
-
-    def pop_pending(self) -> tuple[str, list[str] | None] | None:
-        slot = self.pending
-        if slot is None:
-            return None
-        self.pending = None
-        rendered = slot.render()
-        if not rendered:
-            return None
-        return rendered, (list(slot.argv) if slot.argv is not None else self.last_argv)
-
-    def snapshot(self, now_ms: int) -> dict[str, Any]:
-        busy = self.in_flight or self.external_busy
-        elapsed_ms = (
-            max(0, now_ms - self.started_at_ms)
-            if busy and self.started_at_ms is not None
-            else None
-        )
-        return {
-            "chat": self.chat,
-            "in_flight": busy,
-            "started_at_ms": self.started_at_ms if busy else None,
-            "elapsed_ms": elapsed_ms,
-            "pending_count": 1 if self.pending is not None else 0,
-            "coalesced_turns": self.pending.coalesced_turns if self.pending is not None else 0,
-            "total_dispatches": self.total_dispatches,
-            "total_coalesced": self.total_coalesced,
-            "total_steered": self.total_steered,
-            "last_error": self.last_error,
-        }
-
-
-_mailboxes: dict[str, WorkerMailbox] = {}
-
-
-def _mailbox(chat: str) -> WorkerMailbox:
-    box = _mailboxes.get(chat)
-    if box is None:
-        box = WorkerMailbox(chat=chat)
-        _mailboxes[chat] = box
-    return box
-
-
 def mailbox_state(chat: str | None = None) -> dict[str, Any]:
-    """Live snapshot of per-worker Single Coalesced Mailbox state (for status/control socket & UI pills)."""
-    now_ms = int(_clock_ms())
-    if chat is not None:
-        box = _mailboxes.get(chat)
-        if box is None:
-            return {
-                "chat": chat,
-                "in_flight": False,
-                "started_at_ms": None,
-                "elapsed_ms": None,
-                "pending_count": 0,
-                "coalesced_turns": 0,
-                "total_dispatches": 0,
-                "total_coalesced": 0,
-                "total_steered": 0,
-                "last_error": None,
-            }
-        return box.snapshot(now_ms)
-
-    workers = {cid: box.snapshot(now_ms) for cid, box in _mailboxes.items()}
-    in_flight_workers = [cid for cid, snap in workers.items() if snap["in_flight"]]
-    return {
-        "in_flight": bool(in_flight_workers),
-        "in_flight_count": len(in_flight_workers),
-        "in_flight_workers": in_flight_workers,
-        "pending_count": sum(snap["pending_count"] for snap in workers.values()),
-        "coalesced_turns": sum(snap["coalesced_turns"] for snap in workers.values()),
-        "total_dispatches": sum(snap["total_dispatches"] for snap in workers.values()),
-        "total_coalesced": sum(snap["total_coalesced"] for snap in workers.values()),
-        "total_steered": sum(snap["total_steered"] for snap in workers.values()),
-        "workers": workers,
-    }
+    """Live snapshot of per-worker Rust Mailbox state (for status/control socket & UI pills)."""
+    return _RUST_BRIDGE.mailbox_op("mailbox_state", chat=chat, now_ms=int(_clock_ms()))["state"]
 
 
 def set_worker_busy(chat: str, busy: bool) -> dict[str, Any]:
-    """Explicitly mark a worker externally busy/idle (e.g. turn-based daemon acknowledged turn)."""
-    box = _mailbox(chat)
-    now_ms = int(_clock_ms())
-    box.external_busy = bool(busy)
-    if busy and box.started_at_ms is None:
-        box.started_at_ms = now_ms
-    elif not busy and not box.in_flight:
-        box.started_at_ms = None
-    return box.snapshot(now_ms)
+    """Explicitly mark a worker externally busy/idle in the Rust mailbox state machine."""
+    return _RUST_BRIDGE.mailbox_op("set_worker_busy", chat=chat, busy=bool(busy), now_ms=int(_clock_ms()))["snapshot"]
+
+
+def coalesce_pending(
+    chat: str,
+    words: str,
+    *,
+    argv: list[str] | None = None,
+    max_chars: int = DEFAULT_PENDING_MAX_CHARS,
+) -> dict[str, Any]:
+    """Merge `words` into `chat`'s Rust coalesced pending buffer."""
+    return _RUST_BRIDGE.mailbox_op(
+        "coalesce_pending",
+        chat=chat,
+        words=words,
+        argv=list(argv) if argv is not None else None,
+        now_ms=int(_clock_ms()),
+        max_chars=max_chars,
+        include_monotonic_offsets=DEFAULT_INCLUDE_MONOTONIC_OFFSETS,
+    )
 
 
 def reset_mailboxes(chat: str | None = None) -> None:
-    """Clear mailbox state (all workers or one worker); primarily for tests."""
-    if chat is None:
-        _mailboxes.clear()
-    else:
-        _mailboxes.pop(chat, None)
+    """Clear Rust mailbox state (all workers or one worker); primarily for tests."""
+    _RUST_BRIDGE.mailbox_op("reset", chat=chat)
 
 
 async def _once(argv: list[str], words: str, *, ok_exit_codes: tuple[int, ...] = (0,)) -> str | None:
@@ -1485,64 +1290,52 @@ async def _once(argv: list[str], words: str, *, ok_exit_codes: tuple[int, ...] =
 
 
 async def _drain_mailbox(
-    box: WorkerMailbox,
+    chat: str,
     initial_argv: list[str],
     initial_words: str,
     *,
     ok_exit_codes: tuple[int, ...] = (0,),
     blocks_until_turn_complete: bool = True,
 ) -> str | None:
-    """Execute `initial_words` and atomically flush at most one coalesced pending batch per quiescence cycle."""
+    """Execute `initial_words` and atomically drain coalesced pending turns via Rust state machine."""
     todo_argv: list[str] = list(initial_argv)
     todo_words: str | None = initial_words
+    completed = False
     try:
         while todo_words is not None:
-            box.total_dispatches += 1
             failed = await _once(todo_argv, todo_words, ok_exit_codes=ok_exit_codes)
-            if failed is not None:
-                box.last_error = failed
-                return failed  # caller keeps words for next listen; single pending slot is preserved
-            if not blocks_until_turn_complete:
-                # Non-blocking route (e.g. fire-and-forget daemon): keep external_busy=True until
-                # harness probe or explicit mark_worker_idle confirms turn completion (kills 50ms blindspot).
-                box.external_busy = True
-                return None
-            if box.external_busy:
-                return None
-            nxt = box.pop_pending()
-            if nxt is None:
-                return None
-            todo_words, next_argv = nxt
-            if next_argv is not None:
-                todo_argv = next_argv
+            step = _RUST_BRIDGE.mailbox_op(
+                "finish_dispatch_and_next",
+                chat=chat,
+                now_ms=int(_clock_ms()),
+                failed=failed,
+                blocks_until_turn_complete=blocks_until_turn_complete,
+                include_monotonic_offsets=DEFAULT_INCLUDE_MONOTONIC_OFFSETS,
+            )
+            if step["action"] == "dispatch_next":
+                todo_words = step["words"]
+                if step.get("argv"):
+                    todo_argv = list(step["argv"])
+                continue
+            completed = True
+            return failed
     finally:
-        box.in_flight = False
-        if not box.external_busy:
-            box.started_at_ms = None
+        if not completed:
+            _RUST_BRIDGE.mailbox_op("abort_in_flight", chat=chat, now_ms=int(_clock_ms()))
     return None
 
 
 async def mark_worker_idle(chat: str) -> str | None:
-    """Report a worker idle and flush its single coalesced pending slot once if present."""
-    box = _mailboxes.get(chat)
-    if box is None:
+    """Report a worker idle and flush its coalesced pending slot once if present (Rust-backed)."""
+    res = _RUST_BRIDGE.mailbox_op(
+        "drain_next_for_idle",
+        chat=chat,
+        now_ms=int(_clock_ms()),
+        include_monotonic_offsets=DEFAULT_INCLUDE_MONOTONIC_OFFSETS,
+    )
+    if res["action"] != "dispatch":
         return None
-    box.external_busy = False
-    if box.in_flight:
-        return None
-    nxt = box.pop_pending()
-    if nxt is None:
-        box.started_at_ms = None
-        return None
-    words, argv = nxt
-    if not argv:
-        box.started_at_ms = None
-        return None
-    box.in_flight = True
-    box.started_at_ms = int(_clock_ms())
-    box.last_argv = list(argv)
-    box.last_error = None
-    return await _drain_mailbox(box, argv, words)
+    return await _drain_mailbox(chat, list(res["argv"]), str(res["words"]))
 
 
 async def run(
@@ -1554,25 +1347,27 @@ async def run(
     ok_exit_codes: tuple[int, ...] | list[int] | None = None,
     blocks_until_turn_complete: bool = True,
 ) -> str | None:
-    """Single Coalesced Mailbox dispatch: idle -> dispatch now; busy + steer -> steer now; busy -> coalesce into 1 slot."""
-    box = _mailbox(chat)
-    now_ms = int(_clock_ms())
+    """Rust-backed Mailbox dispatch: idle -> dispatch; busy + steer -> steer; busy -> coalesce."""
     codes = tuple(int(c) for c in ok_exit_codes) if ok_exit_codes else (0,)
-    if box.in_flight or box.external_busy:
-        if steer_argv is not None:
-            box.total_steered += 1
-            return await _once(steer_argv, words, ok_exit_codes=codes)
-        box.coalesce(words, now_ms, argv=argv)
+    res = _RUST_BRIDGE.mailbox_op(
+        "enqueue_or_dispatch",
+        chat=chat,
+        words=words,
+        argv=list(argv),
+        now_ms=int(_clock_ms()),
+        has_steer=steer_argv is not None,
+        max_chars=DEFAULT_PENDING_MAX_CHARS,
+        include_monotonic_offsets=DEFAULT_INCLUDE_MONOTONIC_OFFSETS,
+    )
+    if res["action"] == "steer":
+        assert steer_argv is not None
+        return await _once(steer_argv, words, ok_exit_codes=codes)
+    if res["action"] == "coalesced":
         return None
-    # Atomic idle -> in_flight transition BEFORE the first await!
-    box.in_flight = True
-    box.started_at_ms = now_ms
-    box.last_argv = list(argv)
-    box.last_error = None
     return await _drain_mailbox(
-        box,
-        argv,
-        words,
+        chat,
+        list(res.get("argv") or argv),
+        str(res.get("words") or words),
         ok_exit_codes=codes,
         blocks_until_turn_complete=blocks_until_turn_complete,
     )

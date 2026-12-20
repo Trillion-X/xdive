@@ -98,6 +98,18 @@
       "extensions": [".a2ui.json"]
     },
     {
+      "kind": "decision",
+      "label": "Decision",
+      "renderer_owner": "screens",
+      "renderer": "a2ui-screen",
+      "interactive": true,
+      "resizable": true,
+      "supports_improve": true,
+      "default_size": { "width": 460, "height": 340 },
+      "mime_prefixes": ["application/vnd.trillion.decision+json"],
+      "extensions": [".decision.json"]
+    },
+    {
       "kind": "board",
       "label": "Board",
       "renderer_owner": "graph-canvas",
