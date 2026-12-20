@@ -164,13 +164,22 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
 
     if matches!(op.as_str(), "actors" | "actors_live") {
         if let Some(ref upstream_sock) = state.config().upstream_socket {
-            if let Some(raw_reply) = forward_socket_line(upstream_sock, &line) {
-                let _ = stream.write_all(raw_reply.as_bytes());
-                if !raw_reply.ends_with('\n') {
-                    let _ = stream.write_all(b"\n");
+            let forward_line = if op == "actors" {
+                let mut forwarded = req.clone();
+                forwarded.insert("op".to_string(), Value::String("actors_live".to_string()));
+                serde_json::to_string(&Value::Object(forwarded)).unwrap_or_else(|_| line.clone())
+            } else {
+                line.clone()
+            };
+            if let Some(raw_reply) = forward_socket_line(upstream_sock, &forward_line) {
+                if !raw_reply.contains("\"error\"") {
+                    let _ = stream.write_all(raw_reply.as_bytes());
+                    if !raw_reply.ends_with('\n') {
+                        let _ = stream.write_all(b"\n");
+                    }
+                    let _ = stream.flush();
+                    return;
                 }
-                let _ = stream.flush();
-                return;
             }
         }
     }
