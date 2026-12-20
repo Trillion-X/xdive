@@ -15,6 +15,20 @@
     ["cmd", "shift", "delete"],
     ["cmd", "option", "delete"]
   ],
+  "biometric_confirm_reasons": [
+    "deletes",
+    "delete",
+    "sends",
+    "send",
+    "pays",
+    "pay",
+    "transfers",
+    "transfer",
+    "wire",
+    "passwords",
+    "password",
+    "system_security"
+  ],
   "windows_confirm_combos": [
     ["shift", "forwarddelete"]
   ],

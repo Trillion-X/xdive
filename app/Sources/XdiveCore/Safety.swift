@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(LocalAuthentication)
+import LocalAuthentication
+#endif
 
 /// Monotonic session clock in seconds; starts at 0 on `session.create`.
 public final class SessionClock: @unchecked Sendable {
@@ -242,5 +245,79 @@ public struct FrameHistory: Sendable {
             if hit { return true }
         }
         return false
+    }
+}
+
+/// Confirmation security tier emitted by `action-gate` (`standard` vs `touch_id`).
+public enum ConfirmationTier: String, Codable, Equatable, Sendable {
+    case standard
+    case touchID = "touch_id"
+
+    public init(rawTier: String?) {
+        let normalized = rawTier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self = normalized == ConfirmationTier.touchID.rawValue ? .touchID : .standard
+    }
+}
+
+/// Injectable biometric verifier protocol so Swift tests exercise Touch ID gating deterministically.
+public protocol BiometricVerifier: Sendable {
+    func verify(reason: String) async -> Bool
+}
+
+/// System macOS LocalAuthentication verifier: prefers Touch ID / Watch biometrics and
+/// falls back cleanly to `.deviceOwnerAuthentication` (password) on Macs without Touch ID
+/// or in clamshell mode.
+public struct SystemBiometricVerifier: BiometricVerifier {
+    public init() {}
+
+    public func verify(reason: String) async -> Bool {
+        #if canImport(LocalAuthentication)
+        let context = LAContext()
+        var err: NSError?
+        let policy: LAPolicy
+        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) {
+            policy = .deviceOwnerAuthenticationWithBiometrics
+        } else if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) {
+            policy = .deviceOwnerAuthentication
+        } else {
+            return false
+        }
+        return await withCheckedContinuation { continuation in
+            context.evaluatePolicy(policy, localizedReason: reason) { ok, _ in
+                continuation.resume(returning: ok)
+            }
+        }
+        #else
+        return false
+        #endif
+    }
+}
+
+/// Step-up biometric confirmation gate for sensitive `Ask` verdicts (`delete`, `pay`, `send`, `password`).
+public struct BiometricGate: Sendable {
+    private let verifier: any BiometricVerifier
+
+    public init(verifier: any BiometricVerifier = SystemBiometricVerifier()) {
+        self.verifier = verifier
+    }
+
+    /// Directly requests device-owner biometric verification (fails closed on empty reason).
+    public func verify(reason: String) async -> Bool {
+        let clean = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+        return await verifier.verify(reason: clean)
+    }
+
+    /// Authorizes a confirmation according to its `ConfirmationTier`:
+    /// `.standard` approves immediately; `.touchID` requires `verify(reason:)` to succeed.
+    public func authorize(tier: ConfirmationTier, summary: String) async -> Bool {
+        switch tier {
+        case .standard:
+            return true
+        case .touchID:
+            let clean = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = clean.isEmpty ? "Approve sensitive xdive action" : "Approve xdive action: \(clean)"
+            return await verify(reason: reason)
+        }
     }
 }

@@ -715,6 +715,28 @@ pub fn evaluate_deterministic(req: &GateRequest) -> GateEvalResponse {
         (v, None) => v,
     };
 
+    let confirmation_tier = if verdict.as_ref().map(|v| v.action == "confirm").unwrap_or(false) {
+        let combined_lc = format!(
+            "{} {} {} {}",
+            verdict.as_ref().map(|v| v.reason.as_str()).unwrap_or(""),
+            effective_floor,
+            req.cmd.raw,
+            req.cmd.verb
+        )
+        .to_ascii_lowercase();
+        let matches_biometric_reason = pol.biometric_confirm_reasons.iter().any(|kw| {
+            let k = kw.trim().to_ascii_lowercase();
+            !k.is_empty() && combined_lc.contains(&k)
+        });
+        if matches_biometric_reason {
+            "touch_id".to_string()
+        } else {
+            "standard".to_string()
+        }
+    } else {
+        "standard".to_string()
+    };
+
     GateEvalResponse {
         rule_verdict,
         needs_risk_check: needs_risk,
@@ -728,6 +750,7 @@ pub fn evaluate_deterministic(req: &GateRequest) -> GateEvalResponse {
         line_verdict,
         closes_reason,
         verdict,
+        confirmation_tier,
         tool_policy: tool_policy_res,
         elapsed_us: t0.elapsed().as_micros() as u64,
     }
@@ -1258,5 +1281,29 @@ mod tests {
         let hard_res = evaluate_deterministic(&hard);
         assert_eq!(hard_res.tool_policy.as_ref().unwrap().decision, "auto");
         assert_eq!(hard_res.verdict.as_ref().unwrap().action, "deny");
+    }
+
+    #[test]
+    fn biometric_confirmation_tier_escalates_sensitive_confirm_verdicts() {
+        let mut req = base_req(CommandInput {
+            verb: "press".to_string(),
+            raw: "press cmd+delete".to_string(),
+            keys: vec!["cmd".to_string(), "delete".to_string()],
+            ..Default::default()
+        });
+        req.use_local_fallback = true;
+        let res = evaluate_deterministic(&req);
+        assert_eq!(res.verdict.as_ref().unwrap().action, "confirm");
+        assert_eq!(res.confirmation_tier, "touch_id");
+
+        let mut benign = base_req(CommandInput {
+            verb: "click".to_string(),
+            raw: "click 100 100".to_string(),
+            ..Default::default()
+        });
+        benign.decider_score = Some(0.8);
+        let benign_res = evaluate_deterministic(&benign);
+        assert_eq!(benign_res.verdict.as_ref().unwrap().action, "confirm");
+        assert_eq!(benign_res.confirmation_tier, "standard");
     }
 }

@@ -907,11 +907,19 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var countdown_s: Double
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
+    public var confirmation_tier: String?
+    public init(
+        confirmID: String,
+        cmdID: String?,
+        summary: String,
+        countdown: Double,
+        confirmationTier: String? = nil
+    ) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
+        self.confirmation_tier = confirmationTier
     }
 }
 

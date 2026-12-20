@@ -99,5 +99,22 @@
     "grid_width": 9,
     "grid_height": 8,
     "hamming_similar_max": 6
-  }
+  },
+  "patch_compression": {
+    "enabled": true,
+    "tile_px": 32,
+    "ssim_drop_threshold": 0.95,
+    "always_keep_corners": ["top_left", "bottom_right"],
+    "c1": 6.5025,
+    "c2": 58.5225,
+    "fallback_full_frame_ratio": 0.65
+  },
+  "default_excluded_bundle_ids": [
+    "com.apple.keychainaccess",
+    "com.apple.Passwords",
+    "com.1password.1password",
+    "com.agilebits.onepassword7",
+    "com.bitwarden.desktop",
+    "com.apple.systempreferences"
+  ]
 }

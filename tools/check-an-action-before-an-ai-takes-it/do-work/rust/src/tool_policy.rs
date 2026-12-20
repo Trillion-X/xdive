@@ -75,6 +75,28 @@ fn default_dnd_states() -> Vec<String> {
     vec!["dnd".to_string(), "lock".to_string()]
 }
 
+fn default_min_speaker_similarity() -> f64 {
+    0.72
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct TaintFirewallConfig {
+    #[serde(default)]
+    pub untrusted_sources: Vec<String>,
+    #[serde(default)]
+    pub audio_untrusted_sources: Vec<String>,
+    #[serde(default)]
+    pub privileged_verbs: Vec<String>,
+    #[serde(default = "default_ask")]
+    pub untrusted_privileged_mode: String,
+    #[serde(default = "default_off")]
+    pub untrusted_without_speaker_auth_mode: String,
+    #[serde(default = "default_min_speaker_similarity")]
+    pub min_speaker_similarity_for_privileged: f64,
+    #[serde(default)]
+    pub require_biometric_for_scopes: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ToolPolicyRule {
     #[serde(default)]
@@ -135,6 +157,8 @@ pub struct ToolPolicyTable {
     pub rules: Vec<ToolPolicyRule>,
     #[serde(default)]
     pub budgets: Vec<SpendBudget>,
+    #[serde(default)]
+    pub taint_firewall: Option<TaintFirewallConfig>,
 }
 
 impl Default for ToolPolicyTable {
@@ -201,6 +225,16 @@ pub struct ToolPolicyRequest {
     pub global_spent: Option<SpendSnapshot>,
     #[serde(default)]
     pub policy: Option<ToolPolicyTable>,
+    #[serde(default)]
+    pub taint_sources: Vec<String>,
+    #[serde(default)]
+    pub speaker_verified: Option<bool>,
+    #[serde(default)]
+    pub speaker_similarity: Option<f64>,
+    #[serde(default)]
+    pub approval_grant_id: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -541,6 +575,112 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
         }
     }
 
+    // 5b. Monotonic fail-closed taint firewall clamp (SPEC 01):
+    //     Untrusted ambient/call/web/screen/email sources can never invoke privileged verbs
+    //     without verified owner speaker-auth and an explicit approval grant.
+    if let Some(tf) = policy
+        .taint_firewall
+        .as_ref()
+        .or_else(|| default_tool_policy().taint_firewall.as_ref())
+    {
+        let matched_untrusted: Vec<&str> = req
+            .taint_sources
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && tf.untrusted_sources.iter().any(|pat| glob_match(pat, s)))
+            .collect();
+        let is_privileged = !req.verb.trim().is_empty()
+            && tf
+                .privileged_verbs
+                .iter()
+                .any(|pat| glob_match(pat, req.verb.trim()));
+
+        if !matched_untrusted.is_empty() && is_privileged {
+            let has_audio_taint = matched_untrusted.iter().any(|src| {
+                if tf.audio_untrusted_sources.is_empty() {
+                    *src == "ambient_audio" || *src == "call_audio"
+                } else {
+                    tf.audio_untrusted_sources
+                        .iter()
+                        .any(|pat| glob_match(pat, src))
+                }
+            });
+            let min_sim = if tf.min_speaker_similarity_for_privileged.is_finite() {
+                tf.min_speaker_similarity_for_privileged
+            } else {
+                0.72
+            };
+            let speaker_ok = req.speaker_verified == Some(true)
+                && req
+                    .speaker_similarity
+                    .map(|s| s.is_finite() && s + FLOAT_EPS >= min_sim)
+                    .unwrap_or(false);
+            let has_grant = req
+                .approval_grant_id
+                .as_deref()
+                .map(|g| !g.trim().is_empty())
+                .unwrap_or(false);
+            let scope_needs_biometric = req
+                .scope
+                .as_deref()
+                .map(|sc| {
+                    let trimmed = sc.trim();
+                    !trimmed.is_empty()
+                        && tf
+                            .require_biometric_for_scopes
+                            .iter()
+                            .any(|pat| glob_match(pat, trimmed))
+                })
+                .unwrap_or(false);
+            let (priv_mode, _) =
+                DecisionMode::parse_escalation(&tf.untrusted_privileged_mode, DecisionMode::Ask);
+            let (no_spk_mode, _) = DecisionMode::parse_escalation(
+                &tf.untrusted_without_speaker_auth_mode,
+                DecisionMode::Off,
+            );
+
+            if has_grant && speaker_ok {
+                if scope_needs_biometric {
+                    decision = decision.combine(DecisionMode::Ask);
+                    push_reason(
+                        &mut reasons,
+                        "taint_firewall:biometric_scope_requires_confirmation",
+                    );
+                } else {
+                    decision = decision.combine(priv_mode);
+                    push_reason(
+                        &mut reasons,
+                        format!(
+                            "taint_firewall:verified_speaker_with_grant_clamped (-> {})",
+                            priv_mode.as_str()
+                        ),
+                    );
+                }
+            } else if has_audio_taint {
+                decision = decision.combine(no_spk_mode);
+                push_reason(
+                    &mut reasons,
+                    format!(
+                        "taint_firewall:untrusted_data_cannot_invoke_privileged_action (sources=[{}], speaker_verified={:?} -> {})",
+                        matched_untrusted.join(","),
+                        req.speaker_verified,
+                        no_spk_mode.as_str()
+                    ),
+                );
+            } else {
+                decision = decision.combine(priv_mode);
+                push_reason(
+                    &mut reasons,
+                    format!(
+                        "taint_firewall:untrusted_data_cannot_invoke_privileged_action (sources=[{}] -> {})",
+                        matched_untrusted.join(","),
+                        priv_mode.as_str()
+                    ),
+                );
+            }
+        }
+    }
+
     // 6. Compute tightest remaining budget across all matching budgets.
     //    If decision is `auto`, deduct this call's cost; if `ask` or `off`, leave balance unchanged.
     let applied_cost = if decision == DecisionMode::Auto {
@@ -668,6 +808,7 @@ mod tests {
                     scope: Some("actor".to_string()),
                 },
             ],
+            taint_firewall: default_tool_policy().taint_firewall.clone(),
         }
     }
 
@@ -883,5 +1024,88 @@ mod tests {
         // Debug builds are ~5-10x slower than release; verify < 100 us in debug, < 10 us in release
         let budget_us = if cfg!(debug_assertions) { 100.0 } else { 10.0 };
         assert!(avg_us < budget_us, "evaluate_tool_policy avg {avg_us:.3} us exceeded {budget_us} us");
+    }
+
+    #[test]
+    fn taint_firewall_blocks_unverified_ambient_and_call_audio_privileged_actions() {
+        // Even if a custom rule explicitly sets `send*` to `auto`, unverified ambient/call audio
+        // MUST monotonically fail closed to `off`.
+        let mut pol = default_tool_policy().clone();
+        pol.rules.push(ToolPolicyRule {
+            id: "dangerous-send-auto".to_string(),
+            actor_pattern: "*".to_string(),
+            tool_pattern: "*".to_string(),
+            verb_pattern: "send*".to_string(),
+            mode: "auto".to_string(),
+            max_cost_usd_per_call: None,
+            on_cost_exceed: None,
+            require_not_dnd: false,
+            on_dnd: None,
+            priority: 999,
+        });
+
+        for src in ["ambient_audio", "call_audio"] {
+            let resp = evaluate_tool_policy(&ToolPolicyRequest {
+                actor: "actor:agent".to_string(),
+                tool: "mailer".to_string(),
+                verb: "send_email".to_string(),
+                taint_sources: vec![src.to_string()],
+                speaker_verified: Some(false),
+                speaker_similarity: Some(0.41),
+                policy: Some(pol.clone()),
+                ..Default::default()
+            });
+            assert_eq!(resp.decision, "off", "source={src}");
+            assert!(
+                resp.reason
+                    .contains("taint_firewall:untrusted_data_cannot_invoke_privileged_action"),
+                "reason={}",
+                resp.reason
+            );
+        }
+
+        // Untrusted web_dom trying privileged verb without grant clamps auto -> ask
+        let web_resp = evaluate_tool_policy(&ToolPolicyRequest {
+            actor: "actor:agent".to_string(),
+            tool: "mailer".to_string(),
+            verb: "send_email".to_string(),
+            taint_sources: vec!["web_dom".to_string()],
+            policy: Some(pol.clone()),
+            ..Default::default()
+        });
+        assert_eq!(web_resp.decision, "ask");
+        assert!(web_resp
+            .reason
+            .contains("taint_firewall:untrusted_data_cannot_invoke_privileged_action"));
+
+        // Safe read verb under ambient audio stays auto (non-privileged)
+        let read_resp = evaluate_tool_policy(&ToolPolicyRequest {
+            actor: "actor:agent".to_string(),
+            tool: "docs".to_string(),
+            verb: "read_note".to_string(),
+            taint_sources: vec!["ambient_audio".to_string()],
+            speaker_verified: Some(false),
+            policy: Some(pol.clone()),
+            ..Default::default()
+        });
+        assert_eq!(read_resp.decision, "auto");
+
+        // Verified owner speaker (sim >= 0.72) + explicit approval grant stays `ask` (not `off`)
+        let verified_resp = evaluate_tool_policy(&ToolPolicyRequest {
+            actor: "actor:owner".to_string(),
+            tool: "payments".to_string(),
+            verb: "wire_funds".to_string(),
+            taint_sources: vec!["ambient_audio".to_string()],
+            speaker_verified: Some(true),
+            speaker_similarity: Some(0.84),
+            approval_grant_id: Some("grant:123".to_string()),
+            scope: Some("payment".to_string()),
+            policy: Some(pol),
+            ..Default::default()
+        });
+        assert_eq!(verified_resp.decision, "ask");
+        assert!(verified_resp
+            .reason
+            .contains("taint_firewall:biometric_scope_requires_confirmation"));
     }
 }

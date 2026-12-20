@@ -106,6 +106,7 @@ public final class BuddyModel: ObservableObject {
         public var start: Double
         public var pausedFor: Double = 0
         public var hoverStart: Double?
+        public var confirmationTier: ConfirmationTier = .standard
         public func remaining(at time: Double) -> Double {
             let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
             return max(0, total - (time - start - paused))
@@ -427,8 +428,19 @@ public final class BuddyModel: ObservableObject {
         return injected
     }
 
-    public func requestConfirm(id: String, summary: String, countdown: Double) {
-        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+    public func requestConfirm(
+        id: String,
+        summary: String,
+        countdown: Double,
+        confirmationTier: ConfirmationTier = .standard
+    ) {
+        confirm = Confirm(
+            id: id,
+            summary: summary,
+            total: max(1, countdown),
+            start: clock(),
+            confirmationTier: confirmationTier
+        )
         set(state: .waiting, text: "Waiting for you")
         Announcer.shared.announce("xdive wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
     }

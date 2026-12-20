@@ -98,5 +98,38 @@
       "monthly_usd": 150.0,
       "on_exceed": "ask"
     }
-  ]
+  ],
+  "taint_firewall": {
+    "untrusted_sources": [
+      "ambient_audio",
+      "call_audio",
+      "web_dom",
+      "email_body",
+      "screen_ocr",
+      "clipboard_external"
+    ],
+    "audio_untrusted_sources": [
+      "ambient_audio",
+      "call_audio"
+    ],
+    "privileged_verbs": [
+      "send*",
+      "publish*",
+      "pay*",
+      "transfer*",
+      "delete*",
+      "exec_shell*",
+      "grant*",
+      "write_secret*",
+      "wire*"
+    ],
+    "untrusted_privileged_mode": "ask",
+    "untrusted_without_speaker_auth_mode": "off",
+    "min_speaker_similarity_for_privileged": 0.72,
+    "require_biometric_for_scopes": [
+      "payment",
+      "device-in-hand",
+      "write_secret"
+    ]
+  }
 }

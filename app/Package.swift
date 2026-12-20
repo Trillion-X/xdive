@@ -51,8 +51,12 @@ let package = Package(
         .package(name: "CaptureTheScreen", path: "../tools/capture-the-screen/do-work/swift"),
     ],
     targets: [
-        // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
-        .target(name: "XdiveCore", swiftSettings: v5),
+        // Pure Foundation + LocalAuthentication biometric gate: protocol, parser, mapping, event planning, kill switch.
+        .target(
+            name: "XdiveCore",
+            swiftSettings: v5,
+            linkerSettings: [.linkedFramework("LocalAuthentication")]
+        ),
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
             name: "XdiveClient",

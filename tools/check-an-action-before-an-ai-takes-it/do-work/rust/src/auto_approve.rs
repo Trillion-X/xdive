@@ -482,9 +482,52 @@ fn rule_matches_pattern(cr: &CompiledRule, texts: &[&str; 3], texts_lc: &[String
     }
 }
 
+/// Fail-closed taint guard (SPEC 01): untrusted data without verified owner speaker-auth
+/// can NEVER trigger `auto_execute`.
+fn is_untrusted_without_verified_speaker(action: &ActionDescriptor) -> bool {
+    let untrusted_tag = action
+        .attributes
+        .get("taint")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().eq_ignore_ascii_case("untrusted_data"))
+        .unwrap_or(false);
+    let has_taint_sources = action
+        .attributes
+        .get("taint_sources")
+        .and_then(|v| v.as_array())
+        .map(|arr| !arr.is_empty())
+        .unwrap_or(false);
+    if !untrusted_tag && !has_taint_sources {
+        return false;
+    }
+    let speaker_verified = action
+        .attributes
+        .get("speaker_verified")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    !speaker_verified
+}
+
 /// Evaluate one open `ActionDescriptor` against a Decide-Once `CompiledPolicy`.
 pub fn evaluate_action(policy: &CompiledPolicy, action: &ActionDescriptor) -> PolicyVerdict {
     let t0 = Instant::now();
+    if is_untrusted_without_verified_speaker(action) {
+        let elapsed = t0.elapsed();
+        return PolicyVerdict {
+            verdict: "needs_person".to_string(),
+            auto_execute: false,
+            needs_person: true,
+            matched: false,
+            rule_id: None,
+            rule_title: None,
+            approved_by: None,
+            reason: "taint_firewall:untrusted_data_cannot_auto_execute".to_string(),
+            policy_id: policy.policy_id.clone(),
+            compiled_rules: policy.compiled_rules,
+            elapsed_us: elapsed.as_micros() as u64,
+            elapsed_ns: elapsed.as_nanos() as u64,
+        };
+    }
     let action_tool_lc = action.tool.trim().to_lowercase();
     let action_actor_lc = action.actor.trim().to_lowercase();
     let action_kind_lc = action.action_kind.trim().to_lowercase();
@@ -980,5 +1023,45 @@ mod tests {
         }
         let avg_us = t0.elapsed().as_secs_f64() * 1_000_000.0 / 1000.0;
         assert!(avg_us < 100.0, "expected <100us avg, got {avg_us:.2}us");
+    }
+
+    #[test]
+    fn untrusted_taint_without_speaker_auth_short_circuits_auto_execute() {
+        let compiled = compile_rules(&[sample_rule(
+            "rule:send-ok",
+            "mailer",
+            "send",
+            "Send daily summary",
+        )]);
+
+        let untrusted = ActionDescriptor {
+            tool: "mailer".to_string(),
+            action_kind: "send".to_string(),
+            pattern: "Send daily summary".to_string(),
+            attributes: HashMap::from([
+                ("taint".to_string(), Value::String("untrusted_data".to_string())),
+                ("speaker_verified".to_string(), Value::Bool(false)),
+            ]),
+            ..Default::default()
+        };
+        let blocked = evaluate_action(&compiled, &untrusted);
+        assert_eq!(blocked.verdict, "needs_person");
+        assert!(!blocked.auto_execute);
+        assert!(blocked.needs_person);
+        assert_eq!(blocked.reason, "taint_firewall:untrusted_data_cannot_auto_execute");
+
+        let verified = ActionDescriptor {
+            tool: "mailer".to_string(),
+            action_kind: "send".to_string(),
+            pattern: "Send daily summary".to_string(),
+            attributes: HashMap::from([
+                ("taint".to_string(), Value::String("untrusted_data".to_string())),
+                ("speaker_verified".to_string(), Value::Bool(true)),
+            ]),
+            ..Default::default()
+        };
+        let allowed = evaluate_action(&compiled, &verified);
+        assert!(allowed.auto_execute);
+        assert_eq!(allowed.rule_id.as_deref(), Some("rule:send-ok"));
     }
 }

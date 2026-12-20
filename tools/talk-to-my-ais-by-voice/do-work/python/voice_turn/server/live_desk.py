@@ -848,6 +848,33 @@ def _rules_fastpath_scorer(inp: ScorerInput) -> ScorerResult:
     )
 
 
+_SPEAKER_SESS_CACHE: dict[str, Any] = {}
+_TAINT_PROPAGATION_KEYS = ("taint", "taint_sources", "speaker_verified", "speaker_similarity")
+
+
+def _resolve_speaker_model_path(raw_path: str) -> str:
+    clean = str(raw_path or "").strip()
+    if not clean:
+        return ""
+    p = Path(clean).expanduser()
+    if p.is_absolute():
+        return str(p)
+    tool_root = Path(__file__).resolve().parents[4]
+    candidate = (tool_root / p).resolve()
+    return str(candidate)
+
+
+def _get_speaker_onnx_session(model_path: str) -> Any:
+    """Decide-Once module cache for WeSpeaker ONNX InferenceSession (avoids ~40ms/turn init)."""
+    sess = _SPEAKER_SESS_CACHE.get(model_path)
+    if sess is None:
+        import onnxruntime as ort  # type: ignore[import-not-found]
+
+        sess = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        _SPEAKER_SESS_CACHE[model_path] = sess
+    return sess
+
+
 def _onnx_speaker_verify_scorer(inp: ScorerInput) -> ScorerResult:
     """Optional speaker-ID verification scorer (e.g. WeSpeaker ONNX), 100% DATA-parameterized."""
     scfg = inp.scorer_config
@@ -878,12 +905,10 @@ def _onnx_speaker_verify_scorer(inp: ScorerInput) -> ScorerResult:
 
     # Optional ONNX runtime hook when local_model_path + audio_features are supplied
     if sim is None:
-        model_path = str(scfg.get("local_model_path") or "").strip()
+        resolved_model_path = _resolve_speaker_model_path(str(scfg.get("local_model_path") or ""))
         audio_feats = inp.features.get("audio_features") if isinstance(inp.features, dict) else None
-        if model_path and audio_feats is not None and inp.enrolled_embedding is not None:
-            import onnxruntime as ort  # type: ignore[import-not-found]
-
-            sess = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        if resolved_model_path and Path(resolved_model_path).is_file() and audio_feats is not None and inp.enrolled_embedding is not None:
+            sess = _get_speaker_onnx_session(resolved_model_path)
             input_name = sess.get_inputs()[0].name
             out = sess.run(None, {input_name: audio_feats})
             vec = list(out[0][0]) if out and len(out[0]) else []
@@ -891,6 +916,20 @@ def _onnx_speaker_verify_scorer(inp: ScorerInput) -> ScorerResult:
 
     if sim is None:
         on_missing = str(scfg.get("on_missing_voiceprint") or scfg.get("fallback") or "pass").strip().lower()
+        if on_missing == "tag_untrusted":
+            return ScorerResult(
+                scorer_id=scorer_id,
+                model_ref=model_ref,
+                confidence=1.0,
+                verdict="pass",
+                reason="missing_voiceprint_tag_untrusted",
+                provenance=f"{scorer_id}:tag_untrusted",
+                extra={
+                    "taint": "untrusted_data",
+                    "taint_sources": ["ambient_audio"],
+                    "speaker_verified": False,
+                },
+            )
         if on_missing == "pass":
             return ScorerResult(
                 scorer_id=scorer_id,
@@ -908,6 +947,11 @@ def _onnx_speaker_verify_scorer(inp: ScorerInput) -> ScorerResult:
             effect=str(scfg.get("reject_effect") or scfg.get("fallback") or "stay_quiet"),
             reason="missing_voiceprint_fail_closed",
             provenance="fail_closed:missing_voiceprint",
+            extra={
+                "taint": "untrusted_data",
+                "taint_sources": ["ambient_audio"],
+                "speaker_verified": False,
+            },
         )
 
     min_sim = _coerce_float(scfg.get("min_similarity"))
@@ -923,6 +967,11 @@ def _onnx_speaker_verify_scorer(inp: ScorerInput) -> ScorerResult:
             verdict="pass",
             reason="speaker_verified",
             provenance=f"{scorer_id}:verified",
+            extra={
+                "taint": "trusted_speaker",
+                "speaker_verified": True,
+                "speaker_similarity": sim,
+            },
         )
     if band is not None and band[0] <= sim < (min_sim if min_sim is not None else band[1]):
         return ScorerResult(
@@ -934,6 +983,12 @@ def _onnx_speaker_verify_scorer(inp: ScorerInput) -> ScorerResult:
             effect=reject_eff,
             reason="speaker_id_abstain",
             provenance="fail_closed:abstain_band",
+            extra={
+                "taint": "untrusted_data",
+                "taint_sources": ["ambient_audio"],
+                "speaker_verified": False,
+                "speaker_similarity": sim,
+            },
         )
     return ScorerResult(
         scorer_id=scorer_id,
@@ -944,6 +999,12 @@ def _onnx_speaker_verify_scorer(inp: ScorerInput) -> ScorerResult:
         effect=reject_eff,
         reason="speaker_id_rejected",
         provenance=f"{scorer_id}:rejected",
+        extra={
+            "taint": "untrusted_data",
+            "taint_sources": ["ambient_audio"],
+            "speaker_verified": False,
+            "speaker_similarity": sim,
+        },
     )
 
 
@@ -2444,6 +2505,7 @@ class LiveDesk:
         deciding_reason = "no_enabled_scorers"
         deciding_effect: str | None = eff_unaddressed
         deciding_extra: dict[str, Any] = {}
+        propagated_taint_extra: dict[str, Any] = {}
         short_circuited = False
         chain_trace: list[dict[str, Any]] = []
 
@@ -2545,6 +2607,10 @@ class LiveDesk:
                 step_extra["probs"] = dict(res.probs)
             if res.speaker_similarity is not None:
                 step_extra["speaker_similarity"] = res.speaker_similarity
+            for _tk in _TAINT_PROPAGATION_KEYS:
+                if _tk in res.extra:
+                    step_extra[_tk] = res.extra[_tk]
+                    propagated_taint_extra[_tk] = res.extra[_tk]
             chain_trace.append(
                 _make_metadata(
                     scorer_id=res.scorer_id,
@@ -2577,6 +2643,8 @@ class LiveDesk:
                 if res.short_circuit or prov.startswith("fail_closed:") or reason.startswith("speaker_id_"):
                     short_circuited = True
 
+        merged_extra = dict(propagated_taint_extra)
+        merged_extra.update(deciding_extra)
         return self._finalize_chain_decision(
             prep,
             action=current_action or "stay_quiet",
@@ -2587,7 +2655,7 @@ class LiveDesk:
             deciding_provenance=deciding_prov,
             deciding_reason=deciding_reason,
             deciding_effect=deciding_effect,
-            deciding_extra=deciding_extra,
+            deciding_extra=merged_extra,
             chain_trace=chain_trace,
             worker_busy=worker_busy,
             supports_steer=supports_steer,
@@ -2672,6 +2740,7 @@ class LiveDesk:
         deciding_reason = "no_enabled_scorers"
         deciding_effect: str | None = eff_unaddressed
         deciding_extra: dict[str, Any] = {}
+        propagated_taint_extra: dict[str, Any] = {}
         short_circuited = False
         chain_trace: list[dict[str, Any]] = []
 
@@ -2773,6 +2842,10 @@ class LiveDesk:
                 step_extra["probs"] = dict(res.probs)
             if res.speaker_similarity is not None:
                 step_extra["speaker_similarity"] = res.speaker_similarity
+            for _tk in _TAINT_PROPAGATION_KEYS:
+                if _tk in res.extra:
+                    step_extra[_tk] = res.extra[_tk]
+                    propagated_taint_extra[_tk] = res.extra[_tk]
             chain_trace.append(
                 _make_metadata(
                     scorer_id=res.scorer_id,
@@ -2805,6 +2878,8 @@ class LiveDesk:
                 if res.short_circuit or prov.startswith("fail_closed:") or reason.startswith("speaker_id_"):
                     short_circuited = True
 
+        merged_extra = dict(propagated_taint_extra)
+        merged_extra.update(deciding_extra)
         return self._finalize_chain_decision(
             prep,
             action=current_action or "stay_quiet",
@@ -2815,7 +2890,7 @@ class LiveDesk:
             deciding_provenance=deciding_prov,
             deciding_reason=deciding_reason,
             deciding_effect=deciding_effect,
-            deciding_extra=deciding_extra,
+            deciding_extra=merged_extra,
             chain_trace=chain_trace,
             worker_busy=worker_busy,
             supports_steer=supports_steer,

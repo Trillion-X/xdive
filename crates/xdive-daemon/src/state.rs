@@ -2172,9 +2172,46 @@ impl DaemonState {
         Some(new_pid)
     }
 
+    /// Mirror top-level taint & speaker-auth provenance fields (`taint`, `taint_sources`,
+    /// `speaker_verified`, `speaker_similarity`, `approval_grant_id`) into `action.attributes`
+    /// so `libaction_gate.dylib` never loses taint metadata regardless of caller nesting.
+    fn normalize_action_taint_provenance(action: &Value) -> Value {
+        let mut normalized = action.clone();
+        let Some(obj) = normalized.as_object_mut() else {
+            return normalized;
+        };
+        let keys = [
+            "taint",
+            "taint_sources",
+            "speaker_verified",
+            "speaker_similarity",
+            "approval_grant_id",
+        ];
+        let mut copied: Vec<(String, Value)> = Vec::new();
+        for k in keys {
+            if let Some(v) = obj.get(k) {
+                if !v.is_null() {
+                    copied.push((k.to_string(), v.clone()));
+                }
+            }
+        }
+        if !copied.is_empty() {
+            let attrs = obj
+                .entry("attributes".to_string())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(attr_map) = attrs.as_object_mut() {
+                for (k, v) in copied {
+                    attr_map.entry(k).or_insert(v);
+                }
+            }
+        }
+        normalized
+    }
+
     /// Evaluate an open action descriptor via canonical `libaction_gate.dylib` (`auto_approve_op_json`)
     /// using the Decide-Once compiled policy cached from `auto-approve-rules.json`.
     pub fn evaluate_auto_approve(&self, action: &Value) -> Result<Value, DaemonError> {
+        let action = Self::normalize_action_taint_provenance(action);
         let mut policy_id = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             guard.compiled_policy_id.clone()
@@ -3116,5 +3153,28 @@ mod unit_tests {
         assert_eq!(snap["desk_events"].as_array().unwrap().len(), DESK_EVENTS_MAX);
 
         state.unsubscribe_ws(sub_id);
+    }
+
+    #[test]
+    fn normalize_action_taint_provenance_forwards_taint_and_speaker_fields() {
+        let raw = json!({
+            "tool": "mailer",
+            "action_kind": "send",
+            "pattern": "Send invoice",
+            "taint": "untrusted_data",
+            "taint_sources": ["ambient_audio"],
+            "speaker_verified": false,
+            "speaker_similarity": 0.42,
+            "approval_grant_id": "grant:abc"
+        });
+        let norm = DaemonState::normalize_action_taint_provenance(&raw);
+        let attrs = norm.get("attributes").and_then(|v| v.as_object()).unwrap();
+        assert_eq!(attrs.get("taint").and_then(|v| v.as_str()), Some("untrusted_data"));
+        assert_eq!(attrs.get("speaker_verified").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(attrs.get("approval_grant_id").and_then(|v| v.as_str()), Some("grant:abc"));
+        assert_eq!(
+            attrs.get("taint_sources").and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(1)
+        );
     }
 }

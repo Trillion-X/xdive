@@ -33,6 +33,8 @@ pub struct GatePolicy {
     pub escaped_reason: String,
     #[serde(default)]
     pub confirm_combos: Vec<Vec<String>>,
+    #[serde(default = "default_biometric_confirm_reasons")]
+    pub biometric_confirm_reasons: Vec<String>,
     #[serde(default)]
     pub windows_confirm_combos: Vec<Vec<String>>,
     #[serde(default)]
@@ -90,6 +92,22 @@ fn default_defender_reason() -> String {
 }
 fn default_escaped_reason() -> String {
     "types text spelled in escape codes".to_string()
+}
+fn default_biometric_confirm_reasons() -> Vec<String> {
+    vec![
+        "deletes".to_string(),
+        "delete".to_string(),
+        "sends".to_string(),
+        "send".to_string(),
+        "pays".to_string(),
+        "pay".to_string(),
+        "transfers".to_string(),
+        "transfer".to_string(),
+        "wire".to_string(),
+        "passwords".to_string(),
+        "password".to_string(),
+        "system_security".to_string(),
+    ]
 }
 
 impl Default for GatePolicy {
@@ -311,9 +329,15 @@ pub struct GateEvalResponse {
     pub line_verdict: Option<Verdict>,
     pub closes_reason: Option<String>,
     pub verdict: Option<Verdict>,
+    #[serde(default = "default_confirmation_tier")]
+    pub confirmation_tier: String, // "standard" | "touch_id"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_policy: Option<ToolPolicyResponse>,
     pub elapsed_us: u64,
+}
+
+fn default_confirmation_tier() -> String {
+    "standard".to_string()
 }
 
 // ------------------------------------------------------------------ Pure Element Helpers

@@ -124,10 +124,10 @@
       {
         "id": "onnx_speaker_verify",
         "kind": "onnx_speaker_verify",
-        "enabled": false,
+        "enabled": true,
         "order": 20,
         "model_ref": "wespeaker:voxceleb_resnet34_lm.onnx",
-        "local_model_path": "",
+        "local_model_path": "read-data/models/wespeaker_resnet34_lm.onnx",
         "timeout_ms": 40,
         "enforce_timeout": true,
         "min_similarity": 0.72,
@@ -136,7 +136,7 @@
         "reject_effect": "stay_quiet",
         "applies_to_modalities": ["voice"],
         "require_enrolled_voiceprint": true,
-        "on_missing_voiceprint": "pass",
+        "on_missing_voiceprint": "tag_untrusted",
         "embedding_source": "voiceprint"
       },
       {

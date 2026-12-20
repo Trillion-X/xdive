@@ -9,8 +9,8 @@ from typing import Callable
 from PIL import Image
 
 from .types import Clock, DisplayGeometry, Frame
-from .gate import ChangeGate, encode_jpeg
-from .policy import ResolutionSpec, select_resolution
+from .gate import ChangeGate, compute_tile_ssim_diff, encode_jpeg, image_to_gray_array
+from .policy import ResolutionSpec, load_capture_policy, select_resolution
 from .ring import FrameRing
 
 
@@ -56,6 +56,9 @@ class Capturer:
         self._thread: threading.Thread | None = None
         self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0}
         self.last_error: str | None = None
+        self._last_kept_gray = None
+        effective_policy = policy if policy is not None else load_capture_policy()
+        self._patch_cfg = dict(effective_policy.get("patch_compression") or {})
 
     def set_resolution_mode(
         self,
@@ -101,6 +104,21 @@ class Capturer:
         meta = {"grab_ms": self.stats["grab_ms"], "encode_ms": self.stats["encode_ms"], "backend": self.backend.name}
         if self.resolution_tier is not None:
             meta["resolution_tier"] = self.resolution_tier
+        if self._patch_cfg.get("enabled", False):
+            curr_gray = image_to_gray_array(img)
+            if changed and self._last_kept_gray is not None and self._last_kept_gray.shape == curr_gray.shape:
+                diff_res = compute_tile_ssim_diff(
+                    self._last_kept_gray,
+                    curr_gray,
+                    tile_px=int(self._patch_cfg.get("tile_px", 32)),
+                    threshold=float(self._patch_cfg.get("ssim_drop_threshold", 0.95)),
+                    c1=float(self._patch_cfg.get("c1", 6.5025)),
+                    c2=float(self._patch_cfg.get("c2", 58.5225)),
+                    fallback_full_frame_ratio=float(self._patch_cfg.get("fallback_full_frame_ratio", 0.65)),
+                    always_keep_corners=tuple(self._patch_cfg.get("always_keep_corners", ("top_left", "bottom_right"))),
+                )
+                meta["patch_diff"] = diff_res.to_meta()
+            self._last_kept_gray = curr_gray
         frame = Frame(
             jpeg=jpeg,
             width=img.width,

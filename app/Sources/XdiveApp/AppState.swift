@@ -1556,6 +1556,26 @@ final class AppState: ObservableObject {
     /// Optional hook invoked when a pending confirmation is approved from the popover CTA.
     var onApprovePending: (() -> Void)?
 
+    /// Biometric Touch ID / device-owner gate used for sensitive `touch_id` confirmation tiers.
+    var biometricGate: BiometricGate = BiometricGate()
+
+    /// Whether the currently open confirmation requires Touch ID / device-owner step-up.
+    var pendingApprovalRequiresBiometrics: Bool {
+        overlay.model.confirm?.confirmationTier == .touchID
+    }
+
+    /// Approves the pending action after enforcing Touch ID / device-owner verification when
+    /// `confirmationTier == .touchID`. Fails closed (returns `false`) if biometric verification is declined.
+    @discardableResult
+    func approvePendingActionWithBiometrics(source: BuddyModel.ConfirmSource = .click) async -> Bool {
+        guard hasPendingApproval else { return false }
+        let tier = overlay.model.confirm?.confirmationTier ?? .standard
+        let summary = pendingApprovalSummary ?? "Sensitive action"
+        let authorized = await biometricGate.authorize(tier: tier, summary: summary)
+        guard authorized else { return false }
+        return approvePendingAction(source: source)
+    }
+
     /// Whether the active task or overlay currently awaits the user's explicit confirmation.
     var hasPendingApproval: Bool {
         if overlay.model.confirm != nil { return true }
