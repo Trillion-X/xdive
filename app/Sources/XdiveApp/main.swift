@@ -108,12 +108,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var headerDragStartMouse: CGPoint?
     private var headerDragStartTopLeft: CGPoint?
     private var surfaceViewerController: SurfaceViewerWindowController?
+    private var coordinatorDeskController: CoordinatorDeskWindowController?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
     var screenLayerHotkey: Hotkey?
+    var coordinatorDeskHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
@@ -211,6 +213,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
+        }
+        state.onOpenCoordinatorDesk = { [weak self] in
+            self?.openCoordinatorDesk()
+        }
+        state.onDeskTranscript = { [weak self] role, text, partial, modality in
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                self.coordinatorDeskController?.pushTranscript(
+                    role: role,
+                    text: text,
+                    partial: partial,
+                    modality: modality
+                )
+            }
         }
         state.onChromeTrigger = { [weak self] op, _ in
             self?.handleChromeTrigger(op)
@@ -575,6 +591,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc func openCoordinatorDesk() {
+        MainActor.assumeIsolated {
+            let desk: CoordinatorDeskWindowController
+            if let existing = coordinatorDeskController {
+                desk = existing
+            } else {
+                desk = CoordinatorDeskWindowController(
+                    state: state,
+                    onOpenSurfaceViewer: { [weak self] actors in
+                        self?.openSurfaceViewer(actors: actors)
+                    }
+                )
+                coordinatorDeskController = desk
+            }
+            desk.show()
+        }
+    }
+
+    @objc func toggleCoordinatorDesk() {
+        MainActor.assumeIsolated {
+            if let existing = coordinatorDeskController, existing.window?.isVisible == true {
+                existing.close()
+            } else {
+                openCoordinatorDesk()
+            }
+        }
+    }
+
     private func handleChromeTrigger(_ rawOp: String) {
         let op = rawOp.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch op {
@@ -587,6 +631,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "show_everyone", "view_surfaces", "open_surface_viewer":
             let strip = ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
             openSurfaceViewer(actors: strip.visible)
+        case "open_coordinator_desk", "coordinator_desk", "live_desk":
+            openCoordinatorDesk()
         default:
             break
         }
@@ -597,34 +643,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return w.convertToScreen(b.convert(b.bounds, to: nil))
     }
 
-    private func isPopoverOwnedWindow(_ window: NSWindow?, parent panel: PopoverPanel) -> Bool {
-        guard let w = window else { return false }
-        if w === panel { return true }
-        if panel.childWindows?.contains(w) == true { return true }
-        let typeName = String(describing: type(of: w))
-        if w.accessibilityIdentifier() == "xdive.actorHoverGlancePanel"
-            || typeName.contains("ActorHoverGlance")
-            || w.className.contains("Menu")
-            || w.className.contains("Popover") {
-            return true
-        }
-        if let parent = w.parent, parent !== w {
-            return isPopoverOwnedWindow(parent, parent: panel)
-        }
-        return false
-    }
-
     private func installPopoverDismissMonitors(panel: PopoverPanel) {
         removePopoverDismissMonitors()
         let mouseMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self, weak panel] _ in
-            guard let self, let panel, panel.isVisible else { return }
+        if let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self] _ in
+            guard let self else { return }
             if self.popoverAnchor.isFloating { return }
-            let loc = NSEvent.mouseLocation
-            if let btn = self.statusItemButtonScreenFrame(), btn.contains(loc) {
-                return
-            }
-            if NSApp.windows.contains(where: { $0.isVisible && self.isPopoverOwnedWindow($0, parent: panel) && $0.frame.contains(loc) }) {
+            if let btn = self.statusItemButtonScreenFrame(), btn.contains(NSEvent.mouseLocation) {
                 return
             }
             self.closePopover()
@@ -644,7 +669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return event
             }
-            if self.isPopoverOwnedWindow(event.window, parent: panel) {
+            if let w = event.window, panel.childWindows?.contains(w) == true || w.className.contains("Menu") {
                 return event
             }
             self.closePopover()
@@ -850,6 +875,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopHotkey = nil
         openHotkey = nil
         screenLayerHotkey = nil
+        coordinatorDeskHotkey = nil
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
@@ -884,6 +910,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            down: { [weak self] in self?.toggleScreenLayerInteractive() }, up: {})
             if d.registered { screenLayerHotkey = d }
         }
+        if let deskShortcut = Shortcut("cmd+shift+k"),
+           deskShortcut != c.talk, deskShortcut != c.stop, deskShortcut != c.open {
+            let k = Hotkey(id: 5, shortcut: deskShortcut,
+                           down: { [weak self] in self?.toggleCoordinatorDesk() }, up: {})
+            if k.registered { coordinatorDeskHotkey = k }
+        }
         state.openShortcutNote = openProblem
         let held = systemHolds(talk)
         state.shortcutNote = !taken.isEmpty
@@ -893,6 +925,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ n: Notification) {
         MainActor.assumeIsolated {
+            coordinatorDeskController?.tearDown()
             surfaceViewerController?.close()
             state.actorSurfaceHub.shutdown()
         }
@@ -970,6 +1003,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(talkModeMenu())
         if !state.voices.isEmpty { m.addItem(agentVoicesMenu()) }
         m.addItem(.separator())
+        let coordinatorDeskItem = NSMenuItem(
+            title: "Coordinator Desk",
+            action: #selector(openCoordinatorDesk),
+            keyEquivalent: "K"
+        )
+        coordinatorDeskItem.keyEquivalentModifierMask = [.command, .shift]
+        coordinatorDeskItem.target = self
+        m.addItem(coordinatorDeskItem)
         let screenLayerItem = NSMenuItem(
             title: state.overlay.screenLayer.isInteractive ? "Done Drawing & Layers" : "Drawing & Layers",
             action: #selector(toggleScreenLayerInteractive),

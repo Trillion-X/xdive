@@ -12,24 +12,26 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{mpsc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const DAEMON_NAME: &str = "xdive-daemon";
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_LISTENER_TTL_S: f64 = 30.0;
 pub const DEFAULT_ACTIVE_LAYER: &str = "/workspace/default";
+pub const DESK_EVENTS_MAX: usize = 256;
 
 const MAX_NAME_CHARS: usize = 64;
 
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_ITEM_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_WS_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
 
 // ------------------------------------------------------------------ POSIX dynamic library loader
 
@@ -970,10 +972,35 @@ impl Default for DaemonConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeskEvent {
+    pub id: String,
+    pub seq: u64,
+    pub ts_iso: String,
+    pub actor_id: String,
+    pub actor_name: String,
+    pub mine: bool,
+    pub modality: String,
+    pub text: String,
+    pub partial: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(default)]
+    pub source_refs: Vec<Value>,
+    #[serde(default)]
+    pub mentions: Vec<Value>,
+}
+
 struct InnerState {
     listeners: BTreeMap<String, Listener>,
     placed_items: Vec<Value>,
     decisions: BTreeMap<String, Decision>,
+    desk_events: VecDeque<DeskEvent>,
+    next_desk_seq: u64,
     fallback_mailbox: FallbackMailboxStore,
     known_chats: HashSet<String>,
     compiled_policy_id: Option<String>,
@@ -987,6 +1014,7 @@ pub struct DaemonState {
     engines: NativeEngines,
     inner: RwLock<InnerState>,
     rules_io_lock: Mutex<()>,
+    ws_subscribers: Mutex<Vec<(u64, mpsc::Sender<String>)>>,
 }
 
 impl Drop for DaemonState {
@@ -1025,11 +1053,14 @@ impl DaemonState {
                 listeners: BTreeMap::new(),
                 placed_items: Vec::new(),
                 decisions: BTreeMap::new(),
+                desk_events: VecDeque::with_capacity(DESK_EVENTS_MAX),
+                next_desk_seq: 1,
                 fallback_mailbox: FallbackMailboxStore::default(),
                 known_chats: HashSet::new(),
                 compiled_policy_id: None,
             }),
             rules_io_lock: Mutex::new(()),
+            ws_subscribers: Mutex::new(Vec::new()),
         };
         let initial_rules = state.list_auto_approve_rules();
         if !initial_rules.is_empty() {
@@ -1084,6 +1115,15 @@ impl DaemonState {
             "screen-layer-host.js" => ("screen-layer-host.js", "application/javascript; charset=utf-8"),
             "screen-layer-host.css" => ("screen-layer-host.css", "text/css; charset=utf-8"),
             "screen-layer-host.html" | "" => ("screen-layer-host.html", "text/html; charset=utf-8"),
+            "desk" | "desk/" | "coordinator-desk.html" => {
+                ("coordinator-desk.html", "text/html; charset=utf-8")
+            }
+            "coordinator-desk.js" | "desk/coordinator-desk.js" => {
+                ("coordinator-desk.js", "application/javascript; charset=utf-8")
+            }
+            "coordinator-desk.css" | "desk/coordinator-desk.css" => {
+                ("coordinator-desk.css", "text/css; charset=utf-8")
+            }
             _ => return None,
         };
         let mut dirs: Vec<PathBuf> = Vec::new();
@@ -2324,6 +2364,12 @@ impl DaemonState {
             guard.decisions.insert(dec_id, decision.clone());
         }
 
+        self.broadcast_ws(&json!({
+            "type": "decision:updated",
+            "decision": decision,
+            "state": self.http_state_snapshot(),
+        }));
+
         Ok(json!({
             "ok": true,
             "decision": decision,
@@ -2528,7 +2574,7 @@ impl DaemonState {
             None
         };
 
-        Ok(json!({
+        let result = json!({
             "ok": true,
             "decision_id": resolved_id,
             "choice_id": choice.id,
@@ -2540,6 +2586,366 @@ impl DaemonState {
             "decision": decision_snapshot,
             "auto_rule": auto_rule,
             "worker_jump": worker_jump,
+        });
+        self.broadcast_ws(&json!({
+            "type": "decision:resolved",
+            "decision_id": result["decision_id"],
+            "choice_id": result["choice_id"],
+            "choice_kind": result["choice_kind"],
+            "decision": result["decision"],
+            "state": self.http_state_snapshot(),
+        }));
+        Ok(result)
+    }
+
+    // ---------------------------------------------------------------- WebSocket Fan-Out Broadcast
+
+    pub fn subscribe_ws(&self) -> (u64, mpsc::Receiver<String>) {
+        let id = NEXT_WS_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut guard) = self.ws_subscribers.lock() {
+            guard.push((id, tx));
+        }
+        (id, rx)
+    }
+
+    pub fn unsubscribe_ws(&self, id: u64) {
+        if let Ok(mut guard) = self.ws_subscribers.lock() {
+            guard.retain(|(sub_id, _)| *sub_id != id);
+        }
+    }
+
+    pub fn broadcast_ws(&self, message: &Value) {
+        let Ok(serialized) = serde_json::to_string(message) else {
+            return;
+        };
+        if let Ok(mut guard) = self.ws_subscribers.lock() {
+            guard.retain(|(_, tx)| tx.send(serialized.clone()).is_ok());
+        }
+    }
+
+    // ---------------------------------------------------------------- Coordinator Desk Ring Buffer
+
+    pub fn list_desk_events(&self, after_seq: Option<u64>, limit: Option<usize>) -> Value {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let mut filtered: Vec<DeskEvent> = guard
+            .desk_events
+            .iter()
+            .filter(|ev| after_seq.map(|s| ev.seq > s).unwrap_or(true))
+            .cloned()
+            .collect();
+        let total = guard.desk_events.len();
+        let latest_seq = guard.desk_events.back().map(|ev| ev.seq).unwrap_or(0);
+        if let Some(lim) = limit {
+            if filtered.len() > lim {
+                let start = filtered.len() - lim;
+                filtered = filtered.split_off(start);
+            }
+        }
+        json!({
+            "ok": true,
+            "events": filtered,
+            "total": total,
+            "latest_seq": latest_seq,
+            "max_events": DESK_EVENTS_MAX,
+        })
+    }
+
+    pub fn append_or_update_desk_event(&self, raw: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let text = raw
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let source_refs = raw
+            .get("source_refs")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mentions = raw
+            .get("mentions")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let worker_id = raw
+            .get("worker_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let decision_id = raw
+            .get("decision_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let reply_to = raw
+            .get("reply_to")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if text.trim().is_empty() && source_refs.is_empty() && worker_id.is_none() {
+            return Err(DaemonError::BadRequest(
+                "desk event requires non-empty text, worker_id, or source_refs".to_string(),
+            ));
+        }
+
+        let role = raw.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        let mine = raw
+            .get("mine")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(role == "user");
+        let actor_id = raw
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if mine {
+                    "user".to_string()
+                } else if !role.is_empty() {
+                    role.to_string()
+                } else {
+                    "coordinator".to_string()
+                }
+            });
+        let actor_name = raw
+            .get("actor_name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if mine {
+                    "You".to_string()
+                } else if actor_id == "coordinator" || actor_id == "assistant" {
+                    "Coordinator".to_string()
+                } else {
+                    actor_id.clone()
+                }
+            });
+        let modality = raw
+            .get("modality")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "typed".to_string());
+        let partial = raw.get("partial").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ts_iso = raw
+            .get("ts_iso")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(now_iso_utc);
+        let explicit_id = raw
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let (stored, updated) = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+
+            // 1. Update in-place if an explicit ID matches an existing event.
+            let matched_idx = explicit_id
+                .as_ref()
+                .and_then(|eid| guard.desk_events.iter().position(|ev| &ev.id == eid))
+                .or_else(|| {
+                    // 2. For streaming voice without a stable ID, reuse the trailing partial bubble
+                    // from the same speaker + modality so live partials update in-place cleanly.
+                    if modality == "voice" {
+                        guard.desk_events.iter().rposition(|ev| {
+                            ev.partial && ev.actor_id == actor_id && ev.modality == "voice"
+                        })
+                    } else {
+                        None
+                    }
+                });
+
+            if let Some(idx) = matched_idx {
+                let ev = &mut guard.desk_events[idx];
+                ev.ts_iso = ts_iso;
+                ev.actor_id = actor_id;
+                ev.actor_name = actor_name;
+                ev.mine = mine;
+                ev.modality = modality;
+                ev.text = text;
+                ev.partial = partial;
+                if worker_id.is_some() {
+                    ev.worker_id = worker_id;
+                }
+                if decision_id.is_some() {
+                    ev.decision_id = decision_id;
+                }
+                if reply_to.is_some() {
+                    ev.reply_to = reply_to;
+                }
+                if !source_refs.is_empty() {
+                    ev.source_refs = source_refs;
+                }
+                if !mentions.is_empty() {
+                    ev.mentions = mentions;
+                }
+                (ev.clone(), true)
+            } else {
+                let seq = guard.next_desk_seq;
+                guard.next_desk_seq += 1;
+                let id = explicit_id.unwrap_or_else(|| format!("desk:{seq}"));
+                let ev = DeskEvent {
+                    id,
+                    seq,
+                    ts_iso,
+                    actor_id,
+                    actor_name,
+                    mine,
+                    modality,
+                    text,
+                    partial,
+                    worker_id,
+                    decision_id,
+                    reply_to,
+                    source_refs,
+                    mentions,
+                };
+                guard.desk_events.push_back(ev.clone());
+                while guard.desk_events.len() > DESK_EVENTS_MAX {
+                    guard.desk_events.pop_front();
+                }
+                (ev, false)
+            }
+        };
+
+        self.broadcast_ws(&json!({
+            "type": "desk:event",
+            "event": stored,
+            "updated": updated,
+        }));
+
+        Ok(json!({
+            "ok": true,
+            "event": stored,
+            "updated": updated,
+        }))
+    }
+
+    pub fn send_desk_message(&self, raw: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let text = raw
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let links: Vec<String> = raw
+            .get("links")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let target_actor_ids: Vec<String> = raw
+            .get("target_actor_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if text.is_empty() && links.is_empty() {
+            return Err(DaemonError::BadRequest(
+                "desk send requires non-empty text or links".to_string(),
+            ));
+        }
+
+        let mut event_obj = Map::new();
+        if let Some(id) = raw.get("id").cloned() {
+            event_obj.insert("id".to_string(), id);
+        }
+        event_obj.insert("actor_id".to_string(), Value::String("user".to_string()));
+        event_obj.insert("actor_name".to_string(), Value::String("You".to_string()));
+        event_obj.insert("mine".to_string(), Value::Bool(true));
+        event_obj.insert(
+            "modality".to_string(),
+            raw.get("modality")
+                .cloned()
+                .unwrap_or_else(|| Value::String("typed".to_string())),
+        );
+        event_obj.insert("text".to_string(), Value::String(text.clone()));
+        event_obj.insert("partial".to_string(), Value::Bool(false));
+        if target_actor_ids.len() == 1 {
+            event_obj.insert(
+                "worker_id".to_string(),
+                Value::String(target_actor_ids[0].clone()),
+            );
+        }
+        if let Some(reply_to) = raw.get("reply_to").cloned() {
+            event_obj.insert("reply_to".to_string(), reply_to);
+        }
+        if let Some(mentions) = raw.get("mentions").cloned() {
+            event_obj.insert("mentions".to_string(), mentions);
+        }
+        if !links.is_empty() {
+            let refs = links
+                .iter()
+                .map(|url| json!({ "label": url, "url": url }))
+                .collect();
+            event_obj.insert("source_refs".to_string(), Value::Array(refs));
+        }
+
+        let stored = self.append_or_update_desk_event(&event_obj)?;
+
+        let routed = self
+            .route_turn(&json!({
+                "text": text,
+                "modality": "typed",
+                "target_actor_ids": target_actor_ids,
+            }))
+            .ok();
+
+        let should_forward = raw
+            .get("forward_upstream")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let mut forwarded = false;
+        if should_forward {
+            if let Some(upstream_sock) = self.config.upstream_socket.clone() {
+                let op_payload = if !target_actor_ids.is_empty() {
+                    json!({
+                        "op": "actor_steer",
+                        "targeted_actor_ids": target_actor_ids,
+                        "text": text,
+                        "modality": "text",
+                    })
+                } else {
+                    json!({
+                        "op": "ask",
+                        "text": text,
+                        "modality": "text",
+                    })
+                };
+                if let Ok(line) = serde_json::to_string(&op_payload) {
+                    forwarded = true;
+                    let _ = std::thread::Builder::new()
+                        .name("xdive-desk-forward".to_string())
+                        .spawn(move || {
+                            let _ = crate::socket::forward_socket_line(&upstream_sock, &line);
+                        });
+                }
+            }
+        }
+
+        Ok(json!({
+            "ok": true,
+            "event": stored["event"],
+            "updated": stored["updated"],
+            "target_actor_ids": target_actor_ids,
+            "routed": routed,
+            "forwarded_upstream": forwarded,
         }))
     }
 
@@ -2560,9 +2966,12 @@ impl DaemonState {
     // ---------------------------------------------------------------- Full HTTP State Snapshot
 
     pub fn http_state_snapshot(&self) -> Value {
-        let placed_items: Vec<Value> = {
+        let (placed_items, desk_events): (Vec<Value>, Vec<DeskEvent>) = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            guard.placed_items.clone()
+            (
+                guard.placed_items.clone(),
+                guard.desk_events.iter().cloned().collect(),
+            )
         };
         let decisions_val = self.list_decisions(None);
         let actors_val = self.list_actors(None);
@@ -2576,6 +2985,7 @@ impl DaemonState {
             "uptime_ms": self.uptime_ms(),
             "items": placed_items,
             "placed_items": placed_items,
+            "desk_events": desk_events,
             "actors": actors_val.get("actors").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
             "decisions": decisions_val.get("decisions").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
             "auto_approve_rules": rules,
@@ -2618,5 +3028,93 @@ mod unit_tests {
         assert_eq!(&ts[4..5], "-");
         assert_eq!(&ts[7..8], "-");
         assert_eq!(&ts[10..11], "T");
+    }
+
+    #[test]
+    fn desk_events_update_partial_in_place_and_bound_ring_to_256() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        let state = DaemonState::new(cfg);
+        let (sub_id, rx) = state.subscribe_ws();
+
+        // Streaming partial voice updates in place, then seals cleanly.
+        let p1 = state
+            .append_or_update_desk_event(
+                json!({
+                    "role": "user",
+                    "modality": "voice",
+                    "text": "check the",
+                    "partial": true
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(p1["updated"], false);
+        let first_id = p1["event"]["id"].as_str().unwrap().to_string();
+
+        let p2 = state
+            .append_or_update_desk_event(
+                json!({
+                    "role": "user",
+                    "modality": "voice",
+                    "text": "check the build status",
+                    "partial": false
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(p2["updated"], true);
+        assert_eq!(p2["event"]["id"].as_str().unwrap(), first_id);
+        assert_eq!(p2["event"]["partial"], false);
+
+        let listed = state.list_desk_events(None, None);
+        assert_eq!(listed["events"].as_array().unwrap().len(), 1);
+
+        // Broadcast reached WS subscriber.
+        let frame1: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(frame1["type"], "desk:event");
+
+        // send_desk_message stores typed turn and broadcasts it.
+        let sent = state
+            .send_desk_message(
+                json!({
+                    "text": "steer @alpha",
+                    "target_actor_ids": ["worker-alpha"],
+                    "forward_upstream": false
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(sent["ok"], true);
+        assert_eq!(sent["event"]["mine"], true);
+        assert_eq!(sent["event"]["worker_id"], "worker-alpha");
+
+        // Ring buffer caps cleanly at DESK_EVENTS_MAX (256).
+        for i in 0..300 {
+            state
+                .append_or_update_desk_event(
+                    json!({
+                        "actor_id": "coordinator",
+                        "text": format!("msg-{i}"),
+                        "partial": false
+                    })
+                    .as_object()
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        let after = state.list_desk_events(None, None);
+        assert_eq!(after["events"].as_array().unwrap().len(), DESK_EVENTS_MAX);
+        assert_eq!(
+            after["events"].as_array().unwrap().last().unwrap()["text"],
+            "msg-299"
+        );
+        let snap = state.http_state_snapshot();
+        assert_eq!(snap["desk_events"].as_array().unwrap().len(), DESK_EVENTS_MAX);
+
+        state.unsubscribe_ws(sub_id);
     }
 }

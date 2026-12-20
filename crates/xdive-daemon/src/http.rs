@@ -302,11 +302,21 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>) {
         return;
     }
 
-    // Static Screen-Layer Host bundle assets (GET + HEAD probe for ScreenLayerHostController)
+    // Static Screen-Layer Host & Coordinator Desk bundle assets (GET + HEAD probes)
     if matches!(req.method.as_str(), "GET" | "HEAD")
         && matches!(
             req.path.as_str(),
-            "/" | "/screen-layer-host.html" | "/screen-layer-host.js" | "/screen-layer-host.css"
+            "/"
+                | "/screen-layer-host.html"
+                | "/screen-layer-host.js"
+                | "/screen-layer-host.css"
+                | "/desk"
+                | "/desk/"
+                | "/coordinator-desk.html"
+                | "/coordinator-desk.js"
+                | "/coordinator-desk.css"
+                | "/desk/coordinator-desk.js"
+                | "/desk/coordinator-desk.css"
         )
     {
         let asset = req.path.trim_start_matches('/');
@@ -439,6 +449,47 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
         ("DELETE", "/v1/placed-items") | ("DELETE", "/api/placed-items") => {
             (200, state.clear_placed_items(&serde_json::Map::new()))
         }
+        ("GET", "/v1/desk/events") | ("GET", "/api/desk/events") => {
+            let after_seq = req
+                .query
+                .get("after_seq")
+                .and_then(|s| s.parse::<u64>().ok());
+            let limit = req
+                .query
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok());
+            (200, state.list_desk_events(after_seq, limit))
+        }
+        ("POST", "/v1/desk/events") | ("POST", "/api/desk/events") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (
+                    400,
+                    json!({ "ok": false, "error": "desk event payload must be an object" }),
+                );
+            };
+            match state.append_or_update_desk_event(obj) {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", "/v1/desk/send") | ("POST", "/api/desk/send") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (
+                    400,
+                    json!({ "ok": false, "error": "desk send payload must be an object" }),
+                );
+            };
+            match state.send_desk_message(obj) {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
         ("GET", "/api/decisions") | ("GET", "/v1/decisions") => {
             let status_filter = req.query.get("status").map(|s| s.as_str());
             (200, state.list_decisions(status_filter))
@@ -541,7 +592,11 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
         | (_, "/v1/auto-approve-rules")
         | (_, "/api/policy/evaluate")
         | (_, "/v1/policy/check")
-        | (_, "/v1/turn/route") => (
+        | (_, "/v1/turn/route")
+        | (_, "/v1/desk/events")
+        | (_, "/api/desk/events")
+        | (_, "/v1/desk/send")
+        | (_, "/api/desk/send") => (
             405,
             json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
         ),

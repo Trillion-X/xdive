@@ -904,6 +904,27 @@ struct SurfaceViewerView: View {
 
             Spacer(minLength: 8)
 
+            Button {
+                state.onOpenCoordinatorDesk?()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("Desk")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .fixedSize()
+                }
+                .foregroundStyle(P.ink2)
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                        .fill(P.glassWell)
+                )
+            }
+            .buttonStyle(.plain)
+            .xdiveTooltip("Open Coordinator Desk (⌘⇧K)")
+
             // Focus-safe interactive input routing toggle (zero foreground focus stealing)
             Button {
                 controller.interactiveRoutingEnabled.toggle()

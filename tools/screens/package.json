@@ -2,9 +2,15 @@
   "private": true,
   "dependencies": {
     "@a2ui/web_core": "0.10.4",
+    "@base-ui/react": "1.0.0-rc.0",
     "@noble/hashes": "2.4.0",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "lucide-react": "0.511.0",
     "react": "19.2.5",
     "react-dom": "19.2.5",
+    "react-dropzone": "14.3.8",
+    "tailwind-merge": "3.3.1",
     "zod": "3.25.76"
   }
 }

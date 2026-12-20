@@ -220,7 +220,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     write_json_line(&mut stream, &response);
 }
 
-fn forward_socket_line(upstream_path: &std::path::Path, raw_line: &str) -> Option<String> {
+pub(crate) fn forward_socket_line(upstream_path: &std::path::Path, raw_line: &str) -> Option<String> {
     let mut upstream = UnixStream::connect(upstream_path).ok()?;
     let _ = upstream.set_read_timeout(Some(UPSTREAM_TIMEOUT));
     let _ = upstream.set_write_timeout(Some(READ_TIMEOUT));

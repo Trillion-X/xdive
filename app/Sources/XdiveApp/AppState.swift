@@ -364,6 +364,12 @@ final class AppState: ObservableObject {
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
 
+    /// Opens or focuses the floating Coordinator Desk panel (`⌘⇧K` or menu bar).
+    var onOpenCoordinatorDesk: (() -> Void)?
+
+    /// Streams live voice transcripts, coordinator replies, and typed turns into Coordinator Desk.
+    var onDeskTranscript: ((_ role: String, _ text: String, _ partial: Bool, _ modality: String) -> Void)?
+
     /// Active layer selected in the Space Layers switcher (V80-2).
     @Published var activeSpaceLayerID: String?
 
@@ -752,6 +758,27 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.screenLayer.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.screenLayer.setPaused(true) }
+        overlay.screenLayer.onBridgeEvent = { [weak self] type, payload in
+            guard let self else { return }
+            if type == "decision:respond",
+               (payload["choice_kind"] as? String) == "jump_to_worker",
+               let workerID = payload["worker_id"] as? String,
+               !workerID.isEmpty {
+                let matched = self.actors.first(where: {
+                    $0.id.caseInsensitiveCompare(workerID) == .orderedSame
+                        || $0.name.caseInsensitiveCompare(workerID) == .orderedSame
+                })
+                self.onOpenSurfaceViewer?(matched.map { [$0] } ?? self.actors)
+            } else if type == "worker:focus",
+                      let actorID = payload["actor_id"] as? String,
+                      !actorID.isEmpty {
+                let matched = self.actors.first(where: {
+                    $0.id.caseInsensitiveCompare(actorID) == .orderedSame
+                        || $0.name.caseInsensitiveCompare(actorID) == .orderedSame
+                })
+                self.onOpenSurfaceViewer?(matched.map { [$0] } ?? self.actors)
+            }
+        }
         hasCustomFloatingPillOffset = overlay.model.hasCustomFloatingPillOffset
         overlay.model.onFloatingPillOffsetChanged = { [weak self] _ in
             guard let self else { return }
@@ -1270,9 +1297,17 @@ final class AppState: ObservableObject {
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
+        s.events.liveTranscript = { [weak self, weak s] t in
+            guard let self, let s, self.session === s else { return }
+            let partial = !(t.final ?? true)
+            self.onDeskTranscript?(t.role, t.text, partial, "voice")
+            self.postDeskEventToDaemon(role: t.role, text: t.text, modality: "voice", partial: partial)
+        }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
             self?.showAnswer(text)
+            self?.onDeskTranscript?("assistant", text, false, "voice")
+            self?.postDeskEventToDaemon(role: "assistant", text: text, modality: "voice", partial: false)
         }
         s.events.label = { [weak self] l in
             let next = BuddyState(label: l.label)
@@ -1359,7 +1394,37 @@ final class AppState: ObservableObject {
             pendingText.append(PendingText(text: t, replay: replay))
             if status != .connecting { connect() }
         }
+        onDeskTranscript?("user", t, false, "typed")
+        postDeskEventToDaemon(role: "user", text: t, modality: "typed", partial: false)
         draft = ""
+    }
+
+    private func postDeskEventToDaemon(role: String, text: String, modality: String, partial: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let endpoint = ScreenLayerHostController.daemonURL().appendingPathComponent("v1/desk/events")
+        let payload: [String: Any] = [
+            "role": role,
+            "mine": role == "user",
+            "modality": modality,
+            "text": trimmed,
+            "partial": partial,
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return }
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 1.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.0
+        cfg.timeoutIntervalForResource = 1.5
+        cfg.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: cfg)
+        let task = session.dataTask(with: req) { _, _, _ in
+            session.finishTasksAndInvalidate()
+        }
+        task.resume()
     }
 
     // MARK: - First-run dry run

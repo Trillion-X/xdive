@@ -77,7 +77,7 @@ let package = Package(
             dependencies: ["XdiveCore", "XdiveClient"],
             resources: [.copy("Resources/HoloFoil.metal")],
             swiftSettings: v5,
-            linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security"), .linkedFramework("Metal")]
+            linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security"), .linkedFramework("Metal"), .linkedFramework("WebKit")]
         ),
         .executableTarget(name: "xdive-client", dependencies: ["XdiveCore", "XdiveClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),

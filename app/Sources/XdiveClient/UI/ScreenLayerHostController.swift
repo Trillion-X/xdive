@@ -162,6 +162,30 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         return target.url(forResource: "screen-layer-host", withExtension: "html")
     }
 
+    /// Local compiled `coordinator-desk.html` bundled in `XdiveClient` (`Bundle.module`) for instant offline fallback.
+    public static func bundledDeskFallbackURL(bundle: Bundle? = nil) -> URL? {
+        let target = bundle ?? .module
+        if let url = target.url(forResource: "coordinator-desk", withExtension: "html", subdirectory: "ScreenLayer") {
+            return url
+        }
+        return target.url(forResource: "coordinator-desk", withExtension: "html")
+    }
+
+    /// Resolves the live Coordinator Desk URL (`http://127.0.0.1:8765/desk` by default).
+    public static func deskURL(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        let base = daemonURL(home: home, environment: environment)
+        guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return URL(string: "http://127.0.0.1:8765/desk")!
+        }
+        comps.path = "/desk"
+        comps.query = nil
+        comps.fragment = nil
+        return comps.url ?? URL(string: "http://127.0.0.1:8765/desk")!
+    }
+
     /// Resolves the live screen-layer daemon URL from `XDIVE_SCREEN_LAYER_URL`, `~/.xdive/screen-layer-url`,
     /// or default `http://127.0.0.1:8766/`.
     public static func daemonURL(

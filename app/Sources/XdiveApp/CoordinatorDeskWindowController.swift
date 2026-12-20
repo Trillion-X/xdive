@@ -1,0 +1,568 @@
+import AppKit
+import Combine
+import Foundation
+import SwiftUI
+import WebKit
+import XdiveClient
+import XdiveCore
+
+// MARK: - Non-Activating Floating Coordinator Desk Panel
+
+/// Floating, non-activating `NSPanel` mirroring `SurfaceViewerPanel` so Jibran can converse,
+/// approve `DecisionCard` prompts, and jump to worker surfaces without stealing focus from
+/// the active foreground application.
+final class CoordinatorDeskPanel: NSPanel {
+    init(contentViewController: NSViewController) {
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 700),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        self.contentViewController = contentViewController
+        title = ""
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        isMovableByWindowBackground = true
+        level = .floating
+        isFloatingPanel = true
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        isReleasedWhenClosed = false
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        sharingType = .readOnly
+        minSize = NSSize(width: 380, height: 440)
+    }
+}
+
+/// `WKWebView` subclass that accepts the very first click even before the floating panel is key.
+final class CoordinatorDeskWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+}
+
+/// Weak wrapper avoiding a retain cycle between `WKUserContentController` and `CoordinatorDeskWindowController`.
+private final class WeakDeskScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var delegate: CoordinatorDeskWindowController?
+
+    init(delegate: CoordinatorDeskWindowController) {
+        self.delegate = delegate
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        Task { @MainActor [weak self] in
+            self?.delegate?.handleScriptMessage(name: message.name, body: message.body)
+        }
+    }
+}
+
+private struct CoordinatorDeskWebViewHost: NSViewRepresentable {
+    let webView: WKWebView
+
+    func makeNSView(context: Context) -> WKWebView {
+        webView
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+}
+
+// MARK: - Unified 36pt Screen-Look Chrome + Embedded WKWebView
+
+private struct CoordinatorDeskShellView: View {
+    @ObservedObject var state: AppState
+    let webView: WKWebView
+    let onOpenSurfaceViewer: ([ActorSeen]) -> Void
+
+    private var isVoiceLive: Bool {
+        state.listening || state.live
+    }
+
+    private var strip: ActiveActors.Strip {
+        ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider().opacity(0.2)
+            CoordinatorDeskWebViewHost(webView: webView)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(P.surfaceBase)
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            Spacer().frame(width: SurfaceViewerChrome.trafficLightLeadingClearance)
+
+            XdiveMark(size: 15)
+
+            Text("Coordinator Desk")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(P.ink)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            Button {
+                if isVoiceLive {
+                    state.stopListening()
+                } else {
+                    state.startListening()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isVoiceLive ? "mic.fill" : "mic")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(isVoiceLive ? "Mic Live" : "Mic")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .fixedSize()
+                }
+                .foregroundStyle(isVoiceLive ? P.landed : P.ink2)
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                        .fill(isVoiceLive ? P.landedSoft : P.glassWell)
+                )
+            }
+            .buttonStyle(.plain)
+            .xdiveTooltip(isVoiceLive ? "Stop live microphone" : "Start live microphone")
+
+            Button {
+                onOpenSurfaceViewer(strip.visible)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("Surfaces")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .fixedSize()
+                }
+                .foregroundStyle(P.ink2)
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                        .fill(P.glassWell)
+                )
+            }
+            .buttonStyle(.plain)
+            .xdiveTooltip("Jump to live actor surfaces")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: SurfaceViewerChrome.headerHeight)
+    }
+}
+
+// MARK: - Window Controller & JS <-> Swift Bridge
+
+@MainActor
+final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavigationDelegate {
+    static let messageHandlerName = ScreenLayerHostController.messageHandlerName
+    static let defaultDeskURL = URL(string: "http://127.0.0.1:8765/desk")!
+
+    private let state: AppState
+    private let onOpenSurfaceViewer: ([ActorSeen]) -> Void
+    private let onOpenSourceURL: (URL) -> Void
+
+    private(set) var window: NSWindow?
+    private var webView: CoordinatorDeskWebView?
+    private var ready = false
+    private var loadedLiveDaemon = false
+    private var pendingScripts: [String] = []
+    private var cancellables: Set<AnyCancellable> = []
+
+    /// Optional injectable override for unit-testing `desk:send` routing without a live socket.
+    var onDeskSendOverride: ((_ text: String, _ targetActorIDs: [String]) -> Void)?
+    /// Optional injectable override for unit-testing `desk:mic` routing without CoreAudio.
+    var onDeskMicOverride: ((_ active: Bool) -> Void)?
+
+    init(
+        state: AppState,
+        onOpenSurfaceViewer: @escaping ([ActorSeen]) -> Void,
+        onOpenSourceURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }
+    ) {
+        self.state = state
+        self.onOpenSurfaceViewer = onOpenSurfaceViewer
+        self.onOpenSourceURL = onOpenSourceURL
+        super.init()
+        bindState()
+    }
+
+    func tearDown() {
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
+        window?.orderOut(nil)
+        webView = nil
+        window = nil
+        ready = false
+        loadedLiveDaemon = false
+    }
+
+    /// Resolves the live Coordinator Desk endpoint (`http://127.0.0.1:8765/desk` by default,
+    /// honoring `XDIVE_SCREEN_LAYER_URL` / `~/.xdive/screen-layer-url` when configured).
+    static func resolveDeskURL(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        ScreenLayerHostController.deskURL(home: home, environment: environment)
+    }
+
+    func show() {
+        if let existing = window {
+            existing.appearance = state.appearanceMode.nsAppearance
+            existing.orderFront(nil)
+            probeAndUpgradeToLiveDaemon(Self.resolveDeskURL())
+            syncAllStateToWebView()
+            return
+        }
+
+        let wv = makeWebView()
+        webView = wv
+
+        let root = CoordinatorDeskShellView(
+            state: state,
+            webView: wv,
+            onOpenSurfaceViewer: onOpenSurfaceViewer
+        )
+        let host = NSHostingController(rootView: root)
+        host.safeAreaRegions = []
+
+        let panel = CoordinatorDeskPanel(contentViewController: host)
+        panel.appearance = state.appearanceMode.nsAppearance
+        panel.setContentSize(NSSize(width: 520, height: 700))
+        panel.center()
+        panel.delegate = self
+        panel.setAccessibilityLabel("xdive coordinator desk")
+        window = panel
+
+        // Instant first paint from bundled fallback, then upgrade seamlessly to http://127.0.0.1:8765/desk.
+        let targetDeskURL = Self.resolveDeskURL()
+        if let fallback = ScreenLayerHostController.bundledDeskFallbackURL() {
+            wv.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent())
+            probeAndUpgradeToLiveDaemon(targetDeskURL)
+        } else {
+            loadedLiveDaemon = true
+            wv.load(URLRequest(url: targetDeskURL))
+        }
+
+        panel.orderFront(nil)
+    }
+
+    func toggle() {
+        if let existing = window, existing.isVisible {
+            close()
+        } else {
+            show()
+        }
+    }
+
+    func close() {
+        window?.orderOut(nil)
+    }
+
+    private func makeWebView() -> CoordinatorDeskWebView {
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(WeakDeskScriptMessageHandler(delegate: self), name: Self.messageHandlerName)
+        let wv = CoordinatorDeskWebView(frame: .zero, configuration: config)
+        wv.navigationDelegate = self
+        wv.setValue(false, forKey: "drawsBackground")
+        return wv
+    }
+
+    private func bindState() {
+        state.$actors
+            .receive(on: RunLoop.main)
+            .sink { [weak self] actors in
+                self?.syncActors(actors)
+            }
+            .store(in: &cancellables)
+
+        state.$listening
+            .combineLatest(state.$live, state.$label)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] listening, live, label in
+                self?.syncVoiceState(listening: listening, live: live, label: label.rawValue)
+            }
+            .store(in: &cancellables)
+
+        state.$appearanceMode
+            .receive(on: RunLoop.main)
+            .sink { [weak self] mode in
+                guard let self else { return }
+                let nsApp = mode.nsAppearance
+                self.window?.appearance = nsApp
+                self.syncTheme(isDark: self.isDarkAppearance(nsApp))
+            }
+            .store(in: &cancellables)
+    }
+
+    private func isDarkAppearance(_ appearance: NSAppearance?) -> Bool {
+        if let appearance {
+            return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        return NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    private func syncAllStateToWebView() {
+        syncTheme(isDark: isDarkAppearance(state.appearanceMode.nsAppearance))
+        syncActors(state.actors)
+        syncVoiceState(listening: state.listening, live: state.live, label: state.label.rawValue)
+    }
+
+    private func probeAndUpgradeToLiveDaemon(_ url: URL) {
+        guard !loadedLiveDaemon else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 0.35
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 0.35
+        cfg.timeoutIntervalForResource = 0.5
+        cfg.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: cfg)
+        let task = session.dataTask(with: req) { [weak self] _, response, error in
+            defer { session.finishTasksAndInvalidate() }
+            guard error == nil, let http = response as? HTTPURLResponse, (200..<500).contains(http.statusCode) else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self, let wv = self.webView, !self.loadedLiveDaemon else { return }
+                self.loadedLiveDaemon = true
+                self.ready = false
+                wv.load(URLRequest(url: url))
+            }
+        }
+        task.resume()
+    }
+
+    // MARK: - Swift -> JS Push Methods
+
+    func pushTranscript(role: String, text: String, partial: Bool, modality: String = "voice", id: String? = nil) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let mine = role == "user"
+        var event: [String: Any] = [
+            "actor_id": mine ? "user" : "coordinator",
+            "actor_name": mine ? "You" : "Coordinator",
+            "mine": mine,
+            "modality": modality,
+            "text": trimmed,
+            "partial": partial,
+            "ts_iso": ISO8601DateFormatter().string(from: Date()),
+        ]
+        if let id, !id.isEmpty { event["id"] = id }
+        if let script = Self.scriptForPushEvent(event) {
+            evaluate(script)
+        }
+    }
+
+    func pushSay(_ text: String) {
+        pushTranscript(role: "assistant", text: text, partial: false, modality: "voice")
+    }
+
+    func syncActors(_ actors: [ActorSeen]) {
+        if let script = Self.scriptForSetActors(actors) {
+            evaluate(script)
+        }
+    }
+
+    func syncVoiceState(listening: Bool, live: Bool, label: String) {
+        if let script = Self.scriptForSetVoiceState(listening: listening, live: live, label: label) {
+            evaluate(script)
+        }
+    }
+
+    func syncTheme(isDark: Bool) {
+        if let script = Self.scriptForSetTheme(isDark: isDark) {
+            evaluate(script)
+        }
+    }
+
+    func focusWorkerContext(_ actorId: String) {
+        if let script = Self.scriptForFocusWorkerContext(actorId) {
+            evaluate(script)
+        }
+    }
+
+    private func evaluate(_ script: String) {
+        guard let wv = webView, ready else {
+            pendingScripts.append(script)
+            if pendingScripts.count > 128 {
+                pendingScripts.removeFirst(pendingScripts.count - 128)
+            }
+            return
+        }
+        wv.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        ready = true
+        syncAllStateToWebView()
+        let queued = pendingScripts
+        pendingScripts.removeAll()
+        for script in queued {
+            webView.evaluateJavaScript(script, completionHandler: nil)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        fallbackIfLiveFailed(for: webView)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        fallbackIfLiveFailed(for: webView)
+    }
+
+    private func fallbackIfLiveFailed(for webView: WKWebView) {
+        guard loadedLiveDaemon, let fallback = ScreenLayerHostController.bundledDeskFallbackURL() else {
+            return
+        }
+        loadedLiveDaemon = false
+        ready = false
+        webView.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent())
+    }
+
+    // MARK: - Incoming JS -> Swift Messages
+
+    func handleScriptMessage(name: String? = nil, body: Any) {
+        let resolvedName = name ?? Self.messageHandlerName
+        guard resolvedName == Self.messageHandlerName,
+              let dict = body as? [String: Any],
+              let type = dict["type"] as? String else {
+            return
+        }
+        let payload = dict["payload"] as? [String: Any] ?? [:]
+
+        switch type {
+        case "desk:send":
+            let text = (payload["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            let targetIDs = (payload["target_actor_ids"] as? [String] ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if let override = onDeskSendOverride {
+                override(text, targetIDs)
+                return
+            }
+            if !targetIDs.isEmpty {
+                let socketPath = state.controlSocketPath
+                let send = state.controlSocketSend
+                let steerPayload: [String: Any] = [
+                    "op": "actor_steer",
+                    "targeted_actor_ids": targetIDs,
+                    "text": text,
+                    "modality": "text",
+                ]
+                Task {
+                    _ = try? await send(socketPath, steerPayload, 5.0)
+                }
+            } else {
+                state.ask(text)
+            }
+
+        case "desk:mic":
+            let active = (payload["active"] as? Bool) ?? !(state.listening || state.live)
+            if let override = onDeskMicOverride {
+                override(active)
+                return
+            }
+            if active {
+                state.startListening()
+            } else {
+                state.stopListening()
+            }
+
+        case "worker:focus":
+            let actorID = (payload["actor_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !actorID.isEmpty else { return }
+            if let actor = resolveActor(idOrName: actorID) {
+                onOpenSurfaceViewer([actor])
+            } else {
+                onOpenSurfaceViewer(state.actors)
+            }
+
+        case "decision:respond":
+            let choiceKind = (payload["choice_kind"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if choiceKind == "jump_to_worker",
+               let workerID = payload["worker_id"] as? String,
+               !workerID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let actor = resolveActor(idOrName: workerID) {
+                    onOpenSurfaceViewer([actor])
+                } else {
+                    onOpenSurfaceViewer(state.actors)
+                }
+            }
+
+        case "source:open":
+            if let urlStr = payload["url"] as? String,
+               let url = URL(string: urlStr),
+               let scheme = url.scheme?.lowercased(),
+               scheme == "https" || scheme == "http" {
+                onOpenSourceURL(url)
+            } else if let path = payload["path"] as? String, !path.isEmpty {
+                let expanded = (path as NSString).expandingTildeInPath
+                if FileManager.default.fileExists(atPath: expanded) {
+                    onOpenSourceURL(URL(fileURLWithPath: expanded))
+                }
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func resolveActor(idOrName raw: String) -> ActorSeen? {
+        let needle = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return nil }
+        if let exact = state.actors.first(where: { $0.id.lowercased() == needle }) {
+            return exact
+        }
+        return state.actors.first(where: { $0.name.lowercased() == needle })
+    }
+
+    // MARK: - Pure JS Encoders (Unit-Tested Directly)
+
+    static func scriptForPushEvent(_ event: [String: Any]) -> String? {
+        guard let json = ScreenLayerHostController.encodeJSON(event) else { return nil }
+        return "window.xdiveDeskBridge?.pushEvent(\(json));"
+    }
+
+    static func scriptForSetActors(_ actors: [ActorSeen]) -> String? {
+        let rows: [[String: Any]] = actors.map { actor in
+            var rec: [String: Any] = [
+                "id": actor.id,
+                "name": actor.name,
+                "speaking": actor.speaking,
+            ]
+            if let workingOn = actor.working_on { rec["working_on"] = workingOn }
+            if let provider = actor.provider { rec["provider"] = provider }
+            if let onCall = actor.on_call { rec["on_call"] = onCall }
+            return rec
+        }
+        guard let json = ScreenLayerHostController.encodeJSON(rows) else { return nil }
+        return "window.xdiveDeskBridge?.setActors(\(json));"
+    }
+
+    static func scriptForSetVoiceState(listening: Bool, live: Bool, label: String) -> String? {
+        let payload: [String: Any] = [
+            "listening": listening,
+            "live": live,
+            "label": label,
+        ]
+        guard let json = ScreenLayerHostController.encodeJSON(payload) else { return nil }
+        return "window.xdiveDeskBridge?.setVoiceState(\(json));"
+    }
+
+    static func scriptForSetTheme(isDark: Bool) -> String? {
+        guard let encoded = ScreenLayerHostController.encodeJSONString(isDark ? "dark" : "light") else { return nil }
+        return "window.xdiveDeskBridge?.setTheme(\(encoded));"
+    }
+
+    static func scriptForFocusWorkerContext(_ actorId: String) -> String? {
+        guard let encoded = ScreenLayerHostController.encodeJSONString(actorId) else { return nil }
+        return "window.xdiveDeskBridge?.focusWorkerContext(\(encoded));"
+    }
+}

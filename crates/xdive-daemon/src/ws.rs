@@ -16,11 +16,13 @@ use serde_json::{json, Map, Value};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const WS_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const WS_BROADCAST_POLL: Duration = Duration::from_millis(50);
+const WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 // ------------------------------------------------------------------ Pure-Rust SHA-1 & Base64
 
@@ -648,6 +650,17 @@ fn run_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     }
 }
 
+struct WsSubscriptionGuard {
+    state: Arc<DaemonState>,
+    id: u64,
+}
+
+impl Drop for WsSubscriptionGuard {
+    fn drop(&mut self) {
+        self.state.unsubscribe_ws(self.id);
+    }
+}
+
 fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     // Emit initial snapshot immediately upon connect
     let snap = state.http_state_snapshot();
@@ -655,7 +668,21 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         return;
     }
 
+    let (sub_id, rx) = state.subscribe_ws();
+    let _sub_guard = WsSubscriptionGuard {
+        state: Arc::clone(&state),
+        id: sub_id,
+    };
+    let _ = stream.set_read_timeout(Some(WS_BROADCAST_POLL));
+    let mut last_ping = Instant::now();
+
     loop {
+        while let Ok(frame_json) = rx.try_recv() {
+            if write_ws_frame(&mut stream, 0x1, frame_json.as_bytes()).is_err() {
+                return;
+            }
+        }
+
         match read_ws_frame(&mut stream) {
             Ok(Some(WsFrame::Ping(data))) => {
                 if write_ws_frame(&mut stream, 0xA, &data).is_err() {
@@ -675,6 +702,37 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                 match msg_type {
                     "ping" => {
                         let _ = send_ws_json(&mut stream, &json!({ "type": "pong" }));
+                    }
+                    "desk:event" => {
+                        if let Some(obj) = val.as_object() {
+                            let event_map = obj
+                                .get("event")
+                                .and_then(|v| v.as_object())
+                                .unwrap_or(obj);
+                            let _ = state.append_or_update_desk_event(event_map);
+                        }
+                    }
+                    "desk:send" => {
+                        if let Some(obj) = val.as_object() {
+                            let send_map = obj
+                                .get("payload")
+                                .and_then(|v| v.as_object())
+                                .unwrap_or(obj);
+                            match state.send_desk_message(send_map) {
+                                Ok(res) => {
+                                    let _ = send_ws_json(
+                                        &mut stream,
+                                        &json!({ "type": "desk:sent", "ok": true, "value": res }),
+                                    );
+                                }
+                                Err(err) => {
+                                    let _ = send_ws_json(
+                                        &mut stream,
+                                        &json!({ "type": "desk:sent", "ok": false, "error": err.message() }),
+                                    );
+                                }
+                            }
+                        }
                     }
                     "decision:respond" => {
                         let obj = val.as_object();
@@ -732,8 +790,11 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                 if e.kind() == io::ErrorKind::WouldBlock
                     || e.kind() == io::ErrorKind::TimedOut =>
             {
-                if write_ws_frame(&mut stream, 0x9, b"hb").is_err() {
-                    break;
+                if last_ping.elapsed() >= WS_HEARTBEAT_INTERVAL {
+                    if write_ws_frame(&mut stream, 0x9, b"hb").is_err() {
+                        break;
+                    }
+                    last_ping = Instant::now();
                 }
             }
             Err(_) => break,

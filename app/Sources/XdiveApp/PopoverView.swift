@@ -543,6 +543,13 @@ struct PopoverView: View {
                 if !showProblem {
                     PartyPresencePill(controller: state.partyPresence, compactIconOnly: true)
                 }
+                CompactHeaderIconButton(
+                    icon: "bubble.left.and.text.bubble.right",
+                    tooltip: "Open Coordinator Desk",
+                    shortcut: "⌘⇧K"
+                ) {
+                    state.onOpenCoordinatorDesk?()
+                }
                 if !liveAgents.visible.isEmpty {
                     CompactHeaderIconButton(
                         icon: "square.grid.2x2",
