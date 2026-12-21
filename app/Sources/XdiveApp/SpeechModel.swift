@@ -237,7 +237,7 @@ struct SpeechRecognitionSection: View {
                 } else {
                     ScreenLookSettingsRow(
                         title: "On-device speech runtime",
-                        subtitle: "Requires Python 3.12 or 3.13, then run: make app"
+                        subtitle: "Built natively in Rust + Swift — run: make app"
                     ) {
                         Text("Unavailable")
                             .font(T.caption)

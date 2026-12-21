@@ -130,6 +130,7 @@ impl<T> SessionTurnQueue<T> {
 
     /// Bump epoch and mark all older pending/ready turns as skipped so explicit barge-in / stop
     /// never executes stale pre-interrupt turns.
+    #[cfg(test)]
     fn interrupt_older_turns(&self) -> u64 {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.cancel_epoch += 1;
@@ -369,6 +370,8 @@ fn execute_queued_turn(
     tts_active_speakers: &Arc<AtomicU64>,
     barge_in_cancel: &Arc<AtomicBool>,
     mic_paused: &Arc<AtomicBool>,
+    spec_ledger: &Arc<Mutex<SessionSpeculativeLedger>>,
+    live_slot: &Arc<Mutex<LiveTransportSlot>>,
     tx: &SessionOutboundTx,
     started: Instant,
 ) {
@@ -384,6 +387,103 @@ fn execute_queued_turn(
             job.utterance_epoch,
             job.turn_id,
         );
+    }
+    let voice_rt = state.voice_runtime();
+    let profile = voice_rt.turn_profile();
+    if profile.is_end_call_command(&job.text) {
+        if let Some(ref promoted) = job.promoted_speculative {
+            promoted.cancel_token.cancel("voice_end_call");
+        }
+        for (ep, rbs) in
+            rollback_active_speculative_epochs(spec_ledger, job.utterance_epoch, "voice_end_call")
+        {
+            emit_speculative_rollbacks(state, tx, &job.session_id, started, ep, &rbs);
+        }
+        // Synchronously cancel & close any active live transport BEFORE emitting `live.state { on: false }`
+        // so a restarted Live call can never be killed by a stale pending flag and no transport leaks.
+        let closed_transport = live_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop_and_take("voice_end_call");
+        if let Some(transport) = closed_transport {
+            transport.close(1000, "voice_end_call");
+        }
+        mic_paused.store(true, Ordering::Release);
+        barge_in_cancel.store(true, Ordering::Release);
+        tts_playing.store(false, Ordering::Release);
+        tx.bump_playback_gen();
+        crate::voice::fast_reply::cancel_active_voice_turns();
+        let _ = state.coordinator_runtime().cancel_all_turns("voice_end_call");
+        let _ = voice_rt.fast_reply().stop_kokoro_playback();
+
+        let ack_text = profile.end_call_policy.ack_text.trim();
+        if !ack_text.is_empty() {
+            send_envelope(
+                tx,
+                "say",
+                Some(&job.session_id),
+                started,
+                json!({ "text": ack_text, "turn_seq": job.turn_id }),
+            );
+            send_envelope(
+                tx,
+                "live.transcript",
+                Some(&job.session_id),
+                started,
+                json!({
+                    "role": "agent",
+                    "text": ack_text,
+                    "partial": false,
+                    "final": true,
+                    "turn_seq": job.turn_id,
+                }),
+            );
+        }
+        send_envelope(
+            tx,
+            "mic.state",
+            Some(&job.session_id),
+            started,
+            json!({
+                "state": "paused",
+                "how": "voice",
+                "resume_phrases": DEFAULT_RESUME_PHRASES,
+            }),
+        );
+        send_envelope(
+            tx,
+            "live.activity",
+            Some(&job.session_id),
+            started,
+            json!({ "who": "agent", "active": false }),
+        );
+        send_envelope(
+            tx,
+            "live.state",
+            Some(&job.session_id),
+            started,
+            json!({ "on": false, "reason": "voice_end_call" }),
+        );
+        send_envelope(
+            tx,
+            "computer.label.updated",
+            Some(&job.session_id),
+            started,
+            json!({ "label": "Idle", "detail": "voice_end_call" }),
+        );
+        send_envelope(
+            tx,
+            "coordinator:done",
+            Some(&job.session_id),
+            started,
+            json!({ "reason": "voice_end_call" }),
+        );
+        state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "voice_end_call" }));
+        eprintln!(
+            "[voice] turn={} action=end_call live_on=false mic_state=paused reason=voice_end_call",
+            job.turn_id
+        );
+        return;
     }
     if let Some(promoted) = job.promoted_speculative {
         deliver_promoted_speculative_turn(
@@ -706,17 +806,58 @@ fn send_raw_json(tx: &SessionOutboundTx, val: &Value) {
     }
 }
 
+struct LiveTransportSlot {
+    live_on: bool,
+    live_transport: Option<Arc<dyn RealtimeTransport>>,
+    live_cancel: TurnCancelToken,
+}
+
+impl LiveTransportSlot {
+    fn new() -> Self {
+        Self {
+            live_on: false,
+            live_transport: None,
+            live_cancel: TurnCancelToken::new(),
+        }
+    }
+
+    fn is_live_on(&self) -> bool {
+        self.live_on
+    }
+
+    fn current_transport(&self) -> Option<Arc<dyn RealtimeTransport>> {
+        self.live_transport.as_ref().map(Arc::clone)
+    }
+
+    fn start_live(
+        &mut self,
+        transport: Arc<dyn RealtimeTransport>,
+        cancel: TurnCancelToken,
+    ) -> Option<Arc<dyn RealtimeTransport>> {
+        self.live_cancel.cancel("restarted");
+        let prev = self.live_transport.replace(transport);
+        self.live_cancel = cancel;
+        self.live_on = true;
+        prev
+    }
+
+    fn stop_and_take(&mut self, reason: &str) -> Option<Arc<dyn RealtimeTransport>> {
+        self.live_on = false;
+        self.live_cancel.cancel(reason);
+        self.live_cancel = TurnCancelToken::new();
+        self.live_transport.take()
+    }
+}
+
 struct SessionRuntimeState {
     session_id: String,
     session_open: bool,
     is_owner: bool,
     mic_state: String,
     input_sample_rate: u32,
-    live_on: bool,
     live_provider: Option<String>,
     live_adapter_id: Option<String>,
-    live_transport: Option<Arc<dyn RealtimeTransport>>,
-    live_cancel: TurnCancelToken,
+    live_slot: Arc<Mutex<LiveTransportSlot>>,
     tool_pool: Arc<ToolWorkerPool>,
     frame_mailbox: Arc<LatestFrameMailbox>,
     audio_seq: u64,
@@ -823,6 +964,11 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     let tts_active_speakers = Arc::new(AtomicU64::new(0));
     let barge_in_cancel = Arc::new(AtomicBool::new(false));
     let mic_paused = Arc::new(AtomicBool::new(false));
+    let session_cancel = TurnCancelToken::new();
+    let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(
+        session_cancel.clone(),
+    )));
+    let live_slot = Arc::new(Mutex::new(LiveTransportSlot::new()));
     let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
     // Single per-session FIFO turn executor so rapid sequential messages (1, 2, 3, 4) ALWAYS run
     // in exact arrival order without silently superseding or dropping earlier messages.
@@ -833,6 +979,8 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         let speakers_bg = Arc::clone(&tts_active_speakers);
         let cancel_bg = Arc::clone(&barge_in_cancel);
         let mic_paused_bg = Arc::clone(&mic_paused);
+        let spec_ledger_bg = Arc::clone(&spec_ledger);
+        let live_slot_bg = Arc::clone(&live_slot);
         let tx_bg = tx.clone();
         thread::Builder::new()
             .name("xdive-session-turn-worker".to_string())
@@ -846,6 +994,8 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                         &speakers_bg,
                         &cancel_bg,
                         &mic_paused_bg,
+                        &spec_ledger_bg,
+                        &live_slot_bg,
                         &tx_bg,
                         started,
                     );
@@ -864,7 +1014,6 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     audio_cap.set_tts_echo(Arc::clone(state.tts_echo()));
     audio_cap.set_early_pause_ticks_ms(profile.early_pause_ticks_ms.clone());
 
-    let session_cancel = TurnCancelToken::new();
     let clause_fsm_cfg = ClauseFsmConfig {
         early_pause_ticks_ms: profile.early_pause_ticks_ms.clone(),
         clause_smart_turn_threshold: profile.clause_smart_turn_threshold,
@@ -888,11 +1037,9 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         is_owner: false,
         mic_state: "open".to_string(),
         input_sample_rate: 24_000,
-        live_on: false,
         live_provider: None,
         live_adapter_id: None,
-        live_transport: None,
-        live_cancel: session_cancel.clone(),
+        live_slot: Arc::clone(&live_slot),
         tool_pool,
         frame_mailbox,
         audio_seq: 0,
@@ -911,7 +1058,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         active_interjection_cancel: Arc::new(Mutex::new(None)),
         tts_active_speakers,
         clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(clause_fsm_cfg))),
-        spec_ledger: Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel))),
+        spec_ledger,
         early_pause_busy: Arc::new(AtomicBool::new(false)),
     };
 
@@ -1035,12 +1182,16 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     turn_queue.interrupt_older_turns_and_cancel(&barge_in_cancel);
     cancel_active_interjection(&sess.active_interjection_cancel, "session_closed");
     sess.session_cancel.cancel("session_closed");
-    sess.live_cancel.cancel("session_closed");
+    let closed_transport = sess
+        .live_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stop_and_take("session_closed");
     let close_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
     let _ = rollback_active_speculative_epochs(&sess.spec_ledger, close_epoch, "session_closed");
     sess.tool_pool.cancel_all("session_closed");
     sess.frame_mailbox.close();
-    if let Some(t) = sess.live_transport.take() {
+    if let Some(t) = closed_transport {
         t.close(1000, "session_closed");
     }
     tx.bump_playback_gen();
@@ -1085,7 +1236,12 @@ fn handle_binary_frame(
                 sess.last_frame_seq = mf.seq;
                 let frame = VideoFrame::from_jpeg(mf.payload.clone(), 0, 0, mf.seq);
                 sess.frame_mailbox.publish(frame.clone());
-                if let Some(ref transport) = sess.live_transport {
+                let active_transport = sess
+                    .live_slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .current_transport();
+                if let Some(transport) = active_transport {
                     let _ = transport.offer_frame(frame);
                 }
                 state.computer_rpc().record_jpeg_frame(mf.seq, mf.payload);
@@ -1109,7 +1265,12 @@ fn handle_binary_frame(
         return;
     }
 
-    if let Some(ref transport) = sess.live_transport {
+    let active_transport = sess
+        .live_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .current_transport();
+    if let Some(transport) = active_transport {
         sess.audio_seq = sess.audio_seq.wrapping_add(1);
         let _ = transport.try_send_audio(AudioChunk::new(
             pcm_payload.clone(),
@@ -1616,7 +1777,12 @@ fn handle_text_frame(
                 patch.insert("tts_enabled".to_string(), Value::Bool(speak));
                 let _ = state.update_coordinator(&patch);
             }
-            if let Some(prev) = sess.live_transport.take() {
+            let prev_transport = sess
+                .live_slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stop_and_take("restarted");
+            if let Some(prev) = prev_transport {
                 prev.close(1000, "restarted");
             }
             let catalog = TransportCatalog::load_from_roots(&state.discovery_roots_list())
@@ -1640,11 +1806,16 @@ fn handle_text_frame(
                         .clone()
                         .unwrap_or_else(|| adapter_id.clone());
                     let metrics_snap = transport.metrics();
-                    sess.live_on = true;
                     sess.live_adapter_id = Some(adapter_id.clone());
                     sess.live_provider = Some(provider_label.clone());
-                    sess.live_transport = Some(Arc::clone(&transport));
-                    sess.live_cancel = live_cancel.clone();
+                    let replaced_prev = sess
+                        .live_slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .start_live(Arc::clone(&transport), live_cancel.clone());
+                    if let Some(prev) = replaced_prev {
+                        prev.close(1000, "restarted");
+                    }
 
                     // Spawn non-blocking event pump dispatching ToolCalls to ToolWorkerPool (N=8)
                     let tx_ev = tx.clone();
@@ -1752,7 +1923,11 @@ fn handle_text_frame(
                     send_envelope(tx, "live.state", Some(&sess.session_id), started, live_state);
                 }
                 Err(err) => {
-                    sess.live_on = false;
+                    let _ = sess
+                        .live_slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .stop_and_take("connect_failed");
                     send_envelope(
                         tx,
                         "live.state",
@@ -1784,13 +1959,21 @@ fn handle_text_frame(
             crate::voice::fast_reply::cancel_active_voice_turns();
             let _ = state.coordinator_runtime().cancel_all_turns("voice_barge_in");
             let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
-            if let Some(ref transport) = sess.live_transport {
+            let active_transport = sess
+                .live_slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .current_transport();
+            if let Some(transport) = active_transport {
                 let _ = transport.cancel_response(msg_type);
             }
             if msg_type == "live.stop" {
-                sess.live_on = false;
-                sess.live_cancel.cancel("client_stop");
-                if let Some(transport) = sess.live_transport.take() {
+                let stopped_transport = sess
+                    .live_slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .stop_and_take("client_stop");
+                if let Some(transport) = stopped_transport {
                     let metrics = transport.metrics();
                     transport.close(1000, "client_stop");
                     send_envelope(
@@ -1879,12 +2062,14 @@ fn handle_text_frame(
             }
             let turn_id = NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed);
             let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
-            // If this text turn is an explicit mic-mute or stop command, cancel older turns immediately.
-            let is_urgent_control = crate::voice::turn_pipeline::is_mic_mute_command(&text);
+            // If this text turn is an explicit end-call or mic-mute command, cancel older turns immediately.
+            let is_end_call = state.voice_runtime().turn_profile().is_end_call_command(&text);
+            let is_urgent_control = is_end_call || crate::voice::turn_pipeline::is_mic_mute_command(&text);
             if is_urgent_control {
                 turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
                 crate::voice::fast_reply::cancel_active_voice_turns();
-                let _ = state.coordinator_runtime().cancel_all_turns("mic_mute");
+                let reason = if is_end_call { "voice_end_call" } else { "mic_mute" };
+                let _ = state.coordinator_runtime().cancel_all_turns(reason);
             }
             let queue_epoch = turn_queue.current_cancel_epoch();
             turn_queue.enqueue_immediate(QueuedTurn {
@@ -1932,8 +2117,21 @@ fn handle_text_frame(
                     started,
                     json!({ "idle_s": 0.0 }),
                 );
-            } else if scope == "escape" && sess.live_on {
-                sess.live_on = false;
+            } else if scope == "escape"
+                && sess
+                    .live_slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_live_on()
+            {
+                let stopped_transport = sess
+                    .live_slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .stop_and_take("escape");
+                if let Some(transport) = stopped_transport {
+                    transport.close(1000, "escape");
+                }
                 send_envelope(
                     tx,
                     "live.state",
@@ -4566,6 +4764,8 @@ mod tests {
         // Simulate a STALE barge_in_cancel=true left over from a prior interrupted turn!
         let barge_in_cancel = Arc::new(AtomicBool::new(true));
         let mic_paused = Arc::new(AtomicBool::new(false));
+        let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
+        let live_slot = Arc::new(Mutex::new(LiveTransportSlot::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
 
         // Simulate two overlapping STT turns resolving OUT OF ORDER (turn 2 before turn 1).
@@ -4630,6 +4830,8 @@ mod tests {
                 &tts_active_speakers,
                 &barge_in_cancel,
                 &mic_paused,
+                &spec_ledger,
+                &live_slot,
                 &tx,
                 started,
             );
@@ -4679,6 +4881,8 @@ mod tests {
         let tts_active_speakers = Arc::new(AtomicU64::new(0));
         let barge_in_cancel = Arc::new(AtomicBool::new(true));
         let mic_paused = Arc::new(AtomicBool::new(false));
+        let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
+        let live_slot = Arc::new(Mutex::new(LiveTransportSlot::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
 
         turn_queue.interrupt_older_turns(); // cancel_epoch = 1
@@ -4713,10 +4917,136 @@ mod tests {
             &tts_active_speakers,
             &barge_in_cancel,
             &mic_paused,
+            &spec_ledger,
+            &live_slot,
             &tx,
             started,
         );
         assert!(barge_in_cancel.load(Ordering::Acquire), "stale turn must NOT clear active barge_in_cancel");
         assert!(drain_envelopes(&rx).is_empty(), "stale turn must emit zero envelopes");
+    }
+
+    #[test]
+    fn end_the_call_executes_cleanly_in_fifo_order_and_stops_live_mode() {
+        let state = test_daemon_state();
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let started = Instant::now();
+        let tts_playing = Arc::new(AtomicBool::new(true));
+        let tts_active_speakers = Arc::new(AtomicU64::new(0));
+        let barge_in_cancel = Arc::new(AtomicBool::new(false));
+        let mic_paused = Arc::new(AtomicBool::new(false));
+        let session_cancel = TurnCancelToken::new();
+        let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel.clone())));
+        let live_slot = Arc::new(Mutex::new(LiveTransportSlot::new()));
+        let initial_live_cancel = {
+            let mut g = live_slot.lock().unwrap();
+            g.live_on = true;
+            g.live_cancel.clone()
+        };
+        let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+
+        let expected_ack = state.voice_runtime().turn_profile().end_call_policy.ack_text;
+
+        // Register an active speculative epoch to verify rollback fires cleanly on end-call.
+        let _rec = spec_ledger
+            .lock()
+            .unwrap()
+            .dispatch_speculative_clause(
+                55,
+                0,
+                16_000,
+                "check status",
+                "parakeet-ultra",
+                SideEffectClass::ReadonlyPrefetch,
+                vec![],
+            )
+            .expect("expected speculative clause registration");
+
+        let (seq, queue_epoch) = turn_queue.enqueue_immediate(QueuedTurn {
+            session_id: "sess-end-call".to_string(),
+            voice_override: None,
+            synthesize_only_tts: true,
+            text: "end the call".to_string(),
+            user_transcript_to_emit: Some("end the call".to_string()),
+            utterance_epoch: 55,
+            queue_epoch: 0,
+            turn_id: 501,
+            vad_end_ms: 0,
+            stt_ms: 0.0,
+            gate_ms: 0.0,
+            gate_score: 1.0,
+            t_pipeline: Instant::now(),
+            promoted_speculative: None,
+        });
+        assert_eq!(seq, 1);
+        assert_eq!(queue_epoch, 0);
+
+        turn_queue.close();
+        let job = turn_queue.pop_next_ready().expect("expected queued end-call turn");
+        execute_queued_turn(
+            &turn_queue,
+            job,
+            &state,
+            &tts_playing,
+            &tts_active_speakers,
+            &barge_in_cancel,
+            &mic_paused,
+            &spec_ledger,
+            &live_slot,
+            &tx,
+            started,
+        );
+
+        assert!(mic_paused.load(Ordering::Acquire));
+        assert!(!tts_playing.load(Ordering::Acquire));
+        assert!(!live_slot.lock().unwrap().is_live_on(), "end-call must synchronously turn live_on=false");
+        assert!(initial_live_cancel.is_cancelled(), "end-call must synchronously cancel live_cancel");
+        assert!(!session_cancel.is_cancelled(), "end-call must NEVER cancel session_cancel");
+        assert!(spec_ledger.lock().unwrap().active_epochs().is_empty());
+
+        let envs = drain_envelopes(&rx);
+        assert!(
+            !envs.iter().any(|e| e["type"] == "computer.label.updated" && e["data"]["label"] == "Thinking"),
+            "end-call command must NEVER enter Thinking state: {envs:?}"
+        );
+        let user_idx = envs
+            .iter()
+            .position(|e| {
+                e["type"] == "live.transcript"
+                    && e["data"]["role"] == "user"
+                    && e["data"]["text"] == "end the call"
+                    && e["data"]["final"] == true
+            })
+            .expect("expected finalized user transcript");
+        let agent_idx = envs
+            .iter()
+            .position(|e| {
+                e["type"] == "live.transcript"
+                    && e["data"]["role"] == "agent"
+                    && e["data"]["text"] == expected_ack
+                    && e["data"]["final"] == true
+            })
+            .expect("expected finalized agent ack transcript");
+        let say_idx = envs
+            .iter()
+            .position(|e| e["type"] == "say" && e["data"]["text"] == expected_ack)
+            .expect("expected say ack envelope");
+        let live_off_idx = envs
+            .iter()
+            .position(|e| {
+                e["type"] == "live.state"
+                    && e["data"]["on"] == false
+                    && e["data"]["reason"] == "voice_end_call"
+            })
+            .expect("expected live.state on=false reason=voice_end_call");
+        let done_idx = envs
+            .iter()
+            .position(|e| e["type"] == "coordinator:done" && e["data"]["reason"] == "voice_end_call")
+            .expect("expected coordinator:done reason=voice_end_call");
+
+        assert!(user_idx < say_idx, "user transcript must precede say: {envs:?}");
+        assert!(user_idx < agent_idx, "user transcript must precede agent ack: {envs:?}");
+        assert!(agent_idx < live_off_idx, "agent ack must precede live.state off: {envs:?}");
+        assert!(live_off_idx < done_idx, "live.state off must precede coordinator:done: {envs:?}");
     }
 }

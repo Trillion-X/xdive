@@ -29,11 +29,12 @@ enum ExpressCustomizeSection: String, CaseIterable, Hashable {
     }
 }
 
-/// First run: single-screen `<12s` / 0-click Screen Look Express Setup by default, with an optional
-/// `"Customize"` drawer for granular permissions, voice, and avatar/profile settings.
-/// Legacy step-by-step `OnboardingFlow` pages remain available when explicitly opened by step
-/// (tests, screenshots, or deep-linked custom flows).
+/// First run: full multi-step `OnboardingFlow` wizard by default
+/// (Welcome → Agent → Share → Permissions → Voice → Personalize → Practice),
+/// with an optional 1-click `"Quick Express Setup"` choice available at any time.
 struct OnboardingView: View {
+    static let defaultPresentationMode: OnboardingPresentationMode = .customizeWizard
+
     @ObservedObject var state: AppState
     @StateObject var perms = PermissionsModel()
     @StateObject var mic = MicrophonePermission()
@@ -46,6 +47,7 @@ struct OnboardingView: View {
     @ViewState var expressApplying: Bool = false
     @ViewState var expressCopiedPrompt: Bool = false
     @ViewState var expressApplyNote: String? = nil
+    @ViewState var expressApplyFailed: Bool = false
     @ViewState var flow: OnboardingFlow
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyCheck: KeyCheckPhase = .idle
@@ -91,7 +93,7 @@ struct OnboardingView: View {
          previewConnectingAgentIDs: Set<String> = [],
          profilePreview: ProfileSetupController? = nil, finish: @escaping () -> Void = {}) {
         self.state = state
-        let resolvedMode: OnboardingPresentationMode = presentationMode ?? (flow != nil ? .customizeWizard : .express)
+        let resolvedMode: OnboardingPresentationMode = presentationMode ?? Self.defaultPresentationMode
         _presentationMode = State(initialValue: resolvedMode)
         _flow = State(initialValue: flow ?? OnboardingFlow())
         let initialExpress = previewExpressSnapshot ?? (resolvedMode == .express ? ExpressOnboardingEngine.discover() : ExpressOnboardingSnapshot())
@@ -423,6 +425,23 @@ struct OnboardingView: View {
                 .buttonStyle(OBTextButton())
                 .keyboardShortcut(.cancelAction)
                 .obControl("Back", hint: "Goes to the previous step. Esc also goes back.")
+            } else if flow.step == .welcome {
+                Button {
+                    if previewExpressSnapshot == nil {
+                        expressSnapshot = ExpressOnboardingEngine.discover()
+                    }
+                    withAnimation(Theme.Motion.snappy) {
+                        presentationMode = .express
+                    }
+                } label: {
+                    Label("Quick Express Setup", systemImage: "bolt.fill")
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(OBTextButton())
+                .obControl(
+                    "Quick Express Setup",
+                    hint: "Switches to the optional one-screen setup flow."
+                )
             }
             Spacer()
             if let note = footerNote {
@@ -741,24 +760,29 @@ struct OnboardingView: View {
 
     // MARK: - Ready (calm finish)
 
-    private struct ReadyChipItem: Identifiable {
+    struct ReadyChipItem: Identifiable, Equatable {
         let id: String
         let text: String
         let ready: Bool
     }
 
+    static func aiReadyChip(connectedCount: Int) -> ReadyChipItem {
+        let aiReady = connectedCount > 0
+        let aiText = aiReady
+            ? "\(connectedCount) AI \(connectedCount == 1 ? "app" : "apps") ready"
+            : "No AI app connected"
+        return ReadyChipItem(id: "ai", text: aiText, ready: aiReady)
+    }
+
     private var readyConfirmationItems: [ReadyChipItem] {
         let connectedCount = connectableApps.filter { isAppConnected($0) }.count
-        let aiText = connectedCount > 0
-            ? "\(connectedCount) AI \(connectedCount == 1 ? "app" : "apps") ready"
-            : "Invite link ready"
         let permsText = grantedCount == 3
             ? "Permissions allowed"
             : "\(grantedCount) of 3 permissions"
         let voiceReady = state.voiceOn || !state.speechModel.isEmpty
         let voiceText = voiceReady ? "Voice ready" : "Voice optional"
         return [
-            ReadyChipItem(id: "ai", text: aiText, ready: true),
+            Self.aiReadyChip(connectedCount: connectedCount),
             ReadyChipItem(id: "perms", text: permsText, ready: grantedCount == 3),
             ReadyChipItem(id: "voice", text: voiceText, ready: voiceReady),
         ]
@@ -898,6 +922,23 @@ struct OnboardingView: View {
             )
             .accessibilityElement(children: .ignore)
             .obLabel(expressSnapshot.isZeroClickHandoffReady ? "Already locked in by your AI" : "Express setup ready")
+
+            Button {
+                withAnimation(Theme.Motion.snappy) {
+                    presentationMode = .customizeWizard
+                }
+            } label: {
+                Text("Full wizard")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(P.ink2)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+            }
+            .buttonStyle(.plain)
+            .obControl(
+                "Full wizard",
+                hint: "Returns to the step-by-step setup wizard."
+            )
 
             Button {
                 withAnimation(Theme.Motion.snappy) {
@@ -1260,7 +1301,7 @@ struct OnboardingView: View {
             if let note = expressApplyNote {
                 Text(note)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(P.ink2)
+                    .foregroundStyle(expressApplyFailed ? P.cutaway : P.ink2)
                     .lineLimit(1)
             }
 
@@ -1314,27 +1355,91 @@ struct OnboardingView: View {
         }
     }
 
+    static func shouldCompleteExpressApply(
+        outcome: ExpressOnboardingEngine.ApplyOutcome,
+        unifyError: String? = nil,
+        permissionsGranted: Bool
+    ) -> Bool {
+        outcome.ok && unifyError == nil && permissionsGranted
+    }
+
+    static func expressApplyStatusNote(
+        outcome: ExpressOnboardingEngine.ApplyOutcome,
+        unifyError: String? = nil,
+        permissionsGranted: Bool
+    ) -> (note: String?, failed: Bool) {
+        if !outcome.ok {
+            return (outcome.note ?? "Could not connect selected AI apps. Try again or use Full wizard.", true)
+        }
+        if let unifyError, !unifyError.isEmpty {
+            return (unifyError, true)
+        }
+        if !permissionsGranted {
+            return ("Allow required permissions to finish.", false)
+        }
+        return (outcome.note, false)
+    }
+
     private func applyExpressSetupAndFinish() {
-        state.acceptDisclosure()
+        let requiredPermissionsGranted = grantedCount == 3
         if expressSnapshot.isZeroClickHandoffReady {
-            complete()
+            if requiredPermissionsGranted {
+                state.acceptDisclosure()
+                complete()
+            } else {
+                withAnimation(Theme.Motion.snappy) {
+                    expressCustomizeOpen = true
+                    expressCustomizeSection = .permissions
+                    expressApplyNote = "Allow required permissions to finish."
+                    expressApplyFailed = false
+                }
+            }
             return
         }
         let snapshot = expressSnapshot
         expressApplying = true
         expressApplyNote = nil
+        expressApplyFailed = false
         Task.detached(priority: .userInitiated) {
             let outcome = ExpressOnboardingEngine.apply(snapshot: snapshot)
-            if snapshot.unifyHarnesses {
+            var unifyError: String?
+            if outcome.ok && snapshot.unifyHarnesses {
                 // Opt-in only: invoke daemon transactional unification (keeps pre-state backup for rollback).
                 let socketPath = await MainActor.run { state.controlSocketPath }
                 let send = await MainActor.run { state.controlSocketSend }
-                _ = try? await send(socketPath, ["op": "context_unify_apply", "harnesses": snapshot.sortedSelectedHarnesses], 6.0)
+                do {
+                    let reply = try await send(socketPath, ["op": "context_unify_apply", "harnesses": snapshot.sortedSelectedHarnesses], 6.0)
+                    if (reply["ok"] as? Bool) == false {
+                        unifyError = (reply["error"] as? String) ?? "Could not unify harness rules."
+                    }
+                } catch {
+                    unifyError = error.localizedDescription
+                }
             }
+            let resolvedUnifyError = unifyError
             await MainActor.run {
                 expressApplying = false
-                expressApplyNote = outcome.note
-                complete()
+                let permsNow = grantedCount == 3
+                let status = Self.expressApplyStatusNote(
+                    outcome: outcome,
+                    unifyError: resolvedUnifyError,
+                    permissionsGranted: permsNow
+                )
+                expressApplyNote = status.note
+                expressApplyFailed = status.failed
+                if Self.shouldCompleteExpressApply(
+                    outcome: outcome,
+                    unifyError: resolvedUnifyError,
+                    permissionsGranted: permsNow
+                ) {
+                    state.acceptDisclosure()
+                    complete()
+                } else if outcome.ok && resolvedUnifyError == nil && !permsNow {
+                    withAnimation(Theme.Motion.snappy) {
+                        expressCustomizeOpen = true
+                        expressCustomizeSection = .permissions
+                    }
+                }
             }
         }
     }

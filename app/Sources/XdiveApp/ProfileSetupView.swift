@@ -438,14 +438,14 @@ final class ProfileSetupController: ObservableObject {
                     id: "human:primary-profile",
                     name: fallbackName,
                     actorKind: "human",
-                    active: true,
+                    active: false,
                     voiceSamplesCount: 0,
                     faceSamplesCount: 0,
                     voiceSignature: .empty,
                     faceRecognition: .empty,
                     silentSpeech: .empty,
-                    customGestures: ProfileSetupStatus(completed: true, summary: "Ready", count: 5),
-                    gestures: PersonProfileSummary.defaultGestures()
+                    customGestures: .empty,
+                    gestures: []
                 )
                 profiles = [fallback]
                 activeProfileID = fallback.id

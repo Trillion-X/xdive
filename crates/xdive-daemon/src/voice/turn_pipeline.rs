@@ -372,6 +372,63 @@ impl StayQuietPolicy {
     }
 }
 
+/// Open-DATA voice exit command policy loaded from `turn-routing.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EndCallPolicy {
+    #[serde(default = "default_end_call_phrases")]
+    pub phrases: Vec<String>,
+    #[serde(default = "default_end_call_max_words")]
+    pub max_words: usize,
+    #[serde(default = "default_end_call_ack_text")]
+    pub ack_text: String,
+}
+
+fn default_end_call_phrases() -> Vec<String> {
+    [
+        "end the call",
+        "end call",
+        "hang up",
+        "leave the call",
+        "disconnect voice",
+        "close the call",
+        "bye for now",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+fn default_end_call_max_words() -> usize {
+    6
+}
+
+fn default_end_call_ack_text() -> String {
+    "Call ended. Tap Live whenever you want me back.".to_string()
+}
+
+impl Default for EndCallPolicy {
+    fn default() -> Self {
+        Self {
+            phrases: default_end_call_phrases(),
+            max_words: default_end_call_max_words(),
+            ack_text: default_end_call_ack_text(),
+        }
+    }
+}
+
+fn normalize_command_phrase(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .replace('\u{2019}', "'")
+        .replace(
+            |c: char| !c.is_alphanumeric() && c != '\'' && c != ' ',
+            " ",
+        )
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnReleaseProfile {
     pub profile_id: String,
@@ -403,6 +460,8 @@ pub struct TurnReleaseProfile {
     pub ai_interruption_mode: AiInterruptionModePolicy,
     #[serde(default)]
     pub stay_quiet_policy: StayQuietPolicy,
+    #[serde(default)]
+    pub end_call_policy: EndCallPolicy,
 }
 
 fn default_early_pause_ticks() -> Vec<u64> {
@@ -456,11 +515,55 @@ impl Default for TurnReleaseProfile {
                 .collect(),
             ai_interruption_mode: AiInterruptionModePolicy::default(),
             stay_quiet_policy: StayQuietPolicy::default(),
+            end_call_policy: EndCallPolicy::default(),
         }
     }
 }
 
 impl TurnReleaseProfile {
+    /// Deterministic open-DATA voice exit command matcher (`end_call_policy` in `turn-routing.json`).
+    /// Strips punctuation, enforces `word_count <= policy.max_words`, rejects negated/narrative
+    /// mentions, and matches configured phrases cleanly on word boundaries.
+    pub fn is_end_call_command(&self, text: &str) -> bool {
+        let policy = &self.end_call_policy;
+        if policy.phrases.is_empty() || policy.max_words == 0 {
+            return false;
+        }
+        let collapsed = normalize_command_phrase(text);
+        if collapsed.is_empty() {
+            return false;
+        }
+        let word_count = collapsed.split_whitespace().count();
+        if word_count > policy.max_words {
+            return false;
+        }
+        for guard in [
+            "don't ",
+            "do not ",
+            "didn't ",
+            "did not ",
+            "never ",
+            "not ",
+            "why did ",
+            "when did ",
+            "how do ",
+            "said ",
+            "told me to ",
+            "wanted to ",
+        ] {
+            if collapsed.contains(guard) {
+                return false;
+            }
+        }
+        policy.phrases.iter().any(|phrase| {
+            let p_collapsed = normalize_command_phrase(phrase);
+            if p_collapsed.is_empty() {
+                return false;
+            }
+            collapsed == p_collapsed || contains_phrase(&collapsed, &p_collapsed)
+        })
+    }
+
     /// Returns extra continuation hold milliseconds when the utterance ends mid-thought
     /// (trailing hesitation, trailing incomplete conjunction/preposition, or comma/dash),
     /// matching `turn-routing.json` `continuation` rules (B-29).
@@ -598,7 +701,7 @@ pub struct PotionClassification {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnDecision {
     pub text: String,
-    pub action: String, // answer_now | ack_and_deliver | real_work | interrupt_stop | mute_mic | stay_quiet
+    pub action: String, // answer_now | ack_and_deliver | real_work | interrupt_stop | mute_mic | end_call | stay_quiet
     pub ack_mode: String,
     pub fast_spoke: bool,
     pub wake_actors: bool,
@@ -1448,6 +1551,29 @@ pub fn load_turn_release_profile(discovery_roots: &[PathBuf], requested_profile:
             }
         }
     }
+    if let Some(ec) = val.get("end_call_policy") {
+        if let Some(arr) = ec.get("phrases").and_then(|v| v.as_array()) {
+            let list: Vec<String> = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_lowercase()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !list.is_empty() {
+                profile.end_call_policy.phrases = list;
+            }
+        }
+        if let Some(v) = ec.get("max_words").and_then(|x| x.as_u64()) {
+            profile.end_call_policy.max_words = v as usize;
+        }
+        if let Some(ack) = ec
+            .get("ack_text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            profile.end_call_policy.ack_text = ack.to_string();
+        }
+    }
     let (default_mode_id, modes) = parse_ai_interruption_modes_json(&val);
     if let Some(policy) = modes
         .iter()
@@ -1536,8 +1662,10 @@ pub fn route_voice_turn(
     let mono_cnt = feats[5];
     let sq = &profile.stay_quiet_policy;
 
-    let is_mic_mute = is_mic_mute_command(&lower);
-    let is_interrupt = !is_mic_mute
+    let is_end_call = profile.is_end_call_command(trimmed);
+    let is_mic_mute = !is_end_call && is_mic_mute_command(&lower);
+    let is_interrupt = !is_end_call
+        && !is_mic_mute
         && (potion_res
             .as_ref()
             .map(|p| p.label == "interrupt_stop" && p.confidence >= 0.55)
@@ -1546,6 +1674,7 @@ pub fn route_voice_turn(
 
     let is_short_backchannel = !has_wake
         && !has_imp
+        && !is_end_call
         && !is_mic_mute
         && !is_interrupt
         && target_actors.is_empty()
@@ -1558,7 +1687,15 @@ pub fn route_voice_turn(
     let is_clear_livestream_audience =
         !has_direct_cue && target_actors.is_empty() && aud_cnt >= 2.0;
 
-    let (action, ack_mode, fast_spoke, wake_actors, cancel_speech) = if is_mic_mute {
+    let (action, ack_mode, fast_spoke, wake_actors, cancel_speech) = if is_end_call {
+        (
+            "end_call".to_string(),
+            "voice_end_call".to_string(),
+            false,
+            false,
+            false,
+        )
+    } else if is_mic_mute {
         (
             "mute_mic".to_string(),
             "mic_muted".to_string(),
@@ -1957,5 +2094,71 @@ mod tests {
             "Welcome back chat, drop a like everybody watching the livestream",
         );
         assert_eq!(aud.action, "stay_quiet");
+    }
+
+    #[test]
+    fn end_call_command_matches_short_exits_and_rejects_narratives_and_negations() {
+        let profile = TurnReleaseProfile::default();
+        for cmd in [
+            "end the call",
+            "End the call.",
+            "hang up",
+            "leave the call",
+            "disconnect voice",
+            "close the call",
+            "bye for now",
+            "Hey xdive, end the call!",
+        ] {
+            assert!(
+                profile.is_end_call_command(cmd),
+                "expected end-call match for {cmd:?}"
+            );
+        }
+        for non_cmd in [
+            "yesterday I told him to end the call after the meeting",
+            "he told me to end the call yesterday and then write a report",
+            "don't hang up",
+            "do not end the call",
+            "why did you hang up",
+            "Open Safari and check the build",
+            "",
+        ] {
+            assert!(
+                !profile.is_end_call_command(non_cmd),
+                "expected non-match for {non_cmd:?}"
+            );
+        }
+
+        let state = DaemonState::new(crate::state::DaemonConfig::default());
+        let dec = route_voice_turn(&state, None, &profile, "end the call");
+        assert_eq!(dec.action, "end_call");
+        assert_eq!(dec.ack_mode, "voice_end_call");
+        assert!(!dec.wake_actors);
+    }
+
+    #[test]
+    fn custom_open_data_end_call_policy_works_without_rust_changes() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("xdive_end_call_policy_test_{}", std::process::id()));
+        let read_data = tmp_dir.join("tools/talk-to-my-ais-by-voice/read-data");
+        let _ = fs::create_dir_all(&read_data);
+        let cfg = r#"{
+          "end_call_policy": {
+            "phrases": ["corte la llamada", "sayonara voice"],
+            "max_words": 4,
+            "ack_text": "Llamada finalizada."
+          }
+        }"#;
+        fs::write(read_data.join("turn-routing.json"), cfg).unwrap();
+
+        let prof = load_turn_release_profile(&[tmp_dir.clone()], None);
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        assert_eq!(prof.end_call_policy.max_words, 4);
+        assert_eq!(prof.end_call_policy.ack_text, "Llamada finalizada.");
+        assert!(prof.is_end_call_command("corte la llamada."));
+        assert!(prof.is_end_call_command("sayonara voice"));
+        assert!(!prof.is_end_call_command("hang up"));
+        assert!(!prof.is_end_call_command("please sayonara voice right now thanks"));
     }
 }

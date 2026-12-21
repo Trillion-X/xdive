@@ -116,7 +116,7 @@ enum MultimodalGazeLabels {
 
 // MARK: - Open-DATA Detector Row
 
-struct OpenMultimodalDetectorRow: Identifiable, Equatable {
+struct OpenMultimodalDetectorRow: Identifiable, Equatable, Codable {
     let id: String
     var label: String
     var modality: String
@@ -126,7 +126,14 @@ struct OpenMultimodalDetectorRow: Identifiable, Equatable {
     var blinkCount: Int?
 }
 
-// MARK: - Store (Persists to ~/.xdive/{gaze-cursor,camera-bus,gaze-calibration}.json)
+struct GazeGesturesPersistenceDocument: Equatable, Codable {
+    static let expectedSchema = "trillion.gaze-gestures.v1"
+    var schema: String = Self.expectedSchema
+    var detectors: [OpenMultimodalDetectorRow]
+    var calibrated: Bool = false
+}
+
+// MARK: - Store (Persists to ~/.xdive/{gaze-cursor,camera-bus,gaze-gestures,gaze-calibration}.json)
 
 @MainActor
 final class MultimodalGazeGesturesStore: ObservableObject {
@@ -141,16 +148,28 @@ final class MultimodalGazeGesturesStore: ObservableObject {
 
     let gazeState: GazeCursorState
     let cameraBus: SharedCameraBus
+    private let gesturesFileURL: URL
+    private let gazeCursorFileURL: URL
+    private let cameraBusFileURL: URL
 
     private static let gazeCursorRelativePath = ".xdive/gaze-cursor.json"
+    private static let gazeGesturesRelativePath = ".xdive/gaze-gestures.json"
     private static let cameraBusRelativePath = ".xdive/camera-bus.json"
     private static let defaultGesturesToolPath = "tools/share-cursors-between-people-and-computers/read-data/default-gestures.json"
     private static let cursorCollectionToolPath = "tools/agent-cursor/read-data/cursor-collection.json"
     private static let cameraBusToolPath = "tools/act-on-what-any-device-sees/read-data/camera-bus.json"
 
-    init(gazeState: GazeCursorState? = nil) {
+    init(
+        gazeState: GazeCursorState? = nil,
+        gesturesFileURL: URL? = nil,
+        gazeCursorFileURL: URL? = nil,
+        cameraBusFileURL: URL? = nil
+    ) {
         self.gazeState = gazeState ?? .shared
-        let initialCamCfg = Self.loadCameraBusConfig()
+        self.gesturesFileURL = gesturesFileURL ?? Self.homeURL(Self.gazeGesturesRelativePath)
+        self.gazeCursorFileURL = gazeCursorFileURL ?? Self.homeURL(Self.gazeCursorRelativePath)
+        self.cameraBusFileURL = cameraBusFileURL ?? Self.homeURL(Self.cameraBusRelativePath)
+        let initialCamCfg = Self.loadCameraBusConfig(from: self.cameraBusFileURL)
         self.cameraConfig = initialCamCfg
         self.cameraBus = SharedCameraBus(config: initialCamCfg)
         loadCursorSkinsFromData()
@@ -215,6 +234,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     func toggleDetector(id: String, enabled: Bool) {
         guard let idx = detectors.firstIndex(where: { $0.id == id }) else { return }
         detectors[idx].enabled = enabled
+        saveDetectorsToDisk()
     }
 
     func addCustomNBlinkDetector() {
@@ -237,6 +257,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         } else {
             detectors.append(row)
         }
+        saveDetectorsToDisk()
         statusNote = "Added \(count)-blink action: \(MultimodalGazeLabels.actionLabel(for: action))"
     }
 
@@ -255,8 +276,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(relative)
     }
 
-    private static func loadCameraBusConfig() -> CameraBusConfig {
-        let overrideURL = homeURL(cameraBusRelativePath)
+    private static func loadCameraBusConfig(from overrideURL: URL) -> CameraBusConfig {
         if let data = try? Data(contentsOf: overrideURL),
            let cfg = try? CameraBusConfig.load(from: data) {
             return cfg
@@ -269,7 +289,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     }
 
     private func saveCameraBusConfig(_ cfg: CameraBusConfig) {
-        let url = Self.homeURL(Self.cameraBusRelativePath)
+        let url = cameraBusFileURL
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -338,11 +358,36 @@ final class MultimodalGazeGesturesStore: ObservableObject {
                 OpenMultimodalDetectorRow(id: "left_wink", label: "Left wink", modality: "eye", evaluator: "wink", action: "pointer.secondary_click_at_gaze", enabled: true, blinkCount: nil),
             ]
         }
+        if let savedData = try? Data(contentsOf: gesturesFileURL),
+           let savedDoc = try? JSONDecoder().decode(GazeGesturesPersistenceDocument.self, from: savedData) {
+            for savedRow in savedDoc.detectors {
+                if let idx = rows.firstIndex(where: { $0.id == savedRow.id }) {
+                    rows[idx] = savedRow
+                } else {
+                    rows.append(savedRow)
+                }
+            }
+        }
         detectors = rows
     }
 
+    private func saveDetectorsToDisk() {
+        let url = gesturesFileURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let doc = GazeGesturesPersistenceDocument(
+            schema: GazeGesturesPersistenceDocument.expectedSchema,
+            detectors: detectors,
+            calibrated: gazeState.lastCalibrationReceipt != nil
+        )
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(doc) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
     private func loadGazeCursorStateFromDisk() {
-        let url = Self.homeURL(Self.gazeCursorRelativePath)
+        let url = gazeCursorFileURL
         guard let data = try? Data(contentsOf: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return
@@ -355,7 +400,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     }
 
     private func saveGazeCursorStateToDisk() {
-        let url = Self.homeURL(Self.gazeCursorRelativePath)
+        let url = gazeCursorFileURL
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let payload: [String: Any] = [
             "schema": "trillion.gaze-cursor.v1",
@@ -378,17 +423,12 @@ struct MultimodalGazeGesturesSection: View {
     @ObservedObject private var gaze: GazeCursorState = .shared
     @State private var showingAddBlinkForm = false
 
+    static func allCursorSkinOptions(from skins: [GazeCursorSkinOption]) -> [(value: String, label: String)] {
+        skins.map { ($0.id, MultimodalGazeLabels.skinLabel(for: $0)) }
+    }
+
     private var cursorSkinOptions: [(value: String, label: String)] {
-        var top = Array(gaze.availableSkins.prefix(3))
-        if !top.contains(where: { $0.id.caseInsensitiveCompare(gaze.activeSkinID) == .orderedSame }),
-           let matched = gaze.availableSkins.first(where: { $0.id.caseInsensitiveCompare(gaze.activeSkinID) == .orderedSame }) {
-            if top.count >= 3 {
-                top[top.count - 1] = matched
-            } else {
-                top.append(matched)
-            }
-        }
-        return top.map { ($0.id, MultimodalGazeLabels.skinLabel(for: $0)) }
+        Self.allCursorSkinOptions(from: gaze.availableSkins)
     }
 
     private var activeSkinSelection: Binding<String> {
@@ -462,12 +502,24 @@ struct MultimodalGazeGesturesSection: View {
                     title: "Eye cursor skin",
                     subtitle: "Pick how the pointer looks on screen"
                 ) {
-                    SettingsSegmentedControl(
-                        selection: activeSkinSelection,
-                        options: cursorSkinOptions,
-                        accessibilityLabel: "Eye cursor skin"
-                    )
-                    .frame(width: 248)
+                    if cursorSkinOptions.count <= 3 {
+                        SettingsSegmentedControl(
+                            selection: activeSkinSelection,
+                            options: cursorSkinOptions,
+                            accessibilityLabel: "Eye cursor skin"
+                        )
+                        .frame(width: 248)
+                    } else {
+                        ScreenLookDropdown(
+                            selection: activeSkinSelection,
+                            simpleOptions: cursorSkinOptions,
+                            placeholder: "Select skin",
+                            minWidth: 168,
+                            maxWidth: 236,
+                            popoverMinWidth: 248,
+                            accessibilityLabel: "Eye cursor skin"
+                        )
+                    }
                 }
 
                 SettingsRow(

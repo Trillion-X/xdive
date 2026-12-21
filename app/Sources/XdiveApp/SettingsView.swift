@@ -438,6 +438,7 @@ struct SettingsView: View {
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
     @StateObject private var capabilities = CapabilitiesSettingsStore()
+    @StateObject private var sidebarProfileController: ProfileSetupController
     @ViewState private var serverVoices: [VoiceChoice] = []
     @ViewState var reportNote: String?
     @ViewState var noteApp = ""
@@ -460,6 +461,7 @@ struct SettingsView: View {
         self.state = state
         _pane = ViewState(initialValue: initialPane)
         _paneHistory = ViewState(initialValue: SettingsPaneHistory(initial: initialPane))
+        _sidebarProfileController = StateObject(wrappedValue: ProfileSetupController(appState: state))
     }
 
     private var activePane: Pane { pane ?? .general }
@@ -513,20 +515,47 @@ struct SettingsView: View {
         return trimmed.isEmpty ? "Primary Profile" : trimmed
     }
 
-    var sidebarProfileSummary: PersonProfileSummary {
-        PersonProfileSummary(
-            id: "human:\(activeProfileDisplayName.lowercased().replacingOccurrences(of: " ", with: "-"))",
-            name: activeProfileDisplayName,
+    static func sidebarProfileSummary(from live: PersonProfileSummary?, fallbackName: String) -> PersonProfileSummary {
+        if let live {
+            return live
+        }
+        return PersonProfileSummary(
+            id: "human:\(fallbackName.lowercased().replacingOccurrences(of: " ", with: "-"))",
+            name: fallbackName,
             actorKind: "human",
-            active: true,
-            voiceSamplesCount: 1,
-            faceSamplesCount: 1,
-            voiceSignature: .ready,
-            faceRecognition: .ready,
+            active: false,
+            voiceSamplesCount: 0,
+            faceSamplesCount: 0,
+            voiceSignature: .empty,
+            faceRecognition: .empty,
             silentSpeech: .empty,
-            customGestures: ProfileSetupStatus(completed: true, summary: "Ready", count: 5),
-            gestures: PersonProfileSummary.defaultGestures(),
-            voiceBands: [0.42, 0.72, 0.88, 0.76, 0.61, 0.54, 0.68, 0.44, 0.37, 0.29, 0.24, 0.19]
+            customGestures: .empty,
+            gestures: [],
+            voiceBands: []
+        )
+    }
+
+    static func harnessDisplayStatus(for item: HarnessStatus) -> (label: String, isPositive: Bool) {
+        if item.socketConfigured { return ("Connected", true) }
+        if item.installed { return ("Installed", true) }
+        if item.definition.category == "protocol" { return ("Available", false) }
+        return ("Not installed", false)
+    }
+
+    static func audioFormatLabel(for state: AppState) -> String {
+        let fmt = PCMConverter.outputFormat
+        let khz = Int((fmt.sampleRate / 1000.0).rounded())
+        let channels = fmt.channelCount == 1 ? "mono" : "\(fmt.channelCount) ch"
+        if state.companion.microphoneUID != nil || state.voiceOn {
+            return "\(khz) kHz \(channels) · Live mic stream"
+        }
+        return "Live mic stream"
+    }
+
+    var sidebarProfileSummary: PersonProfileSummary {
+        Self.sidebarProfileSummary(
+            from: sidebarProfileController.activeProfile,
+            fallbackName: activeProfileDisplayName
         )
     }
 
@@ -569,7 +598,7 @@ struct SettingsView: View {
                                         .font(.system(size: 12.5, weight: .semibold))
                                         .foregroundStyle(P.ink)
                                         .lineLimit(1)
-                                    Text("Active profile")
+                                    Text(sidebarProfileSummary.active ? "Active profile" : "Not enrolled")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(P.ink3)
                                         .lineLimit(1)
@@ -593,7 +622,10 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
                         .listRowBackground(Color.clear)
-                        .accessibilityLabel("Active profile: \(sidebarProfileSummary.name). Open Profiles settings.")
+                        .accessibilityLabel("\(sidebarProfileSummary.active ? "Active profile" : "Profile"): \(sidebarProfileSummary.name). Open Profiles settings.")
+                    }
+                    .task {
+                        await sidebarProfileController.refresh()
                     }
                 }
 
@@ -1228,10 +1260,9 @@ struct SettingsView: View {
                     subtitle: state.brainNote,
                     help: SettingsHelpCatalog.brainConnection
                 ) {
-                    TextField("", text: $state.brainURL)
-                        .font(T.mono)
-                        .textFieldStyle(.roundedBorder)
+                    ScreenLookTextField(placeholder: "http://127.0.0.1:8765", text: $state.brainURL, monospaced: true)
                         .frame(width: 220)
+                        .accessibilityLabel("Endpoint URL")
                 }
 
                 SettingsToggleRow(
@@ -1303,9 +1334,9 @@ struct SettingsView: View {
                         subtitleColor: P.cutaway
                     ) {
                         HStack(spacing: 8) {
-                            SecureField("Paste API key", text: $keyDraft.value)
-                                .textFieldStyle(.roundedBorder)
+                            ScreenLookTextField(placeholder: "Paste API key", text: $keyDraft.value, isSecure: true)
                                 .frame(width: 190)
+                                .accessibilityLabel("API key value")
                             Button("Save") {
                                 if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
                                     state.keySaved(account: keyAccount)
@@ -1566,7 +1597,7 @@ struct SettingsView: View {
                 }
 
                 SettingsRow(title: "Audio format") {
-                    Text("24 kHz mono · 40 ms")
+                    Text(Self.audioFormatLabel(for: state))
                         .font(T.mono)
                         .foregroundStyle(P.ink2)
                 }
@@ -1849,9 +1880,9 @@ struct SettingsView: View {
                 subtitleColor: P.cutaway
             ) {
                 HStack(spacing: 8) {
-                    TextField("Note", text: $noteText, prompt: Text("One line, up to 200 chars"))
-                        .textFieldStyle(.roundedBorder)
+                    ScreenLookTextField(placeholder: "One line, up to 200 chars", text: $noteText)
                         .frame(width: 210)
+                        .accessibilityLabel("New note")
                     Button("Add note") {
                         appNotes.add(app: noteApp, note: noteText) { ok in if ok { noteText = "" } }
                     }
@@ -1982,7 +2013,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                 } else {
                     ScreenLookSettingsRow(
                         title: "On-device speech runtime",
-                        subtitle: "Requires Python 3.12 or 3.13, then run: make app"
+                        subtitle: "Built natively in Rust + Swift — run: make app"
                     ) {
                         Text("Unavailable")
                             .font(T.caption)
@@ -2530,21 +2561,16 @@ private struct HarnessesAndBYOModelsSection: View {
     }
 
     private func harnessRow(_ item: HarnessStatus) -> some View {
-        let isProtocolReady = !item.installed && item.definition.category == "protocol"
-        let dotColor: Color = item.installed ? P.landed : (isProtocolReady ? P.sky : P.ink3.opacity(0.4))
-        let statusLabel: String = {
-            if item.socketConfigured { return "Connected" }
-            if item.installed { return "Installed" }
-            if isProtocolReady { return "Ready" }
-            return "Not installed"
-        }()
+        let display = SettingsView.harnessDisplayStatus(for: item)
+        let dotColor: Color = display.isPositive ? P.landed : (item.definition.category == "protocol" ? P.ink3.opacity(0.55) : P.ink3.opacity(0.4))
+        let statusLabel = display.label
 
         return HStack(spacing: Theme.Space.s12) {
             ProviderLogoView(provider: item.id, size: 17)
                 .frame(width: 24, height: 24)
             Text(item.definition.name)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(item.installed || isProtocolReady ? P.ink : P.ink2)
+                .foregroundStyle(display.isPositive ? P.ink : P.ink2)
             Spacer(minLength: Theme.Space.s12)
             HStack(spacing: 6) {
                 Circle()
@@ -2552,7 +2578,7 @@ private struct HarnessesAndBYOModelsSection: View {
                     .frame(width: 6, height: 6)
                 Text(statusLabel)
                     .font(T.caption)
-                    .foregroundStyle(item.installed ? P.ink2 : P.ink3)
+                    .foregroundStyle(display.isPositive ? P.ink2 : P.ink3)
             }
         }
         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
@@ -2624,18 +2650,23 @@ private struct HarnessesAndBYOModelsSection: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                TextField("Display name", text: $draftDisplayName, prompt: Text("e.g. Local Qwen3 or OpenRouter Sonnet"))
-                    .textFieldStyle(.roundedBorder)
-                TextField("Base URL", text: $draftBaseURL, prompt: Text("https://openrouter.ai/api/v1"))
-                    .font(T.mono)
-                    .textFieldStyle(.roundedBorder)
-                TextField(
-                    "Model ID",
-                    text: $draftModelId,
-                    prompt: Text(selectedTemplate?.exampleModels.first ?? "e.g. qwen3:8b")
+                ScreenLookTextField(
+                    placeholder: "e.g. Local Qwen3 or OpenRouter Sonnet",
+                    text: $draftDisplayName
                 )
-                .font(T.mono)
-                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Display name")
+                ScreenLookTextField(
+                    placeholder: "https://openrouter.ai/api/v1",
+                    text: $draftBaseURL,
+                    monospaced: true
+                )
+                .accessibilityLabel("Base URL")
+                ScreenLookTextField(
+                    placeholder: selectedTemplate?.exampleModels.first ?? "e.g. qwen3:8b",
+                    text: $draftModelId,
+                    monospaced: true
+                )
+                .accessibilityLabel("Model ID")
 
                 HStack(spacing: 8) {
                     ScreenLookDropdown(

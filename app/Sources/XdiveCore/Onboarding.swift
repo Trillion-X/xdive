@@ -737,6 +737,13 @@ public enum ExpressOnboardingEngine {
         public let connectedHarnessIDs: [String]
         public let usedDaemonCLI: Bool
         public let note: String?
+
+        public init(ok: Bool, connectedHarnessIDs: [String], usedDaemonCLI: Bool, note: String?) {
+            self.ok = ok
+            self.connectedHarnessIDs = connectedHarnessIDs
+            self.usedDaemonCLI = usedDaemonCLI
+            self.note = note
+        }
     }
 
     public static func apply(

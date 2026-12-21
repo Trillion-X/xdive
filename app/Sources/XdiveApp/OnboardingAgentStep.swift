@@ -382,12 +382,8 @@ extension OnboardingView {
     }
 
     func isAppConnected(_ app: ConnectableApp) -> Bool {
-        if connectedAgentIDs.contains(app.harnessID) { return true }
-        if app.isLocalRuntime && state.provider == "Local" { return true }
-        if let cli = app.cli, case .provider(let name) = cli.route, state.provider == name {
-            return true
-        }
-        return false
+        connectedAgentIDs.contains(app.harnessID)
+            || HarnessMCPInstaller.isConnected(harnessID: app.harnessID)
     }
 
     private func refreshRealMCPConnectionState() {

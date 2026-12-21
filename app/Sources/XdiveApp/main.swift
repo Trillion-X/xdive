@@ -1441,12 +1441,12 @@ enum AppWindows {
         var title = "xdive"
         switch name {
         case "onboarding":
-            // Single-screen `<12s` / 0-click Express Setup by default (with optional Customize drawer).
+            // Full multi-step OnboardingFlow wizard by default, with Quick Express Setup available as an optional 1-click choice.
             let flow = state.onboarded ? OnboardingFlow()
                 : OnboardingFlow.resume(saved: state.onboardingResumeStep,
                                         .init(consentCovered: state.disclosureAccepted,
                                               permissionsGranted: PermissionsModel.allGranted))
-            view = AnyView(OnboardingView(state: state, flow: flow, presentationMode: .express, finish: onboardingDone))
+            view = AnyView(OnboardingView(state: state, flow: flow, finish: onboardingDone))
             style.insert(.fullSizeContentView)
         case "settings":
             view = AnyView(SettingsView(state: state, initialPane: initialSettingsPane))

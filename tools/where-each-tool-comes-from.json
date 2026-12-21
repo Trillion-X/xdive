@@ -484,11 +484,11 @@
       "from": {
         "repo": "https://github.com/Trillion-X/tool-registry.git",
         "path": "tools/coordinate-tools-and-turns",
-        "commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70"
+        "commit": "6283ae90d400e092c2933d5ae8d5180cf47f2c3f"
       },
       "synced": true,
-      "copied_at_commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70",
-      "copied_at_files_blake3": "3cd207475005547d7eb6a0a856b7a739eaa4333ea257e4e77e3528c2a159a223",
+      "copied_at_commit": "6283ae90d400e092c2933d5ae8d5180cf47f2c3f",
+      "copied_at_files_blake3": "cabe0a6c58a35206c6c58bec62c6a3743cd5f0b02813bc589988dd56085c8f5b",
       "needs_tools": [
         "check-an-action-before-an-ai-takes-it",
         "keep-a-step-log",
@@ -499,9 +499,9 @@
         "do-work/rust/Cargo.lock": "2891171508ede69b0184b44080a3b832ef72681fbcd0bb8ef54c37d2defdb9eb",
         "do-work/rust/Cargo.toml": "632cf9140e1f6a22055c51bac4b500eeb69acf90718b853c3f41b669e631d83c",
         "do-work/rust/src/catalog.rs": "c4863ff4728156b48e923a2a06f73b769230a40681da75047a010a41475c4116",
-        "do-work/rust/src/compaction.rs": "020906a3cad42ba3ef5a604e6124389ac66c51ef6ca9356c3ad2ee643481a256",
+        "do-work/rust/src/compaction.rs": "8eda94ae31799b1c0a3320d2a66ba1f6d14892246ab727774223530420ee1c27",
         "do-work/rust/src/events.rs": "af6a4fd73f1649ed32d2f91f5cc64302817f9c203a4dbd17a114495b6c73cf45",
-        "do-work/rust/src/lib.rs": "508e68d4f69b596d3ad32703cd81162483c97d0d97781a4cde1b63437d564609",
+        "do-work/rust/src/lib.rs": "1eba77836e122efa417c92b72dd6e2d6680dffa13aa2902b0023b008acbbde4a",
         "do-work/rust/src/llm.rs": "ec43cdd607c7089581aeb2d0e536eea97585950031b48ddedc6f1e947a9013f2",
         "do-work/rust/src/machine.rs": "d10b9823ad89525ab06fd2edeef4b82dfc91f85ad7ea1bf8f615837d296ddf36",
         "do-work/rust/src/memory.rs": "9565cfe5a2ff7aee243c686695129517b5def405e7cca651245cfbd2e8fde8b6",
@@ -511,7 +511,7 @@
         "read-data/harness-config.json": "9debf0f3ae00abb4d61ad3d127e540dde3282d6aa4128a757a104da24dc88f8a",
         "what-this-tool-does-and-how-to-run-it.json": "4c7aa1f226d1029e5eca7c20d63cab25974977d52253143bb38c5e75ebf1d0f6"
       },
-      "closure_blake3": "daa65c19f22bde146b759d168723dda9c073932e3454e76fe4a7969953a66bbf"
+      "closure_blake3": "a0d9608f1f608a01063f806704962aaac291af0ec7bb8bc65df6197a5f8366f9"
     },
     "decide-when-a-person-finished-talking": {
       "at": "tools/decide-when-a-person-finished-talking",
@@ -2774,13 +2774,13 @@
       "from": {
         "repo": "https://github.com/Trillion-X/tool-registry.git",
         "path": "tools/talk-to-my-ais-by-voice",
-        "commit": "0d42bb194f1ec68bd67917a2eb2fb436e2ce651a"
+        "commit": "6283ae90d400e092c2933d5ae8d5180cf47f2c3f"
       },
       "synced": true,
-      "copied_at_commit": "0d42bb194f1ec68bd67917a2eb2fb436e2ce651a",
-      "copied_at_files_blake3": "b1b5dfdff277e0cbe39d63191f6be449947244a38dd50f655362650c65595ad4",
-      "source_files_blake3": "8750eaaf0e7e7832e19eb5dacbfd1840661e715d911e04d36f4232f184945213",
-      "closure_blake3": "39005d0fc85b24e8b9b7e0ef1b93c5a03d19ece5d35c7ddd6384a1503996a2dd",
+      "copied_at_commit": "6283ae90d400e092c2933d5ae8d5180cf47f2c3f",
+      "copied_at_files_blake3": "59db245c33136bdb88b0d95a95797c8599f7f5eb2a5a664e70e8e77d305e37f6",
+      "source_files_blake3": "ee3251f9b148ac162602525c97fbed4450bb7d9900e8c1d9ddbffb3d3f082a6b",
+      "closure_blake3": "788e8ff36e96f86b7946c75a78036305b3303f5d1bac35cb07b32eb623064417",
       "needs_tools": [],
       "files": {
         "README.md": "98fb7b6db7c3a8c6e51b9d8c8344bf6351170d1b3e5b867ac9dd93faa9001d0a",
@@ -2827,7 +2827,7 @@
         "read-data/talk-mode-selector.json": "f43c1375a2ba50f64f255ac268a8b1a1b0d7b1b93db59466a4842f1b2fa23121",
         "read-data/transport-adapters.json": "77f9ec70d304269f0c50f52f80124436918e9f47b04fd7c75e9f3e8e26c119e1",
         "read-data/tts-engines.json": "fbdb37283959c48d649a2a52d793f592497136458cc0a593cad0ed2ae1d02df3",
-        "read-data/turn-routing.json": "123058f70e77eaa6aec042293d5fb4db57e2091a57ef25c22b4bf1a68dfe0536",
+        "read-data/turn-routing.json": "43029d62ef3958204ea0306bccf11b978ad08d147ff6570187e15be1526c5d62",
         "read-data/voice-engines.json": "8b5733b958e36fb38f728d46b66b6129ec1d9cd8123d14992480c00cf7228e6e",
         "what-this-tool-does-and-how-to-run-it.json": "a94332c9c3aea07222c75eb009795a938bf7568b40c61e8567b48343a0303574"
       },

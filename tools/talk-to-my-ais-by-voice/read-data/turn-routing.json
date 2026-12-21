@@ -636,5 +636,19 @@
       "you are",
       "your "
     ]
+  },
+  "end_call_policy": {
+    "about": "Open-DATA voice exit command policy so users can naturally end a live voice session without invoking an LLM or risking narrative false triggers.",
+    "phrases": [
+      "end the call",
+      "end call",
+      "hang up",
+      "leave the call",
+      "disconnect voice",
+      "close the call",
+      "bye for now"
+    ],
+    "max_words": 6,
+    "ack_text": "Call ended. Tap Live whenever you want me back."
   }
 }
