@@ -109,6 +109,11 @@ rm -rf "$APP/Contents/Resources/brain/python" "$APP/Contents/Resources/brain/src
 find "$APP" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
 find "$APP" -name "*.pyc" -delete 2>/dev/null || true
 
+cam_desc="$(/usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$ROOT/app/Resources/xdive-Info.plist" 2>/dev/null || true)"
+if [ -n "$cam_desc" ]; then
+  /usr/libexec/PlistBuddy -c "Delete :NSCameraUsageDescription" "$APP/Contents/Info.plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string $cam_desc" "$APP/Contents/Info.plist"
+fi
 git_sha="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
 build_date="$(date -u +%Y-%m-%d)"
 if [ -n "$git_sha" ]; then

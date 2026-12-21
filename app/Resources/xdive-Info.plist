@@ -38,6 +38,8 @@
 	<string>xdive listens on this Mac, never sending speech anywhere, for the word that resumes listening after you pause it.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>xdive listens while you hold the talk key so you can ask for things with your voice.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>xdive uses your camera locally on this Mac for face calibration, eye gaze, and hand gestures.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>xdive uses Apple Events to control apps on your Mac when you ask it to.</string>
 	<key>NSAccessibilityUsageDescription</key>
