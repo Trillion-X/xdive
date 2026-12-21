@@ -17,7 +17,7 @@ use crate::trust::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -116,6 +116,9 @@ pub struct ContextCache {
     compiled: RwLock<Arc<CompiledPrefix>>,
     index: RwLock<Arc<ContextIndex>>,
     last_parent_dirs: RwLock<Vec<PathBuf>>,
+    last_direct_files: RwLock<HashMap<PathBuf, Option<StatTuple>>>,
+    last_dynamic_dirs: RwLock<HashSet<PathBuf>>,
+    last_resolved_count: AtomicUsize,
     last_semantic_fingerprint: RwLock<String>,
     generation: AtomicU64,
     disk_open_count: AtomicU64,
@@ -168,6 +171,9 @@ impl ContextCache {
             compiled: RwLock::new(empty_prefix),
             index: RwLock::new(Arc::new(ContextIndex::new())),
             last_parent_dirs: RwLock::new(Vec::new()),
+            last_direct_files: RwLock::new(HashMap::new()),
+            last_dynamic_dirs: RwLock::new(HashSet::new()),
+            last_resolved_count: AtomicUsize::new(0),
             last_semantic_fingerprint: RwLock::new(String::new()),
             generation: AtomicU64::new(0),
             disk_open_count: AtomicU64::new(0),
@@ -213,6 +219,46 @@ impl ContextCache {
             .read()
             .expect("parent_dirs lock")
             .clone()
+    }
+
+    /// Cheap Decide-Once filter for OS parent-directory events:
+    /// - If a dirty directory is a dynamic glob/skill directory, returns `true` (needs full refresh).
+    /// - Otherwise checks `StatTuple` ONLY for tracked direct context files living in those dirty
+    ///   directories (ignoring noisy sibling files like `wal-checkpoint.json`, `coordinator-turns.jsonl`,
+    ///   and SQLite WAL files in `{data_dir}`!).
+    pub fn has_change_in_dirs(&self, dirty_dirs: &[PathBuf]) -> bool {
+        if dirty_dirs.is_empty() {
+            return true;
+        }
+        let dirty_set: HashSet<&Path> = dirty_dirs.iter().map(PathBuf::as_path).collect();
+        if let Ok(dyn_dirs) = self.last_dynamic_dirs.read() {
+            for dd in &dirty_set {
+                if dyn_dirs.contains(*dd) {
+                    return true;
+                }
+            }
+        }
+        let tracked: Vec<(PathBuf, Option<StatTuple>)> = self
+            .last_direct_files
+            .read()
+            .map(|m| {
+                m.iter()
+                    .filter(|(p, _)| p.parent().map(|par| dirty_set.contains(par)).unwrap_or(false))
+                    .map(|(p, st)| (p.clone(), *st))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if tracked.is_empty() {
+            return false;
+        }
+        for (path, prev_stat) in tracked {
+            self.stat_check_count.fetch_add(1, Ordering::AcqRel);
+            let cur_stat = stat_regular_file(&path).ok();
+            if cur_stat != prev_stat {
+                return true;
+            }
+        }
+        false
     }
 
     /// Add an arbitrary user pointer mount (e.g., `how-our-stack-works.md`) and re-compile.
@@ -298,6 +344,70 @@ impl ContextCache {
                     resolved_docs.push((cand, None, Some(err)));
                 }
             }
+        }
+
+        // Decide-Once guard against wall-clock budget jitter: if `max_discovery_ms` truncated this
+        // refresh and produced fewer resolved documents than the previous complete compile, keep the
+        // existing compiled prefix instead of thrashing Zone 0 / KV cache!
+        let cur_gen = self.generation.load(Ordering::Acquire);
+        let prev_count = self.last_resolved_count.load(Ordering::Acquire);
+        if discovery.truncated_by_budget && cur_gen > 0 && resolved_docs.len() < prev_count {
+            return Arc::clone(&self.compiled.read().expect("compiled lock"));
+        }
+
+        // Update targeted stat tracking for ParentDirWatcher filtering so unrelated writes in
+        // `{data_dir}` (WAL, SQLite, checkpoints) never trigger a full 736-file discovery scan.
+        let mut next_direct: HashMap<PathBuf, Option<StatTuple>> = HashMap::new();
+        let mut next_dynamic: HashSet<PathBuf> = HashSet::new();
+        for (cand, entry_opt, _) in &resolved_docs {
+            let target = cand
+                .canonical_path
+                .as_ref()
+                .unwrap_or(&cand.path);
+            if cand.kind == "skill" || cand.kind == "rules_glob" {
+                if let Some(p) = target.parent() {
+                    next_dynamic.insert(p.to_path_buf());
+                }
+            } else {
+                let st = entry_opt.as_ref().map(|e| e.stat);
+                next_direct.insert(target.to_path_buf(), st);
+                if target != &cand.path {
+                    next_direct.insert(cand.path.clone(), st);
+                }
+            }
+        }
+        // Also track absent single-file default sources so creating one later is detected,
+        // and track resolved `skill_root` directories themselves so dropping a brand-new
+        // skill folder triggers refresh cleanly.
+        for spec in &self.catalog.sources {
+            if spec.kind == "skill_root" {
+                if let Some(expanded) = self.tokens.expand(&spec.path_template) {
+                    if let Ok(canon) = resolve_symlink_checked(&expanded, 32) {
+                        if canon.is_dir() {
+                            next_dynamic.insert(canon.clone());
+                            if canon != expanded {
+                                next_dynamic.insert(expanded);
+                            }
+                        }
+                    } else if expanded.is_dir() {
+                        next_dynamic.insert(expanded);
+                    }
+                }
+            } else if spec.kind != "rules_glob" {
+                if let Some(expanded) = self.tokens.expand(&spec.path_template) {
+                    next_direct.entry(expanded).or_insert(None);
+                }
+            }
+        }
+        if let Ok(mut g) = self.last_direct_files.write() {
+            *g = next_direct;
+        }
+        if let Ok(mut g) = self.last_dynamic_dirs.write() {
+            *g = next_dynamic;
+        }
+        if !discovery.truncated_by_budget {
+            self.last_resolved_count
+                .store(resolved_docs.len(), Ordering::Release);
         }
 
         // Compute deterministic semantic fingerprint over all resolved entries.

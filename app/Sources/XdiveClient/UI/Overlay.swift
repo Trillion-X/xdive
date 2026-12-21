@@ -58,30 +58,6 @@ struct PillFrameKey: PreferenceKey {
     }
 }
 
-/// Isolated leaf view for the full-screen listening perimeter aura.
-/// Subscribes to `AudioSignalMeter` directly and pauses its timeline whenever silent.
-private struct OverlayPerimeterAuraLeaf: View {
-    @ObservedObject var meter: AudioSignalMeter
-    let active: Bool
-    let hideForCapture: Bool
-
-    var body: some View {
-        let reduce = Theme.Motion.reduce
-        let isLiveListening = active && !hideForCapture
-        let paused = reduce || !isLiveListening
-        TimelineView(.animation(paused: paused)) { _ in
-            let liveTime = paused ? 0.0 : BuddyModel.now
-            LivingPerimeterAuraView(
-                level: meter.level,
-                bands: meter.bands,
-                time: liveTime,
-                active: active,
-                hideForCapture: hideForCapture
-            )
-        }
-    }
-}
-
 /// Isolated leaf view for the on-screen companion orb when visible.
 private struct OverlayBuddyOrbLeaf: View {
     @ObservedObject var meter: AudioSignalMeter
@@ -927,11 +903,6 @@ struct OverlayRootView: View {
 
         ZStack(alignment: .topLeading) {
             Color.clear
-            OverlayPerimeterAuraLeaf(
-                meter: model.audioMeter,
-                active: model.state == .listening,
-                hideForCapture: model.hideForCapture
-            )
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
             if model.visible && onThisScreen {
                 ZStack(alignment: .topLeading) {

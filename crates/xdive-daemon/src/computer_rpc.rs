@@ -598,12 +598,14 @@ impl ComputerRpcHub {
     }
 
     /// Sync session mode/target/consent updates originating from `/v1/session`.
+    /// Returns `true` only when `drive_consent` transitions from `true` to `false` (revoked).
     pub fn sync_session_config(
         &self,
         mode: Option<&str>,
         target_app: Option<&str>,
         drive_consent: Option<bool>,
-    ) {
+    ) -> bool {
+        let mut drive_consent_revoked = false;
         if let Ok(mut g) = self.inner.lock() {
             if let Some(m) = mode {
                 g.mode = m.to_string();
@@ -612,9 +614,13 @@ impl ComputerRpcHub {
                 g.target_app = Some(app.to_string());
             }
             if let Some(c) = drive_consent {
+                if g.drive_consent && !c {
+                    drive_consent_revoked = true;
+                }
                 g.drive_consent = c;
             }
         }
+        drive_consent_revoked
     }
 
     pub fn sync_confirmations(&self, confirmations: bool) {
@@ -2042,7 +2048,17 @@ impl ComputerRpcHub {
             .map(String::from);
         let redact = load_target_resolver_policy().redact_secure_roles;
 
-        let (session_opt, cached_elements, table_id, frame_seq, truncated, delta_opt) = {
+        let (
+            session_opt,
+            cached_elements,
+            table_id,
+            frame_seq,
+            truncated,
+            delta_opt,
+            target_app,
+            label,
+            session_id_val,
+        ) = {
             let g = self
                 .inner
                 .lock()
@@ -2057,6 +2073,9 @@ impl ComputerRpcHub {
                 g.element_store.latest_frame_seq(),
                 tbl.map(|t| t.truncated).unwrap_or(false),
                 g.element_store.latest_delta().cloned(),
+                g.target_app.clone(),
+                g.label.clone(),
+                g.active_session.as_ref().map(|s| s.session_id.clone()),
             )
         };
 
@@ -2097,7 +2116,15 @@ impl ComputerRpcHub {
             let env = make_rpc_envelope("ax.query", Some(&session_id), query_data);
             if tx.send(env).is_ok() {
                 if let Ok(_reply) = resp_rx.recv_timeout(Duration::from_millis(timeout_ms)) {
-                    let (live_elems, live_tid, live_seq, live_trunc) = {
+                    let (
+                        live_elems,
+                        live_tid,
+                        live_seq,
+                        live_trunc,
+                        live_target_app,
+                        live_label,
+                        live_session_id,
+                    ) = {
                         let g = self.inner.lock().map_err(|_| {
                             DaemonError::Internal("computer_rpc lock poisoned".to_string())
                         })?;
@@ -2107,6 +2134,9 @@ impl ComputerRpcHub {
                             t.map(|x| x.table_id.clone()),
                             g.element_store.latest_frame_seq(),
                             t.map(|x| x.truncated).unwrap_or(false),
+                            g.target_app.clone(),
+                            g.label.clone(),
+                            g.active_session.as_ref().map(|s| s.session_id.clone()),
                         )
                     };
                     let filtered = filter_elements(
@@ -2126,6 +2156,9 @@ impl ComputerRpcHub {
                         "elements": filtered,
                         "count": count,
                         "source": "live_ws",
+                        "label": live_label,
+                        "target_app": live_target_app,
+                        "session_id": live_session_id,
                     }));
                 }
             }
@@ -2150,6 +2183,9 @@ impl ComputerRpcHub {
             "elements": filtered,
             "count": count,
             "source": "cache",
+            "label": label,
+            "target_app": target_app,
+            "session_id": session_id_val,
         }))
     }
 
@@ -3529,5 +3565,153 @@ mod tests {
             ordered.iter().any(|r| r == "screen_pixel"),
             "expected screen_pixel in {res}"
         );
+    }
+
+    #[test]
+    fn sync_session_config_reports_revocation_edge_only_and_preserves_press_on_floating_panel() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        let state = Arc::new(DaemonState::new(cfg));
+        let hub = state.computer_rpc();
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        hub.attach_session_owned("bg-panel-owner", true, out_tx);
+
+        // Background mode starts with drive_consent = false; steady-state false must NOT signal revocation.
+        assert!(!hub.sync_session_config(Some("background"), Some("Skydive"), Some(false)));
+
+        // Seed an AX element table representing a floating panel (layer=104) button `#6 Continue`.
+        hub.resolve_ax_result(&json!({
+            "table": "t_panel",
+            "seq": 1,
+            "elements": [
+                {
+                    "n": 6,
+                    "role": "AXButton",
+                    "title": "Continue",
+                    "layer": "104",
+                    "x": 690,
+                    "y": 67,
+                    "w": 50,
+                    "h": 15
+                }
+            ]
+        }));
+
+        // Simulate steady-state client.state drive_consent=false arriving while `press #6` is in flight.
+        let state_bg = Arc::clone(&state);
+        let responder = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(50)) {
+                    if let Ok(env) = serde_json::from_str::<Value>(&raw) {
+                        match env.get("type").and_then(|v| v.as_str()) {
+                            Some("confirm.request") => {
+                                if let Some(cid) = env["data"]["confirm_id"].as_str() {
+                                    state_bg.computer_rpc().resolve_confirm_reply(cid, true);
+                                }
+                            }
+                            Some("computer.commands") => {
+                                let revoked = state_bg
+                                    .computer_rpc()
+                                    .sync_session_config(None, None, Some(false));
+                                if revoked {
+                                    let _ = state_bg.computer_rpc().op_cancel(&Map::new());
+                                }
+                                if let Some(cmd_id) = env["data"]["cmds"][0]["cmd_id"].as_str() {
+                                    state_bg.computer_rpc().resolve_command_results(&json!({
+                                        "results": [{ "cmd_id": cmd_id, "ok": true, "via": "ax-press" }]
+                                    }));
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        });
+
+        let press_res = hub
+            .op_act(
+                &state,
+                json!({
+                    "lines": ["press #6"],
+                    "confirm_timeout_ms": 2000,
+                    "timeout_ms": 2000
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        let _ = responder.join();
+        assert_eq!(press_res, json!(["press #6 (ok)"]));
+
+        // Revoking an active drive_consent=true -> false MUST return true (real revocation edge).
+        assert!(!hub.sync_session_config(Some("drive"), None, Some(true)));
+        assert!(hub.sync_session_config(None, None, Some(false)));
+        assert!(!hub.sync_session_config(None, None, Some(false)));
+    }
+
+    #[test]
+    fn op_elements_includes_target_app_label_and_session_id_for_cache_and_live_ws() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        let state = Arc::new(DaemonState::new(cfg));
+        let hub = state.computer_rpc();
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        hub.attach_session_owned("elem-meta-sess", true, out_tx);
+        hub.sync_session_config(Some("watch"), Some("1Password"), Some(false));
+        {
+            let mut g = hub.inner.lock().unwrap();
+            g.label = "Vault — Logins".to_string();
+        }
+        hub.resolve_ax_result(&json!({
+            "table": "t_meta",
+            "seq": 12,
+            "elements": [
+                { "n": 1, "role": "AXButton", "title": "Unlock", "x": 10, "y": 10, "w": 60, "h": 24 }
+            ]
+        }));
+
+        // 1. Live WS path: responder immediately answers ax.query while updating target metadata.
+        let hub_bg = Arc::clone(&hub);
+        let responder = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(50)) {
+                    if let Ok(env) = serde_json::from_str::<Value>(&raw) {
+                        if env.get("type").and_then(|v| v.as_str()) == Some("ax.query") {
+                            let qid = env["data"]["query_id"].as_str().unwrap_or("");
+                            hub_bg.resolve_ax_result(&json!({
+                                "query_id": qid,
+                                "table": "t_meta_live",
+                                "seq": 13,
+                                "elements": [
+                                    { "n": 1, "role": "AXButton", "title": "Reveal", "x": 12, "y": 12, "w": 60, "h": 24 }
+                                ]
+                            }));
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let live_res = hub
+            .op_elements(json!({ "timeout_ms": 1000 }).as_object().unwrap())
+            .unwrap();
+        let _ = responder.join();
+        assert_eq!(live_res["source"], "live_ws");
+        assert_eq!(live_res["target_app"], "1Password");
+        assert_eq!(live_res["label"], "Vault — Logins");
+        assert_eq!(live_res["session_id"], "elem-meta-sess");
+
+        // 2. Cache path: active session times out / no responder attached -> falls back to cache.
+        let cache_res = hub
+            .op_elements(json!({ "timeout_ms": 60 }).as_object().unwrap())
+            .unwrap();
+        assert_eq!(cache_res["source"], "cache");
+        assert_eq!(cache_res["target_app"], "1Password");
+        assert_eq!(cache_res["label"], "Vault — Logins");
+        assert_eq!(cache_res["session_id"], "elem-meta-sess");
     }
 }

@@ -4,7 +4,8 @@
 
 use crate::catalog::ToolCatalog;
 use crate::compaction::{
-    ColdRecallIndex, CompactionConfig, CompactionWorker, MAX_CONTEXT_ERROR_COMPACTIONS,
+    format_zone3_recalled_context, ColdRecallIndex, CompactionConfig, CompactionWorker,
+    RecalledFactSource, MAX_CONTEXT_ERROR_COMPACTIONS,
 };
 use crate::events::{
     now_epoch_ms, EventObserver, StepLogWal, TurnTerminalGuard, WalRecoveryStats,
@@ -468,7 +469,9 @@ impl StepOperation for MaxStepsOperation {
                     ));
                 }
             }
-            if ctx.last_assistant_text.trim().is_empty() {
+            if ctx.last_assistant_text.trim().is_empty()
+                && !is_speculative_or_interjection_taint(&ctx.req.taint_sources)
+            {
                 let ok_count = ctx.verified_ok_count();
                 ctx.last_assistant_text = if ok_count > 0 {
                     format!(
@@ -1314,14 +1317,24 @@ fn execute_single_tool_call(
                 .clamp(1, 24) as usize;
             let t0 = Instant::now();
             let hits = runtime.recall.search_recall(query, session_id, limit);
+            let recalled_facts = runtime.recall.recall_multi_query(query, limit);
+            let screen_fact_hits: Vec<_> = recalled_facts
+                .iter()
+                .filter(|f| f.source == RecalledFactSource::ScreenFact)
+                .cloned()
+                .collect();
             let elapsed_us = t0.elapsed().as_micros() as u64;
+            let total_count = hits.len() + screen_fact_hits.len();
             Ok(json!({
                 "ok": true,
                 "query": query,
                 "elapsed_us": elapsed_us,
-                "count": hits.len(),
+                "count": total_count,
                 "total_archived": runtime.recall.count(),
+                "total_screen_facts": runtime.recall.screen_fact_count(true),
                 "hits": hits,
+                "screen_fact_hits": screen_fact_hits,
+                "recalled_facts": recalled_facts,
             }))
         }
         _ => runtime.executor.execute(&exec_input),
@@ -2139,13 +2152,29 @@ impl CoordinatorHarness {
         );
 
         // Assemble 4-Zone KV-cache-safe prompt (0 hot-path disk reads, 0 synchronous compaction!)
-        let (messages, context_taints, zone0_prefix) = self.assemble_prompt_messages(
+        let (mut messages, context_taints, zone0_prefix) = self.assemble_prompt_messages(
             &req.coordinator_name,
             req.speaker.as_ref(),
             &req.workspace_snapshot,
             &req.user_text,
             &req.modality,
         );
+        // Zone 3 multi-query BM25 recall across active `screen_facts` and `archived_turns`
+        // (strictly appended inside the trailing dynamic user message so Zone 0/1 KV cache stays frozen!).
+        if !req_ephemeral
+            && req.user_text.trim().len() >= 12
+            && (self.recall.screen_fact_count(true) > 0 || self.recall.count() > 0)
+        {
+            let recalled = self.recall.recall_multi_query(&req.user_text, 4);
+            let zone3_block = format_zone3_recalled_context(&recalled);
+            if !zone3_block.is_empty() {
+                if let Some(last) = messages.last_mut() {
+                    if last.role == "user" {
+                        last.content = format!("{zone3_block}\n\n{}", last.content);
+                    }
+                }
+            }
+        }
         let turn_history_start_idx = messages.len().saturating_sub(1);
 
         // Merge `untrusted_context_file:*` taint from ContextMountManager into TurnRequest
@@ -2347,8 +2376,12 @@ impl CoordinatorHarness {
 
         // Anti-hallucination final text check: if all executed tools failed and model still
         // returned empty, emit a truthful failure summary rather than a fake success!
+        // For speculative / AI interjection probes, keep empty output empty so callers drop
+        // silent/ceiling probes cleanly instead of speaking "Ready." or "Done: ...".
         let final_text = if ctx.last_assistant_text.trim().is_empty() {
-            if !ctx.receipts.is_empty() && verified_ok == 0 {
+            if is_speculative_or_interjection_taint(&effective_req.taint_sources) {
+                String::new()
+            } else if !ctx.receipts.is_empty() && verified_ok == 0 {
                 let errs: Vec<String> = ctx.receipts.iter().map(|r| r.summary.clone()).collect();
                 format!("Could not complete the action: {}", errs.join("; "))
             } else if verified_ok > 0 {
@@ -2742,5 +2775,126 @@ mod tests {
         assert_eq!(outcome.receipts[0].denied_by.as_deref(), Some("action_gate"));
         assert_eq!(executor.exec_count.load(Ordering::Acquire), 0);
         assert_eq!(harness.memory.turn_count(), 0);
+    }
+
+    #[test]
+    fn ai_interjection_max_steps_ceiling_returns_empty_not_garbage() {
+        let harness = CoordinatorHarness::new(HarnessConfig::default(), None);
+        let provider = ScriptedProvider::new(vec![ChatResponse {
+            tool_calls: vec![ChatToolCall {
+                id: "tc_obs".to_string(),
+                name: "actor__list".to_string(),
+                arguments: "{}".to_string(),
+            }],
+            ttft_ms: Some(1),
+            ..Default::default()
+        }]);
+        let executor = CountingExecutor::new();
+        let gate = ConfigurableTestGate::allow_all();
+
+        let mut req = test_req(
+            "turn:int-cap-1",
+            vec!["ai_interjection_check".to_string()],
+            true,
+        );
+        req.max_steps_override = Some(1);
+
+        let outcome = harness.run_turn(req, &provider, &executor, &gate, None, None, None);
+        assert_eq!(
+            outcome.final_text.trim(),
+            "",
+            "interjection probe hitting max_steps=1 must stay empty, never emit ceiling text"
+        );
+        assert_eq!(harness.memory.turn_count(), 0);
+    }
+
+    #[test]
+    fn zone3_and_context_recall_surface_screen_facts_without_mutating_zone0() {
+        let harness = CoordinatorHarness::new(HarnessConfig::default(), None);
+        let zone0_before = (*harness.compiled_tier0_prefix("xdive")).clone();
+
+        let _ = harness
+            .recall
+            .record_screen_fact(&crate::compaction::ScreenFactInput::new(
+                "sess:s1",
+                "Xcode",
+                "Build Settings",
+                "macOS deployment target is 14.5 with Swift 6 strict concurrency.",
+                "hash-xcode-145",
+                1_700_000_000_000,
+                42,
+            ))
+            .unwrap();
+
+        let captured_prompts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        struct CapturingProvider(Arc<Mutex<Vec<String>>>, Mutex<VecDeque<ChatResponse>>);
+        impl LlmProvider for CapturingProvider {
+            fn stream_chat(
+                &self,
+                req: &ChatRequest,
+                _cancel: &TurnCancelToken,
+                _on_delta: &mut dyn FnMut(&str),
+            ) -> Result<ChatResponse, String> {
+                let dump = req
+                    .messages
+                    .iter()
+                    .map(|m| format!("[{}]{}", m.role, m.content))
+                    .collect::<Vec<_>>()
+                    .join("\n---\n");
+                self.0.lock().unwrap().push(dump);
+                self.1
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .ok_or_else(|| "no scripted response".to_string())
+            }
+        }
+
+        let provider = CapturingProvider(
+            Arc::clone(&captured_prompts),
+            Mutex::new(
+                vec![
+                    ChatResponse {
+                        tool_calls: vec![ChatToolCall {
+                            id: "tc_rec_sf".to_string(),
+                            name: "context__recall".to_string(),
+                            arguments: r#"{"query":"Xcode deployment target"}"#.to_string(),
+                        }],
+                        ttft_ms: Some(1),
+                        ..Default::default()
+                    },
+                    ChatResponse {
+                        content: "It is macOS 14.5.".to_string(),
+                        ttft_ms: Some(1),
+                        ..Default::default()
+                    },
+                ]
+                .into(),
+            ),
+        );
+        let executor = CountingExecutor::new();
+        let gate = ConfigurableTestGate::allow_all();
+        let mut req = test_req("turn:sf-1", Vec::new(), false);
+        req.user_text = "What macOS deployment target was in Xcode?".to_string();
+
+        let outcome = harness.run_turn(req, &provider, &executor, &gate, None, None, None);
+        assert_eq!(outcome.receipts.len(), 1);
+        assert_eq!(outcome.receipts[0].tool_name, "context__recall");
+        assert!(outcome.receipts[0].output["count"].as_u64().unwrap_or(0) >= 1);
+        assert!(
+            outcome.receipts[0].output["screen_fact_hits"]
+                .as_array()
+                .map(|a| !a.is_empty())
+                .unwrap_or(false),
+            "context__recall must return matching screen_facts via recall_multi_query"
+        );
+        let zone0_after = (*harness.compiled_tier0_prefix("xdive")).clone();
+        assert_eq!(zone0_before, zone0_after, "Zone 0 must stay byte-identical");
+        let first_prompt = captured_prompts.lock().unwrap()[0].clone();
+        assert!(
+            first_prompt.contains("<recalled_memory_context zone=\"3\""),
+            "Zone 3 must include recalled screen fact context"
+        );
+        assert!(first_prompt.contains("14.5"));
     }
 }

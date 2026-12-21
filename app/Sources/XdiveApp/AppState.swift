@@ -3390,11 +3390,42 @@ final class AppState: ObservableObject {
               let rows = root["events"] as? [[String: Any]] else {
             return
         }
-        var claimedIndices = Set<Int>()
+        // Collapse duplicate rows emitted for the same turn (e.g., client POST + live.transcript echo
+        // with different IDs within the dedup window) so hydration never renders two bubbles for one prompt.
+        var dedupedRows: [[String: Any]] = []
         for row in rows {
             guard let text = row["text"] as? String else { continue }
             let modality = (row["modality"] as? String) ?? "typed"
             if modality == "decision" { continue }
+            let mine = (row["mine"] as? Bool) ?? ((row["actor_id"] as? String) == "user")
+            let partial = (row["partial"] as? Bool) ?? false
+            let ts = CoordinatorMessageDeduplicator.parseDaemonTimestamp(row["ts_iso"] as? String) ?? Date()
+            let norm = CoordinatorMessageDeduplicator.normalizedText(text)
+            if !norm.isEmpty,
+               let dupIdx = dedupedRows.lastIndex(where: { existing in
+                   let exMine = (existing["mine"] as? Bool) ?? ((existing["actor_id"] as? String) == "user")
+                   guard exMine == mine else { return false }
+                   let exText = (existing["text"] as? String) ?? ""
+                   let exNorm = CoordinatorMessageDeduplicator.normalizedText(exText)
+                   let exTs = CoordinatorMessageDeduplicator.parseDaemonTimestamp(existing["ts_iso"] as? String) ?? ts
+                   let exPartial = (existing["partial"] as? Bool) ?? false
+                   guard abs(exTs.timeIntervalSince(ts)) <= CoordinatorMessageDeduplicator.windowSeconds else {
+                       return false
+                   }
+                   return exNorm == norm || (exPartial && norm.hasPrefix(exNorm))
+               }) {
+                let existingPartial = (dedupedRows[dupIdx]["partial"] as? Bool) ?? false
+                if existingPartial && !partial {
+                    dedupedRows[dupIdx] = row
+                }
+                continue
+            }
+            dedupedRows.append(row)
+        }
+        var claimedIndices = Set<Int>()
+        for row in dedupedRows {
+            guard let text = row["text"] as? String else { continue }
+            let modality = (row["modality"] as? String) ?? "typed"
             let mine = (row["mine"] as? Bool) ?? ((row["actor_id"] as? String) == "user")
             let role = mine ? "user" : "assistant"
             let id = row["id"] as? String
@@ -3418,6 +3449,15 @@ final class AppState: ObservableObject {
                 excludingIndices: claimedIndices
             ) {
                 claimedIndices.insert(matchedIdx)
+            }
+        }
+        // If reopening recovered a finalized assistant reply after the latest user turn,
+        // clear any stale `.timedOut` ("No follow-up received") or expired active pill.
+        if let last = coordinatorMessages.last, !last.isUser, !last.partial {
+            if case .timedOut = coordinatorWorkingState {
+                finishCoordinatorTurn()
+            } else if let startedAt = coordinatorWorkingState.startedAt, last.timestamp >= startedAt {
+                finishCoordinatorTurn()
             }
         }
     }
@@ -4453,14 +4493,19 @@ final class AppState: ObservableObject {
     /// The planner context for the brain: the memory when on, else "".
     var memoryContext: String { companion.memoryEnabled ? memory.context() : "" }
 
-    func sendMemory() {
+    func sendMemory(allowEmpty: Bool = false) {
         guard status == .connected else { return }
-        session?.setMemory(memoryContext)
+        let context = memoryContext
+        let isEmpty = context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !allowEmpty && isEmpty {
+            return
+        }
+        session?.setMemory(context, clear: allowEmpty && isEmpty)
     }
 
     func clearMemory() {
         try? memory.clear()
-        sendMemory()
+        sendMemory(allowEmpty: true)
         objectWillChange.send()
     }
 

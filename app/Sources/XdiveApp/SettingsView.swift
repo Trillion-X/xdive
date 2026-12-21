@@ -402,7 +402,7 @@ struct SettingsView: View {
             case .history:
                 return ["history", "tasks", "runs", "log", "logs", "recent", "replay", "timing", "conversations"]
             case .profiles:
-                return ["profiles", "profile", "nickname", "voice signature", "face", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
+                return ["profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
                 return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
             case .models:
@@ -412,7 +412,7 @@ struct SettingsView: View {
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
-                return ["privacy", "private mode", "screen", "memory", "fts5", "3-tier", "long-horizon", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording"]
+                return ["privacy", "private mode", "screen", "memory", "fts5", "3-tier", "long-horizon", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
             case .about:
                 return ["about", "version", "diagnostic", "report", "support", "membership"]
             }
@@ -906,7 +906,7 @@ struct SettingsView: View {
                         .buttonStyle(SecondaryButton())
                         .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
                 }
-                SettingsRow(title: "Guided tour") {
+                SettingsRow(title: "Guided tour", subtitle: state.momentTourNote) {
                     HStack(spacing: 8) {
                         Button("Walk me through this") {
                             Task { await state.startMomentTour() }
@@ -1874,21 +1874,27 @@ struct SettingsView: View {
                 }
             }
 
-            SettingsRow(
-                title: "New note",
-                subtitle: appNotes.error,
-                subtitleColor: P.cutaway
-            ) {
+            SettingsRow(title: "New note") {
                 HStack(spacing: 8) {
                     ScreenLookTextField(placeholder: "One line, up to 200 chars", text: $noteText)
                         .frame(width: 210)
+                        .disabled(!appNotes.isAvailable)
                         .accessibilityLabel("New note")
                     Button("Add note") {
                         appNotes.add(app: noteApp, note: noteText) { ok in if ok { noteText = "" } }
                     }
                     .buttonStyle(SecondaryButton())
-                    .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!appNotes.isAvailable || appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            }
+            if let err = appNotes.error, !err.isEmpty {
+                Text(err)
+                    .font(T.caption)
+                    .foregroundStyle(P.cutaway)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                    .padding(.bottom, SettingsMetrics.rowVerticalPadding)
             }
         }
         .confirmationDialog(
@@ -1921,7 +1927,7 @@ struct SettingsView: View {
                         Text("xdive")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(P.ink)
-                        Text("Version \(Xdive.version) · Open source, model-agnostic")
+                        Text("Version \(Xdive.buildIdentity()) · Open source, model-agnostic")
                             .font(T.callout)
                             .foregroundStyle(P.ink2)
                     }

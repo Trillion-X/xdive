@@ -1745,33 +1745,57 @@ public final class StickerMediaPickerModel: ObservableObject {
     @Published public var errorMessage: String?
 
     public let daemonBaseURL: String
+    private let dataLoader: (URL) async throws -> (Data, URLResponse)
     private var debounceTask: Task<Void, Never>?
+    private var fetchGeneration: Int = 0
 
-    public init(daemonBaseURL: String = "http://127.0.0.1:8765") {
+    public init(
+        daemonBaseURL: String = "http://127.0.0.1:8765",
+        dataLoader: @escaping (URL) async throws -> (Data, URLResponse) = { url in
+            try await URLSession.shared.data(from: url)
+        }
+    ) {
         self.daemonBaseURL = daemonBaseURL
+        self.dataLoader = dataLoader
     }
 
-    public func scheduleFetch(immediate: Bool = false) {
+    public func selectTab(_ tab: StickerMediaPickerTab) {
+        let changed = selectedTab != tab
+        selectedTab = tab
+        if changed {
+            scheduleFetch(immediate: true, clearExisting: true)
+        } else {
+            scheduleFetch(immediate: true, clearExisting: false)
+        }
+    }
+
+    public func scheduleFetch(immediate: Bool = false, clearExisting: Bool = true) {
         debounceTask?.cancel()
+        fetchGeneration += 1
+        let generation = fetchGeneration
         guard selectedTab.isRemoteTab else {
+            remoteResults = []
             isLoading = false
             errorMessage = nil
             return
         }
         let tab = selectedTab
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clearExisting {
+            remoteResults = []
+        }
+        errorMessage = nil
+        isLoading = true
         debounceTask = Task { [weak self] in
             if !immediate {
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
-            guard !Task.isCancelled, let self else { return }
-            await self.fetchRemote(kind: tab.rawValue, query: query)
+            guard !Task.isCancelled, let self, self.fetchGeneration == generation else { return }
+            await self.fetchRemote(kind: tab.rawValue, query: query, generation: generation)
         }
     }
 
-    private func fetchRemote(kind: String, query: String) async {
-        isLoading = true
-        errorMessage = nil
+    private func fetchRemote(kind: String, query: String, generation: Int) async {
         var comps = URLComponents(string: "\(daemonBaseURL)/api/stickers/\(query.isEmpty ? "trending" : "search")")
         var qItems: [URLQueryItem] = [
             URLQueryItem(name: "kind", value: kind),
@@ -1782,23 +1806,29 @@ public final class StickerMediaPickerModel: ObservableObject {
         }
         comps?.queryItems = qItems
         guard let url = comps?.url else {
-            isLoading = false
+            if fetchGeneration == generation {
+                remoteResults = []
+                isLoading = false
+            }
             return
         }
 
         do {
-            let (data, resp) = try await URLSession.shared.data(from: url)
-            guard !Task.isCancelled else { return }
+            let (data, resp) = try await dataLoader(url)
+            guard !Task.isCancelled, fetchGeneration == generation else { return }
             guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                remoteResults = []
                 isLoading = false
                 errorMessage = "Could not load live \(kind)s right now."
                 return
             }
             let decoded = try JSONDecoder().decode(StickerSearchEnvelope.self, from: data)
             remoteResults = decoded.items ?? []
+            errorMessage = nil
             isLoading = false
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, fetchGeneration == generation {
+                remoteResults = []
                 isLoading = false
                 errorMessage = "Live \(kind) search unavailable."
             }
@@ -1874,9 +1904,8 @@ public struct StickerGifMemePickerView: View {
                     let isHovered = hoveredTab == tab
                     Button {
                         withAnimation(Theme.Motion.snappy) {
-                            model.selectedTab = tab
+                            model.selectTab(tab)
                         }
-                        model.scheduleFetch(immediate: true)
                     } label: {
                         Text(tab.title)
                             .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
@@ -1951,7 +1980,7 @@ public struct StickerGifMemePickerView: View {
             // Content grid
             ScrollView(.vertical, showsIndicators: true) {
                 if model.selectedTab.isRemoteTab {
-                    if model.isLoading && model.remoteResults.isEmpty {
+                    if model.isLoading {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("Loading \(model.selectedTab == .gifs ? "animated GIFs" : "viral memes")...")
@@ -1960,7 +1989,8 @@ public struct StickerGifMemePickerView: View {
                         }
                         .frame(maxWidth: .infinity, minHeight: 120)
                     } else if model.remoteResults.isEmpty {
-                        Text(model.errorMessage ?? "No results yet. Try another search.")
+                        let q = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Text(model.errorMessage ?? (q.isEmpty ? "No results." : "No results for \"\(q)\"."))
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.Palette.ink3)
                             .frame(maxWidth: .infinity, minHeight: 120)

@@ -279,17 +279,21 @@ public final class Executor {
     }
 
     /// Target app's visible window containing `point` (if given), else its frontmost visible window.
+    /// Prefers normal/app-sheet layers (`0..<20`), and falls back to app-owned floating/launcher
+    /// panels (`20...105`, e.g. `NSWindow.Level.popUpMenu` / `Skydive Launcher` at layer 104).
     static func backgroundWindow(
         for pid: pid_t,
         at point: CGPoint?,
         in info: [[String: Any]]
     ) -> BackgroundWindow? {
         var fallback: BackgroundWindow?
+        var panelPointMatch: BackgroundWindow?
+        var panelFallback: BackgroundWindow?
         for w in info {
             guard let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   owner == pid,
                   let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue,
-                  layer >= 0, layer < 20,
+                  layer >= 0, layer <= 105,
                   let wid = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
                   let b = w[kCGWindowBounds as String] as? [String: CGFloat]
             else { continue }
@@ -297,10 +301,15 @@ public final class Executor {
             let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
             guard r.width > 0, r.height > 0 else { continue }
             let cand = BackgroundWindow(pid: pid, wid: wid, bounds: r)
-            if let point, r.contains(point) { return cand }
-            if fallback == nil { fallback = cand }
+            if layer < 20 {
+                if let point, r.contains(point) { return cand }
+                if fallback == nil { fallback = cand }
+            } else {
+                if let point, r.contains(point), panelPointMatch == nil { panelPointMatch = cand }
+                if panelFallback == nil { panelFallback = cand }
+            }
         }
-        return fallback
+        return panelPointMatch ?? fallback ?? panelFallback
     }
 
     static func liveBackgroundWindow(for pid: pid_t, at point: CGPoint?) -> BackgroundWindow? {

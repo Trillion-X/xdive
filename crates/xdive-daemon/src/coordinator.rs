@@ -25,8 +25,9 @@ use coordinate_tools_and_turns::{
     is_loopback_host, parse_http_or_https_url,
     redact_before_truncate, strip_hidden_thinking, CoordinatorEvent, CoordinatorHarness,
     EndpointSpec, EventObserver, HarnessConfig, OpenAiCompatibleProvider, RunStatus,
-    ToolExecutionInput, ToolExecutor, ToolPolicyEvalRequest, ToolPolicyGate, ToolPolicyVerdict,
-    TurnCancelToken, TurnOutcome, TurnRequest, VerifiedSpeaker, EVENT_STEP_STARTED,
+    ScreenFactInput, ToolExecutionInput, ToolExecutor, ToolPolicyEvalRequest, ToolPolicyGate,
+    ToolPolicyVerdict, TurnCancelToken, TurnOutcome, TurnRequest, VerifiedSpeaker,
+    EVENT_STEP_STARTED,
     EVENT_TOOL_APPROVAL_REQUIRED, EVENT_TOOL_CALL, EVENT_TURN_CANCELLED, EVENT_TURN_COMPLETED,
     EVENT_TURN_FAILED, EVENT_TURN_STARTED,
 };
@@ -91,6 +92,8 @@ pub struct CoordinatorSettings {
     pub tts_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_engine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
 }
@@ -199,16 +202,20 @@ impl CoordinatorRuntime {
 
         // Mount `mount-system-context-by-pointer` Decide-Once manager so BOTH typed AND voice
         // turns see the user's real pointer-mounted system context with ZERO hot-path disk reads!
-        let workspace_dir = std::env::var_os("XDIVE_WORKSPACE_DIR")
+        // Never pass filesystem root `/` (which macOS LaunchServices uses as cwd for `.app` bundles).
+        let env_workspace = std::env::var_os("XDIVE_WORKSPACE_DIR")
             .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                if cfg!(test) {
-                    None
-                } else {
-                    std::env::current_dir().ok()
-                }
-            });
+            .map(PathBuf::from);
+        let cwd_workspace = if cfg!(test) {
+            None
+        } else {
+            std::env::current_dir().ok()
+        };
+        let workspace_dir = resolve_workspace_dir(
+            env_workspace,
+            settings.workspace_dir.as_deref(),
+            cwd_workspace,
+        );
         let (tokens, env_overrides) = if cfg!(test) {
             let isolated_data = data_dir
                 .map(Path::to_path_buf)
@@ -233,6 +240,7 @@ impl CoordinatorRuntime {
             Vec::new(),
             env_overrides,
         ));
+        context_mounts.set_watcher_refresh_debounce(Duration::from_secs(5));
         if !cfg!(test) {
             context_mounts.start_watcher();
         }
@@ -1387,6 +1395,12 @@ impl CoordinatorRuntime {
         let executor = DaemonToolExecutor::new(Arc::clone(state));
         let policy_gate = DaemonPolicyGate::new(Arc::clone(state), true);
 
+        if !ephemeral_silent {
+            if let Ok(mut m) = self.metrics.lock() {
+                m.turns_started += 1;
+            }
+        }
+
         let outcome = self.harness.run_turn(
             turn_req,
             &self.provider,
@@ -1397,7 +1411,190 @@ impl CoordinatorRuntime {
             Some(Box::new(on_text_delta)),
         );
         self.note_llm_touch();
+
+        if !ephemeral_silent {
+            if let Ok(mut m) = self.metrics.lock() {
+                if outcome.error.is_some() {
+                    m.turns_failed += 1;
+                    m.last_error = outcome.error.clone();
+                } else {
+                    m.turns_completed += 1;
+                    m.last_error = None;
+                }
+                m.last_ttft_ms = outcome.ttft_ms.or(Some(outcome.total_ms));
+                m.last_total_ms = Some(outcome.total_ms);
+                m.last_model = Some(endpoint.model);
+                m.last_endpoint = Some(endpoint.base_url);
+            }
+        }
         Ok(outcome)
+    }
+
+    /// Record a promoted speculative voice turn into `ConversationMemory` and update metrics
+    /// (since the initial speculative execution ran with `ephemeral_silent = true` until FinalCommit).
+    pub fn record_promoted_voice_turn(
+        &self,
+        state: &DaemonState,
+        session_id: &str,
+        user_text: &str,
+        assistant_text: &str,
+        speaker_similarity: Option<f64>,
+        total_ms: u64,
+    ) {
+        if user_text.trim().is_empty() && assistant_text.trim().is_empty() {
+            return;
+        }
+        let speaker = resolve_verified_speaker(state, None, speaker_similarity);
+        let wal_seq = self.harness.wal.current_max_seq();
+        self.harness.memory.record_turn_detailed(
+            session_id,
+            wal_seq,
+            "voice",
+            speaker,
+            user_text,
+            assistant_text,
+            Vec::new(),
+            Vec::new(),
+        );
+        self.harness.compaction_worker.notify_if_over_watermark();
+        if let Ok(mut m) = self.metrics.lock() {
+            m.turns_started += 1;
+            m.turns_completed += 1;
+            m.last_total_ms = Some(total_ms);
+            m.last_error = None;
+        }
+    }
+
+    /// Record passive `screen_facts` into `coordinator-recall.sqlite3` whenever `observe` or
+    /// `elements` succeeds. Fail-closed password-app blocking, secret redaction
+    /// (`redact_before_truncate`), and `(session_id, app_name, frame_hash)` dedup are enforced
+    /// inside `ColdRecallIndex::record_screen_fact`.
+    pub fn record_screen_observation_fact(
+        &self,
+        session_id: &str,
+        op_name: &str,
+        args: &Map<String, Value>,
+        val: &Value,
+    ) {
+        let app_name = val
+            .get("target_app")
+            .or_else(|| val.get("app_name"))
+            .or_else(|| val.get("app"))
+            .or_else(|| args.get("app"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        // Fail closed: an untagged window must never bypass the sensitive-app blocklist.
+        if app_name.is_empty() {
+            return;
+        }
+        let window_title = val
+            .get("window_title")
+            .or_else(|| val.get("label"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let (fact_text, frame_hash) = match op_name {
+            "observe" => {
+                let seq = val.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+                let w = val.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+                let h = val.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                let mode = val.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+                let app_lbl = app_name.as_str();
+                let tasks_summary: Vec<String> = val
+                    .get("tasks")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .take(4)
+                            .filter_map(|t| {
+                                t.get("title")
+                                    .or_else(|| t.get("label"))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(String::from)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut text = format!(
+                    "Screen observed app={app_lbl} window={window_title} frame={seq} size={w}x{h} mode={mode}"
+                );
+                if !tasks_summary.is_empty() {
+                    text.push_str(&format!(" tasks={}", tasks_summary.join(", ")));
+                }
+                (text, format!("observe:{seq}:{app_lbl}:{window_title}"))
+            }
+            "elements" => {
+                let frame_seq = val.get("frame_seq").and_then(|v| v.as_u64()).unwrap_or(0);
+                let table_id = val.get("table_id").and_then(|v| v.as_str()).unwrap_or("");
+                let snippets: Vec<String> = val
+                    .get("elements")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|el| {
+                                let role = el.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                                let lbl = el
+                                    .get("title")
+                                    .or_else(|| el.get("label"))
+                                    .or_else(|| el.get("description"))
+                                    .or_else(|| el.get("value"))
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())?;
+                                let short = redact_before_truncate(lbl, 60);
+                                if role.is_empty() {
+                                    Some(short)
+                                } else {
+                                    Some(format!("{role}:{short}"))
+                                }
+                            })
+                            .take(18)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if snippets.is_empty() {
+                    return;
+                }
+                let app_lbl = app_name.as_str();
+                let text = format!(
+                    "UI elements app={app_lbl} window={window_title}: {}",
+                    snippets.join(" | ")
+                );
+                let hash = if !table_id.is_empty() {
+                    format!("elements:{table_id}:{frame_seq}")
+                } else {
+                    format!("elements:{frame_seq}:{}", snippets.len())
+                };
+                (text, hash)
+            }
+            _ => return,
+        };
+
+        let captured_at_ms = val
+            .get("ts_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_else(|| crate::state::now_epoch_ms().max(0) as u64);
+        let effective_session = val
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(session_id);
+        let input = ScreenFactInput::new(
+            effective_session,
+            app_name,
+            window_title,
+            fact_text,
+            frame_hash,
+            captured_at_ms,
+            self.harness.wal.current_max_seq(),
+        );
+        let _ = self.harness.recall.record_screen_fact(&input);
     }
 }
 
@@ -3147,6 +3344,40 @@ fn load_settings_file(path: &Path) -> Option<CoordinatorSettings> {
     serde_json::from_str::<CoordinatorSettings>(&raw).ok()
 }
 
+/// Resolve workspace directory from (1) `XDIVE_WORKSPACE_DIR`, (2) optional `workspace_dir`
+/// in `coordinator-config.json` (expanding leading `~/`), (3) process cwd ONLY if it is
+/// not filesystem root `/` (macOS LaunchServices launches `.app` bundles with cwd = `/`).
+pub(crate) fn resolve_workspace_dir(
+    env_workspace: Option<PathBuf>,
+    config_workspace: Option<&str>,
+    cwd: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(p) = env_workspace {
+        if p != Path::new("/") && !p.as_os_str().is_empty() {
+            return Some(p);
+        }
+    }
+    if let Some(raw) = config_workspace.map(str::trim).filter(|s| !s.is_empty()) {
+        let expanded = if let Some(rest) = raw.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|h| h.join(rest))
+                .unwrap_or_else(|| PathBuf::from(raw))
+        } else {
+            PathBuf::from(raw)
+        };
+        if expanded != Path::new("/") && expanded.is_dir() {
+            return Some(expanded);
+        }
+    }
+    if let Some(p) = cwd {
+        if p != Path::new("/") && !p.as_os_str().is_empty() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 pub fn clean_human_actor_name(raw: &str) -> Option<String> {
     let mut cleaned = raw.trim().to_string();
     if cleaned.is_empty() {
@@ -4219,5 +4450,146 @@ mod tests {
             lower.contains("1 to 3 short"),
             "must enforce concise conversational length: {prompt}"
         );
+    }
+
+    #[test]
+    fn resolve_workspace_dir_rejects_root_and_prefers_env_then_config() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive-ws-resolve-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        // LaunchServices cwd = `/` with no env/config => None (never scan `/`).
+        assert_eq!(
+            resolve_workspace_dir(None, None, Some(PathBuf::from("/"))),
+            None
+        );
+        // Config workspace_dir wins when env is unset and cwd = `/`.
+        assert_eq!(
+            resolve_workspace_dir(None, tmp.to_str(), Some(PathBuf::from("/"))),
+            Some(tmp.clone())
+        );
+        // Env wins over config.
+        let env_dir = tmp.join("env-ws");
+        fs::create_dir_all(&env_dir).unwrap();
+        assert_eq!(
+            resolve_workspace_dir(Some(env_dir.clone()), tmp.to_str(), Some(PathBuf::from("/"))),
+            Some(env_dir)
+        );
+        // Config `/` is also rejected.
+        assert_eq!(
+            resolve_workspace_dir(None, Some("/"), Some(PathBuf::from("/"))),
+            None
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn record_screen_observation_fact_stores_dedups_and_blocks_password_apps() {
+        let state = make_isolated_test_state();
+        let rt = state.coordinator_runtime();
+        let args = Map::new();
+
+        // 1. Allowed app stores cleanly and dedups repeated frame_hash.
+        let xcode_obs = json!({
+            "seq": 77,
+            "width": 1440,
+            "height": 900,
+            "mode": "watch",
+            "target_app": "Xcode",
+            "label": "Build Settings — Release",
+            "ts_ms": 1_700_000_000_000_u64,
+        });
+        rt.record_screen_observation_fact("sess:test", "observe", &args, &xcode_obs);
+        rt.record_screen_observation_fact("sess:test", "observe", &args, &xcode_obs);
+        assert_eq!(rt.harness().recall.screen_fact_count(true), 1);
+
+        // 2. Elements snapshot with secret gets redacted and stored.
+        let elems_val = json!({
+            "frame_seq": 78,
+            "table_id": "tbl_1",
+            "target_app": "Terminal",
+            "label": "zsh",
+            "elements": [
+                { "role": "AXButton", "title": "Run Build" },
+                { "role": "AXTextField", "value": "sk-proj-1234567890abcdef1234567890abcdef" }
+            ]
+        });
+        rt.record_screen_observation_fact("sess:test", "elements", &args, &elems_val);
+        assert_eq!(rt.harness().recall.screen_fact_count(true), 2);
+        let hits = rt.harness().recall.recall_multi_query("Run Build Terminal", 5);
+        assert!(!hits.is_empty());
+        assert!(
+            !hits[0].text.contains("sk-proj-1234567890abcdef"),
+            "secrets must be redacted before storage"
+        );
+
+        // 3. Password-manager app is fail-closed blocked.
+        let pw_obs = json!({
+            "seq": 79,
+            "width": 1200,
+            "height": 800,
+            "mode": "watch",
+            "target_app": "1Password",
+            "label": "Vault — Logins",
+            "ts_ms": 1_700_000_000_100_u64,
+        });
+        rt.record_screen_observation_fact("sess:test", "observe", &args, &pw_obs);
+        assert_eq!(
+            rt.harness().recall.screen_fact_count(true),
+            2,
+            "sensitive password app must NOT be stored"
+        );
+
+        // 4. Untagged elements/observe snapshot (empty app_name) fails closed.
+        let untagged_elems = json!({
+            "frame_seq": 80,
+            "table_id": "tbl_untagged",
+            "target_app": "   ",
+            "label": "Untitled",
+            "elements": [
+                { "role": "AXTextField", "value": "Master Secret Password" }
+            ]
+        });
+        rt.record_screen_observation_fact("sess:test", "elements", &args, &untagged_elems);
+        let missing_app_obs = json!({
+            "seq": 81,
+            "width": 1200,
+            "height": 800,
+            "mode": "watch",
+            "label": "Untitled",
+            "ts_ms": 1_700_000_000_200_u64,
+        });
+        rt.record_screen_observation_fact("sess:test", "observe", &args, &missing_app_obs);
+        assert_eq!(
+            rt.harness().recall.screen_fact_count(true),
+            2,
+            "untagged window with empty app_name must fail closed (0 rows written)"
+        );
+    }
+
+    #[test]
+    fn record_promoted_voice_turn_persists_memory_and_updates_metrics() {
+        let state = make_isolated_test_state();
+        let rt = state.coordinator_runtime();
+        let turns_before = rt.harness().memory.turn_count();
+        let started_before = rt.metrics.lock().unwrap().turns_started;
+        let completed_before = rt.metrics.lock().unwrap().turns_completed;
+
+        rt.record_promoted_voice_turn(
+            &state,
+            "rust-sess-123",
+            "What time is it in Tokyo?",
+            "It is 9 PM in Tokyo.",
+            Some(0.88),
+            142,
+        );
+        assert_eq!(rt.harness().memory.turn_count(), turns_before + 1);
+        let m = rt.metrics.lock().unwrap();
+        assert_eq!(m.turns_started, started_before + 1);
+        assert_eq!(m.turns_completed, completed_before + 1);
+        assert_eq!(m.last_total_ms, Some(142));
     }
 }

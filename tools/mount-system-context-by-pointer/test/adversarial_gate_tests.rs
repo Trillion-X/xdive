@@ -806,3 +806,92 @@ fn legacy_stack_instructions_user_mounts_and_static_hygiene() {
     assert!(patched_toml.contains("# Keep comment"));
     assert!(patched_toml.contains("[mcp_servers.xdive]"));
 }
+
+#[test]
+fn unrelated_data_dir_writes_do_not_trigger_recompile_and_root_workspace_is_ignored() {
+    let sb = TempSandbox::new("noisy-data-dir");
+    fs::write(
+        sb.data_dir.join("coordinator-instructions.md"),
+        "- Keep Zone 0 frozen.\n",
+    )
+    .unwrap();
+    // Simulate LaunchServices setting workspace = `/`
+    let mut root_tokens = sb.tokens();
+    root_tokens.workspace = Some(PathBuf::from("/"));
+
+    let catalog = ContextSourcesCatalog::from_embedded_default();
+    let mgr = ContextMountManager::new(catalog, root_tokens, Vec::new(), EnvOverrides::isolated());
+    mgr.set_watcher_refresh_debounce(Duration::from_millis(20));
+    let baseline = mgr.compiled_prefix();
+    assert!(baseline.inline_standing_rules.contains("Keep Zone 0 frozen."));
+    assert!(
+        !mgr.list_mounts()
+            .iter()
+            .any(|m| m.mount_id.starts_with("workspace-")),
+        "filesystem root `/` must never be scanned as a workspace"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        mgr.start_watcher();
+        std::thread::sleep(Duration::from_millis(30));
+        let before = mgr.metrics();
+        for i in 0..5 {
+            fs::write(
+                sb.data_dir.join("wal-checkpoint.json"),
+                format!(r#"{{"epoch":{i}}}"#),
+            )
+            .unwrap();
+            fs::write(
+                sb.data_dir.join("coordinator-turns.jsonl"),
+                format!(r#"{{"seq":{i}}}"#),
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            let p = mgr.compiled_prefix();
+            assert_eq!(p.generation, baseline.generation);
+            assert_eq!(p.prefix_multihash, baseline.prefix_multihash);
+        }
+        let after = mgr.metrics();
+        assert_eq!(
+            after.prefix_compile_count, before.prefix_compile_count,
+            "noisy sibling writes in data_dir must trigger ZERO prefix recompiles"
+        );
+        assert_eq!(
+            after.disk_read_count, before.disk_read_count,
+            "noisy sibling writes in data_dir must trigger ZERO disk reads"
+        );
+    }
+}
+
+#[test]
+fn skill_root_directory_itself_is_tracked_in_dynamic_dirs() {
+    let sb = TempSandbox::new("skill-root-dynamic");
+    let skills_root = sb.home.join(".agents").join("skills");
+    fs::create_dir_all(&skills_root).unwrap();
+    // Start with an empty skill_root (no SKILL.md files discovered yet).
+    let catalog = ContextSourcesCatalog::from_embedded_default();
+    let cache = mount_system_context_by_pointer::ContextCache::new(
+        catalog,
+        sb.tokens(),
+        Vec::new(),
+        EnvOverrides::isolated(),
+    );
+    let canon_skills_root = fs::canonicalize(&skills_root).unwrap();
+    assert!(
+        cache.has_change_in_dirs(&[canon_skills_root.clone()]),
+        "empty skill_root directory itself must be tracked in next_dynamic so new skill folders trigger refresh"
+    );
+
+    // Dropping a brand-new skill folder inside skill_root must mount it on refresh.
+    let new_skill_dir = skills_root.join("fresh-skill");
+    fs::create_dir_all(&new_skill_dir).unwrap();
+    fs::write(
+        new_skill_dir.join("SKILL.md"),
+        "---\nname: fresh-skill\ndescription: Newly dropped skill\n---\n# Fresh Skill\n",
+    )
+    .unwrap();
+    let updated = cache.refresh();
+    assert!(updated.pointer_index_text.contains("fresh-skill"));
+    assert!(cache.has_change_in_dirs(&[canon_skills_root]));
+}

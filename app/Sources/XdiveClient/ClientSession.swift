@@ -1091,9 +1091,15 @@ public final class ClientSession {
         send(EventType.agentName, AgentName(id: id, name: name.prefixScalars(64)))  // the brain refuses longer
     }
 
-    /// Planner context from the local memory ("" clears it on the brain).
-    public func setMemory(_ text: String) {
-        send(EventType.memorySet, ["text": text.prefixScalars(WireLimits.memoryChars)])  // the brain refuses longer
+    /// Planner context from the local memory (pass `clear: true` to clear it on the brain).
+    public func setMemory(_ text: String, clear: Bool = false) {
+        var payload: [String: JSONValue] = [
+            "text": .string(text.prefixScalars(WireLimits.memoryChars)),  // the brain refuses longer
+        ]
+        if clear {
+            payload["clear"] = .bool(true)
+        }
+        send(EventType.memorySet, payload)
     }
 
     /// The voice each agent's `say` lines are spoken in, by the name the agent

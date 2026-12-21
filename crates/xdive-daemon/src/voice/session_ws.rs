@@ -279,6 +279,7 @@ struct QueuedTurn {
     stt_ms: f64,
     gate_ms: f64,
     gate_score: f64,
+    speaker_similarity: Option<f64>,
     t_pipeline: Instant,
     promoted_speculative: Option<PromotedSpeculativeDelivery>,
 }
@@ -497,6 +498,7 @@ fn execute_queued_turn(
             job.stt_ms,
             job.gate_ms,
             job.gate_score,
+            job.speaker_similarity,
             job.t_pipeline,
             tts_playing,
             tts_active_speakers,
@@ -517,6 +519,7 @@ fn execute_queued_turn(
             job.stt_ms,
             job.gate_ms,
             job.gate_score,
+            job.speaker_similarity,
             job.t_pipeline,
             tts_playing,
             tts_active_speakers,
@@ -1606,7 +1609,7 @@ fn handle_text_frame(
                 .computer_rpc()
                 .attach_session_owned(&sess.session_id, sess.is_owner, rpc_tx.clone());
             if sess.is_owner || !state.computer_rpc().has_active_session() {
-                state.computer_rpc().sync_session_config(
+                let _ = state.computer_rpc().sync_session_config(
                     Some(&sess.mode),
                     sess.target_app.as_deref(),
                     data.get("drive_consent").and_then(|v| v.as_bool()),
@@ -2085,6 +2088,7 @@ fn handle_text_frame(
                 stt_ms: 0.0,
                 gate_ms: 0.0,
                 gate_score: 1.0,
+                speaker_similarity: None,
                 t_pipeline: Instant::now(),
                 promoted_speculative: None,
             });
@@ -2189,8 +2193,8 @@ fn handle_text_frame(
                 state.tts_echo().set_vqe_backend(vqe);
             }
             if let Some(dc) = data.get("drive_consent").and_then(|v| v.as_bool()) {
-                state.computer_rpc().sync_session_config(None, None, Some(dc));
-                if !dc {
+                let revoked = state.computer_rpc().sync_session_config(None, None, Some(dc));
+                if revoked {
                     let _ = state.computer_rpc().op_cancel(&Map::new());
                 }
             }
@@ -2273,16 +2277,9 @@ fn handle_text_frame(
         }
 
         "memory.set" => {
-            let mem = data.get("text").or_else(|| data.get("memory")).cloned().unwrap_or(Value::String(String::new()));
-            if mem.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) {
-                crate::voice::fast_reply::clear_voice_history();
-                state.coordinator_runtime().harness().memory.clear();
+            if let Some(obj) = data.as_object() {
+                handle_memory_set(state, obj);
             }
-            let _ = fs::write(
-                state.data_dir_resolved().join("memory.json"),
-                serde_json::to_string_pretty(&json!({ "memory": mem, "updated_at_ms": now_epoch_ms() }))
-                    .unwrap_or_default(),
-            );
         }
 
         "routines.set" => {
@@ -2665,6 +2662,7 @@ fn spawn_ai_interjection_turn(
     tts_playing: Arc<AtomicBool>,
     tts_active_speakers: Arc<AtomicU64>,
     barge_in_cancel: Arc<AtomicBool>,
+    owner_score: Option<f64>,
     interj: AiInterjectionReady,
 ) {
     if interj.max_interjection_words == 0 {
@@ -2700,7 +2698,7 @@ fn spawn_ai_interjection_turn(
                 &state,
                 &session_id,
                 &prompt,
-                None,
+                owner_score,
                 vec![
                     SPECULATIVE_TAINT_TAG.to_string(),
                     "ai_interjection_check".to_string(),
@@ -2720,7 +2718,7 @@ fn spawn_ai_interjection_turn(
                 return;
             }
             let trimmed = outcome.final_text.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("SKIP") {
+            if should_drop_interjection_text(trimmed) {
                 return;
             }
             let capped = cap_interjection_words(trimmed, interj.max_interjection_words);
@@ -2977,6 +2975,7 @@ fn spawn_early_pause_worker(
                         Arc::clone(&tts_playing),
                         Arc::clone(&tts_active_speakers),
                         Arc::clone(&barge_in_cancel),
+                        owner_score,
                         interj,
                     );
                 }
@@ -3074,7 +3073,7 @@ fn spawn_early_pause_worker(
                                             &state_exec,
                                             &sid_exec,
                                             &text,
-                                            None,
+                                            owner_score,
                                             taint_sources,
                                             None,
                                             None,
@@ -3429,7 +3428,8 @@ fn spawn_audio_turn_worker(
             // strict FIFO `turn_worker` (`execute_queued_turn`) so out-of-order STT completions can
             // NEVER put user turns backwards or after an agent reply!
             let gate_ms = gate_res.as_ref().map(|g| g.latency_ms).unwrap_or(0.0);
-            let gate_score = gate_res.as_ref().and_then(|g| g.score).unwrap_or(1.0);
+            let speaker_similarity = gate_res.as_ref().and_then(|g| g.score);
+            let gate_score = speaker_similarity.unwrap_or(0.0);
             let queue_epoch = ticket.epoch();
             match resolve_final_commit_dispatch_text(&transcript, promo.as_ref(), &promoted_texts) {
                 None => {
@@ -3447,6 +3447,7 @@ fn spawn_audio_turn_worker(
                             stt_ms,
                             gate_ms,
                             gate_score,
+                            speaker_similarity,
                             t_pipeline,
                             promoted_speculative: Some(pd),
                         });
@@ -3468,6 +3469,7 @@ fn spawn_audio_turn_worker(
                         stt_ms,
                         gate_ms,
                         gate_score,
+                        speaker_similarity,
                         t_pipeline,
                         promoted_speculative: None,
                     });
@@ -3492,6 +3494,7 @@ fn deliver_promoted_speculative_turn(
     stt_ms: f64,
     gate_ms: f64,
     gate_score: f64,
+    speaker_similarity: Option<f64>,
     t_pipeline: Instant,
     tts_playing: &Arc<AtomicBool>,
     tts_active_speakers: &Arc<AtomicU64>,
@@ -3515,6 +3518,17 @@ fn deliver_promoted_speculative_turn(
         }
         SpeculativeWaitOutcome::Ready(Ok(final_text)) if !final_text.trim().is_empty() => {
             let trimmed = final_text.trim().to_string();
+            // Record promoted speculative turn into ConversationMemory now that FinalCommit
+            // verified it verbatim (the speculative run itself stayed ephemeral until promoted!).
+            let promoted_total_ms = t_pipeline.elapsed().as_millis() as u64;
+            state.coordinator_runtime().record_promoted_voice_turn(
+                state,
+                session_id,
+                &promoted.fallback_text,
+                &trimmed,
+                speaker_similarity,
+                promoted_total_ms,
+            );
             let voice_rt = state.voice_runtime();
             let coord_settings = state.coordinator_runtime().current_settings();
             let mut tts_first_ms = 0.0f64;
@@ -3639,6 +3653,7 @@ fn deliver_promoted_speculative_turn(
                 stt_ms,
                 gate_ms,
                 gate_score,
+                speaker_similarity,
                 t_pipeline,
                 tts_playing,
                 tts_active_speakers,
@@ -3663,6 +3678,7 @@ fn run_routed_reply(
     stt_ms: f64,
     gate_ms: f64,
     gate_score: f64,
+    speaker_similarity: Option<f64>,
     t_pipeline: Instant,
     tts_playing: &Arc<AtomicBool>,
     tts_active_speakers: &Arc<AtomicU64>,
@@ -3810,6 +3826,8 @@ fn run_routed_reply(
     let _speaker_guard = TtsSpeakerGuard::acquire_observer(tts_playing, tts_active_speakers);
     let outcome = voice_rt.fast_reply().execute_turn(
         state,
+        session_id,
+        speaker_similarity,
         &decision,
         voice_override,
         tts_playing,
@@ -4001,10 +4019,22 @@ fn dispatch_live_tool(
     map: &Map<String, Value>,
 ) -> Result<Value, (String, bool)> {
     match tool_name {
-        "observe" => state
-            .computer_rpc()
-            .op_observe(map)
-            .map_err(|e| (e.message().to_string(), false)),
+        "observe" => {
+            let res = state
+                .computer_rpc()
+                .op_observe(map)
+                .map_err(|e| (e.message().to_string(), false));
+            if let Ok(ref val) = res {
+                let sid = val
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ws");
+                state
+                    .coordinator_runtime()
+                    .record_screen_observation_fact(sid, "observe", map, val);
+            }
+            res
+        }
         "find" => state
             .computer_rpc()
             .op_find(state, map)
@@ -4017,10 +4047,22 @@ fn dispatch_live_tool(
             .computer_rpc()
             .op_resolve_ladder(map)
             .map_err(|e| (e.message().to_string(), false)),
-        "elements" => state
-            .computer_rpc()
-            .op_elements(map)
-            .map_err(|e| (e.message().to_string(), false)),
+        "elements" => {
+            let res = state
+                .computer_rpc()
+                .op_elements(map)
+                .map_err(|e| (e.message().to_string(), false));
+            if let Ok(ref val) = res {
+                let sid = val
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ws");
+                state
+                    .coordinator_runtime()
+                    .record_screen_observation_fact(sid, "elements", map, val);
+            }
+            res
+        }
         "act" => match state.computer_rpc().op_act(state, map) {
             Ok(val) => {
                 if is_policy_or_user_denial_value(&val) {
@@ -4041,6 +4083,51 @@ fn dispatch_live_tool(
             .map_err(|e| (e.message().to_string(), false)),
         other => Err((format!("unknown tool: {other}"), false)),
     }
+}
+
+/// Handle `memory.set` safely: empty `text` WITHOUT explicit `"clear": true` is a no-op
+/// so reconnecting clients sending `memory.set: ""` never wipe restored `ConversationMemory`
+/// or `epoch_id`! Returns `true` only when memory was explicitly cleared.
+pub(crate) fn handle_memory_set(state: &DaemonState, data: &Map<String, Value>) -> bool {
+    let explicit_clear = data.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mem = data
+        .get("text")
+        .or_else(|| data.get("memory"))
+        .cloned()
+        .unwrap_or(Value::String(String::new()));
+    let is_empty = mem.as_str().map(|s| s.trim().is_empty()).unwrap_or(false);
+
+    if explicit_clear {
+        crate::voice::fast_reply::clear_voice_history();
+        state.coordinator_runtime().harness().memory.clear();
+        let _ = fs::write(
+            state.data_dir_resolved().join("memory.json"),
+            serde_json::to_string_pretty(&json!({ "memory": "", "updated_at_ms": now_epoch_ms() }))
+                .unwrap_or_default(),
+        );
+        return true;
+    }
+    if is_empty {
+        return false;
+    }
+    let _ = fs::write(
+        state.data_dir_resolved().join("memory.json"),
+        serde_json::to_string_pretty(&json!({ "memory": mem, "updated_at_ms": now_epoch_ms() }))
+            .unwrap_or_default(),
+    );
+    false
+}
+
+/// Filter empty, `SKIP`, and step-ceiling probe fallback strings so `spawn_ai_interjection_turn`
+/// never pollutes chat history, TTS, or WS broadcasts with ceiling errors.
+pub(crate) fn should_drop_interjection_text(trimmed: &str) -> bool {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("SKIP") {
+        return true;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    low.contains("turn ceiling")
+        || low.starts_with("reached the ")
+        || (low.starts_with("completed ") && low.contains("verified tool step"))
 }
 
 fn persist_json_field(path: &std::path::Path, key: &str, value: Value) {
@@ -4103,6 +4190,7 @@ mod tests {
                 0.0,
                 0.0,
                 1.0,
+                None,
                 Instant::now(),
                 &tts_playing,
                 &tts_active_speakers,
@@ -4151,6 +4239,7 @@ mod tests {
             0.0,
             0.0,
             1.0,
+            None,
             Instant::now(),
             &tts_playing,
             &tts_active_speakers,
@@ -4505,6 +4594,7 @@ mod tests {
             12.0,
             8.0,
             0.9,
+            Some(0.9),
             Instant::now(),
             &tts_playing,
             &tts_active_speakers,
@@ -4557,6 +4647,7 @@ mod tests {
             0.0,
             0.0,
             1.0,
+            None,
             Instant::now(),
             &tts_playing,
             &tts_active_speakers,
@@ -4787,6 +4878,7 @@ mod tests {
             stt_ms: 5.0,
             gate_ms: 2.0,
             gate_score: 0.95,
+            speaker_similarity: Some(0.95),
             t_pipeline: Instant::now(),
             promoted_speculative: Some(PromotedSpeculativeDelivery {
                 clause_id: "c2".to_string(),
@@ -4811,6 +4903,7 @@ mod tests {
             stt_ms: 15.0,
             gate_ms: 3.0,
             gate_score: 0.95,
+            speaker_similarity: Some(0.95),
             t_pipeline: Instant::now(),
             promoted_speculative: Some(PromotedSpeculativeDelivery {
                 clause_id: "c1".to_string(),
@@ -4901,6 +4994,7 @@ mod tests {
             stt_ms: 0.0,
             gate_ms: 0.0,
             gate_score: 1.0,
+            speaker_similarity: None,
             t_pipeline: Instant::now(),
             promoted_speculative: Some(PromotedSpeculativeDelivery {
                 clause_id: "old".to_string(),
@@ -4975,6 +5069,7 @@ mod tests {
             stt_ms: 0.0,
             gate_ms: 0.0,
             gate_score: 1.0,
+            speaker_similarity: None,
             t_pipeline: Instant::now(),
             promoted_speculative: None,
         });
@@ -5048,5 +5143,59 @@ mod tests {
         assert!(user_idx < agent_idx, "user transcript must precede agent ack: {envs:?}");
         assert!(agent_idx < live_off_idx, "agent ack must precede live.state off: {envs:?}");
         assert!(live_off_idx < done_idx, "live.state off must precede coordinator:done: {envs:?}");
+    }
+
+    #[test]
+    fn memory_set_empty_preserves_restored_memory_unless_clear_true() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive-memory-set-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.auto_approve_rules_path = tmp.join("auto-approve-rules.json");
+        let state = Arc::new(DaemonState::new(cfg));
+        let mem = state.coordinator_runtime().harness().memory.clone();
+        mem.record_turn("voice", None, "Remember blue widgets", "Got it, blue widgets.", Vec::new());
+        let saved_path = state.data_dir_resolved().join("memory.json");
+        fs::write(&saved_path, r#"{"memory":"keep me"}"#).unwrap();
+        let turns_before = mem.turn_count();
+        assert_eq!(turns_before, 1);
+
+        // 1. Empty `memory.set` without `clear: true` MUST be a no-op!
+        let mut empty_req = Map::new();
+        empty_req.insert("text".to_string(), Value::String("".to_string()));
+        assert!(!handle_memory_set(&state, &empty_req));
+        assert_eq!(mem.turn_count(), 1, "empty memory.set must preserve ConversationMemory");
+        assert!(
+            fs::read_to_string(&saved_path).unwrap().contains("keep me"),
+            "empty memory.set must not overwrite memory.json"
+        );
+
+        // 2. Explicit `clear: true` MUST clear memory!
+        let mut clear_req = Map::new();
+        clear_req.insert("text".to_string(), Value::String("".to_string()));
+        clear_req.insert("clear".to_string(), Value::Bool(true));
+        assert!(handle_memory_set(&state, &clear_req));
+        assert_eq!(mem.turn_count(), 0, "explicit clear: true must clear ConversationMemory");
+        assert_eq!(mem.epoch_id(), 0);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn interjection_drop_filter_rejects_ceiling_garbage_and_skip() {
+        assert!(should_drop_interjection_text(""));
+        assert!(should_drop_interjection_text("SKIP"));
+        assert!(should_drop_interjection_text("skip"));
+        assert!(should_drop_interjection_text(
+            "Reached the 1-step turn ceiling without completing additional actions."
+        ));
+        assert!(should_drop_interjection_text(
+            "Completed 1 verified tool step(s) and reached the 1-step turn ceiling."
+        ));
+        assert!(!should_drop_interjection_text("Watch out — that deletes main."));
     }
 }

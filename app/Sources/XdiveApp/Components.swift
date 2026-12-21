@@ -817,4 +817,27 @@ struct PopoverPlacement: Equatable {
             height: max(0, panelSize.height - shadowTop - shadowBottom)
         )
     }
+
+    /// Recomputes a window frame for `proposedSize` while pinning the TOP edge (`maxY`)
+    /// to `anchorTopY` (clamped inside `visibleFrame`), preventing AppKit bottom-left
+    /// origin resizing from dropping the menu-bar popover downward on collapse/shrink.
+    static func framePreservingTopEdge(
+        currentMinX: CGFloat,
+        proposedSize: CGSize,
+        anchorTopY: CGFloat,
+        visibleFrame: CGRect,
+        edgeMargin: CGFloat = screenEdgeMargin
+    ) -> CGRect {
+        let clampedTopY = min(anchorTopY, visibleFrame.maxY).rounded()
+        let maxHeight = max(0, clampedTopY - visibleFrame.minY)
+        let height = min(max(0, proposedSize.height), maxHeight)
+        let width = min(max(0, proposedSize.width), visibleFrame.width)
+        let insetX: CGFloat = visibleFrame.width >= width + edgeMargin * 2 ? edgeMargin : 0
+        let minAllowedX = visibleFrame.minX + insetX
+        let maxAllowedX = visibleFrame.maxX - insetX - width
+        let minX: CGFloat = minAllowedX <= maxAllowedX
+            ? min(max(currentMinX.rounded(), minAllowedX), maxAllowedX)
+            : visibleFrame.minX
+        return CGRect(x: minX, y: clampedTopY - height, width: width, height: height)
+    }
 }

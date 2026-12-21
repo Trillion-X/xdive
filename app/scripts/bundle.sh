@@ -139,6 +139,16 @@ make_app() {
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$BIN/$exe" "$app/Contents/MacOS/$name"
   cp "$plist" "$app/Contents/Info.plist"
+  git_sha="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || true)"
+  build_date="$(date -u +%Y-%m-%d)"
+  if [ -n "$git_sha" ]; then
+    /usr/libexec/PlistBuddy -c "Delete :XdiveGitSHA" "$app/Contents/Info.plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :XdiveGitSHA string $git_sha" "$app/Contents/Info.plist"
+  fi
+  if [ -n "$build_date" ]; then
+    /usr/libexec/PlistBuddy -c "Delete :XdiveBuildDate" "$app/Contents/Info.plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :XdiveBuildDate string $build_date" "$app/Contents/Info.plist"
+  fi
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
   fi

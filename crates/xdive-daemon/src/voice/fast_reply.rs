@@ -833,6 +833,8 @@ impl FastReplyClient {
     pub fn execute_turn<F>(
         &self,
         state: &Arc<DaemonState>,
+        session_id: &str,
+        speaker_similarity: Option<f64>,
         decision: &TurnDecision,
         voice_override: Option<&str>,
         tts_playing: &Arc<AtomicBool>,
@@ -924,13 +926,21 @@ impl FastReplyClient {
                     tts_bytes = bytes;
                     tts_playing.store(false, Ordering::Release);
                 }
-                state.coordinator_runtime().harness().memory.record_turn(
-                    "voice",
-                    None,
-                    &decision.text,
-                    &rule_reply,
-                    Vec::new(),
-                );
+                let wal_seq = state.coordinator_runtime().harness().wal.current_max_seq();
+                state
+                    .coordinator_runtime()
+                    .harness()
+                    .memory
+                    .record_turn_detailed(
+                        session_id,
+                        wal_seq,
+                        "voice",
+                        None,
+                        &decision.text,
+                        &rule_reply,
+                        Vec::new(),
+                        Vec::new(),
+                    );
             }
             return FastReplyOutcome {
                 reply_text: rule_reply.clone(),
@@ -987,13 +997,18 @@ impl FastReplyClient {
         let mut spoke_first = false;
         let mut pending_clause = String::new();
 
+        let effective_session_id = if session_id.trim().is_empty() {
+            "voice:session".to_string()
+        } else {
+            session_id.to_string()
+        };
         let harness_res = thread::scope(|scope| {
             let worker = scope.spawn(move || {
                 let res = state_bg.coordinator_runtime().run_voice_harness_turn(
                     &state_bg,
-                    "voice:session",
+                    &effective_session_id,
                     &prompt_text,
-                    None,
+                    speaker_similarity,
                     cancel_for_harness,
                     move |delta| {
                         let _ = delta_tx.send(delta.to_string());

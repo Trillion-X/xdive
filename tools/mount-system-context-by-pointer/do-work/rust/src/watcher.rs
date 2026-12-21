@@ -3,9 +3,10 @@
 //!
 //! Sets an `AtomicBool` dirty flag instead of blocking turn assembly.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ pub const DEFAULT_RENAME_SETTLE_MS: u64 = 25;
 /// Lightweight parent-directory watcher that flags cache dirtiness on OS vnode events.
 pub struct ParentDirWatcher {
     dirty: Arc<AtomicBool>,
+    dirty_dirs: Arc<Mutex<HashSet<PathBuf>>>,
     event_count: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     watched_dirs: Vec<PathBuf>,
@@ -27,11 +29,13 @@ impl ParentDirWatcher {
     /// fire `NOTE_WRITE` even when the target file's inode changes!
     pub fn start(parent_dirs: Vec<PathBuf>, settle_ms: u64) -> Self {
         let dirty = Arc::new(AtomicBool::new(false));
+        let dirty_dirs = Arc::new(Mutex::new(HashSet::new()));
         let event_count = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
 
         let dirs_clone = parent_dirs.clone();
         let dirty_c = Arc::clone(&dirty);
+        let dirty_dirs_c = Arc::clone(&dirty_dirs);
         let events_c = Arc::clone(&event_count);
         let stop_c = Arc::clone(&stop);
         let settle = Duration::from_millis(settle_ms.max(1));
@@ -42,13 +46,14 @@ impl ParentDirWatcher {
             thread::Builder::new()
                 .name("context-parent-watcher".to_string())
                 .spawn(move || {
-                    watch_loop(dirs_clone, dirty_c, events_c, stop_c, settle);
+                    watch_loop(dirs_clone, dirty_c, dirty_dirs_c, events_c, stop_c, settle);
                 })
                 .ok()
         };
 
         Self {
             dirty,
+            dirty_dirs,
             event_count,
             stop,
             watched_dirs: parent_dirs,
@@ -65,7 +70,24 @@ impl ParentDirWatcher {
     }
 
     pub fn take_dirty(&self) -> bool {
+        if let Ok(mut g) = self.dirty_dirs.lock() {
+            g.clear();
+        }
         self.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// Atomically clear the dirty flag and return the exact parent directories that fired.
+    /// An empty Vec with `dirty == true` means a manual `mark_dirty()` occurred (full refresh).
+    pub fn take_dirty_dirs(&self) -> Option<Vec<PathBuf>> {
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let dirs = self
+            .dirty_dirs
+            .lock()
+            .map(|mut g| g.drain().collect::<Vec<_>>())
+            .unwrap_or_default();
+        Some(dirs)
     }
 
     pub fn mark_dirty(&self) {
@@ -100,10 +122,12 @@ impl Drop for ParentDirWatcher {
 fn watch_loop(
     dirs: Vec<PathBuf>,
     dirty: Arc<AtomicBool>,
+    dirty_dirs: Arc<Mutex<HashSet<PathBuf>>>,
     event_count: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     settle: Duration,
 ) {
+    use std::collections::HashMap;
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -113,6 +137,7 @@ fn watch_loop(
     }
 
     let mut fds: Vec<libc::c_int> = Vec::new();
+    let mut fd_to_dir: HashMap<libc::uintptr_t, PathBuf> = HashMap::new();
     for dir in &dirs {
         let Ok(cpath) = CString::new(dir.as_os_str().as_bytes()) else {
             continue;
@@ -120,6 +145,7 @@ fn watch_loop(
         let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
         if fd >= 0 {
             fds.push(fd);
+            fd_to_dir.insert(fd as libc::uintptr_t, dir.clone());
             let ev = libc::kevent {
                 ident: fd as libc::uintptr_t,
                 filter: libc::EVFILT_VNODE,
@@ -166,6 +192,14 @@ fn watch_loop(
         if n > 0 {
             // Brief rename-settle window so temp-write + rename finishes before reader stats.
             thread::sleep(settle);
+            if let Ok(mut g) = dirty_dirs.lock() {
+                for ev in &events[..(n as usize)] {
+                    let ident = ev.ident;
+                    if let Some(d) = fd_to_dir.get(&ident) {
+                        g.insert(d.clone());
+                    }
+                }
+            }
             event_count.fetch_add(n as u64, Ordering::AcqRel);
             dirty.store(true, Ordering::Release);
         } else if n < 0 {
@@ -196,6 +230,7 @@ fn watch_loop(
 fn watch_loop(
     _dirs: Vec<PathBuf>,
     _dirty: Arc<AtomicBool>,
+    _dirty_dirs: Arc<Mutex<HashSet<PathBuf>>>,
     _event_count: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     _settle: Duration,

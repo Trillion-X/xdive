@@ -338,6 +338,16 @@ pub fn discover_sources(
     let deadline = Duration::from_millis(catalog.budgets.max_discovery_ms.max(1));
     let deny = DenyGlobMatcher::new(catalog.deny_globs.clone());
 
+    // Refuse filesystem root `/` as a workspace (macOS LaunchServices launches `.app` bundles with cwd = `/`).
+    let sanitized_tokens = if tokens.workspace.as_deref() == Some(Path::new("/")) {
+        let mut t = tokens.clone();
+        t.workspace = None;
+        t
+    } else {
+        tokens.clone()
+    };
+    let tokens = &sanitized_tokens;
+
     let mut all_specs: Vec<ContextSourceSpec> = catalog.sources.clone();
 
     // 1. User mounts from runtime API

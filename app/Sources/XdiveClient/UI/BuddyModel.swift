@@ -390,7 +390,7 @@ public final class BuddyModel: ObservableObject {
     /// Optional per-actor visibility filter (empty = show every actor's placed items).
     @Published public var actorFilter: Set<String> = []
     @Published public var visible = true
-    /// When true, `LivingPerimeterAuraView` hides itself so screen captures stay unobstructed.
+    /// When true, screen-capture-excluded overlay chrome hides itself so captures stay unobstructed.
     @Published public var hideForCapture = false
     /// Live pointer presentation style (`standard` or `stretchy_arm`), uniform across human & AI actors.
     @Published public var pointerStyle: PointerStyle = .standard

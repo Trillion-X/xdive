@@ -3131,6 +3131,7 @@ struct PopoverPanelHostView: View {
                 guard size.width > 0, size.height > 0 else { return }
                 onSizeChange(size)
             }
+            .frame(maxHeight: .infinity, alignment: .top)
             .padding(.top, PopoverPlacement.shadowTop)
             .padding(.bottom, PopoverPlacement.shadowBottom)
             .padding(.horizontal, PopoverPlacement.shadowHorizontal)

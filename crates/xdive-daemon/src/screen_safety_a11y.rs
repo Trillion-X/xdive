@@ -891,11 +891,21 @@ mod tests {
     use super::*;
     use crate::screen_items_ops::{handle_global_burst, handle_post_marks};
     use crate::state::DaemonConfig;
+    use std::path::PathBuf;
 
-    fn test_state() -> DaemonState {
+    fn test_state() -> (DaemonState, PathBuf) {
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive-safety-a11y-unit-{}-{}",
+            std::process::id(),
+            NEXT_SA_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
         let mut cfg = DaemonConfig::default();
         cfg.enable_native_engines = false;
-        DaemonState::new(cfg)
+        cfg.http_port = 0;
+        cfg.auto_approve_rules_path = tmp.join("auto-approve-rules.json");
+        (DaemonState::new(cfg), tmp)
     }
 
     fn drain_types(rx: &std::sync::mpsc::Receiver<String>) -> Vec<String> {
@@ -912,7 +922,7 @@ mod tests {
 
     #[test]
     fn ws_broadcast_event_names_match_screen_layer_host_contract() {
-        let state = test_state();
+        let (state, tmp) = test_state();
         let (sub_id, rx) = state.subscribe_ws();
         let empty_q = HashMap::new();
 
@@ -996,5 +1006,6 @@ mod tests {
         assert!(drain_types(&rx).contains(&"accessibility:read-aloud".to_string()));
 
         state.unsubscribe_ws(sub_id);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

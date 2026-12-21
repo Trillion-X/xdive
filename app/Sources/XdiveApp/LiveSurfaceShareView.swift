@@ -100,9 +100,21 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published var draftActorEndRuleID: String = "never"
     @Published var draftActorCustomEndRule: String = ""
     @Published var copiedTargetID: String?
-    @Published var joinLinkDraft: String = ""
+    @Published var joinLinkDraft: String = "" {
+        didSet {
+            if joinLinkDraft != oldValue && joinError != nil {
+                joinError = nil
+            }
+        }
+    }
     @Published var statusNote: String?
     @Published var joinError: String?
+
+    func clearJoinError() {
+        if joinError != nil {
+            joinError = nil
+        }
+    }
 
     private weak var appState: AppState?
     private let customTransport: Transport?
@@ -1015,6 +1027,9 @@ struct LiveSurfaceShareView: View {
             if !staticSnapshot && !controller.isSharing && !controller.isOffline {
                 await controller.refresh()
             }
+        }
+        .onDisappear {
+            controller.clearJoinError()
         }
     }
 

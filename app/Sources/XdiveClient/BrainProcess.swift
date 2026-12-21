@@ -247,6 +247,10 @@ public final class BrainProcess {
         p.arguments = cmd.arguments
         let token = BrainLaunch.newOwnerToken()
         let env = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
+        if let workspace = env["XDIVE_WORKSPACE_DIR"], !workspace.isEmpty, workspace != "/" {
+            try? FileManager.default.createDirectory(atPath: workspace, withIntermediateDirectories: true)
+            p.currentDirectoryURL = URL(fileURLWithPath: workspace)
+        }
         p.environment = env
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.

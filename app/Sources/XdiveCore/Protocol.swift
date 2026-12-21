@@ -1137,6 +1137,24 @@ public struct TriggerOperationEvent: Codable, Equatable, Sendable {
 
 public enum Xdive {
     public static let version = "0.3.0"
+
+    /// Build identity string shown in Settings > About (e.g. `0.3.0 (abc1234 · 2026-12-21)`),
+    /// cleanly falling back to `version` when git/date metadata is not embedded in Info.plist.
+    public static func buildIdentity(
+        version: String = Xdive.version,
+        info: [String: Any]? = Bundle.main.infoDictionary
+    ) -> String {
+        let sha = (info?["XdiveGitSHA"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let date = (info?["XdiveBuildDate"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var parts: [String] = []
+        if let sha, !sha.isEmpty { parts.append(sha) }
+        if let date, !date.isEmpty { parts.append(date) }
+        guard !parts.isEmpty else { return version }
+        return "\(version) (\(parts.joined(separator: " · ")))"
+    }
+
     public static let clientName = "xdive.app/0.3"
     /// Value put in kCGEventSourceUserData on every event xdive posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.

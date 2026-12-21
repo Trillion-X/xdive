@@ -108,6 +108,12 @@ public enum BrainLaunch {
         env["XDIVE_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        let existingWorkspace = env["XDIVE_WORKSPACE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if existingWorkspace.isEmpty || existingWorkspace == "/" {
+            let home = (base["HOME"]?.isEmpty == false) ? base["HOME"]! : FileManager.default.homeDirectoryForCurrentUser.path
+            let safeHome = home == "/" ? FileManager.default.temporaryDirectory.path : home
+            env["XDIVE_WORKSPACE_DIR"] = (safeHome as NSString).appendingPathComponent(".xdive/workspace")
+        }
         XdiveDataMove.mirrorLegacyBrainEnv(&env, appKeys: appKeys, ownerToken: ownerToken)
         return env
     }

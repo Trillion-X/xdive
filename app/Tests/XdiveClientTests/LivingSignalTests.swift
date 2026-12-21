@@ -173,12 +173,7 @@ import Testing
         #expect(locked.corners[3].vertex == CGPoint(x: 320, y: 200))
     }
 
-    @Test func perimeterAuraHidesCompletelyDuringHideForCapture() {
-        #expect(LivingPerimeterAuraView.effectiveOpacity(active: true, hideForCapture: true, level: 1.0) == 0)
-        #expect(LivingPerimeterAuraView.effectiveOpacity(active: false, hideForCapture: false, level: 1.0) == 0)
-        let liveOpacity = LivingPerimeterAuraView.effectiveOpacity(active: true, hideForCapture: false, level: 0.7)
-        #expect(liveOpacity > 0.7 && liveOpacity <= 1.0)
-
+    @Test func overlayControllerTogglesHideForCaptureCleanly() {
         let controller = OverlayController()
         #expect(controller.model.hideForCapture == false)
         controller.setVisibleToCapture(true)
@@ -208,10 +203,8 @@ import Testing
 
         let customColors = [Theme.Palette.canopy, Theme.Palette.sky, Theme.Palette.landed]
         let orb = LivingOrbView(level: 0.6, bands: [0.7, 0.5, 0.3], time: 1.0, colors: customColors, strandCount: 20, reduceMotion: false)
-        let aura = LivingPerimeterAuraView(level: 0.5, time: 1.0, active: true, hideForCapture: false, colors: customColors, reduceMotion: false)
         let brackets = CornerBracketLockView(targetRect: CGRect(x: 10, y: 10, width: 100, height: 60), progress: 0.8, color: Theme.Palette.canopy, reduceMotion: false)
         #expect(orb.strandCount == 20)
-        #expect(aura.active == true && aura.hideForCapture == false)
         #expect(brackets.progress == 0.8)
     }
 

@@ -568,6 +568,8 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     let mut clauses = Vec::new();
     let outcome = state.voice_runtime().fast_reply().execute_turn(
         &state,
+        "wave-b-e2e-session",
+        None,
         &dec,
         None,
         &tts_playing,

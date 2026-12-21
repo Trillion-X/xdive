@@ -791,12 +791,36 @@ pub fn dispatch_op(
             .voice_runtime()
             .speaker_gate()
             .enroll_voice_sample(state, req),
-        "observe" => state.computer_rpc().op_observe(req),
+        "observe" => {
+            let res = state.computer_rpc().op_observe(req);
+            if let Ok(ref val) = res {
+                let sid = val
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("socket");
+                state
+                    .coordinator_runtime()
+                    .record_screen_observation_fact(sid, "observe", req, val);
+            }
+            res
+        }
         "find" => state.computer_rpc().op_find(state, req),
         "check" => state.computer_rpc().op_check(state, req),
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
         "act" => state.computer_rpc().op_act(state, req),
-        "elements" => state.computer_rpc().op_elements(req),
+        "elements" => {
+            let res = state.computer_rpc().op_elements(req);
+            if let Ok(ref val) = res {
+                let sid = val
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("socket");
+                state
+                    .coordinator_runtime()
+                    .record_screen_observation_fact(sid, "elements", req, val);
+            }
+            res
+        }
         "tasks" => state.computer_rpc().op_tasks(),
         "task_status" => state.computer_rpc().op_task_status(req),
         "run_task" => state.computer_rpc().op_run_task(req),

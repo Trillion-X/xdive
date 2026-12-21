@@ -26,6 +26,10 @@ final class PopoverPanel: NSPanel {
     var onDismiss: (() -> Void)?
     var onUserDragMoved: (() -> Void)?
     var onUserDragEnded: (() -> Void)?
+    /// Returns the anchored frame when docked under the menu bar so any AppKit/SwiftUI
+    /// resize keeps `frame.maxY` pinned flush below the status item instead of dropping down.
+    var dockedFrameAdjuster: ((CGRect) -> CGRect)?
+    private var isApplyingFrameAdjustment = false
     private(set) var isUserDragging = false
     private(set) var isUserResizing = false
     private var movedDuringCurrentDrag = false
@@ -36,6 +40,43 @@ final class PopoverPanel: NSPanel {
 
     func endUserResize() {
         isUserResizing = false
+    }
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        if !isApplyingFrameAdjustment && !isUserDragging && !isFloatingPanel,
+           let adjuster = dockedFrameAdjuster {
+            let adjusted = adjuster(frameRect)
+            isApplyingFrameAdjustment = true
+            defer { isApplyingFrameAdjustment = false }
+            super.setFrame(adjusted, display: flag)
+            return
+        }
+        super.setFrame(frameRect, display: flag)
+    }
+
+    override func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool) {
+        if !isApplyingFrameAdjustment && !isUserDragging && !isFloatingPanel,
+           let adjuster = dockedFrameAdjuster {
+            let adjusted = adjuster(frameRect)
+            isApplyingFrameAdjustment = true
+            defer { isApplyingFrameAdjustment = false }
+            super.setFrame(adjusted, display: displayFlag, animate: animateFlag)
+            return
+        }
+        super.setFrame(frameRect, display: displayFlag, animate: animateFlag)
+    }
+
+    override func setContentSize(_ size: NSSize) {
+        if !isApplyingFrameAdjustment && !isUserDragging && !isFloatingPanel,
+           let adjuster = dockedFrameAdjuster {
+            let proposed = CGRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
+            let adjusted = adjuster(proposed)
+            isApplyingFrameAdjustment = true
+            defer { isApplyingFrameAdjustment = false }
+            super.setFrame(adjusted, display: true)
+            return
+        }
+        super.setContentSize(size)
     }
 
     override var canBecomeKey: Bool { true }
@@ -349,7 +390,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let savedWidth = state.popoverCustomWidth ?? PopoverView.fixedWidth
         let initialWidth = PopoverView.clampedWidth(savedWidth)
         let initialHeight: CGFloat
-        if let savedHeight = state.popoverCustomHeight {
+        let applyCustomHeight = state.coordinatorChatExpanded && state.popoverCustomHeight != nil
+        if applyCustomHeight, let savedHeight = state.popoverCustomHeight {
             initialHeight = PopoverView.clampedHeight(savedHeight, screenLimit: screenMaxHeight)
         } else {
             let maxHeight = min(screenMaxHeight, PopoverView.maxCompactHeight)
@@ -405,7 +447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     isFloating: floating,
                     isNearRedockZone: nearRedock,
                     preferredWidth: customWidth,
-                    preferredHeight: customHeight
+                    preferredHeight: self.state.coordinatorChatExpanded ? customHeight : nil
                 )
             },
             onSizeChange: { [weak self] newSize in
@@ -413,7 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         let host = NSHostingController(rootView: hostView)
-        let hasCustomSize = state.popoverCustomWidth != nil || state.popoverCustomHeight != nil
+        let hasCustomSize = state.popoverCustomWidth != nil || (state.coordinatorChatExpanded && state.popoverCustomHeight != nil)
         host.sizingOptions = hasCustomSize ? [] : [.preferredContentSize]
         host.view.wantsLayer = true
         host.view.layer?.backgroundColor = NSColor.clear.cgColor
@@ -438,6 +480,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onDismiss = { [weak self] in self?.closePopover() }
         panel.onUserDragMoved = { [weak self] in self?.handleFloatingPanelDragMoved() }
         panel.onUserDragEnded = { [weak self] in self?.handleFloatingPanelDragEnded() }
+        panel.dockedFrameAdjuster = { [weak self] proposed in
+            guard let self, !self.popoverAnchor.isFloating,
+                  let screen = self.statusItem?.button?.window?.screen ?? self.popoverScreen,
+                  let buttonFrame = self.statusItemButtonScreenFrame() else {
+                return proposed
+            }
+            return PopoverPlacement.compute(
+                bubbleSize: proposed.size,
+                buttonFrame: buttonFrame,
+                visibleFrame: screen.visibleFrame
+            ).panelFrame
+        }
         panel.contentViewController = host
         panel.setFrame(initialFrame, display: true)
 
@@ -675,6 +729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popoverAnchor.customHeight = nil
         popoverHostController?.sizingOptions = [.preferredContentSize]
         state.resetPopoverCustomSize()
+        keepPopoverOnScreen()
     }
 
     private func handleFloatingPanelDragMoved() {
@@ -924,8 +979,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             width: PopoverView.clampedWidth(bubbleSize.width),
             height: min(max(bubbleSize.height, 120), PopoverView.maxHeight)
         )
-        guard abs(clamped.width - popoverLastBubbleSize.width) > 0.5
-            || abs(clamped.height - popoverLastBubbleSize.height) > 0.5 else {
+        let sizeChanged = abs(clamped.width - popoverLastBubbleSize.width) > 0.5
+            || abs(clamped.height - popoverLastBubbleSize.height) > 0.5
+        let topDrifted: Bool = {
+            guard !popoverAnchor.isFloating,
+                  let panel = popoverPanel,
+                  let screen = statusItem?.button?.window?.screen ?? popoverScreen ?? panel.screen,
+                  let buttonFrame = statusItemButtonScreenFrame() else {
+                return false
+            }
+            let expectedTopY = min(buttonFrame.minY, screen.visibleFrame.maxY).rounded()
+            return abs(panel.frame.maxY - expectedTopY) > 0.5
+        }()
+        guard sizeChanged || topDrifted else {
             return
         }
         popoverLastBubbleSize = clamped
@@ -1281,37 +1347,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return home.appendingPathComponent(".xdive/control-\(port).sock").path
     }
 
-    /// Returnable, self-demonstrating interactive guide powered by canonical tools/guided-tours.
+    /// Returnable, self-demonstrating interactive guide powered by canonical tools/guided-tours,
+    /// with an immediate in-app Screen Look walkthrough window whenever the daemon tour is unavailable.
     @objc func openInteractiveGuide() {
         closePopover()
         commandPanel?.orderOut(nil)
+        state.momentTourNote = "Opening guided tour…"
         let sockPath = Self.controlSocketPath(listeningPort: state.brain.listeningPort, brainURL: state.brainURL)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-            guard fd >= 0 else { return }
-            defer { Darwin.close(fd) }
-            var addr = sockaddr_un()
-            addr.sun_family = sa_family_t(AF_UNIX)
-            let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-            _ = sockPath.withCString { cstr in
-                withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-                    ptr.withMemoryRebound(to: CChar.self, capacity: maxLen) { dst in
-                        strncpy(dst, cstr, maxLen - 1)
-                    }
-                }
+        let send = state.controlSocketSend
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let reply = try? await send(
+                sockPath,
+                [
+                    "op": "tour",
+                    "action": "start",
+                    "tour_id": "xdive-quickstart",
+                    "demonstrate": true,
+                ],
+                3.0
+            ), (reply["ok"] as? Bool) == true {
+                self.state.momentTourNote = "Started guided walkthrough."
+                return
             }
-            let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-            let ok = withUnsafePointer(to: &addr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sptr in
-                    Darwin.connect(fd, sptr, addrLen)
-                }
-            }
-            guard ok == 0 else { return }
-            let payload = "{\"op\":\"tour\",\"action\":\"start\",\"tour_id\":\"xdive-quickstart\",\"demonstrate\":true}\n"
-            _ = payload.withCString { cstr in
-                Darwin.send(fd, cstr, strlen(cstr), 0)
-            }
+            self.showGuidedWalkthroughWindow()
+            self.state.momentTourNote = "Opened guided tour."
         }
+    }
+
+    func showGuidedWalkthroughWindow() {
+        if let existing = windows["guide"] {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let view = GuidedWalkthroughView(onClose: { [weak self] in
+            self?.windows["guide"]?.close()
+            self?.windows["guide"] = nil
+        })
+        let host = NSHostingController(rootView: view)
+        let w = NSWindow(contentViewController: host)
+        w.title = "xdive Guided Tour"
+        w.styleMask = [.titled, .closable]
+        w.isReleasedWhenClosed = false
+        w.appearance = state.appearanceMode.nsAppearance
+        w.center()
+        windows["guide"] = w
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     /// "Watch live": the live-watch page of the newest running job, in the default browser (this Mac only).

@@ -61,7 +61,12 @@ pub use unify::{
 pub use watcher::{ParentDirWatcher, DEFAULT_RENAME_SETTLE_MS};
 
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+/// Default cooldown between OS watcher-triggered refreshes so bursts of filesystem writes
+/// coalesce cleanly instead of thrashing Zone 0 / KV cache.
+pub const DEFAULT_WATCHER_REFRESH_DEBOUNCE: Duration = Duration::from_secs(1);
 
 /// High-level runtime facade combining Decide-Once `ContextCache`, `ParentDirWatcher`,
 /// on-demand retrieval (`context__search` / `context__read_span` / `context__list_mounts`),
@@ -70,6 +75,8 @@ pub struct ContextMountManager {
     cache: ContextCache,
     codecs: ProjectionCodecsCatalog,
     watcher: RwLock<Option<ParentDirWatcher>>,
+    watcher_refresh_debounce: RwLock<Duration>,
+    last_watcher_refresh: Mutex<Option<Instant>>,
 }
 
 impl ContextMountManager {
@@ -87,6 +94,16 @@ impl ContextMountManager {
             cache,
             codecs,
             watcher: RwLock::new(None),
+            watcher_refresh_debounce: RwLock::new(DEFAULT_WATCHER_REFRESH_DEBOUNCE),
+            last_watcher_refresh: Mutex::new(None),
+        }
+    }
+
+    /// Override the debounce window for OS watcher-triggered refreshes (explicit `refresh()`
+    /// always bypasses this cooldown).
+    pub fn set_watcher_refresh_debounce(&self, debounce: Duration) {
+        if let Ok(mut g) = self.watcher_refresh_debounce.write() {
+            *g = debounce;
         }
     }
 
@@ -101,20 +118,54 @@ impl ContextMountManager {
     /// Hot-path read for prompt assembly:
     /// - If no OS watcher event fired, performs **0 syscalls and 0 disk reads**, returning the
     ///   frozen `Arc<CompiledPrefix>` immediately.
-    /// - If the watcher flagged a parent-dir mutation, runs Decide-Once `refresh()` once and
-    ///   clears the flag.
+    /// - If the watcher flagged a parent-dir mutation:
+    ///   1. Honors `watcher_refresh_debounce` (leaving dirty pending until cooldown expires).
+    ///   2. Filters via `ContextCache::has_change_in_dirs` so unrelated writes in `{data_dir}`
+    ///      (e.g., `wal-checkpoint.json`, `coordinator-turns.jsonl`, SQLite WAL) NEVER trigger
+    ///      a full discovery scan or Zone-0 recompile!
+    ///   3. Only when a tracked source actually changed does it run Decide-Once `refresh()`.
     pub fn compiled_prefix(&self) -> Arc<CompiledPrefix> {
-        let dirty = self
+        let is_dirty = self
             .watcher
             .read()
             .expect("watcher lock")
             .as_ref()
-            .map(|w| w.take_dirty())
+            .map(|w| w.is_dirty())
             .unwrap_or(false);
-        if dirty {
-            return self.cache.refresh();
+        if !is_dirty {
+            return self.cache.compiled_prefix();
         }
-        self.cache.compiled_prefix()
+        let debounce = self
+            .watcher_refresh_debounce
+            .read()
+            .map(|d| *d)
+            .unwrap_or(DEFAULT_WATCHER_REFRESH_DEBOUNCE);
+        if let Ok(last) = self.last_watcher_refresh.lock() {
+            if let Some(prev) = *last {
+                if prev.elapsed() < debounce {
+                    return self.cache.compiled_prefix();
+                }
+            }
+        }
+        let dirty_dirs = self
+            .watcher
+            .read()
+            .expect("watcher lock")
+            .as_ref()
+            .and_then(|w| w.take_dirty_dirs());
+        let Some(dirs) = dirty_dirs else {
+            return self.cache.compiled_prefix();
+        };
+        if !self.cache.has_change_in_dirs(&dirs) {
+            if let Ok(mut last) = self.last_watcher_refresh.lock() {
+                *last = Some(Instant::now());
+            }
+            return self.cache.compiled_prefix();
+        }
+        if let Ok(mut last) = self.last_watcher_refresh.lock() {
+            *last = Some(Instant::now());
+        }
+        self.cache.refresh()
     }
 
     /// Explicitly trigger Decide-Once stat-tuple + BLAKE3 refresh (e.g., on user click or test).
