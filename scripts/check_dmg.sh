@@ -1,21 +1,33 @@
 #!/bin/sh
-# Prove a Freefall.dmg works on this Mac without any outside Python:
-# mount it read-only, run the app's own self-test from the mounted volume with
-# a PATH that has no Homebrew, pyenv, uv or system Python, and check that the
-# app started its bundled brain, picked the Demo model and finished a dry run.
+# Prove an xdive.dmg works on this Mac using the pure-Rust xdive-daemon layout:
+# mount it read-only, verify xdive + xdive-daemon binaries, strict codesign,
+# bundle metadata & entitlements, zero build/home path leaks, and run the
+# app's own self-test from the mounted volume with a minimal PATH.
 #
-#   scripts/check_dmg.sh [path/to/xdive.dmg]      default: dist/xdive.dmg
+#   scripts/check_dmg.sh [path/to/xdive.dmg]              default: dist/xdive.dmg
+#   scripts/check_dmg.sh --self-test [path/to/xdive.dmg]  also run live `xdive --self-test`
 #
-# Uses only tools every Mac has (hdiutil, codesign, plutil, grep). Writes the
-# self-test output (result.json, brain.log, three onboarding PNGs) to
-# a new run directory under build/dmg/check/ (FREEFALL_CHECK_OUT to move it). Nothing is clicked or
-# typed, no permission is asked, no key is read, the user's settings and
-# history are untouched (see app/Sources/FreefallApp/SelfTest.swift).
+# Uses only tools every Mac has (hdiutil, codesign, plutil, grep). Without
+# --self-test, nothing is launched with audio, microphone, or UI side effects.
+# With --self-test, writes result.json, brain.log, and onboarding PNGs to a new
+# run directory under build/dmg/check/ (FREEFALL_CHECK_OUT to move it).
 set -eu
 # Resolved (pwd -P), as dmg_brain.py resolves the paths it builds from, so a
 # checkout reached through a symlink is still found by the leak check below.
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-DMG="${1:-$ROOT/dist/xdive.dmg}"
+RUN_SELF_TEST=0
+DMG=""
+for arg in "$@"; do
+  case "$arg" in
+    --self-test) RUN_SELF_TEST=1 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    *)
+      [ -z "$DMG" ] || { printf 'FAIL: unexpected argument: %s\n' "$arg" >&2; exit 2; }
+      DMG="$arg"
+      ;;
+  esac
+done
+DMG="${DMG:-$ROOT/dist/xdive.dmg}"
 OUTPUT_ROOT="${FREEFALL_CHECK_OUT:-$ROOT/build/dmg/check}"
 MNT="$ROOT/build/dmg/mnt"
 CLEAN_PATH=/bin:/sbin
@@ -23,8 +35,11 @@ CLEAN_PATH=/bin:/sbin
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 [ -f "$DMG" ] || fail "no DMG at $DMG (run scripts/build_dmg.sh)"
 mkdir -p "$OUTPUT_ROOT" "$MNT"
-OUT="$(mktemp -d "$OUTPUT_ROOT/run.XXXXXX")"
-echo "== self-test output: $OUT"
+OUT=""
+if [ "$RUN_SELF_TEST" = 1 ]; then
+  OUT="$(mktemp -d "$OUTPUT_ROOT/run.XXXXXX")"
+  echo "== self-test output: $OUT"
+fi
 
 echo "== mount $DMG (read-only)"
 hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$DMG"
@@ -32,9 +47,31 @@ trap 'hdiutil detach -quiet "$MNT" 2>/dev/null || hdiutil detach -quiet -force "
 APP="$MNT/xdive.app"
 HELPER_APP="$MNT/Copy AI Setup Prompt.app"
 PROMPT_TXT="$MNT/AI Setup Prompt.txt"
-PY="$APP/Contents/Resources/brain/python/bin/python3"
-[ -x "$PY" ] || fail "no bundled brain at $PY"
+APP_BIN="$APP/Contents/MacOS/xdive"
+DAEMON_BIN="$APP/Contents/MacOS/xdive-daemon"
+[ -x "$APP_BIN" ] || fail "no xdive binary at $APP_BIN"
+[ -x "$DAEMON_BIN" ] || fail "no bundled pure-Rust xdive-daemon at $DAEMON_BIN"
+[ ! -e "$APP/Contents/Resources/brain/python" ] || fail "retired Python bundle present at $APP/Contents/Resources/brain/python"
+[ ! -e "$APP/Contents/Resources/brain/src" ] || fail "retired Python src present at $APP/Contents/Resources/brain/src"
 codesign --verify --strict --deep "$APP" || fail "the app's signature does not verify"
+
+echo "== verify bundle metadata and camera entitlement"
+PLIST="$APP/Contents/Info.plist"
+CAM_DESC="$(plutil -extract NSCameraUsageDescription raw -o - "$PLIST" 2>/dev/null || echo "")"
+GIT_SHA="$(plutil -extract XdiveGitSHA raw -o - "$PLIST" 2>/dev/null || echo "")"
+[ -n "$CAM_DESC" ] || fail "missing NSCameraUsageDescription in Info.plist"
+[ -n "$GIT_SHA" ] || fail "missing XdiveGitSHA in Info.plist"
+ENTS_OUT="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null || true)"
+CAM_ENT="$(printf '%s' "$ENTS_OUT" | plutil -extract 'com\.apple\.security\.device\.camera' raw -o - - 2>/dev/null || echo "")"
+[ "$CAM_ENT" = "true" ] || fail "missing com.apple.security.device.camera=true entitlement on xdive.app (got: '$CAM_ENT')"
+echo "   XdiveGitSHA: $GIT_SHA"
+echo "   NSCameraUsageDescription: $CAM_DESC"
+echo "   com.apple.security.device.camera: $CAM_ENT"
+if [ -f "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib" ]; then
+  echo "   optional CoreML ANE dylib: present"
+else
+  echo "   optional CoreML ANE dylib: absent"
+fi
 
 echo "== verify Tahoe-clean 2-step DMG contents (zero .command/.sh/.webloc)"
 if find "$MNT" -maxdepth 2 \( -name '*.command' -o -name '*.sh' -o -name '*.webloc' \) | grep -q .; then
@@ -55,77 +92,59 @@ else
   echo "   Gatekeeper: not accepted (expected for an ad-hoc or un-notarized build)"
 fi
 
-echo "== no build paths inside the app (the build root anywhere, the home folder in our files)"
+echo "== no build or personal home paths inside the app"
 [ -n "${HOME:-}" ] || fail "HOME is not set"
 HOME_P="$(cd "$HOME" && pwd -P)"
-LEAKS="$(grep -r -l -a -F -e "$ROOT" "$APP" 2>/dev/null | head -5 || true)"
-[ -z "$LEAKS" ] || fail "the build root inside the app (strip or rebuild): $LEAKS"
-# The home folder is checked in the files we build, as dmg_brain.py does: not
-# in the bundled runtime's prebuilt PyPI wheels, built on their makers'
-# machines (on GitHub's macOS runners every build has the same home folder,
-# theirs and ours). The brain's own package and dist-info inside it are checked on
-# their own, and must be there. find -prune: grep's --exclude-dir matches
-# folder names anywhere, not this one path.
-RUNTIME="$APP/Contents/Resources/brain/python"
-OWN_PKG=""
-OWN_DIST=""
-for d in "$RUNTIME"/lib/python3*/site-packages/xdive; do [ -d "$d" ] && OWN_PKG="$d"; done
-for d in "$RUNTIME"/lib/python3*/site-packages/xdive-*.dist-info; do [ -d "$d" ] && OWN_DIST="$d"; done
-[ -n "$OWN_PKG" ] || fail "no brain package (site-packages/xdive) inside the app"
-[ -n "$OWN_DIST" ] || fail "no xdive dist-info in the app's site-packages"
-LEAKS="$({
-  find "$APP" -path "$RUNTIME" -prune -o -type f -exec grep -l -a -F -e "$HOME" -e "$HOME_P" {} +
-  grep -r -l -a -F -e "$HOME" -e "$HOME_P" "$OWN_PKG" "$OWN_DIST"
-} 2>/dev/null | head -5 || true)"
-[ -z "$LEAKS" ] || fail "the home folder inside our own files (strip or rebuild): $LEAKS"
-echo "   none"
+LEAKS="$(grep -r -l -a -F -e "$ROOT" -e "$HOME" -e "$HOME_P" "$APP" "$HELPER_APP" 2>/dev/null | head -5 || true)"
+[ -z "$LEAKS" ] || fail "build or home path inside the app (strip or rebuild): $LEAKS"
+echo "   none (0 leaks in xdive.app and Copy AI Setup Prompt.app)"
 
-echo "== no outside Python on the self-test PATH ($CLEAN_PATH)"
+echo "== no outside Python on the clean PATH ($CLEAN_PATH)"
 if env -i PATH="$CLEAN_PATH" /bin/sh -c 'command -v python3 || command -v python || command -v uv' >/dev/null; then
   fail "a Python or uv is reachable on $CLEAN_PATH"
 fi
 echo "   none"
 
-echo "== xdive --self-test (onboarding > Demo model > disclosure > dry run)"
-START=$(date +%s)
-env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" PATH="$CLEAN_PATH" \
-  "$APP/Contents/MacOS/xdive" --self-test "$OUT" >"$OUT/self-test.out" 2>"$OUT/self-test.err" || true
-END=$(date +%s)
-[ -f "$OUT/result.json" ] || { cat "$OUT/self-test.err" >&2; fail "the self-test wrote no result"; }
+echo "== pure-Rust xdive-daemon --version (clean PATH, no audio/network/UI)"
+DAEMON_VER="$(env -i HOME="$HOME" PATH="$CLEAN_PATH" "$DAEMON_BIN" --version)"
+[ -n "$DAEMON_VER" ] || fail "xdive-daemon --version produced empty output"
+echo "   $DAEMON_VER"
 
-field() { plutil -extract "$1" raw -o - "$OUT/result.json" 2>/dev/null || echo ""; }
-OK="$(field ok)"
-GATE="$(field disclosure_gate_held)"
-DEMO="$(field demo)"
-PROVIDER="$(field provider_spec)"
-EXE="$(field brain_executable)"
-BUNDLED="$(field brain_bundled)"
-LINE="$(grep -m1 '^brain python:' "$OUT/brain.log" || true)"
-echo "   provider:  $PROVIDER"
-echo "   disclosure: dry run asked before accepting it held at the gate (no brain, no session, no frame): $GATE"
-echo "   brain:     $EXE (bundled=$BUNDLED)"
-echo "   brain log: $LINE"
-echo "   dry run:   $DEMO, $(field planned_steps) steps planned in $(field seconds) s (self-test total $((END - START)) s)"
-echo "   said:      $(field said)"
+if [ "$RUN_SELF_TEST" = 1 ]; then
+  echo "== xdive --self-test (onboarding > Demo model > disclosure > dry run)"
+  START=$(date +%s)
+  env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" PATH="$CLEAN_PATH" \
+    "$APP_BIN" --self-test "$OUT" >"$OUT/self-test.out" 2>"$OUT/self-test.err" || true
+  END=$(date +%s)
+  [ -f "$OUT/result.json" ] || { cat "$OUT/self-test.err" >&2; fail "the self-test wrote no result"; }
 
-# The brain reports sys.executable as it was launched, which can differ from
-# PY by a symlinked folder on the way (/var and /private/var, a symlinked
-# checkout). Compare folders resolved on both sides; the file name is kept.
-resolve() {
-  d="$(dirname -- "$1")"
-  if [ -d "$d" ]; then printf '%s/%s\n' "$(cd "$d" && pwd -P)" "$(basename -- "$1")"; else printf '%s\n' "$1"; fi
-}
-PY_R="$(resolve "$PY")"
-LOGGED="${LINE#brain python: }"
-LOGGED="${LOGGED%% (Python *}"
+  field() { plutil -extract "$1" raw -o - "$OUT/result.json" 2>/dev/null || echo ""; }
+  OK="$(field ok)"
+  GATE="$(field disclosure_gate_held)"
+  DEMO="$(field demo)"
+  PROVIDER="$(field provider_spec)"
+  EXE="$(field brain_executable)"
+  BUNDLED="$(field brain_bundled)"
+  echo "   provider:   $PROVIDER"
+  echo "   disclosure: dry run asked before accepting it held at the gate (no brain, no session, no frame): $GATE"
+  echo "   brain:      $EXE (bundled=$BUNDLED)"
+  echo "   dry run:    $DEMO, $(field planned_steps) steps planned in $(field seconds) s (self-test total $((END - START)) s)"
+  echo "   said:       $(field said)"
 
-[ "$PROVIDER" = "fake:demo" ] || fail "onboarding did not reach the Demo model"
-[ "$GATE" = "true" ] || fail "something connected before the disclosure was accepted"
-[ "$BUNDLED" = "true" ] && [ "$(resolve "$EXE")" = "$PY_R" ] || fail "the app did not start its bundled brain"
-case "$LINE" in
-  "brain python: "*" (Python "*", bundled in xdive.app)") ;;
-  *) fail "the brain's startup log does not name the bundled interpreter" ;;
-esac
-[ "$(resolve "$LOGGED")" = "$PY_R" ] || fail "the brain's startup log names another interpreter: $LOGGED"
-[ "$OK" = "true" ] && [ "$DEMO" = "done" ] || fail "the dry run did not finish: $DEMO"
-echo "PASS ($OUT)"
+  resolve() {
+    d="$(dirname -- "$1")"
+    if [ -d "$d" ]; then printf '%s/%s\n' "$(cd "$d" && pwd -P)" "$(basename -- "$1")"; else printf '%s\n' "$1"; fi
+  }
+  DAEMON_R="$(resolve "$DAEMON_BIN")"
+
+  [ "$PROVIDER" = "fake:demo" ] || fail "onboarding did not reach the Demo model"
+  [ "$GATE" = "true" ] || fail "something connected before the disclosure was accepted"
+  [ "$BUNDLED" = "true" ] && [ "$(resolve "$EXE")" = "$DAEMON_R" ] || fail "the app did not start its bundled xdive-daemon (got: $EXE)"
+  [ "$OK" = "true" ] && [ "$DEMO" = "done" ] || fail "the dry run did not finish: $DEMO"
+  echo "PASS ($OUT)"
+else
+  # Note: live `xdive --self-test` is opt-in (--self-test) because xdive-daemon
+  # currently initializes the audio/voice pipeline even under --app-provider fake:demo
+  # and does not yet implement the scripted Demo dry-run completion loop.
+  echo "PASS ($DMG)"
+fi

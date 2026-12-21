@@ -109,6 +109,15 @@ step "Native Rust engines (Contents/Frameworks + xdive-daemon; no bundled Python
 rm -rf "$APP/Contents/Resources/brain/python" "$APP/Contents/Resources/brain/src"
 "$HOST_PY" "$HELPER" stage-native --app "$APP"
 [ ! -f "$APP/Contents/MacOS/xdive-daemon" ] || strip -S "$APP/Contents/MacOS/xdive-daemon"
+ANE_DYLIB="$ROOT/tools/talk-to-my-ais-by-voice/do-work/coreml-ane/.build/release/libxdive_parakeet_ane.dylib"
+if [ -f "$ANE_DYLIB" ]; then
+  mkdir -p "$APP/Contents/Frameworks"
+  cp -f "$ANE_DYLIB" "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
+  chmod u+w "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
+  install_name_tool -id "@rpath/libxdive_parakeet_ane.dylib" "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
+  strip -S "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
+  echo "    staged optional libxdive_parakeet_ane.dylib into Contents/Frameworks"
+fi
 
 # ---------------------------------------------------------------- step 2 helper app (translocation-safe pure Swift)
 step "Step 2 helper: Copy AI Setup Prompt.app (pure Swift, translocation-safe)"
