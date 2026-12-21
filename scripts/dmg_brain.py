@@ -623,6 +623,10 @@ def own_files(app: Path) -> list[Path]:
     runtime = app / BRAIN_DIR / "python"
     outside = [p for p in _files(contents) if runtime not in p.parents]
     binaries = [p for p in outside if contents / "MacOS" in p.parents]
+    if not runtime.is_dir():
+        if not binaries:
+            raise SystemExit(f"error: leak check cannot find our own files in {app}: app binaries in Contents/MacOS")
+        return outside
     sites = sorted(runtime.glob("lib/python*/site-packages"))
     package = [p for s in sites for p in _files(s / PACKAGE)]
     dist = [p for s in sites for d in sorted(s.glob("xdive-*.dist-info")) for p in _files(d)]

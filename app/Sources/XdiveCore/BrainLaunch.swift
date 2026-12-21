@@ -466,6 +466,7 @@ public enum BrainLaunch {
                 out.append(root.appendingPathComponent("src/xdive/vendors.json"))
                 out.append(root.appendingPathComponent("tools/route-model-calls/read-data/vendors.json"))
             }
+            #if DEBUG
             let sourceRoot = URL(fileURLWithPath: #filePath)
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
@@ -473,6 +474,7 @@ public enum BrainLaunch {
                 .deletingLastPathComponent()
             out.append(sourceRoot.appendingPathComponent("src/xdive/vendors.json"))
             out.append(sourceRoot.appendingPathComponent("tools/route-model-calls/read-data/vendors.json"))
+            #endif
             return out
         }
 
