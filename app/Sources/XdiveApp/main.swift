@@ -107,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem?
     /// Borderless transparent menu-bar popover panel (replaces AppKit `NSPopover`).
     var popoverPanel: PopoverPanel?
+    private var popoverHostController: NSHostingController<PopoverPanelHostView>?
     private let popoverAnchor = PopoverAnchorState()
     private var popoverMonitors: [Any] = []
     private var popoverSpaceObserver: NSObjectProtocol?
@@ -412,9 +413,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         let host = NSHostingController(rootView: hostView)
-        host.sizingOptions = [.preferredContentSize]
+        let hasCustomSize = state.popoverCustomWidth != nil || state.popoverCustomHeight != nil
+        host.sizingOptions = hasCustomSize ? [] : [.preferredContentSize]
         host.view.wantsLayer = true
         host.view.layer?.backgroundColor = NSColor.clear.cgColor
+        popoverHostController = host
 
         let panel = PopoverPanel(
             contentRect: initialFrame,
@@ -422,6 +425,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             backing: .buffered,
             defer: false
         )
+        panel.minSize = NSSize(width: PopoverView.minWidth, height: 120)
+        panel.maxSize = NSSize(width: PopoverView.maxWidth, height: max(PopoverView.minHeight, screenMaxHeight))
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -581,6 +586,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             resizeStartMouse = mouseLocation
             resizeStartBubbleSize = popoverLastBubbleSize
             resizeStartFrame = panel.frame
+            // Disable AppKit preferredContentSize constraints during active drag-resize so
+            // dragging smaller shrinks BOTH the view and the NSPanel immediately without fightback.
+            popoverHostController?.sizingOptions = []
         }
         guard let startMouse = resizeStartMouse,
               let startSize = resizeStartBubbleSize,
@@ -619,6 +627,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             popoverAnchor.customWidth = resolvedWidth
         }
         if edge.affectsHeight {
+            if !state.coordinatorChatExpanded {
+                state.coordinatorChatExpanded = true
+            }
             popoverAnchor.customHeight = resolvedHeight
         }
 
@@ -662,6 +673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func resetPopoverSize() {
         popoverAnchor.customWidth = nil
         popoverAnchor.customHeight = nil
+        popoverHostController?.sizingOptions = [.preferredContentSize]
         state.resetPopoverCustomSize()
     }
 
@@ -897,6 +909,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         removePopoverDismissMonitors()
         popoverPanel?.orderOut(nil)
         popoverPanel = nil
+        popoverHostController = nil
         popoverScreen = nil
         state.setPopoverOpen(false)
     }

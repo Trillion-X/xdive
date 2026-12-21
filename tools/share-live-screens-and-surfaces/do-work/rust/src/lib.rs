@@ -6,6 +6,7 @@
 pub mod capture_bridge;
 pub mod config;
 pub mod errors;
+pub mod invite_link;
 pub mod surface_coords;
 
 use serde::Deserialize;
@@ -14,9 +15,17 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
 fn into_c_string(s: String) -> *mut c_char {
-    CString::new(s)
-        .unwrap_or_else(|_| CString::new("{\"error\":true,\"message\":\"nul byte\"}").unwrap())
-        .into_raw()
+    match CString::new(s) {
+        Ok(c) => c.into_raw(),
+        Err(_) => {
+            // Static ASCII fallback guaranteed free of interior NUL bytes.
+            const FALLBACK: &[u8] = b"{\"error\":true,\"message\":\"nul byte\"}\0";
+            let cstr = CStr::from_bytes_with_nul(FALLBACK)
+                .map(|c| c.to_owned())
+                .unwrap_or_default();
+            cstr.into_raw()
+        }
+    }
 }
 
 fn json_err(msg: &str) -> *mut c_char {
@@ -321,6 +330,125 @@ pub unsafe extern "C" fn surface_bridge_sse_feed_json(req_ptr: *const c_char) ->
             })
             .to_string(),
         )
+    })
+}
+
+/// C-ABI JSON-in/JSON-out: Classify an origin URL fail-closed (`global` | `lan` | `loopback` | `insecure_public_http` | `invalid`).
+#[no_mangle]
+pub unsafe extern "C" fn surface_bridge_classify_origin_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_guard(|| {
+        #[derive(Deserialize)]
+        struct ClassifyReq {
+            url: String,
+        }
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: ClassifyReq = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        let cls = invite_link::classify_origin_reach_scope(&req.url);
+        into_c_string(serde_json::to_string(&cls).unwrap_or_else(|_| "{\"error\":true}".into()))
+    })
+}
+
+/// C-ABI JSON-in/JSON-out: Resolve remote HTTPS relay origin from open-DATA `share-transports.json` + env.
+#[no_mangle]
+pub unsafe extern "C" fn surface_bridge_resolve_origin_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_guard(|| {
+        #[derive(Deserialize, Default)]
+        struct ResolveReq {
+            #[serde(default)]
+            explicit_origin: Option<String>,
+            #[serde(default)]
+            custom_origin: Option<String>,
+            #[serde(default)]
+            preferred_route_id: Option<String>,
+            #[serde(default)]
+            transports: Option<invite_link::ShareTransportsManifest>,
+        }
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: ResolveReq = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        let manifest = match req.transports {
+            Some(m) => m,
+            None => match invite_link::ShareTransportsManifest::embedded_default() {
+                Ok(m) => m,
+                Err(e) => return into_c_string(e.to_json_value().to_string()),
+            },
+        };
+        let res = invite_link::resolve_remote_origin(
+            &manifest,
+            |k| std::env::var(k).ok(),
+            req.explicit_origin.as_deref(),
+            req.custom_origin.as_deref(),
+            req.preferred_route_id.as_deref(),
+        );
+        into_c_string(serde_json::to_string(&res).unwrap_or_else(|_| "{\"error\":true}".into()))
+    })
+}
+
+/// C-ABI JSON-in/JSON-out: Build a canonical fragment-only `#t=<token>&k=<e2ee_key>` remote invite URL
+/// with hard loopback refusal and honest `remote_relay_not_configured` fallback.
+#[no_mangle]
+pub unsafe extern "C" fn surface_bridge_build_invite_url_json(
+    req_ptr: *const c_char,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: invite_link::InviteLinkRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match invite_link::build_remote_invite_url(&req, |k| std::env::var(k).ok()) {
+            Ok(resp) => {
+                into_c_string(serde_json::to_string(&resp).unwrap_or_else(|_| "{\"error\":true}".into()))
+            }
+            Err(e) => into_c_string(e.to_json_value().to_string()),
+        }
+    })
+}
+
+/// C-ABI JSON-in/JSON-out: Validate an invite URL (rejects query-string tokens and loopback remote links).
+#[no_mangle]
+pub unsafe extern "C" fn surface_bridge_validate_invite_url_json(
+    req_ptr: *const c_char,
+) -> *mut c_char {
+    ffi_guard(|| {
+        #[derive(Deserialize)]
+        struct ValidateReq {
+            url: String,
+            #[serde(default = "default_true_ffi")]
+            require_remote: bool,
+        }
+        fn default_true_ffi() -> bool {
+            true
+        }
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: ValidateReq = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match invite_link::validate_invite_url(&req.url, req.require_remote) {
+            Ok(val) => into_c_string(
+                serde_json::to_string(&json!({ "ok": true, "invite": val }))
+                    .unwrap_or_else(|_| "{\"error\":true}".into()),
+            ),
+            Err(e) => into_c_string(e.to_json_value().to_string()),
+        }
     })
 }
 
@@ -788,5 +916,43 @@ mod tests {
         srv.join().unwrap();
         assert_eq!(cnt, 1);
         assert_eq!(seen[0].0, "room.snapshot");
+    }
+
+    #[test]
+    fn c_abi_invite_link_refuses_loopback_and_emits_fragment_only() {
+        let bad_req = CString::new(
+            r#"{"room_id":"room_1","token":"tok_abc","e2ee_key":"key_xyz","origin":"http://127.0.0.1:8765"}"#,
+        )
+        .unwrap();
+        unsafe {
+            let ptr = surface_bridge_build_invite_url_json(bad_req.as_ptr());
+            let s = CStr::from_ptr(ptr).to_str().unwrap().to_string();
+            surface_bridge_free_string(ptr);
+            let v: Value = serde_json::from_str(&s).unwrap();
+            assert_eq!(v["ok"], false);
+            assert_eq!(v["status"], "remote_relay_not_configured");
+            assert_eq!(v["reach_scope"], "loopback");
+            assert_eq!(v["allow_default_copy_link"], false);
+            assert!(v["invite_url"].is_null());
+        }
+
+        let good_req = CString::new(
+            r#"{"room_id":"room_1","token":"tok_abc","e2ee_key":"key_xyz","origin":"https://join.goxdive.com"}"#,
+        )
+        .unwrap();
+        unsafe {
+            let ptr = surface_bridge_build_invite_url_json(good_req.as_ptr());
+            let s = CStr::from_ptr(ptr).to_str().unwrap().to_string();
+            surface_bridge_free_string(ptr);
+            let v: Value = serde_json::from_str(&s).unwrap();
+            assert_eq!(v["ok"], true);
+            assert_eq!(v["status"], "ok");
+            assert_eq!(v["token_in_fragment_only"], true);
+            assert_eq!(
+                v["invite_url"],
+                "https://join.goxdive.com/r/room_1#t=tok_abc&k=key_xyz"
+            );
+            assert_eq!(v["redacted_url"], "https://join.goxdive.com/r/room_1");
+        }
     }
 }

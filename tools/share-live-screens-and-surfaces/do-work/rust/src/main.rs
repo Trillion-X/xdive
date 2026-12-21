@@ -15,8 +15,10 @@ use surface_bridge_engine::capture_bridge::{
 };
 use surface_bridge_engine::config::SurfaceBridgeConfig;
 use surface_bridge_engine::{
-    surface_bridge_acl_json, surface_bridge_coords_json, surface_bridge_free_string,
-    surface_bridge_translate_json,
+    surface_bridge_acl_json, surface_bridge_build_invite_url_json,
+    surface_bridge_classify_origin_json, surface_bridge_coords_json, surface_bridge_free_string,
+    surface_bridge_resolve_origin_json, surface_bridge_translate_json,
+    surface_bridge_validate_invite_url_json,
 };
 
 fn read_stdin() -> Result<String, String> {
@@ -166,9 +168,13 @@ fn main() -> ExitCode {
         Some("coords") => call_c_fn(surface_bridge_coords_json),
         Some("acl") => call_c_fn(surface_bridge_acl_json),
         Some("translate") => call_c_fn(surface_bridge_translate_json),
+        Some("classify-origin") => call_c_fn(surface_bridge_classify_origin_json),
+        Some("resolve-origin") => call_c_fn(surface_bridge_resolve_origin_json),
+        Some("invite-url") => call_c_fn(surface_bridge_build_invite_url_json),
+        Some("validate-invite-url") => call_c_fn(surface_bridge_validate_invite_url_json),
         Some(flag) if flag.starts_with("--") => run_live_bridge(&args),
         _ => {
-            eprintln!("usage: surface-bridge-engine <coords|acl|translate|--signal-url ...>");
+            eprintln!("usage: surface-bridge-engine <coords|acl|translate|classify-origin|resolve-origin|invite-url|validate-invite-url|--signal-url ...>");
             ExitCode::from(2)
         }
     }

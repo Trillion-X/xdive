@@ -1356,33 +1356,75 @@ public struct LivingPerimeterAuraView: View {
             let gradient = Gradient(colors: palette + [palette[0]])
             let triad = LivingSignalMath.extractSignalTriad(bands: bands, fallbackLevel: level)
             let voice = LivingSignalMath.voiceEnergy(level: level, bands: bands)
+            let breath = reduceMotion ? 0.0 : (0.5 + 0.5 * sin(time * 2.1))
+            let amp = reduceMotion ? 0.25 : LivingSignalMath.clamp01(max(voice, 0.14 + 0.10 * breath))
             let energy = reduceMotion ? 0.25 : LivingSignalMath.clamp01(0.2 + 0.8 * triad.low)
-            let angle = (reduceMotion || voice <= 0) ? 0.0 : time * 0.55
+            let angle = reduceMotion ? 0.0 : time * (0.48 + 0.42 * voice)
+            let edgeDepth = CGFloat(reduceMotion ? 18 : (22 + 54 * amp))
+            let edgeAlpha = (reduceMotion ? 0.18 : (0.14 + 0.34 * amp)) * opacity
+
+            let edgeStops: [Color] = (0..<4).map { idx in
+                let offset = (Int(floor(max(0, time) * 0.65)) + idx) % palette.count
+                return palette[offset]
+            }
 
             ZStack {
-                if !reduceMotion && voice > 0 {
-                    // Lightweight GPU-friendly perimeter bloom rendered only while real speech is active
-                    // (skips full-screen software blurs completely during silence).
+                // Full 4-edge (top, bottom, left, right) soft inward waveform-colored ambient glow.
+                // Pure GPU linear gradients (zero expensive full-screen CPU blur).
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [edgeStops[0].opacity(edgeAlpha), edgeStops[0].opacity(edgeAlpha * 0.35), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: edgeDepth)
+                    Spacer(minLength: 0)
+                    LinearGradient(
+                        colors: [edgeStops[2].opacity(edgeAlpha), edgeStops[2].opacity(edgeAlpha * 0.35), .clear],
+                        startPoint: .bottom,
+                        endPoint: .top
+                    )
+                    .frame(height: edgeDepth)
+                }
+
+                HStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [edgeStops[3].opacity(edgeAlpha * 0.92), edgeStops[3].opacity(edgeAlpha * 0.30), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: edgeDepth)
+                    Spacer(minLength: 0)
+                    LinearGradient(
+                        colors: [edgeStops[1].opacity(edgeAlpha * 0.92), edgeStops[1].opacity(edgeAlpha * 0.30), .clear],
+                        startPoint: .trailing,
+                        endPoint: .leading
+                    )
+                    .frame(width: edgeDepth)
+                }
+
+                if !reduceMotion && amp > 0 {
+                    // Seamless 4-edge prismatic halo wrapping top, right, bottom, and left borders.
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(
                             AngularGradient(gradient: gradient, center: .center, angle: .radians(angle)),
-                            lineWidth: CGFloat(6 + 12 * energy)
+                            lineWidth: CGFloat(6 + 14 * max(energy, amp * 0.7))
                         )
-                        .opacity(0.22 * opacity * voice)
+                        .opacity(0.24 * opacity * amp)
 
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(
                             AngularGradient(gradient: gradient, center: .center, angle: .radians(-angle * 1.2 + 1.1)),
-                            lineWidth: CGFloat(3 + 6 * triad.mid)
+                            lineWidth: CGFloat(3 + 7 * max(triad.mid, amp * 0.6))
                         )
-                        .opacity(0.42 * opacity * voice)
+                        .opacity(0.46 * opacity * amp)
                 }
 
-                // Crisp 1 px retina perimeter hairline.
+                // Crisp 1.5 px retina perimeter hairline around all 4 edges.
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         AngularGradient(gradient: gradient, center: .center, angle: .radians(angle)),
-                        lineWidth: 1
+                        lineWidth: 1.5
                     )
                     .opacity(reduceMotion ? 0.45 * opacity : opacity)
             }

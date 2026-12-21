@@ -147,10 +147,49 @@ impl<T> SessionTurnQueue<T> {
         cur
     }
 
+    /// Atomically bump `cancel_epoch`, mark all older queued turns `Skipped`, and raise
+    /// `barge_in_cancel` while holding the queue lock so `clear_cancel_if_current` on the
+    /// worker thread can never observe a stale epoch and clear a fresh active barge-in.
+    fn interrupt_older_turns_and_cancel(&self, barge_in_cancel: &AtomicBool) -> u64 {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.cancel_epoch += 1;
+        let cur = g.cancel_epoch;
+        barge_in_cancel.store(true, Ordering::Release);
+        for slot in g.slots.values_mut() {
+            let stale = match slot {
+                SlotState::Pending { epoch } => *epoch < cur,
+                SlotState::Ready { epoch, .. } => *epoch < cur,
+                SlotState::Skipped => false,
+            };
+            if stale {
+                *slot = SlotState::Skipped;
+            }
+        }
+        self.cvar.notify_all();
+        cur
+    }
+
     fn close(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.closed = true;
         self.cvar.notify_all();
+    }
+
+    fn current_cancel_epoch(&self) -> u64 {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.cancel_epoch
+    }
+
+    /// Atomically verify `queue_epoch` is still current under the queue lock and clear any stale
+    /// `barge_in_cancel` flag left over from an earlier interrupted turn. Returns `false` if a
+    /// newer interrupt has already superseded `queue_epoch`.
+    fn clear_cancel_if_current(&self, queue_epoch: u64, barge_in_cancel: &AtomicBool) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if queue_epoch < g.cancel_epoch {
+            return false;
+        }
+        barge_in_cancel.store(false, Ordering::Release);
+        true
     }
 
     fn pop_next_ready(&self) -> Option<T> {
@@ -196,6 +235,10 @@ struct SeqTicket<T> {
 }
 
 impl<T> SeqTicket<T> {
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     fn resolve(mut self, item: T) {
         self.finished = true;
         self.queue.resolve_seq(self.seq, self.epoch, Some(item));
@@ -227,6 +270,9 @@ struct QueuedTurn {
     voice_override: Option<String>,
     synthesize_only_tts: bool,
     text: String,
+    user_transcript_to_emit: Option<String>,
+    utterance_epoch: u64,
+    queue_epoch: u64,
     turn_id: u64,
     vad_end_ms: u64,
     stt_ms: f64,
@@ -234,6 +280,152 @@ struct QueuedTurn {
     gate_score: f64,
     t_pipeline: Instant,
     promoted_speculative: Option<PromotedSpeculativeDelivery>,
+}
+
+/// Stream a verified, non-echo partial user transcript into chat while the user is still speaking.
+/// Deduplicates consecutive identical hypotheses for the same `utterance_epoch`.
+fn emit_user_partial_transcript(
+    tx: &SessionOutboundTx,
+    session_id: &str,
+    started: Instant,
+    utterance_epoch: u64,
+    text: &str,
+    owner_verified: bool,
+    echo_detected: bool,
+    last_user_partial: &Mutex<(u64, String)>,
+) -> bool {
+    if !owner_verified || echo_detected {
+        return false;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(mut last) = last_user_partial.lock() {
+        if last.0 == utterance_epoch && last.1 == trimmed {
+            return false;
+        }
+        *last = (utterance_epoch, trimmed.to_string());
+    }
+    send_envelope(
+        tx,
+        "live.transcript",
+        Some(session_id),
+        started,
+        json!({
+            "role": "user",
+            "text": trimmed,
+            "partial": true,
+            "final": false,
+            "utterance_epoch": utterance_epoch,
+        }),
+    );
+    true
+}
+
+/// Emit the authoritative finalized user transcript (`partial: false, final: true`) with
+/// monotonic `utterance_epoch` and `turn_seq` strictly BEFORE any agent reply for this turn.
+fn emit_user_final_transcript(
+    tx: &SessionOutboundTx,
+    session_id: &str,
+    started: Instant,
+    text: &str,
+    utterance_epoch: u64,
+    turn_id: u64,
+) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    send_envelope(
+        tx,
+        "live.transcript",
+        Some(session_id),
+        started,
+        json!({
+            "role": "user",
+            "text": trimmed,
+            "partial": false,
+            "final": true,
+            "utterance_epoch": utterance_epoch,
+            "turn_seq": turn_id,
+        }),
+    );
+}
+
+/// Execute one FIFO-ordered turn, guaranteeing:
+/// 1. Stale turns from before an interrupt are skipped without touching `barge_in_cancel`.
+/// 2. Fresh turns atomically clear any stale `barge_in_cancel` left by a prior interrupted turn
+///    so TTS and promoted speculative replies are NEVER silently suppressed on the next turn.
+/// 3. The user's finalized `live.transcript` (`partial: false, final: true`) is emitted strictly
+///    BEFORE `deliver_promoted_speculative_turn` or `run_routed_reply` can emit any `say` or
+///    agent `live.transcript`.
+#[allow(clippy::too_many_arguments)]
+fn execute_queued_turn(
+    queue: &SessionTurnQueue<QueuedTurn>,
+    job: QueuedTurn,
+    state: &Arc<DaemonState>,
+    tts_playing: &Arc<AtomicBool>,
+    tts_active_speakers: &Arc<AtomicU64>,
+    barge_in_cancel: &Arc<AtomicBool>,
+    mic_paused: &Arc<AtomicBool>,
+    tx: &SessionOutboundTx,
+    started: Instant,
+) {
+    if !queue.clear_cancel_if_current(job.queue_epoch, barge_in_cancel) {
+        return;
+    }
+    if let Some(ref user_text) = job.user_transcript_to_emit {
+        emit_user_final_transcript(
+            tx,
+            &job.session_id,
+            started,
+            user_text,
+            job.utterance_epoch,
+            job.turn_id,
+        );
+    }
+    if let Some(promoted) = job.promoted_speculative {
+        deliver_promoted_speculative_turn(
+            state,
+            &job.session_id,
+            job.voice_override.as_deref(),
+            job.synthesize_only_tts,
+            promoted,
+            job.turn_id,
+            job.vad_end_ms,
+            job.stt_ms,
+            job.gate_ms,
+            job.gate_score,
+            job.t_pipeline,
+            tts_playing,
+            tts_active_speakers,
+            barge_in_cancel,
+            mic_paused,
+            tx,
+            started,
+        );
+    } else {
+        run_routed_reply(
+            state,
+            &job.session_id,
+            job.voice_override.as_deref(),
+            job.synthesize_only_tts,
+            &job.text,
+            job.turn_id,
+            job.vad_end_ms,
+            job.stt_ms,
+            job.gate_ms,
+            job.gate_score,
+            job.t_pipeline,
+            tts_playing,
+            tts_active_speakers,
+            barge_in_cancel,
+            mic_paused,
+            tx,
+            started,
+        );
+    }
 }
 
 fn dec_active_speakers(active_speakers: &AtomicU64) -> u64 {
@@ -538,6 +730,7 @@ struct SessionRuntimeState {
     tasks: HashMap<String, Value>,
     session_cancel: TurnCancelToken,
     active_utterance_epoch: Arc<AtomicU64>,
+    last_user_partial: Arc<Mutex<(u64, String)>>,
     last_interjection_epoch: Arc<AtomicU64>,
     active_interjection_cancel: Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
     tts_active_speakers: Arc<AtomicU64>,
@@ -645,47 +838,17 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
             .name("xdive-session-turn-worker".to_string())
             .spawn(move || {
                 while let Some(job) = queue_bg.pop_next_ready() {
-                    if let Some(promoted) = job.promoted_speculative {
-                        deliver_promoted_speculative_turn(
-                            &state_bg,
-                            &job.session_id,
-                            job.voice_override.as_deref(),
-                            job.synthesize_only_tts,
-                            promoted,
-                            job.turn_id,
-                            job.vad_end_ms,
-                            job.stt_ms,
-                            job.gate_ms,
-                            job.gate_score,
-                            job.t_pipeline,
-                            &tts_bg,
-                            &speakers_bg,
-                            &cancel_bg,
-                            &mic_paused_bg,
-                            &tx_bg,
-                            started,
-                        );
-                    } else {
-                        run_routed_reply(
-                            &state_bg,
-                            &job.session_id,
-                            job.voice_override.as_deref(),
-                            job.synthesize_only_tts,
-                            &job.text,
-                            job.turn_id,
-                            job.vad_end_ms,
-                            job.stt_ms,
-                            job.gate_ms,
-                            job.gate_score,
-                            job.t_pipeline,
-                            &tts_bg,
-                            &speakers_bg,
-                            &cancel_bg,
-                            &mic_paused_bg,
-                            &tx_bg,
-                            started,
-                        );
-                    }
+                    execute_queued_turn(
+                        &queue_bg,
+                        job,
+                        &state_bg,
+                        &tts_bg,
+                        &speakers_bg,
+                        &cancel_bg,
+                        &mic_paused_bg,
+                        &tx_bg,
+                        started,
+                    );
                 }
             })
     };
@@ -743,6 +906,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         tasks: HashMap::new(),
         session_cancel: session_cancel.clone(),
         active_utterance_epoch: Arc::new(AtomicU64::new(0)),
+        last_user_partial: Arc::new(Mutex::new((u64::MAX, String::new()))),
         last_interjection_epoch: Arc::new(AtomicU64::new(u64::MAX)),
         active_interjection_cancel: Arc::new(Mutex::new(None)),
         tts_active_speakers,
@@ -868,7 +1032,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         }
     }
 
-    barge_in_cancel.store(true, Ordering::Release);
+    turn_queue.interrupt_older_turns_and_cancel(&barge_in_cancel);
     cancel_active_interjection(&sess.active_interjection_cancel, "session_closed");
     sess.session_cancel.cancel("session_closed");
     sess.live_cancel.cancel("session_closed");
@@ -880,7 +1044,6 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         t.close(1000, "session_closed");
     }
     tx.bump_playback_gen();
-    turn_queue.interrupt_older_turns();
     turn_queue.close();
     stop_actors_poll.store(true, Ordering::Release);
     state.computer_rpc().detach_session(&sess.session_id);
@@ -993,7 +1156,7 @@ fn handle_binary_frame(
                 sev.operation.as_str(),
                 "decision.dismiss" | "control.emergency_stop" | "audio.mute_all" | "stop_speaking" | "freedom_pause"
             ) {
-                barge_in_cancel.store(true, Ordering::Release);
+                turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
                 cancel_active_interjection(&sess.active_interjection_cancel, &sev.operation);
                 let cur_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
                 for (ep, rbs) in
@@ -1079,10 +1242,9 @@ fn handle_binary_frame(
                     if let Ok(mut fsm) = sess.clause_fsm.lock() {
                         fsm.on_owner_verified_barge_in(gate_dec.as_ref().and_then(|d| d.score));
                     }
-                    barge_in_cancel.store(true, Ordering::Release);
+                    turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
                     tts_playing.store(false, Ordering::Release);
                     audio_cap.accept_barge_in();
-                    turn_queue.interrupt_older_turns();
                     crate::voice::fast_reply::cancel_active_voice_turns();
                     let _ = state.coordinator_runtime().cancel_all_turns("voice_barge_in");
                     let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
@@ -1179,6 +1341,7 @@ fn handle_binary_frame(
                 pcm_16k,
                 smart_turn_pcm,
                 Arc::clone(&sess.active_utterance_epoch),
+                Arc::clone(&sess.last_user_partial),
                 Arc::clone(&sess.last_interjection_epoch),
                 sess.session_cancel.clone(),
                 Arc::clone(&sess.active_interjection_cancel),
@@ -1503,7 +1666,7 @@ fn handle_text_frame(
                                             "live.transcript",
                                             Some(&sid_ev),
                                             started,
-                                            json!({ "role": "user", "text": text, "final": is_final }),
+                                            json!({ "role": "user", "text": text, "partial": !is_final, "final": is_final }),
                                         );
                                     }
                                     RealtimeEvent::TranscriptOut { text, is_final } => {
@@ -1512,7 +1675,7 @@ fn handle_text_frame(
                                             "live.transcript",
                                             Some(&sid_ev),
                                             started,
-                                            json!({ "role": "agent", "text": text, "final": is_final }),
+                                            json!({ "role": "agent", "text": text, "partial": !is_final, "final": is_final }),
                                         );
                                     }
                                     RealtimeEvent::AudioOut { pcm16_le, sample_rate_hz } => {
@@ -1616,9 +1779,8 @@ fn handle_text_frame(
                 emit_speculative_rollbacks(state, tx, &sess.session_id, started, ep, &rbs);
             }
             sess.tool_pool.cancel_all(msg_type);
-            barge_in_cancel.store(true, Ordering::Release);
+            turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
             tts_playing.store(false, Ordering::Release);
-            turn_queue.interrupt_older_turns();
             crate::voice::fast_reply::cancel_active_voice_turns();
             let _ = state.coordinator_runtime().cancel_all_turns("voice_barge_in");
             let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
@@ -1715,27 +1877,24 @@ fn handle_text_frame(
             if text.is_empty() {
                 return;
             }
-            send_envelope(
-                tx,
-                "live.transcript",
-                Some(&sess.session_id),
-                started,
-                json!({ "role": "user", "text": text, "final": true }),
-            );
             let turn_id = NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed);
+            let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
             // If this text turn is an explicit mic-mute or stop command, cancel older turns immediately.
             let is_urgent_control = crate::voice::turn_pipeline::is_mic_mute_command(&text);
             if is_urgent_control {
-                barge_in_cancel.store(true, Ordering::Release);
-                turn_queue.interrupt_older_turns();
+                turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
                 crate::voice::fast_reply::cancel_active_voice_turns();
                 let _ = state.coordinator_runtime().cancel_all_turns("mic_mute");
             }
+            let queue_epoch = turn_queue.current_cancel_epoch();
             turn_queue.enqueue_immediate(QueuedTurn {
                 session_id: sess.session_id.clone(),
                 voice_override: sess.voice_override.clone(),
                 synthesize_only_tts: sess.synthesize_only_tts,
-                text,
+                text: text.clone(),
+                user_transcript_to_emit: Some(text),
+                utterance_epoch: utt_epoch,
+                queue_epoch,
                 turn_id,
                 vad_end_ms: 0,
                 stt_ms: 0.0,
@@ -1759,9 +1918,8 @@ fn handle_text_frame(
             {
                 emit_speculative_rollbacks(state, tx, &sess.session_id, started, ep, &rbs);
             }
-            barge_in_cancel.store(true, Ordering::Release);
+            turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
             tts_playing.store(false, Ordering::Release);
-            turn_queue.interrupt_older_turns();
             crate::voice::fast_reply::cancel_active_voice_turns();
             let _ = state.coordinator_runtime().cancel_all_turns("user_nack");
             let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
@@ -2438,6 +2596,7 @@ fn spawn_early_pause_worker(
     pcm_16k: Vec<i16>,
     smart_turn_pcm: Vec<i16>,
     active_utterance_epoch: Arc<AtomicU64>,
+    last_user_partial: Arc<Mutex<(u64, String)>>,
     last_interjection_epoch: Arc<AtomicU64>,
     session_cancel: TurnCancelToken,
     active_interjection_cancel: Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
@@ -2537,6 +2696,18 @@ fn spawn_early_pause_worker(
             if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch {
                 return;
             }
+
+            // Stream verified, non-echo partial user words directly into chat as they speak.
+            let _ = emit_user_partial_transcript(
+                &tx,
+                &session_id,
+                started,
+                utterance_epoch,
+                &hyp.text,
+                owner_verified,
+                echo_detected,
+                &last_user_partial,
+            );
 
             // 5. Evaluate dual-clock ClauseBoundaryFsm with Pattern 65 taint policy.
             let profile = voice_rt.turn_profile();
@@ -2944,7 +3115,13 @@ fn spawn_audio_turn_worker(
                         "live.transcript",
                         Some(&session_id),
                         started,
-                        json!({ "role": "user", "text": combined, "final": false }),
+                        json!({
+                            "role": "user",
+                            "text": combined,
+                            "partial": true,
+                            "final": false,
+                            "utterance_epoch": utterance_epoch,
+                        }),
                     );
                     let deadline = Instant::now() + Duration::from_millis(hold_ms);
                     while g.gen == turn_id {
@@ -3050,19 +3227,12 @@ fn spawn_audio_turn_worker(
                 }
             }
 
-            send_envelope(
-                &tx,
-                "live.transcript",
-                Some(&session_id),
-                started,
-                json!({ "role": "user", "text": transcript, "final": true }),
-            );
-
-            // Deliver promoted speculative turns WITHOUT re-executing the Coordinator/tools;
-            // if only a continuation delta remains, dispatch ONLY the delta; if nothing executed
-            // (e.g. ConfirmHeldMutation Staged), dispatch the full transcript normally!
+            // Defer emitting `live.transcript` (`role: "user", partial: false, final: true`) to the
+            // strict FIFO `turn_worker` (`execute_queued_turn`) so out-of-order STT completions can
+            // NEVER put user turns backwards or after an agent reply!
             let gate_ms = gate_res.as_ref().map(|g| g.latency_ms).unwrap_or(0.0);
             let gate_score = gate_res.as_ref().and_then(|g| g.score).unwrap_or(1.0);
+            let queue_epoch = ticket.epoch();
             match resolve_final_commit_dispatch_text(&transcript, promo.as_ref(), &promoted_texts) {
                 None => {
                     if let Some(pd) = promoted_delivery {
@@ -3070,7 +3240,10 @@ fn spawn_audio_turn_worker(
                             session_id,
                             voice_override,
                             synthesize_only_tts,
-                            text: transcript,
+                            text: transcript.clone(),
+                            user_transcript_to_emit: Some(transcript),
+                            utterance_epoch,
+                            queue_epoch,
                             turn_id,
                             vad_end_ms,
                             stt_ms,
@@ -3089,6 +3262,9 @@ fn spawn_audio_turn_worker(
                         voice_override,
                         synthesize_only_tts,
                         text: dispatch_text,
+                        user_transcript_to_emit: Some(transcript),
+                        utterance_epoch,
+                        queue_epoch,
                         turn_id,
                         vad_end_ms,
                         stt_ms,
@@ -3132,7 +3308,13 @@ fn deliver_promoted_speculative_turn(
         barge_in_cancel,
     );
     match wait_res {
-        SpeculativeWaitOutcome::Cancelled => {}
+        SpeculativeWaitOutcome::Cancelled => {
+            state.broadcast_ws(&json!({
+                "type": "coordinator:done",
+                "reason": "speculative_cancelled",
+                "clause_id": promoted.clause_id,
+            }));
+        }
         SpeculativeWaitOutcome::Ready(Ok(final_text)) if !final_text.trim().is_empty() => {
             let trimmed = final_text.trim().to_string();
             let voice_rt = state.voice_runtime();
@@ -3148,7 +3330,7 @@ fn deliver_promoted_speculative_turn(
                     "say",
                     Some(session_id),
                     started,
-                    json!({ "text": trimmed }),
+                    json!({ "text": trimmed, "turn_seq": turn_id }),
                 );
                 let effective_voice = voice_override
                     .filter(|v| !v.trim().is_empty())
@@ -3163,13 +3345,31 @@ fn deliver_promoted_speculative_turn(
                 };
                 if !promoted.cancel_token.is_cancelled() && !barge_in_cancel.load(Ordering::Acquire)
                 {
-                    let (_ok, lat_ms, _bytes) = voice_rt.fast_reply().speak_kokoro_with_rate(
+                    let (mut ok, mut lat_ms, mut bytes) = voice_rt.fast_reply().speak_kokoro_with_rate(
                         &trimmed,
                         effective_voice,
                         coord_settings.tts_rate,
                         synthesize_only_tts,
                     );
+                    if !ok
+                        && !synthesize_only_tts
+                        && !promoted.cancel_token.is_cancelled()
+                        && !barge_in_cancel.load(Ordering::Acquire)
+                    {
+                        let retry = voice_rt.fast_reply().speak_kokoro_with_rate(
+                            &trimmed,
+                            effective_voice,
+                            coord_settings.tts_rate,
+                            false,
+                        );
+                        ok = retry.0;
+                        lat_ms += retry.1;
+                        bytes = retry.2;
+                    }
                     tts_first_ms = lat_ms;
+                    eprintln!(
+                        "[voice] turn={turn_id} promoted_tts ok={ok} latency_ms={lat_ms:.1} bytes={bytes} synthesize_only={synthesize_only_tts}"
+                    );
                 }
             }
 
@@ -3178,7 +3378,13 @@ fn deliver_promoted_speculative_turn(
                 "live.transcript",
                 Some(session_id),
                 started,
-                json!({ "role": "agent", "text": trimmed, "final": true }),
+                json!({
+                    "role": "agent",
+                    "text": trimmed,
+                    "partial": false,
+                    "final": true,
+                    "turn_seq": turn_id,
+                }),
             );
             let total_wall_ms = t_pipeline.elapsed().as_secs_f64() * 1000.0;
             let total_first_word_ms = stt_ms + tts_first_ms;
@@ -3305,7 +3511,9 @@ fn run_routed_reply(
             json!({
                 "role": "agent",
                 "text": "Mic muted. Say \"xdive listen\" or \"unmute\" when you want me back.",
+                "partial": false,
                 "final": true,
+                "turn_seq": turn_id,
             }),
         );
         send_envelope(
@@ -3415,7 +3623,7 @@ fn run_routed_reply(
                 "say",
                 Some(&sid_say),
                 started,
-                json!({ "text": clause }),
+                json!({ "text": clause, "turn_seq": turn_id }),
             );
         },
     );
@@ -3426,7 +3634,13 @@ fn run_routed_reply(
             "live.transcript",
             Some(session_id),
             started,
-            json!({ "role": "agent", "text": outcome.reply_text, "final": true }),
+            json!({
+                "role": "agent",
+                "text": outcome.reply_text,
+                "partial": false,
+                "final": true,
+                "turn_seq": turn_id,
+            }),
         );
     }
 
@@ -4312,5 +4526,197 @@ mod tests {
         assert_eq!(rolled.len(), 1);
         assert_eq!(rolled[0].0, 50);
         assert!(r.cancel_token.is_cancelled());
+    }
+
+    #[test]
+    fn partial_user_transcript_streams_only_when_verified_non_echo_and_dedups() {
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let started = Instant::now();
+        let last_partial = Mutex::new((u64::MAX, String::new()));
+
+        // Blocked when unverified owner or echo detected
+        assert!(!emit_user_partial_transcript(&tx, "s1", started, 7, "unverified speech", false, false, &last_partial));
+        assert!(!emit_user_partial_transcript(&tx, "s1", started, 7, "echo speech", true, true, &last_partial));
+        assert!(!emit_user_partial_transcript(&tx, "s1", started, 7, "   ", true, false, &last_partial));
+        assert!(drain_envelopes(&rx).is_empty());
+
+        // Emits when owner_verified && !echo_detected, dedups identical partial on same epoch
+        assert!(emit_user_partial_transcript(&tx, "s1", started, 7, "Okay what's", true, false, &last_partial));
+        assert!(!emit_user_partial_transcript(&tx, "s1", started, 7, "Okay what's", true, false, &last_partial));
+        assert!(emit_user_partial_transcript(&tx, "s1", started, 7, "Okay what's your birthday", true, false, &last_partial));
+
+        let envs = drain_envelopes(&rx);
+        assert_eq!(envs.len(), 2);
+        assert_eq!(envs[0]["type"], "live.transcript");
+        assert_eq!(envs[0]["data"]["role"], "user");
+        assert_eq!(envs[0]["data"]["partial"], true);
+        assert_eq!(envs[0]["data"]["final"], false);
+        assert_eq!(envs[0]["data"]["utterance_epoch"], 7);
+        assert_eq!(envs[0]["data"]["text"], "Okay what's");
+        assert_eq!(envs[1]["data"]["text"], "Okay what's your birthday");
+    }
+
+    #[test]
+    fn user_final_transcript_always_precedes_agent_say_and_survives_stale_barge_in() {
+        let state = test_daemon_state();
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let started = Instant::now();
+        let tts_playing = Arc::new(AtomicBool::new(false));
+        let tts_active_speakers = Arc::new(AtomicU64::new(0));
+        // Simulate a STALE barge_in_cancel=true left over from a prior interrupted turn!
+        let barge_in_cancel = Arc::new(AtomicBool::new(true));
+        let mic_paused = Arc::new(AtomicBool::new(false));
+        let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+
+        // Simulate two overlapping STT turns resolving OUT OF ORDER (turn 2 before turn 1).
+        let t1 = turn_queue.reserve();
+        let t2 = turn_queue.reserve();
+
+        let h2 = SpeculativeResultHandle::new();
+        h2.complete(Ok("I don't have a birthday.".to_string()));
+        t2.resolve(QueuedTurn {
+            session_id: "sess-order".to_string(),
+            voice_override: None,
+            synthesize_only_tts: true,
+            text: "Okay, what's your birthday?".to_string(),
+            user_transcript_to_emit: Some("Okay, what's your birthday?".to_string()),
+            utterance_epoch: 12,
+            queue_epoch: 0,
+            turn_id: 202,
+            vad_end_ms: 0,
+            stt_ms: 5.0,
+            gate_ms: 2.0,
+            gate_score: 0.95,
+            t_pipeline: Instant::now(),
+            promoted_speculative: Some(PromotedSpeculativeDelivery {
+                clause_id: "c2".to_string(),
+                fallback_text: "Okay, what's your birthday?".to_string(),
+                result_handle: h2,
+                cancel_token: TurnCancelToken::new(),
+            }),
+        });
+
+        let h1 = SpeculativeResultHandle::new();
+        h1.complete(Ok("Sure, checking now.".to_string()));
+        t1.resolve(QueuedTurn {
+            session_id: "sess-order".to_string(),
+            voice_override: None,
+            synthesize_only_tts: true,
+            text: "Can you check the status?".to_string(),
+            user_transcript_to_emit: Some("Can you check the status?".to_string()),
+            utterance_epoch: 11,
+            queue_epoch: 0,
+            turn_id: 201,
+            vad_end_ms: 0,
+            stt_ms: 15.0,
+            gate_ms: 3.0,
+            gate_score: 0.95,
+            t_pipeline: Instant::now(),
+            promoted_speculative: Some(PromotedSpeculativeDelivery {
+                clause_id: "c1".to_string(),
+                fallback_text: "Can you check the status?".to_string(),
+                result_handle: h1,
+                cancel_token: TurnCancelToken::new(),
+            }),
+        });
+
+        turn_queue.close();
+        while let Some(job) = turn_queue.pop_next_ready() {
+            execute_queued_turn(
+                &turn_queue,
+                job,
+                &state,
+                &tts_playing,
+                &tts_active_speakers,
+                &barge_in_cancel,
+                &mic_paused,
+                &tx,
+                started,
+            );
+        }
+
+        // Stale barge_in_cancel MUST have been cleared for fresh turns!
+        assert!(!barge_in_cancel.load(Ordering::Acquire));
+
+        let envs = drain_envelopes(&rx);
+        let timeline: Vec<(String, String, Option<String>)> = envs
+            .iter()
+            .filter_map(|e| match e["type"].as_str() {
+                Some("live.transcript") => Some((
+                    "transcript".to_string(),
+                    e["data"]["role"].as_str().unwrap_or("").to_string(),
+                    e["data"]["text"].as_str().map(String::from),
+                )),
+                Some("say") => Some((
+                    "say".to_string(),
+                    "agent".to_string(),
+                    e["data"]["text"].as_str().map(String::from),
+                )),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            timeline,
+            vec![
+                ("transcript".to_string(), "user".to_string(), Some("Can you check the status?".to_string())),
+                ("say".to_string(), "agent".to_string(), Some("Sure, checking now.".to_string())),
+                ("transcript".to_string(), "agent".to_string(), Some("Sure, checking now.".to_string())),
+                ("transcript".to_string(), "user".to_string(), Some("Okay, what's your birthday?".to_string())),
+                ("say".to_string(), "agent".to_string(), Some("I don't have a birthday.".to_string())),
+                ("transcript".to_string(), "agent".to_string(), Some("I don't have a birthday.".to_string())),
+            ],
+            "strict chronological order violated: {timeline:?}"
+        );
+    }
+
+    #[test]
+    fn stale_turn_after_interrupt_is_skipped_without_clearing_barge_in() {
+        let state = test_daemon_state();
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let started = Instant::now();
+        let tts_playing = Arc::new(AtomicBool::new(false));
+        let tts_active_speakers = Arc::new(AtomicU64::new(0));
+        let barge_in_cancel = Arc::new(AtomicBool::new(true));
+        let mic_paused = Arc::new(AtomicBool::new(false));
+        let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+
+        turn_queue.interrupt_older_turns(); // cancel_epoch = 1
+        let h = SpeculativeResultHandle::new();
+        h.complete(Ok("stale reply".to_string()));
+        let stale_job = QueuedTurn {
+            session_id: "sess-stale".to_string(),
+            voice_override: None,
+            synthesize_only_tts: true,
+            text: "old prompt".to_string(),
+            user_transcript_to_emit: Some("old prompt".to_string()),
+            utterance_epoch: 1,
+            queue_epoch: 0, // older than cancel_epoch=1
+            turn_id: 99,
+            vad_end_ms: 0,
+            stt_ms: 0.0,
+            gate_ms: 0.0,
+            gate_score: 1.0,
+            t_pipeline: Instant::now(),
+            promoted_speculative: Some(PromotedSpeculativeDelivery {
+                clause_id: "old".to_string(),
+                fallback_text: "old prompt".to_string(),
+                result_handle: h,
+                cancel_token: TurnCancelToken::new(),
+            }),
+        };
+        execute_queued_turn(
+            &turn_queue,
+            stale_job,
+            &state,
+            &tts_playing,
+            &tts_active_speakers,
+            &barge_in_cancel,
+            &mic_paused,
+            &tx,
+            started,
+        );
+        assert!(barge_in_cancel.load(Ordering::Acquire), "stale turn must NOT clear active barge_in_cancel");
+        assert!(drain_envelopes(&rx).is_empty(), "stale turn must emit zero envelopes");
     }
 }

@@ -114,6 +114,10 @@
       "kind": "https_rendezvous",
       "origin": "https://join.goxdive.com",
       "origin_env": "XDIVE_LIVE_SHARE_ORIGIN",
+      "origin_envs": [
+        "XDIVE_SHARE_PUBLIC_BASE_URL",
+        "XDIVE_LIVE_SHARE_ORIGIN"
+      ],
       "ice_profile": "managed_goxdive_ice",
       "label": "Managed global relay",
       "description": "Default internet-reachable relay with zero setup and end-to-end encryption."

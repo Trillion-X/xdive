@@ -281,6 +281,97 @@ impl SpeculativeCorrectionConfig {
     }
 }
 
+/// Open-DATA conservative `stay_quiet` guard policy loaded from `turn-routing.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StayQuietPolicy {
+    #[serde(default = "default_min_engaged_words")]
+    pub min_engaged_words: usize,
+    #[serde(default = "default_max_backchannel_words")]
+    pub max_backchannel_words: usize,
+    #[serde(default = "default_potion_audience_min_confidence")]
+    pub potion_audience_min_confidence: f32,
+    #[serde(default = "default_backchannel_phrases")]
+    pub backchannel_phrases: Vec<String>,
+    #[serde(default = "default_direct_engagement_cues")]
+    pub direct_engagement_cues: Vec<String>,
+}
+
+fn default_min_engaged_words() -> usize {
+    5
+}
+fn default_max_backchannel_words() -> usize {
+    3
+}
+fn default_potion_audience_min_confidence() -> f32 {
+    0.96
+}
+fn default_backchannel_phrases() -> Vec<String> {
+    [
+        "mm", "mmm", "mhm", "mm-hmm", "mm hmm", "uh", "uhh", "uh-huh", "uh huh", "um", "umm",
+        "hmm", "hm", "yeah", "yep", "yup", "okay", "ok", "cool", "gotcha", "nice", "right",
+        "sure", "ah", "oh",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+fn default_direct_engagement_cues() -> Vec<String> {
+    [
+        "is there", "what ", "what's", "whats ", "why ", "how ", "can you", "could you",
+        "will you", "would you", "tell me", "check ", "show ", "open ", "fix ", "run ",
+        "hey ", "coordinator", "xdive", "status", "update", "problem", "problems", "issue",
+        "issues", "bug", "bugs", "broken", "wrong", "incorrect", "not working",
+        "doesn't work", "isn't working", "jumping", "streaming", "birthday", "help",
+        "please", "listen", "look at", "i think", "there's a", "there are", "you're",
+        "you are", "your ",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+impl Default for StayQuietPolicy {
+    fn default() -> Self {
+        Self {
+            min_engaged_words: default_min_engaged_words(),
+            max_backchannel_words: default_max_backchannel_words(),
+            potion_audience_min_confidence: default_potion_audience_min_confidence(),
+            backchannel_phrases: default_backchannel_phrases(),
+            direct_engagement_cues: default_direct_engagement_cues(),
+        }
+    }
+}
+
+impl StayQuietPolicy {
+    pub fn is_backchannel(&self, text: &str) -> bool {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.contains('?') {
+            return false;
+        }
+        let words: Vec<String> = trimmed
+            .split_whitespace()
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
+                    .to_lowercase()
+            })
+            .filter(|w| !w.is_empty())
+            .collect();
+        if words.is_empty() || words.len() > self.max_backchannel_words {
+            return false;
+        }
+        let normalized = words.join(" ");
+        self.backchannel_phrases
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&normalized))
+    }
+
+    pub fn has_direct_engagement_cue(&self, lower: &str) -> bool {
+        self.direct_engagement_cues
+            .iter()
+            .any(|kw| lower.starts_with(kw.as_str()) || lower.contains(kw.as_str()))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnReleaseProfile {
     pub profile_id: String,
@@ -310,6 +401,8 @@ pub struct TurnReleaseProfile {
     pub mid_clause_trailing_chars: Vec<String>,
     #[serde(default)]
     pub ai_interruption_mode: AiInterruptionModePolicy,
+    #[serde(default)]
+    pub stay_quiet_policy: StayQuietPolicy,
 }
 
 fn default_early_pause_ticks() -> Vec<u64> {
@@ -362,6 +455,7 @@ impl Default for TurnReleaseProfile {
                 .map(String::from)
                 .collect(),
             ai_interruption_mode: AiInterruptionModePolicy::default(),
+            stay_quiet_policy: StayQuietPolicy::default(),
         }
     }
 }
@@ -1323,6 +1417,37 @@ pub fn load_turn_release_profile(discovery_roots: &[PathBuf], requested_profile:
             }
         }
     }
+    if let Some(sq) = val.get("stay_quiet_policy") {
+        if let Some(v) = sq.get("min_engaged_words").and_then(|x| x.as_u64()) {
+            profile.stay_quiet_policy.min_engaged_words = v as usize;
+        }
+        if let Some(v) = sq.get("max_backchannel_words").and_then(|x| x.as_u64()) {
+            profile.stay_quiet_policy.max_backchannel_words = v as usize;
+        }
+        if let Some(v) = sq.get("potion_audience_min_confidence").and_then(|x| x.as_f64()) {
+            profile.stay_quiet_policy.potion_audience_min_confidence = v as f32;
+        }
+        if let Some(arr) = sq.get("backchannel_phrases").and_then(|v| v.as_array()) {
+            let list: Vec<String> = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_lowercase()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !list.is_empty() {
+                profile.stay_quiet_policy.backchannel_phrases = list;
+            }
+        }
+        if let Some(arr) = sq.get("direct_engagement_cues").and_then(|v| v.as_array()) {
+            let list: Vec<String> = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_lowercase()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !list.is_empty() {
+                profile.stay_quiet_policy.direct_engagement_cues = list;
+            }
+        }
+    }
     let (default_mode_id, modes) = parse_ai_interruption_modes_json(&val);
     if let Some(policy) = modes
         .iter()
@@ -1399,8 +1524,18 @@ pub fn route_voice_turn(
         })
         .unwrap_or_default();
 
-    // Determine final action combining mic-mute intent + Potion ONNX classifier + libturn_router + fast_tier_policy
+    // Evaluate final action combining mic-mute intent + backchannel guard + Potion ONNX classifier
+    // + libturn_router + fast_tier_policy. Real sentences/feedback/questions (>= min_engaged_words
+    // or containing direct engagement cues) MUST NEVER falsely drop into stay_quiet!
     let lower = trimmed.to_lowercase();
+    let words = split_words(&lower);
+    let feats = extract_turn_features(trimmed);
+    let has_wake = feats[1] > 0.5;
+    let has_imp = feats[3] > 0.5;
+    let aud_cnt = feats[4];
+    let mono_cnt = feats[5];
+    let sq = &profile.stay_quiet_policy;
+
     let is_mic_mute = is_mic_mute_command(&lower);
     let is_interrupt = !is_mic_mute
         && (potion_res
@@ -1409,14 +1544,19 @@ pub fn route_voice_turn(
             .unwrap_or(false)
             || is_stop_imperative(&lower));
 
-    let looks_like_direct_question = trimmed.contains('?')
-        || [
-            "is there", "what ", "what's", "whats ", "why ", "how ", "can you",
-            "could you", "will you", "tell me", "check ", "show ", "open ",
-            "fix ", "run ", "hey ", "coordinator", "status", "update",
-        ]
-        .iter()
-        .any(|kw| lower.starts_with(kw) || lower.contains(kw));
+    let is_short_backchannel = !has_wake
+        && !has_imp
+        && !is_mic_mute
+        && !is_interrupt
+        && target_actors.is_empty()
+        && sq.is_backchannel(trimmed);
+
+    let has_direct_cue =
+        trimmed.contains('?') || has_wake || has_imp || sq.has_direct_engagement_cue(&lower);
+    let is_engaged_sentence = has_direct_cue
+        || (words.len() >= sq.min_engaged_words && aud_cnt < 2.0);
+    let is_clear_livestream_audience =
+        !has_direct_cue && target_actors.is_empty() && aud_cnt >= 2.0;
 
     let (action, ack_mode, fast_spoke, wake_actors, cancel_speech) = if is_mic_mute {
         (
@@ -1434,11 +1574,29 @@ pub fn route_voice_turn(
             false,
             true,
         )
+    } else if is_short_backchannel || is_clear_livestream_audience {
+        (
+            "stay_quiet".to_string(),
+            "silent_ack".to_string(),
+            false,
+            false,
+            false,
+        )
     } else if let Some(ref p) = potion_res {
-        if matches!(p.label.as_str(), "livestream_audience" | "camera_monologue")
-            && p.confidence >= 0.90
-            && !looks_like_direct_question
-        {
+        let potion_says_stay_quiet = match p.label.as_str() {
+            "livestream_audience" => {
+                p.confidence >= sq.potion_audience_min_confidence
+                    && !is_engaged_sentence
+                    && aud_cnt >= 1.0
+            }
+            "camera_monologue" => {
+                p.confidence >= sq.potion_audience_min_confidence
+                    && !is_engaged_sentence
+                    && words.len() < sq.min_engaged_words
+            }
+            _ => false,
+        };
+        if potion_says_stay_quiet {
             (
                 "stay_quiet".to_string(),
                 "silent_ack".to_string(),
@@ -1449,30 +1607,20 @@ pub fn route_voice_turn(
         } else {
             classify_addressed_turn(&profile.fast_tier_policy, &router_res, trimmed, !target_actors.is_empty())
         }
+    } else if !is_engaged_sentence
+        && target_actors.is_empty()
+        && mono_cnt >= 1.0
+        && words.len() < sq.min_engaged_words
+    {
+        (
+            "stay_quiet".to_string(),
+            "silent_ack".to_string(),
+            false,
+            false,
+            false,
+        )
     } else {
-        // Structural fallback when Potion ONNX is unavailable: stay quiet on unambiguous
-        // livestream audience address or camera monologue when not directly addressing the agent.
-        let feats = extract_turn_features(trimmed);
-        let has_wake = feats[1] > 0.5;
-        let has_imp = feats[3] > 0.5;
-        let aud_cnt = feats[4];
-        let mono_cnt = feats[5];
-        if !has_wake
-            && !has_imp
-            && !looks_like_direct_question
-            && target_actors.is_empty()
-            && (aud_cnt >= 2.0 || mono_cnt >= 1.0)
-        {
-            (
-                "stay_quiet".to_string(),
-                "silent_ack".to_string(),
-                false,
-                false,
-                false,
-            )
-        } else {
-            classify_addressed_turn(&profile.fast_tier_policy, &router_res, trimmed, !target_actors.is_empty())
-        }
+        classify_addressed_turn(&profile.fast_tier_policy, &router_res, trimmed, !target_actors.is_empty())
     };
 
     TurnDecision {
@@ -1774,5 +1922,40 @@ mod tests {
         assert_eq!(resolved.min_pause_ms, 180);
         assert_eq!(resolved.max_interjection_words, 7);
         assert_eq!(resolved.trigger_kinds, vec!["form_error", "safety_alert"]);
+    }
+
+    #[test]
+    fn multi_word_feedback_never_false_triggers_stay_quiet_while_backchannels_do() {
+        let state = DaemonState::new(crate::state::DaemonConfig::default());
+        let profile = TurnReleaseProfile::default();
+
+        for real_turn in [
+            "So there's a few problems. One, its writing is incorrect and it's jumping around.",
+            "Okay, what's your birthday?",
+            "Honestly I think the chat text isn't streaming right when I speak to you.",
+            "The reply showed up above my question in the chat window.",
+        ] {
+            let dec = route_voice_turn(&state, None, &profile, real_turn);
+            assert_ne!(
+                dec.action, "stay_quiet",
+                "real user utterance must NEVER stay_quiet: {real_turn:?} -> {dec:?}"
+            );
+        }
+
+        for filler in ["mm", "uh huh", "yeah", "okay", "cool", "hmm"] {
+            let dec = route_voice_turn(&state, None, &profile, filler);
+            assert_eq!(
+                dec.action, "stay_quiet",
+                "short filler/backchannel should stay_quiet: {filler:?} -> {dec:?}"
+            );
+        }
+
+        let aud = route_voice_turn(
+            &state,
+            None,
+            &profile,
+            "Welcome back chat, drop a like everybody watching the livestream",
+        );
+        assert_eq!(aud.action, "stay_quiet");
     }
 }

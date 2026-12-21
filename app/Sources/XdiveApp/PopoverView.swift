@@ -215,6 +215,8 @@ struct PopoverView: View {
 
     @ViewState private var activityHeight: CGFloat = 0
     @ViewState private var chatThreadHeight: CGFloat = 92
+    @ViewState private var isChatNearBottom: Bool = true
+    @ViewState private var smoothScrollTask: Task<Void, Never>? = nil
     @ViewState private var stepsExpanded: Bool
     @ViewState private var coordinatorChatExpanded: Bool
     @ViewState private var inlineChatDraft: String
@@ -526,23 +528,19 @@ struct PopoverView: View {
                     }
                 }
 
-                if customHeight != nil && !coordinatorChatExpanded {
-                    Spacer(minLength: 0)
-                }
-
                 footer
             }
             .padding(.top, activeArrowHeight + 16)
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
             .frame(width: width)
-            .frame(height: customHeight, alignment: .top)
+            .frame(height: (customHeight != nil && coordinatorChatExpanded) ? customHeight : nil, alignment: .top)
         }
 
         Group {
-            if let customHeight {
+            if let customHeight, coordinatorChatExpanded {
                 cardBody
-                    .frame(width: width, height: customHeight)
+                    .frame(width: width, height: customHeight, alignment: .top)
             } else {
                 cardBody
                     .frame(width: width)
@@ -1329,7 +1327,7 @@ struct PopoverView: View {
                                                 reduceMotion: reduceMotion || shotStatic
                                             )
                                         } else {
-                                            Text(msg.partial ? "\(msg.text) …" : msg.text)
+                                            Text(CoordinatorMarkdownText.attributed(from: msg.partial ? "\(msg.text) …" : msg.text))
                                                 .font(.system(size: 12.5, weight: .regular))
                                                 .foregroundStyle(P.ink)
                                                 .fixedSize(horizontal: false, vertical: true)
@@ -1387,7 +1385,7 @@ struct PopoverView: View {
                                             reduceMotion: reduceMotion || shotStatic
                                         )
                                     } else {
-                                        Text(msg.text)
+                                        Text(CoordinatorMarkdownText.attributed(from: msg.text))
                                             .font(.system(size: 12.5, weight: .regular))
                                             .foregroundStyle(P.ink)
                                             .fixedSize(horizontal: false, vertical: true)
@@ -1443,7 +1441,24 @@ struct PopoverView: View {
                     }
                 } else {
                     ScrollViewReader { proxy in
-                        ScrollView {
+                        let scheduleSmoothScroll: (_ force: Bool) -> Void = { force in
+                            guard force || isChatNearBottom else { return }
+                            let target = state.coordinatorWorkingState != .idle ? workingAnchorID : state.coordinatorMessages.last?.id
+                            guard let target else { return }
+                            smoothScrollTask?.cancel()
+                            smoothScrollTask = Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 55_000_000)
+                                guard !Task.isCancelled else { return }
+                                if reduceMotion {
+                                    proxy.scrollTo(target, anchor: .bottom)
+                                } else {
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        proxy.scrollTo(target, anchor: .bottom)
+                                    }
+                                }
+                            }
+                        }
+                        let rawScrollView = ScrollView {
                             messageList
                                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { h in
                                     if abs(h - chatThreadHeight) > 0.5 {
@@ -1458,26 +1473,43 @@ struct PopoverView: View {
                         )
                         .scrollBounceBehavior(.basedOnSize)
                         .modifier(ChatStreamScrollFadeModifier())
+
+                        Group {
+                            if #available(macOS 15.0, *) {
+                                rawScrollView.onScrollGeometryChange(for: Bool.self) { geo in
+                                    let distanceFromBottom = geo.contentSize.height - (geo.contentOffset.y + geo.containerSize.height)
+                                    return distanceFromBottom <= 44
+                                } action: { _, nearBottom in
+                                    isChatNearBottom = nearBottom
+                                }
+                            } else {
+                                rawScrollView
+                            }
+                        }
                         .onAppear {
+                            isChatNearBottom = true
                             let target = workingState != .idle ? workingAnchorID : visibleMessages.last?.id
                             if let target {
                                 proxy.scrollTo(target, anchor: .bottom)
                             }
                         }
+                        .onDisappear {
+                            smoothScrollTask?.cancel()
+                            smoothScrollTask = nil
+                        }
                         .onChange(of: state.coordinatorMessages.count) { _, _ in
-                            let target = state.coordinatorWorkingState != .idle ? workingAnchorID : state.coordinatorMessages.last?.id
-                            if let target {
-                                withAnimation(.easeOut(duration: 0.15)) {
-                                    proxy.scrollTo(target, anchor: .bottom)
-                                }
-                            }
+                            let lastIsUser = state.coordinatorMessages.last?.isUser == true
+                            if lastIsUser { isChatNearBottom = true }
+                            scheduleSmoothScroll(lastIsUser)
+                        }
+                        .onChange(of: state.coordinatorMessages.last?.text) { _, _ in
+                            scheduleSmoothScroll(false)
                         }
                         .onChange(of: state.coordinatorWorkingState) { _, next in
-                            let target = next != .idle ? workingAnchorID : state.coordinatorMessages.last?.id
-                            if let target {
-                                withAnimation(.easeOut(duration: 0.15)) {
-                                    proxy.scrollTo(target, anchor: .bottom)
-                                }
+                            if next != .idle {
+                                scheduleSmoothScroll(false)
+                            } else {
+                                scheduleSmoothScroll(false)
                             }
                         }
                     }
@@ -1922,6 +1954,9 @@ struct PopoverView: View {
         }
         if lower.contains("microphone is off") || lower.contains("microphone is blocked") {
             return ("Microphone off", "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        }
+        if lower.contains("camera access") || lower.contains("camera is off") || lower.contains("camera is blocked") {
+            return ("Camera off", "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
         }
         return nil
     }
@@ -3528,15 +3563,86 @@ private struct FluidBlurWordFlowLayout: Layout {
     }
 }
 
+// MARK: - Safe Inline Markdown Rendering for Coordinator Chat Bubbles
+
+struct CoordinatorMarkdownToken: Equatable, Sendable {
+    let text: String
+    let isBold: Bool
+    let isItalic: Bool
+    let isCode: Bool
+}
+
+enum CoordinatorMarkdownText {
+    /// Parses inline Markdown (`**bold**`, `*italic*`, `` `code` ``, `[link](url)`) while
+    /// preserving whitespace and newlines, safely falling back to plain text on malformed input
+    /// so raw `**` asterisks never clutter chat bubbles.
+    static func attributed(from raw: String) -> AttributedString {
+        guard !raw.isEmpty else { return AttributedString() }
+        let normalized = stripDanglingEmphasisMarkers(raw)
+        if let parsed = try? AttributedString(
+            markdown: normalized,
+            options: .init(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                failurePolicy: .returnPartiallyParsedIfPossible
+            )
+        ) {
+            return parsed
+        }
+        return AttributedString(normalized.replacingOccurrences(of: "**", with: ""))
+    }
+
+    /// Splits Markdown text into styled word tokens for fluid blur-in streaming while keeping
+    /// inline bold/italic/code formatting active and stripping raw `**` delimiters mid-stream.
+    static func streamingTokens(from raw: String) -> [CoordinatorMarkdownToken] {
+        guard !raw.isEmpty else { return [] }
+        let parsed = attributed(from: raw)
+        var result: [CoordinatorMarkdownToken] = []
+        for run in parsed.runs {
+            let chunk = String(parsed[run.range].characters)
+            let intent = run.inlinePresentationIntent ?? []
+            let isBold = intent.contains(.stronglyEmphasized)
+            let isItalic = intent.contains(.emphasized)
+            let isCode = intent.contains(.code)
+            for word in chunk.split(whereSeparator: { $0.isWhitespace }) {
+                let cleaned = String(word)
+                guard !cleaned.isEmpty else { continue }
+                result.append(CoordinatorMarkdownToken(
+                    text: cleaned,
+                    isBold: isBold,
+                    isItalic: isItalic,
+                    isCode: isCode
+                ))
+            }
+        }
+        return result
+    }
+
+    /// Removes unmatched trailing `**` markers during partial streaming so raw asterisks
+    /// never flash on screen before the closing delimiter arrives.
+    static func stripDanglingEmphasisMarkers(_ raw: String) -> String {
+        let count = raw.components(separatedBy: "**").count - 1
+        guard count > 0, count % 2 != 0 else { return raw }
+        if let lastRange = raw.range(of: "**", options: .backwards) {
+            var copy = raw
+            copy.removeSubrange(lastRange)
+            return copy
+        }
+        return raw
+    }
+}
+
 private struct FluidBlurWordTokenView: View {
     let word: String
     let fontSize: CGFloat
     let weight: Font.Weight
+    let isItalic: Bool
+    let isCode: Bool
     let textColor: Color
     let animateIn: Bool
     let blurRadius: CGFloat
     let yOffset: CGFloat
     let duration: Double
+    let delay: Double
 
     @State private var revealed: Bool
 
@@ -3544,26 +3650,40 @@ private struct FluidBlurWordTokenView: View {
         word: String,
         fontSize: CGFloat,
         weight: Font.Weight,
+        isItalic: Bool = false,
+        isCode: Bool = false,
         textColor: Color,
         animateIn: Bool,
         blurRadius: CGFloat,
         yOffset: CGFloat,
-        duration: Double
+        duration: Double,
+        delay: Double = 0
     ) {
         self.word = word
         self.fontSize = fontSize
         self.weight = weight
+        self.isItalic = isItalic
+        self.isCode = isCode
         self.textColor = textColor
         self.animateIn = animateIn
         self.blurRadius = blurRadius
         self.yOffset = yOffset
         self.duration = duration
+        self.delay = delay
         self._revealed = State(initialValue: !animateIn)
+    }
+
+    private var tokenFont: Font {
+        if isCode {
+            return .system(size: max(10.5, fontSize - 0.5), weight: weight, design: .monospaced)
+        }
+        let base = Font.system(size: fontSize, weight: weight)
+        return isItalic ? base.italic() : base
     }
 
     var body: some View {
         Text(word)
-            .font(.system(size: fontSize, weight: weight))
+            .font(tokenFont)
             .foregroundStyle(textColor)
             .lineLimit(1)
             .fixedSize()
@@ -3572,7 +3692,7 @@ private struct FluidBlurWordTokenView: View {
             .offset(y: revealed ? 0.0 : yOffset)
             .onAppear {
                 guard animateIn, !revealed else { return }
-                withAnimation(.easeOut(duration: duration)) {
+                withAnimation(.easeOut(duration: duration).delay(delay)) {
                     revealed = true
                 }
             }
@@ -3582,7 +3702,7 @@ private struct FluidBlurWordTokenView: View {
 /// Reusable Screen Look fluid word-by-word blur-in streaming text view.
 /// Splits text into stable indexed word tokens so already-settled words never jump or
 /// flicker, while newly arriving words bloom cleanly from blurred/offset transparent into
-/// crisp opaque text (respecting `reduceMotion`).
+/// crisp opaque text with inline Markdown styling (respecting `reduceMotion`).
 struct FluidBlurStreamingText: View {
     let text: String
     var isStreaming: Bool = true
@@ -3593,29 +3713,34 @@ struct FluidBlurStreamingText: View {
     var emanation: Bool = false
 
     static func tokens(from raw: String) -> [String] {
-        raw.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        CoordinatorMarkdownText.streamingTokens(from: raw).map(\.text)
     }
 
-    private var blurRadius: CGFloat { emanation ? 6.0 : 5.0 }
-    private var yOffset: CGFloat { emanation ? 8.0 : 4.0 }
-    private var duration: Double { emanation ? 0.24 : 0.22 }
+    private var blurRadius: CGFloat { emanation ? 5.0 : 4.0 }
+    private var yOffset: CGFloat { emanation ? 6.0 : 3.0 }
+    private var duration: Double { emanation ? 0.24 : 0.24 }
 
     var body: some View {
-        let words = Self.tokens(from: text)
-        if words.isEmpty {
+        let styledTokens = CoordinatorMarkdownText.streamingTokens(from: text)
+        if styledTokens.isEmpty {
             EmptyView()
         } else {
             FluidBlurWordFlowLayout(spacingX: 3.5, spacingY: 2.0) {
-                ForEach(Array(words.enumerated()), id: \.offset) { _, word in
+                ForEach(Array(styledTokens.enumerated()), id: \.offset) { index, token in
+                    let effectiveWeight: Font.Weight = token.isBold ? .semibold : weight
+                    let microDelay = (isStreaming && !reduceMotion) ? min(Double(index % 6) * 0.018, 0.09) : 0.0
                     FluidBlurWordTokenView(
-                        word: word,
+                        word: token.text,
                         fontSize: fontSize,
-                        weight: weight,
+                        weight: effectiveWeight,
+                        isItalic: token.isItalic,
+                        isCode: token.isCode,
                         textColor: textColor,
                         animateIn: isStreaming && !reduceMotion,
                         blurRadius: blurRadius,
                         yOffset: yOffset,
-                        duration: duration
+                        duration: duration,
+                        delay: microDelay
                     )
                 }
             }

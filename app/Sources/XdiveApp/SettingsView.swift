@@ -1,3 +1,4 @@
+import AVFoundation
 import XdiveClient
 import XdiveCore
 import SwiftUI
@@ -1390,6 +1391,13 @@ struct SettingsView: View {
                 .onAppear { mic.refresh() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     mic.refresh()
+                }
+                permissionRow(
+                    "Camera",
+                    AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+                    subtitle: "Used for eye gaze, blinks, and face calibration"
+                ) {
+                    PermissionsModel.open("Privacy_Camera")
                 }
             }
         }

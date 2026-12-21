@@ -545,14 +545,79 @@ export class SurfaceRoom {
   /**
    * Build a fragment-only join URL: `https://<relay>/r/<room_id>#t=<cap_token>[&k=<e2ee_key>][&m=host]`
    * Never places capability tokens or E2EE keys in query parameters (Gate H4).
+   * Hard-refuses loopback (`127.0.0.1`, `localhost`, `::1`, `0.0.0.0`) and plaintext public `http://`
+   * unless `allow_loopback: true` is explicitly passed for local-only diagnostics (Gate H1).
    */
-  buildJoinUrl(token, { origin = this.transport.signaling_origin, mode = 'viewer', e2ee_key = null } = {}) {
-    const base = String(origin || this.transport.signaling_origin).replace(/\/+$/g, '');
+  buildJoinUrl(
+    token,
+    {
+      origin = this.transport.signaling_origin,
+      mode = 'viewer',
+      e2ee_key = null,
+      allow_loopback = false,
+    } = {},
+  ) {
+    const rawOrigin = String(origin || this.transport.signaling_origin || '').trim();
+    const reach = classifyOriginReachScope(rawOrigin);
+    if (!allow_loopback) {
+      if (reach.reach_scope === 'loopback') {
+        throw new SurfaceValidationError(
+          'loopback origin cannot be used as a remote invite link; configure XDIVE_SHARE_PUBLIC_BASE_URL or an HTTPS relay route',
+          'LOOPBACK_REFUSED_FOR_REMOTE',
+        );
+      }
+      if (reach.reach_scope === 'insecure_public_http') {
+        throw new SurfaceValidationError(
+          'remote invite link must use https:// for end-to-end encryption',
+          'PUBLIC_HTTP_TLS_REQUIRED',
+        );
+      }
+      if (reach.reach_scope === 'invalid') {
+        throw new SurfaceValidationError(
+          'no valid remote relay origin is configured',
+          'REMOTE_RELAY_NOT_CONFIGURED',
+        );
+      }
+    }
+    const base = (reach.normalized_origin || rawOrigin).replace(/\/+$/g, '');
     const frag = new URLSearchParams();
     frag.set('t', token);
     if (e2ee_key) frag.set('k', e2ee_key);
     if (mode && mode !== 'viewer') frag.set('m', mode);
     return `${base}/r/${encodeURIComponent(this.room_id)}#${frag.toString()}`;
+  }
+
+  /**
+   * Safe wrapper that returns honest structured `remote_relay_not_configured` status
+   * instead of throwing or returning a dead loopback invite URL (Gate H1).
+   */
+  buildSafeJoinResult(token, { origin = this.transport.signaling_origin, mode = 'viewer', e2ee_key = null } = {}) {
+    const rawOrigin = String(origin || this.transport.signaling_origin || '').trim();
+    const reach = classifyOriginReachScope(rawOrigin);
+    if (reach.reach_scope !== 'global') {
+      return {
+        ok: false,
+        status: 'remote_relay_not_configured',
+        error_code: reach.reason,
+        invite_url: null,
+        reach_scope: reach.reach_scope === 'invalid' ? 'loopback' : reach.reach_scope,
+        allowed_for_remote: false,
+        allow_default_copy_link: false,
+        plain_status: 'This Mac only — connect internet relay to share remotely',
+        guidance:
+          'Configure XDIVE_SHARE_PUBLIC_BASE_URL (or an HTTPS route in read-data/share-transports.json) to mint remote invite links.',
+      };
+    }
+    return {
+      ok: true,
+      status: 'ok',
+      invite_url: this.buildJoinUrl(token, { origin: reach.normalized_origin, mode, e2ee_key }),
+      reach_scope: 'global',
+      allowed_for_remote: true,
+      allow_default_copy_link: true,
+      plain_status: 'Live · Anyone with link can join',
+      guidance: null,
+    };
   }
 
   joinPeer(token, { now_ms = Date.now() } = {}) {

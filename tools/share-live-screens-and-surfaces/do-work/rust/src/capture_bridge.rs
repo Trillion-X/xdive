@@ -459,7 +459,13 @@ impl OverlayEventTranslator {
                 obj.get("u").and_then(|v| v.as_f64()),
                 obj.get("v").and_then(|v| v.as_f64()),
             ) {
-                Some(serde_json::to_value(normalized_to_host(u, v, bounds, true)?).unwrap())
+                Some(serde_json::to_value(normalized_to_host(u, v, bounds, true)?).map_err(|e| {
+                    SurfaceBridgeError::new(
+                        SurfaceBridgeErrorCode::SerializationError,
+                        "SERIALIZE_ERROR",
+                        e.to_string(),
+                    )
+                })?)
             } else {
                 None
             };

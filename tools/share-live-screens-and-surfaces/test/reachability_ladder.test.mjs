@@ -13,6 +13,8 @@ import {
   ReachabilityLadder,
   classifyOriginReachScope,
 } from '../do-work/reachability_ladder.mjs';
+import { SurfaceRoom, SurfaceValidationError } from '../do-work/surface_room.mjs';
+import { createSignalServer } from '../do-work/signal_server.mjs';
 
 const TOOL_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -227,7 +229,7 @@ test('H9: Free-Trillion self-host independence & zero /Users/<home> path leaks a
   const leaks = [];
   function walk(dir) {
     for (const entry of readdirSync(dir)) {
-      if (entry === '__pycache__' || entry.startsWith('.')) continue;
+      if (entry === '__pycache__' || entry === 'target' || entry === 'node_modules' || entry.startsWith('.')) continue;
       const full = join(dir, entry);
       const st = statSync(full);
       if (st.isDirectory()) walk(full);
@@ -239,4 +241,62 @@ test('H9: Free-Trillion self-host independence & zero /Users/<home> path leaks a
   }
   walk(TOOL_ROOT);
   assert.deepEqual(leaks, [], `found personal HOME path leaks in: ${leaks.join(', ')}`);
+});
+
+test('H1+H4: SurfaceRoom.buildJoinUrl and signal_server refuse 127.0.0.1:8765 as a remote invite link', async () => {
+  const room = new SurfaceRoom({ host_actor: 'host-mac', signaling_origin: 'http://127.0.0.1:8765' });
+  const minted = room.mintToken({ actor_id: 'alec-ca', acl_mode: 'draw' });
+
+  // Hard refusal by default on loopback
+  assert.throws(
+    () => room.buildJoinUrl(minted.token, { origin: 'http://127.0.0.1:8765', e2ee_key: 'k_test_123' }),
+    (err) => err instanceof SurfaceValidationError && err.code === 'LOOPBACK_REFUSED_FOR_REMOTE',
+  );
+
+  // Safe wrapper returns honest structured status
+  const safeBad = room.buildSafeJoinResult(minted.token, {
+    origin: 'http://127.0.0.1:8765',
+    e2ee_key: 'k_test_123',
+  });
+  assert.equal(safeBad.ok, false);
+  assert.equal(safeBad.status, 'remote_relay_not_configured');
+  assert.equal(safeBad.invite_url, null);
+  assert.equal(safeBad.reach_scope, 'loopback');
+  assert.equal(safeBad.allow_default_copy_link, false);
+
+  // Valid remote HTTPS emits fragment-only #t=...&k=... with zero query string
+  const safeGood = room.buildSafeJoinResult(minted.token, {
+    origin: 'https://join.goxdive.com',
+    e2ee_key: 'k_test_123',
+  });
+  assert.equal(safeGood.ok, true);
+  assert.equal(safeGood.status, 'ok');
+  assert.equal(safeGood.reach_scope, 'global');
+  assert.equal(safeGood.allow_default_copy_link, true);
+  assert.ok(!safeGood.invite_url.includes('?'));
+  assert.ok(safeGood.invite_url.includes('#t='));
+  assert.ok(safeGood.invite_url.includes('&k=k_test_123'));
+
+  // signal_server running on loopback with no publicUrl refuses returning a loopback join_url
+  const signal = createSignalServer({ env: {} });
+  const { url } = await signal.listen({ host: '127.0.0.1', port: 0 });
+  try {
+    const res = await fetch(`${url}/rooms`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        host_actor: 'host-mac',
+        invites: [{ actor_id: 'jen-ny', acl_mode: 'draw' }],
+      }),
+    });
+    assert.equal(res.status, 201);
+    const body = await res.json();
+    assert.equal(body.status, 'remote_relay_not_configured');
+    assert.equal(body.host_url, null);
+    assert.equal(body.invites['jen-ny'].join_url, null);
+    assert.equal(body.reach_scope, 'loopback');
+    assert.equal(body.allow_default_copy_link, false);
+  } finally {
+    await signal.close();
+  }
 });

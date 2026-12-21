@@ -2582,6 +2582,14 @@ struct FaceRecognitionSetupSheet: View {
                 }
                 .buttonStyle(PrimaryButton())
             case FaceCalibrationSession.phaseFailed:
+                if (session.errorMessage ?? "").localizedCaseInsensitiveContains("camera access") {
+                    Button("Open Camera Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(SecondaryButton())
+                }
                 Button("Try again") {
                     beginGuidedCapture()
                 }

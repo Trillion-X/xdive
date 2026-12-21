@@ -220,19 +220,48 @@ public enum ActiveActors {
         return !prefix.isEmpty && !suffix.isEmpty
     }
 
+    /// True when `value` looks like a raw internal Rust MCP transport ID (e.g. `mcp_rust_1a297...`)
+    /// that should never appear as a user-facing pill label.
+    public static func isInternalTransportID(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.hasPrefix("mcp_rust_") || trimmed.hasPrefix("mcp-rust-") || trimmed == "mcp_rust" {
+            return true
+        }
+        return false
+    }
+
+    /// True when an actor carries only a raw internal `mcp_rust_*` transport ID with no real
+    /// human/agent name or provider identity and is not actively speaking.
+    public static func isUnnamedInternalTransportActor(_ actor: ActorSeen, connectedNames: Set<String> = []) -> Bool {
+        if actor.speaking { return false }
+        let trimmedName = actor.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isInternalTransportID(trimmedName) {
+            return true
+        }
+        if isInternalTransportID(actor.id) && (trimmedName.isEmpty || isInternalTransportID(trimmedName)) {
+            return true
+        }
+        return false
+    }
+
     /// Compact chip label: preserves named seats ("Ada"), condenses generic
-    /// "<Harness> in <project>" names to "<project>", and trims session suffixes
+    /// "<Harness> in <project>" names to "<project>", trims session suffixes
     /// like "Claude Code · ai-command-center" or "Antigravity · 7540c7ed" to the
-    /// concise actor name ("Claude Code", "Antigravity").
+    /// concise actor name ("Claude Code", "Antigravity"), and hides raw internal
+    /// `mcp_rust_*` transport IDs.
     public static func shortName(for name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isInternalTransportID(trimmed) {
+            return "Agent"
+        }
         if let range = trimmed.range(of: " in ") {
             let folder = trimmed[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !folder.isEmpty { return folder }
+            if !folder.isEmpty && !isInternalTransportID(folder) { return folder }
         }
         if let range = trimmed.range(of: " · ") {
             let prefix = trimmed[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !prefix.isEmpty { return prefix }
+            if !prefix.isEmpty && !isInternalTransportID(prefix) { return prefix }
         }
         return trimmed
     }
@@ -269,8 +298,11 @@ public enum ActiveActors {
 
     /// Optional text label shown beside `[Avatar]⫘[Logo]` inside an `ActorChip`.
     public static func chipLabel(for actor: ActorSeen) -> String? {
+        if isInternalTransportID(actor.name) {
+            return nil
+        }
         let short = shortName(for: actor.name)
-        guard !short.isEmpty else { return nil }
+        guard !short.isEmpty, !isInternalTransportID(short) else { return nil }
 
         guard let slug = provider(for: actor),
               let brand = ProviderBrand.resolve(slug),
@@ -333,7 +365,10 @@ public enum ActiveActors {
         limit: Int? = nil,
         includeIdleZombies: Bool = false
     ) -> Strip {
-        let nonHistorical = actors.filter { !isHistoricalTranscript($0, connectedNames: connectedNames) }
+        let nonHistorical = actors.filter {
+            !isHistoricalTranscript($0, connectedNames: connectedNames)
+                && !isUnnamedInternalTransportActor($0, connectedNames: connectedNames)
+        }
         let zombies = nonHistorical.filter { isIdleZombie($0, connectedNames: connectedNames) }
         let live = includeIdleZombies
             ? nonHistorical

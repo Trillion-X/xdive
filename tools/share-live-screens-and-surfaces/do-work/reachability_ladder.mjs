@@ -403,6 +403,13 @@ export class ReachabilityLadder {
     if (route.user_editable_origin && customOrigin) return customOrigin;
     if (route.reach_scope === 'lan' && lanOrigin) return lanOrigin;
     if (route.reach_scope === 'loopback' && loopbackOrigin) return loopbackOrigin;
+    if (Array.isArray(route.origin_envs) && this.env) {
+      for (const key of route.origin_envs) {
+        if (typeof this.env[key] === 'string' && this.env[key].trim()) {
+          return this.env[key].trim();
+        }
+      }
+    }
     if (route.origin_env && this.env && typeof this.env[route.origin_env] === 'string' && this.env[route.origin_env].trim()) {
       return this.env[route.origin_env].trim();
     }

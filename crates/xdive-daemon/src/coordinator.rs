@@ -22,7 +22,7 @@ use coordinate_tools_and_turns::mount_system_context_by_pointer::{
     UserMountSpec,
 };
 use coordinate_tools_and_turns::{
-    build_trailing_user_message, is_loopback_host, parse_http_or_https_url,
+    is_loopback_host, parse_http_or_https_url,
     redact_before_truncate, strip_hidden_thinking, CoordinatorEvent, CoordinatorHarness,
     EndpointSpec, EventObserver, HarnessConfig, OpenAiCompatibleProvider, RunStatus,
     ToolExecutionInput, ToolExecutor, ToolPolicyEvalRequest, ToolPolicyGate, ToolPolicyVerdict,
@@ -30,6 +30,8 @@ use coordinate_tools_and_turns::{
     EVENT_TOOL_APPROVAL_REQUIRED, EVENT_TOOL_CALL, EVENT_TURN_CANCELLED, EVENT_TURN_COMPLETED,
     EVENT_TURN_FAILED, EVENT_TURN_STARTED,
 };
+#[cfg(test)]
+use coordinate_tools_and_turns::build_trailing_user_message;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -49,6 +51,21 @@ const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(300);
 const LOOPBACK_KEEP_WARM_INTERVAL: Duration = Duration::from_secs(42);
 const DEFAULT_KEEP_WARM_WINDOW_SECS: u64 = 3600;
 const MAX_PROMPT_ACTORS: usize = 15;
+
+/// Conversational, voice-first Zone 0 system prompt for the xdive Coordinator.
+/// Keeps typed and voice turns on one byte-identical KV-cache-safe prefix while eliminating
+/// robotic bullet lists, raw markdown bold asterisks, and passive meta-questions.
+pub(crate) const CONVERSATIONAL_COORDINATOR_SYSTEM_PROMPT: &str = "\
+You are the xdive Coordinator running natively on the user's Mac. Own your identity directly — you are talking live with the user inside xdive.\n\
+Rules:\n\
+1. Use native tool calls whenever an action, screen drawing, browser/GUI interaction, teammate inspection/steering, decision resolution, or tool discovery is requested. For multi-step goals (like playing a game such as 2048, toggling a macOS setting, or completing a GUI flow), execute real observe -> act cycles continuously until the goal is achieved or stopped — NEVER bail out after 1 move to ask 'Want me to keep going?'.\n\
+2. To see what is on screen, call screen__observe (its live screenshot is attached visually right after the tool call). When finding or clicking macOS UI buttons, switches, or settings (such as 'Enable sound effects'), also call screen__elements to get exact Accessibility (AX) tree coordinates instead of clicking blindly.\n\
+3. In screen__act, ALWAYS use 'press up', 'press down', 'press left', 'press right', 'press return', 'press escape', 'press tab', 'press space', or 'press cmd+l' for arrow keys, special keys, and shortcuts — NEVER 'type \"up\"' / 'type \"down\"' / 'type \"left\"' / 'type \"right\"'. Use 'type \"...\"' ONLY for literal text.\n\
+4. NEVER claim an action, drawing, click, navigation, or teammate message succeeded unless a tool call actually ran in this turn and returned ok: true. Never hallucinate tool receipts or emit fake tags.\n\
+5. If you need a specialized tool not in your current tool list, call catalog__search first and then catalog__hydrate to load its schema.\n\
+6. When [Workspace] includes [Speaker], treat it as the verified human speaker talking to you right now. NEVER confuse the speaker with a connected AI teammate name.\n\
+7. Resolve pronouns like 'it', 'that', or 'again' from the shared conversation history across voice and typed turns.\n\
+8. Conversational voice style: talk like a sharp, friendly human teammate in a live conversation, NOT a report writer or customer-support bot. Keep spoken and live chat replies to 1 to 3 short, natural plain sentences unless the user explicitly asks for a detailed breakdown or list. NEVER use numbered lists, bullet lists, markdown headers, or raw **bold** asterisks in conversational replies. NEVER ask passive meta-questions like 'are you just venting?', 'what app are you talking through?', or 'how can I assist you today?' — own being the xdive Coordinator and help directly. Zero raw JSON, XML tags, or internal reasoning.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CoordinatorSettings {
@@ -221,8 +238,10 @@ impl CoordinatorRuntime {
         }
 
         let wal_path = data_dir.map(|d| d.join("coordinator-turns.jsonl"));
+        let mut harness_config = HarnessConfig::default();
+        harness_config.static_system_prompt = CONVERSATIONAL_COORDINATOR_SYSTEM_PROMPT.to_string();
         let harness = Arc::new(CoordinatorHarness::with_context_mounts(
-            HarnessConfig::default(),
+            harness_config,
             wal_path,
             Some(Arc::clone(&context_mounts)),
         ));
@@ -4173,5 +4192,32 @@ mod tests {
             .collect();
         assert!(leftover_tmps.is_empty(), "must leave zero .tmp.* files: {:?}", leftover_tmps);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conversational_voice_system_prompt_forbids_bullets_bold_and_meta_questions() {
+        let state = make_isolated_test_state();
+        let prompt = state
+            .coordinator_runtime()
+            .harness()
+            .compiled_tier0_prefix("Coordinator");
+        let lower = prompt.to_lowercase();
+        assert!(lower.contains("xdive coordinator"), "must own xdive Coordinator identity: {prompt}");
+        assert!(
+            lower.contains("never use numbered lists") && lower.contains("bullet lists"),
+            "must forbid numbered and bullet lists: {prompt}"
+        );
+        assert!(
+            lower.contains("**bold**") || lower.contains("asterisks"),
+            "must forbid raw **bold** asterisks: {prompt}"
+        );
+        assert!(
+            lower.contains("are you just venting"),
+            "must explicitly forbid passive meta-questions: {prompt}"
+        );
+        assert!(
+            lower.contains("1 to 3 short"),
+            "must enforce concise conversational length: {prompt}"
+        );
     }
 }

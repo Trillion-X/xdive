@@ -128,8 +128,8 @@ enum CoordinatorMessageDeduplicator {
         isHydrationReplay: Bool = false,
         excludingIndices: Set<Int> = []
     ) -> Int? {
-        // 1. Exact ID or reconciled persisted server event ID match.
-        for idx in messages.indices {
+        // 1. Exact ID or reconciled persisted server event ID match (prefer newest on live turns).
+        for idx in messages.indices.reversed() {
             if excludingIndices.contains(idx) { continue }
             let existing = messages[idx]
             if existing.id == incoming.id {
@@ -147,8 +147,10 @@ enum CoordinatorMessageDeduplicator {
 
         // 2. Active assistant streaming turn ID match (`text.delta` -> `turn.completed`).
         if !incoming.isUser, let incomingTurnID = incoming.turnID, !incomingTurnID.isEmpty {
+            let latestUserIdx = isHydrationReplay ? nil : messages.lastIndex(where: { $0.isUser })
             for idx in messages.indices.reversed() {
                 if excludingIndices.contains(idx) { continue }
+                if let latestUserIdx, idx < latestUserIdx { break }
                 let existing = messages[idx]
                 if !existing.isUser && existing.turnID == incomingTurnID {
                     return idx
@@ -161,8 +163,19 @@ enum CoordinatorMessageDeduplicator {
 
         let effectiveWindow = isHydrationReplay ? max(windowSeconds, hydrationWindowSeconds) : windowSeconds
 
+        // For live (non-hydration) messages, never match/collapse a new turn into an earlier
+        // bubble from BEFORE the latest message of the opposite role (prevents backwards order!).
+        let floorIndex: Int = {
+            guard !isHydrationReplay else { return 0 }
+            if let lastOpposite = messages.lastIndex(where: { $0.isUser != incoming.isUser }) {
+                return lastOpposite + 1
+            }
+            return 0
+        }()
+
         // 3. Role + normalized text or partial-prefix match within window.
         for idx in messages.indices.reversed() {
+            if idx < floorIndex { break }
             if excludingIndices.contains(idx) { continue }
             let existing = messages[idx]
             guard existing.isUser == incoming.isUser else { continue }
@@ -183,9 +196,37 @@ enum CoordinatorMessageDeduplicator {
                    (existing.turnID == nil || incoming.turnID == nil || existing.turnID == incoming.turnID) {
                     return idx
                 }
+                if !isHydrationReplay,
+                   existing.isUser,
+                   existing.partial,
+                   existing.modality == "voice",
+                   incoming.modality == "voice",
+                   delta <= 30.0 {
+                    return idx
+                }
             }
         }
         return nil
+    }
+
+    /// Returns true if `existingID` still sits strictly AFTER the latest user message in `messages`
+    /// (so continuing an active assistant voice turn can never overwrite a bubble above the user prompt).
+    static func canContinueAssistantBubble(eventID: String, in messages: [CoordinatorChatMessage]) -> Bool {
+        guard let existingIdx = messages.lastIndex(where: { $0.id == eventID || $0.persistedEventID == eventID }) else {
+            return true
+        }
+        if let latestUserIdx = messages.lastIndex(where: { $0.isUser }), existingIdx < latestUserIdx {
+            return false
+        }
+        return true
+    }
+
+    /// Finds the safe exact ID match index, respecting live turn boundaries so a live assistant message
+    /// never overwrites an old assistant bubble located before the latest user message.
+    static func isStaleAssistantMatch(idx: Int, incomingIsUser: Bool, isHydrationReplay: Bool, in messages: [CoordinatorChatMessage]) -> Bool {
+        guard !isHydrationReplay, !incomingIsUser else { return false }
+        guard let latestUserIdx = messages.lastIndex(where: { $0.isUser }) else { return false }
+        return idx < latestUserIdx
     }
 }
 
@@ -762,8 +803,9 @@ final class AppState: ObservableObject {
     /// Surfaces a calm, transient status hint inside Coordinator Desk (e.g. voice-gate rejection).
     var onDeskStatusNotice: ((_ message: String) -> Void)?
 
-    /// Per-turn assistant bubble state so streaming `say` clauses and final `live.transcript`
-    /// update ONE Coordinator Chat bubble in-place instead of appending duplicates.
+    /// Per-turn user/assistant bubble state so streaming voice partials and `say` clauses
+    /// update ONE Coordinator Chat bubble in-place and ALWAYS stay `[user, assistant]`.
+    private var activeVoiceUserEventID: String?
     private var activeVoiceAssistantEventID: String?
     private var activeVoiceAssistantText: String = ""
 
@@ -2053,6 +2095,9 @@ final class AppState: ObservableObject {
             let partial = !(t.final ?? true)
             let isUser = t.role == "user"
             if isUser {
+                // Close any stale assistant bubble BEFORE upserting a user voice turn so the next
+                // assistant reply ALWAYS appends strictly after this user bubble.
+                self.finalizeActiveVoiceAssistantTurn()
                 self.heardVoiceActive = true
                 let trimmedHeard = t.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmedHeard.isEmpty {
@@ -2061,14 +2106,15 @@ final class AppState: ObservableObject {
                         self.liveVoicePartialText = trimmedHeard
                     }
                 }
-                if !partial {
+                let eventID = self.activeVoiceUserEventID ?? "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
+                if partial {
+                    self.activeVoiceUserEventID = eventID
+                } else {
+                    self.activeVoiceUserEventID = nil
                     self.liveVoicePartialText = ""
                     self.handsFreeEndpointTracker.noteDaemonEndpointed()
-                    self.activeVoiceAssistantEventID = nil
-                    self.activeVoiceAssistantText = ""
                     self.beginCoordinatorThinking(label: "Thinking…", prompt: t.text)
                 }
-                let eventID = "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000))"
                 self.recordCoordinatorMessage(
                     id: eventID,
                     role: "user",
@@ -2095,8 +2141,14 @@ final class AppState: ObservableObject {
                 )
             } else {
                 // Coalesce streaming `say` clauses and final `live.transcript` (`role: "agent"`)
-                // onto ONE deterministic event ID so Coordinator Chat never renders duplicate replies.
-                let eventID = self.activeVoiceAssistantEventID ?? "desk:app:assistant:\(Int(Date().timeIntervalSince1970 * 1000))"
+                // onto ONE deterministic event ID strictly AFTER the latest user message.
+                let reusableID = self.activeVoiceAssistantEventID.flatMap {
+                    CoordinatorMessageDeduplicator.canContinueAssistantBubble(eventID: $0, in: self.coordinatorMessages) ? $0 : nil
+                }
+                let eventID = reusableID ?? "desk:app:assistant:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
+                if reusableID == nil {
+                    self.activeVoiceAssistantText = ""
+                }
                 if partial {
                     self.activeVoiceAssistantEventID = eventID
                     self.updateCoordinatorWorking(step: "Drafting reply…")
@@ -2125,7 +2177,8 @@ final class AppState: ObservableObject {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             let eventID: String
-            if let existingID = self.activeVoiceAssistantEventID {
+            if let existingID = self.activeVoiceAssistantEventID,
+               CoordinatorMessageDeduplicator.canContinueAssistantBubble(eventID: existingID, in: self.coordinatorMessages) {
                 eventID = existingID
                 if !self.activeVoiceAssistantText.contains(trimmed) {
                     self.activeVoiceAssistantText = self.activeVoiceAssistantText.isEmpty
@@ -2133,7 +2186,7 @@ final class AppState: ObservableObject {
                         : "\(self.activeVoiceAssistantText) \(trimmed)"
                 }
             } else {
-                eventID = "desk:app:assistant:\(Int(Date().timeIntervalSince1970 * 1000))"
+                eventID = "desk:app:assistant:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
                 self.activeVoiceAssistantEventID = eventID
                 self.activeVoiceAssistantText = trimmed
             }
@@ -2298,6 +2351,8 @@ final class AppState: ObservableObject {
             startDaemonActivityWebSocketIfNeeded()
         }
         let typedEventID = "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
+        activeVoiceUserEventID = nil
+        finalizeActiveVoiceAssistantTurn()
         beginCoordinatorThinking(label: "Thinking…", prompt: t)
         recordCoordinatorMessage(id: typedEventID, role: "user", text: t, partial: false, modality: "typed")
         onDeskTranscript?("user", t, false, "typed", typedEventID)
@@ -3135,10 +3190,28 @@ final class AppState: ObservableObject {
         applyHydratedActors(Self.parseActors(from: rows))
     }
 
+    /// Finalizes and clears any active voice assistant bubble tracker before a new user turn begins
+    /// so subsequent assistant replies ALWAYS append strictly after the latest user message.
+    private func finalizeActiveVoiceAssistantTurn() {
+        let staleID = activeVoiceAssistantEventID
+        activeVoiceAssistantEventID = nil
+        activeVoiceAssistantText = ""
+        guard let staleID else { return }
+        let apply = { [weak self] in
+            guard let self else { return }
+            if let idx = self.coordinatorMessages.firstIndex(where: { $0.id == staleID || $0.persistedEventID == staleID }),
+               !self.coordinatorMessages[idx].isUser,
+               self.coordinatorMessages[idx].partial {
+                self.coordinatorMessages[idx].partial = false
+            }
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+    }
+
     /// Upserts one live message into `coordinatorMessages`, deterministically deduplicating by
     /// message `id` / `persistedEventID`, active assistant `turnID`, or `(role, normalizedText)`
     /// within the applicable window so identical Coordinator bubbles from REST, WebSocket, voice `say`,
-    /// and `/v1/desk/events` hydration replays can NEVER render twice.
+    /// and `/v1/desk/events` hydration replays can NEVER render twice or flip turn order.
     @discardableResult
     func recordCoordinatorMessage(
         id: String?,
@@ -3202,6 +3275,11 @@ final class AppState: ObservableObject {
                 in: self.coordinatorMessages,
                 isHydrationReplay: isHydrationReplay,
                 excludingIndices: excludingIndices
+            ), !CoordinatorMessageDeduplicator.isStaleAssistantMatch(
+                idx: idx,
+                incomingIsUser: isUser,
+                isHydrationReplay: isHydrationReplay,
+                in: self.coordinatorMessages
             ) {
                 let existing = self.coordinatorMessages[idx]
                 // Never regress a finalized message back to a partial duplicate or noisier whitespace variant.
@@ -4920,6 +4998,11 @@ final class PermissionsModel: ObservableObject {
         case "Privacy_Accessibility":
             if !AXIsProcessTrusted() {
                 _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            }
+        case "Privacy_Camera":
+            if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .video) { _ in }
+                return
             }
         default: break
         }

@@ -28,7 +28,7 @@ import {
   SurfaceRoom,
   SurfaceValidationError,
 } from './surface_room.mjs';
-import { DEFAULT_SHARE_TRANSPORTS } from './reachability_ladder.mjs';
+import { DEFAULT_SHARE_TRANSPORTS, classifyOriginReachScope } from './reachability_ladder.mjs';
 import { resolveRoomIceCredentials } from './turn_credentials.mjs';
 
 const VIEWER_HTML_PATH = new URL('../show/viewer.html', import.meta.url);
@@ -250,9 +250,16 @@ export function createSignalServer({
 
   function effectiveOrigin(req) {
     if (publicUrl) return String(publicUrl).replace(/\/+$/g, '');
+    const envBase = env?.XDIVE_SHARE_PUBLIC_BASE_URL || env?.XDIVE_LIVE_SHARE_ORIGIN || '';
+    if (typeof envBase === 'string' && envBase.trim()) return envBase.trim().replace(/\/+$/g, '');
     const proto = req.headers['x-forwarded-proto'] || 'http';
     const host = req.headers.host || '127.0.0.1';
     return `${proto}://${host}`;
+  }
+
+  function safeJoinUrlForRoom(room, token, { origin, mode = 'viewer' } = {}) {
+    const res = room.buildSafeJoinResult(token, { origin, mode });
+    return res;
   }
 
   function createRoomRecord(spec = {}, origin = 'https://join.goxdive.com') {
@@ -278,11 +285,17 @@ export function createSignalServer({
       acl_mode: 'control',
       is_host: true,
     });
+    const hostJoin = safeJoinUrlForRoom(room, hostMint.token, {
+      origin: room.transport.signaling_origin,
+      mode: 'host',
+    });
     return {
       room,
       host_token: hostMint.token,
-      // Zero-knowledge server: emits `#t=...` only; host appends its locally minted `&k=<e2ee_key>`
-      host_url: room.buildJoinUrl(hostMint.token, { origin: room.transport.signaling_origin, mode: 'host' }),
+      // Zero-knowledge server: emits `#t=...` only when origin is global HTTPS; null when loopback (Gate H1)
+      host_url: hostJoin.invite_url,
+      link_status: hostJoin.status,
+      guidance: hostJoin.guidance,
     };
   }
 
@@ -399,10 +412,15 @@ export function createSignalServer({
         if (Array.isArray(body.invites)) {
           for (const inv of body.invites) {
             const minted = created.room.mintToken(inv);
+            const inviteJoin = safeJoinUrlForRoom(created.room, minted.token, {
+              origin: created.room.transport.signaling_origin,
+            });
             invites[minted.claims.actor_id] = {
               token: minted.token,
               acl_mode: minted.claims.acl_mode,
-              join_url: created.room.buildJoinUrl(minted.token, { origin: created.room.transport.signaling_origin }),
+              join_url: inviteJoin.invite_url,
+              status: inviteJoin.status,
+              guidance: inviteJoin.guidance,
             };
           }
         }
@@ -411,6 +429,8 @@ export function createSignalServer({
           host_actor: created.room.host_actor,
           host_token: created.host_token,
           host_url: created.host_url,
+          status: created.link_status,
+          guidance: created.guidance,
           reach_scope: created.room.reach_scope,
           allow_default_copy_link: created.room.allow_default_copy_link,
           transport: created.room.transport,
@@ -613,12 +633,16 @@ export function createSignalServer({
           throw new SurfaceAccessError('only the room host can mint invite links', 'ACL_HOST_REQUIRED');
         }
         const minted = room.mintToken(body);
-        const join_url = room.buildJoinUrl(minted.token, { origin: effectiveOrigin(req) });
+        const inviteJoin = safeJoinUrlForRoom(room, minted.token, { origin: effectiveOrigin(req) });
         sendJson(res, 201, {
           room_id: roomId,
           token: minted.token,
           claims: minted.claims,
-          join_url,
+          join_url: inviteJoin.invite_url,
+          status: inviteJoin.status,
+          reach_scope: inviteJoin.reach_scope,
+          allow_default_copy_link: inviteJoin.allow_default_copy_link,
+          guidance: inviteJoin.guidance,
         });
         logFinish(201);
         return;
@@ -832,7 +856,25 @@ export async function runCLI(argv = process.argv.slice(2)) {
     info.peer_actor = peerActor;
     info.peer_acl = peerAcl;
     info.peer_token = peerMint.token;
-    info.peer_join_url = created.room.buildJoinUrl(peerMint.token, { origin: listening.url, mode: 'viewer' });
+    const peerJoin = created.room.buildSafeJoinResult(peerMint.token, {
+      origin: listening.url,
+      mode: 'viewer',
+    });
+    info.peer_join_url = peerJoin.invite_url;
+    info.status = peerJoin.status;
+    info.reach_scope = peerJoin.reach_scope;
+    info.allow_default_copy_link = peerJoin.allow_default_copy_link;
+    if (!peerJoin.ok) {
+      info.guidance = peerJoin.guidance;
+      const cls = classifyOriginReachScope(listening.url);
+      if (cls.reach_scope === 'loopback' || cls.reach_scope === 'lan') {
+        info.local_debug_url = created.room.buildJoinUrl(peerMint.token, {
+          origin: listening.url,
+          mode: 'viewer',
+          allow_loopback: true,
+        });
+      }
+    }
   }
 
   process.stdout.write(`${JSON.stringify(info, null, 2)}\n`);

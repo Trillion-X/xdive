@@ -67,8 +67,8 @@ private struct OverlayPerimeterAuraLeaf: View {
 
     var body: some View {
         let reduce = Theme.Motion.reduce
-        let hasVoice = active && !hideForCapture && meter.level > LivingSignalTokens.silenceThreshold
-        let paused = reduce || !hasVoice
+        let isLiveListening = active && !hideForCapture
+        let paused = reduce || !isLiveListening
         TimelineView(.animation(paused: paused)) { _ in
             let liveTime = paused ? 0.0 : BuddyModel.now
             LivingPerimeterAuraView(

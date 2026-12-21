@@ -5,6 +5,8 @@
 // 100% open JSON DATA (trillion.gesture-bindings.v3 + trillion.camera-bus.v1 + trillion.gaze-cursor.v1) — ZERO closed enums,
 // ZERO hardcoded HOME paths!
 
+import AppKit
+import AVFoundation
 import Foundation
 import SharedCameraBus
 import SwiftUI
@@ -130,6 +132,7 @@ struct OpenMultimodalDetectorRow: Identifiable, Equatable {
 final class MultimodalGazeGesturesStore: ObservableObject {
     @Published var cameraConfig: CameraBusConfig
     @Published var discoveredCameras: [(device: CameraDeviceDescriptor, excluded: Bool)] = []
+    @Published var cameraAuthStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @Published var detectors: [OpenMultimodalDetectorRow] = []
     @Published var customBlinkCount: Int = 4
     @Published var customBlinkAction: String = ""
@@ -157,7 +160,14 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     }
 
     func refreshCameras() {
+        cameraAuthStatus = AVCaptureDevice.authorizationStatus(for: .video)
         discoveredCameras = cameraBus.listAllDevicesWithSafety()
+    }
+
+    func openCameraPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     var selectedCameraName: String {
@@ -462,22 +472,38 @@ struct MultimodalGazeGesturesSection: View {
 
                 SettingsRow(
                     title: "Camera",
-                    subtitle: store.selectedCameraName
+                    subtitle: store.cameraAuthStatus == .denied || store.cameraAuthStatus == .restricted
+                        ? "Camera access is off — allow xdive in System Settings"
+                        : store.selectedCameraName
                 ) {
-                    ScreenLookDropdown(
-                        selection: Binding(
-                            get: { store.cameraConfig.preferredDeviceUID ?? "" },
-                            set: { picked in
-                                store.selectCamera(uid: picked.isEmpty ? nil : picked)
+                    HStack(spacing: 8) {
+                        if store.cameraAuthStatus == .denied || store.cameraAuthStatus == .restricted {
+                            ScreenLookTactileButton(
+                                title: "Open Settings",
+                                variant: .secondary,
+                                tooltip: "Open System Settings → Privacy & Security → Camera"
+                            ) {
+                                store.openCameraPrivacySettings()
                             }
-                        ),
-                        options: cameraOptions,
-                        placeholder: "Automatic",
-                        minWidth: 168,
-                        maxWidth: 236,
-                        popoverMinWidth: 248,
-                        accessibilityLabel: "Camera"
-                    )
+                        }
+                        ScreenLookDropdown(
+                            selection: Binding(
+                                get: { store.cameraConfig.preferredDeviceUID ?? "" },
+                                set: { picked in
+                                    store.selectCamera(uid: picked.isEmpty ? nil : picked)
+                                }
+                            ),
+                            options: cameraOptions,
+                            placeholder: "Automatic",
+                            minWidth: 168,
+                            maxWidth: 236,
+                            popoverMinWidth: 248,
+                            accessibilityLabel: "Camera"
+                        )
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    store.refreshCameras()
                 }
 
                 SettingsRow(

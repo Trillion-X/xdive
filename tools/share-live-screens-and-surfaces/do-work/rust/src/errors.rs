@@ -32,6 +32,13 @@ pub enum SurfaceBridgeErrorCode {
     FrameBufferOverflow,
     SocketIoError,
     SerializationError,
+
+    // 5xxx: Global Live-Share Invite Links & Reachability (Gates H1, H4)
+    LoopbackRefusedForRemote,
+    RemoteRelayNotConfigured,
+    PublicHttpTlsRequired,
+    TokenQueryForbidden,
+    InvalidInviteUrl,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +94,12 @@ impl SurfaceBridgeError {
             SurfaceBridgeErrorCode::FrameBufferOverflow => "E4002",
             SurfaceBridgeErrorCode::SocketIoError => "E4003",
             SurfaceBridgeErrorCode::SerializationError => "E4004",
+
+            SurfaceBridgeErrorCode::LoopbackRefusedForRemote => "E5001",
+            SurfaceBridgeErrorCode::RemoteRelayNotConfigured => "E5002",
+            SurfaceBridgeErrorCode::PublicHttpTlsRequired => "E5003",
+            SurfaceBridgeErrorCode::TokenQueryForbidden => "E5004",
+            SurfaceBridgeErrorCode::InvalidInviteUrl => "E5005",
         }
     }
 
@@ -132,6 +145,21 @@ impl SurfaceBridgeError {
             SurfaceBridgeErrorCode::FrameBufferOverflow => "Split oversized SSE frame or raise max_sse_line_bytes",
             SurfaceBridgeErrorCode::SocketIoError => "Verify xdive control socket is running and retry",
             SurfaceBridgeErrorCode::SerializationError => "Verify JSON wire syntax and field types",
+            SurfaceBridgeErrorCode::LoopbackRefusedForRemote => {
+                "Configure XDIVE_SHARE_PUBLIC_BASE_URL or an HTTPS relay route; loopback addresses cannot be shared remotely"
+            }
+            SurfaceBridgeErrorCode::RemoteRelayNotConfigured => {
+                "Configure XDIVE_SHARE_PUBLIC_BASE_URL or enable an HTTPS route in read-data/share-transports.json"
+            }
+            SurfaceBridgeErrorCode::PublicHttpTlsRequired => {
+                "Use https:// for remote invite origins so WebCrypto and E2EE remain enabled"
+            }
+            SurfaceBridgeErrorCode::TokenQueryForbidden => {
+                "Move capability tokens and E2EE keys into the URL #fragment (#t=...&k=...) and remove query params"
+            }
+            SurfaceBridgeErrorCode::InvalidInviteUrl => {
+                "Supply a canonical HTTPS invite URL in the form https://<relay>/r/<room_id>#t=<token>&k=<e2ee_key>"
+            }
         }
     }
 
