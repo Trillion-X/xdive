@@ -1,6 +1,9 @@
 #!/bin/sh
-# Build dist/xdive.dmg: xdive.app with its brain inside, for a Mac with
-# no Command Line Tools, no Python and no clone (macOS 14+, Apple silicon).
+# Build dist/xdive.dmg: macOS 26 Tahoe Gatekeeper-clean 2-step DMG containing:
+#   Step 1: xdive.app -> Applications symlink
+#   Step 2: signed, Hardened-Runtime, translocation-safe pure-Swift
+#           "Copy AI Setup Prompt.app" + benign "AI Setup Prompt.txt"
+#           (ZERO .command, .sh, or .webloc files!)
 #
 #   scripts/build_dmg.sh             build, sign, and notarize when credentials are set
 #   scripts/build_dmg.sh --check     then run scripts/check_dmg.sh on the result
@@ -15,12 +18,12 @@
 #   FREEFALL_NOTARY_PROFILE   notarytool keychain profile (xcrun notarytool store-credentials NAME)
 #     or FREEFALL_NOTARY_KEY + FREEFALL_NOTARY_KEY_ID + FREEFALL_NOTARY_ISSUER (App Store Connect API key)
 #
-# Without FREEFALL_SIGN_ID the app and DMG are ad-hoc signed and notarization is
-# skipped (said clearly at the end). With FREEFALL_SIGN_ID and only part of the
-# notary key set, the build stops. Output: dist/xdive.dmg, dist/SHA256SUMS.
+# Output: dist/xdive.dmg, dist/SHA256SUMS.
 # Intermediate files: build/dmg/ (FREEFALL_DMG_WORK to move it).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT_P="$(cd "$ROOT" && pwd -P)"
+HOME_P="$(cd "$HOME" && pwd -P)"
 WORK="${FREEFALL_DMG_WORK:-$ROOT/build/dmg}"
 DIST="${FREEFALL_DMG_DIST:-$ROOT/dist}"
 DMG="$DIST/xdive.dmg"
@@ -28,7 +31,7 @@ CHECK=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
 done
@@ -53,6 +56,13 @@ pick_python() {
 }
 HOST_PY="$(pick_python)" || fail "the build helper needs Python 3.11+ on the build machine (make brain-only, or brew install python)"
 HELPER="$ROOT/scripts/dmg_brain.py"
+BOOTSTRAP_TOOL="$ROOT/tools/bootstrap-a-workspace-in-one-step"
+MANIFEST_JSON="$BOOTSTRAP_TOOL/read-data/bootstrap-manifest.json"
+DMG_LAYOUT_JSON="$BOOTSTRAP_TOOL/read-data/dmg-window-layout.json"
+DMG_HELPER_SRC="$BOOTSTRAP_TOOL/do-work/dmg-helper"
+
+[ -f "$MANIFEST_JSON" ] || fail "missing canonical bootstrap manifest at $MANIFEST_JSON"
+[ -d "$DMG_HELPER_SRC" ] || fail "missing pure-Swift DMG helper source at $DMG_HELPER_SRC"
 
 # FREEFALL_LOCAL_SIGN=1 without FREEFALL_SIGN_ID: sign with this Mac's own identity (app/scripts/local-identity.sh,
 # as `make app-stable` does), so an install from this DMG keeps its macOS permissions across rebuilds. Its keychain
@@ -94,20 +104,74 @@ APP="$STAGE/xdive.app"
 # strip them before signing. check_dmg.sh greps the result for the build root.
 strip -S "$APP/Contents/MacOS/xdive"
 
-# ---------------------------------------------------------------- brain & native engines
-step "Bundled brain + native Rust engines (Contents/Frameworks + xdive-daemon)"
-"$HOST_PY" "$HELPER" stage --app "$APP" --cache "$WORK/cache"
+# ---------------------------------------------------------------- native engines
+step "Native Rust engines (Contents/Frameworks + xdive-daemon; no bundled Python)"
+rm -rf "$APP/Contents/Resources/brain/python" "$APP/Contents/Resources/brain/src"
+"$HOST_PY" "$HELPER" stage-native --app "$APP"
 [ ! -f "$APP/Contents/MacOS/xdive-daemon" ] || strip -S "$APP/Contents/MacOS/xdive-daemon"
 
-step "Signature"
+# ---------------------------------------------------------------- step 2 helper app (translocation-safe pure Swift)
+step "Step 2 helper: Copy AI Setup Prompt.app (pure Swift, translocation-safe)"
+HELPER_APP="$STAGE/Copy AI Setup Prompt.app"
+HELPER_TMP="$(mktemp -d /tmp/xdive-copy-prompt-build.XXXXXX)"
+ditto "$DMG_HELPER_SRC" "$HELPER_TMP/src"
+swift build -c release \
+  --package-path "$HELPER_TMP/src" \
+  --scratch-path "$HELPER_TMP/out" \
+  -Xswiftc -file-prefix-map -Xswiftc "$HELPER_TMP=/build" \
+  -Xswiftc -file-prefix-map -Xswiftc "$ROOT=." \
+  -Xswiftc -file-prefix-map -Xswiftc "$ROOT_P=." \
+  -Xswiftc -file-prefix-map -Xswiftc "$HOME=/build" \
+  -Xswiftc -file-prefix-map -Xswiftc "$HOME_P=/build" \
+  -Xswiftc -debug-prefix-map -Xswiftc "$HELPER_TMP=/build" \
+  -Xswiftc -debug-prefix-map -Xswiftc "$HOME=/build"
+mkdir -p "$HELPER_APP/Contents/MacOS" "$HELPER_APP/Contents/Resources"
+cp "$HELPER_TMP/out/release/CopySetupPromptApp" "$HELPER_APP/Contents/MacOS/CopySetupPromptApp"
+strip -S "$HELPER_APP/Contents/MacOS/CopySetupPromptApp"
+cp "$DMG_HELPER_SRC/Info.plist" "$HELPER_APP/Contents/Info.plist"
+cp "$MANIFEST_JSON" "$HELPER_APP/Contents/Resources/bootstrap-manifest.json"
+printf 'APPL????' > "$HELPER_APP/Contents/PkgInfo"
+rm -rf "$HELPER_TMP"
+plutil -lint "$HELPER_APP/Contents/Info.plist" >/dev/null
+
+# Benign plain-text fallback (0 Gatekeeper dialogs, inspectable/accessible)
+PROMPT_TXT="$STAGE/AI Setup Prompt.txt"
+"$HOST_PY" - "$MANIFEST_JSON" "$PROMPT_TXT" <<'PYEOF'
+import json, sys
+from pathlib import Path
+m = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+prompt = m["ai_setup_prompt"].strip()
+body = (
+    "Paste this prompt into Claude Code, Codex, Cursor, Antigravity, or any AI chat:\n\n"
+    f"{prompt}\n"
+)
+Path(sys.argv[2]).write_text(body, encoding="utf-8")
+PYEOF
+
+# ---------------------------------------------------------------- signing
+step "Signature (xdive.app + Copy AI Setup Prompt.app)"
 LOCAL_FLAG=""
 [ "$MODE" = local ] && LOCAL_FLAG="--local"
 # shellcheck disable=SC2086
 "$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK" $LOCAL_FLAG
 
+if [ -n "$IDENTITY" ]; then
+  if [ "$MODE" = local ]; then
+    codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$HELPER_APP"
+  else
+    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$HELPER_APP"
+  fi
+else
+  codesign --force --options runtime --sign - "$HELPER_APP"
+fi
+codesign --verify --deep --strict "$HELPER_APP"
+
 # Every build, not only with --check: a DMG never ships with this machine's paths.
-step "Leak check"
+step "Leak check (xdive.app + Copy AI Setup Prompt.app)"
 "$HOST_PY" "$HELPER" leaks --app "$APP"
+if grep -r -l -a -F -e "$ROOT" -e "$ROOT_P" -e "$HOME" -e "$HOME_P" "$HELPER_APP" >/dev/null 2>&1; then
+  fail "build or home path leaked into Copy AI Setup Prompt.app"
+fi
 
 notarize() (  # file
   NOTARY_ARGS="$("$HOST_PY" "$HELPER" plan --field notary)"
@@ -120,24 +184,83 @@ notarize() (  # file
 )
 
 if [ "$MODE" = notarize ]; then
-  step "Notarize and staple the app"
+  step "Notarize and staple both apps"
   ZIP="$WORK/xdive-notarize.zip"
   rm -f "$ZIP"
   ditto -c -k --keepParent "$APP" "$ZIP"
   notarize "$ZIP"
   xcrun stapler staple "$APP"
   rm -f "$ZIP"
+
+  HELPER_ZIP="$WORK/copy-setup-prompt-notarize.zip"
+  rm -f "$HELPER_ZIP"
+  ditto -c -k --keepParent "$HELPER_APP" "$HELPER_ZIP"
+  notarize "$HELPER_ZIP"
+  xcrun stapler staple "$HELPER_APP"
+  rm -f "$HELPER_ZIP"
 fi
 
-# ---------------------------------------------------------------- dmg
-step "xdive.dmg"
+# ---------------------------------------------------------------- dmg (Tahoe-clean 2-step layout)
+step "xdive.dmg (Tahoe-clean 2-step layout)"
 ROOTDIR="$WORK/dmgroot"
 rm -rf "$ROOTDIR" "$DMG"
 mkdir -p "$ROOTDIR"
 ditto "$APP" "$ROOTDIR/xdive.app"
 ln -s /Applications "$ROOTDIR/Applications"
-hdiutil create -quiet -volname xdive -srcfolder "$ROOTDIR" -fs APFS -format ULMO -ov "$DMG"
+ditto "$HELPER_APP" "$ROOTDIR/Copy AI Setup Prompt.app"
+cp "$PROMPT_TXT" "$ROOTDIR/AI Setup Prompt.txt"
+
+# Hard Gatekeeper ban: NEVER ship .command, .sh, or .webloc inside the DMG
+if find "$ROOTDIR" -maxdepth 2 \( -name '*.command' -o -name '*.sh' -o -name '*.webloc' \) | grep -q .; then
+  fail "forbidden .command/.sh/.webloc file found in DMG staging root"
+fi
+
+if "$HOST_PY" -c "import dmgbuild" 2>/dev/null; then
+  step "Building 2-step Retina DMG via dmgbuild (MIT)"
+  DMGBUILD_SETTINGS="$WORK/dmgbuild_settings.py"
+  "$HOST_PY" - "$DMG_LAYOUT_JSON" "$ROOTDIR" "$DMGBUILD_SETTINGS" <<'PYEOF'
+import json, sys
+from pathlib import Path
+
+layout = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+rootdir = Path(sys.argv[2])
+out_py = Path(sys.argv[3])
+
+icon_locations = {}
+for s in layout.get("steps", []):
+    for item in s.get("items", []):
+        icon_locations[item["name"]] = (int(item["x"]), int(item["y"]))
+
+win = layout.get("window", {"x": 200, "y": 140, "width": 660, "height": 420})
+settings = f"""# Auto-generated from read-data/dmg-window-layout.json
+format = {layout.get("format", "ULMO")!r}
+filesystem = {layout.get("filesystem", "APFS")!r}
+files = [
+    {str(rootdir / "xdive.app")!r},
+    {str(rootdir / "Copy AI Setup Prompt.app")!r},
+    {str(rootdir / "AI Setup Prompt.txt")!r},
+]
+symlinks = {{"Applications": "/Applications"}}
+icon_locations = {icon_locations!r}
+window_rect = (({int(win["x"])}, {int(win["y"])}), ({int(win["width"])}, {int(win["height"])}))
+icon_size = {int(layout.get("icon_size", 96))}
+text_size = {int(layout.get("text_size", 13))}
+default_view = "icon-view"
+show_status_bar = False
+show_tab_view = False
+show_toolbar = False
+show_pathbar = False
+show_sidebar = False
+"""
+out_py.write_text(settings, encoding="utf-8")
+PYEOF
+  "$HOST_PY" -m dmgbuild -s "$DMGBUILD_SETTINGS" "xdive" "$DMG"
+else
+  echo "    dmgbuild not installed; building clean 2-step APFS/ULMO DMG via hdiutil"
+  hdiutil create -quiet -volname xdive -srcfolder "$ROOTDIR" -fs APFS -format ULMO -ov "$DMG"
+fi
 rm -rf "$ROOTDIR"
+
 if [ -n "$IDENTITY" ]; then
   if [ "$MODE" = local ]; then
     codesign --force --timestamp=none --sign "$IDENTITY" "$DMG"
@@ -161,14 +284,14 @@ SIZE=$(du -h "$DMG" | cut -f1 | tr -d ' ')
 step "Built $DMG ($SIZE) in $((END - START)) s"
 cat "$DIST/SHA256SUMS"
 case "$MODE" in
-  notarize) echo "    Developer ID signed, notarized and stapled (app and DMG)." ;;
+  notarize) echo "    Developer ID signed, notarized and stapled (xdive.app, Copy AI Setup Prompt.app, and DMG)." ;;
   signed)
     echo "    Developer ID signed. NOTARIZATION SKIPPED: $WHY."
-    echo "    Gatekeeper will block it on other Macs until it is notarized." ;;
+    echo "    Gatekeeper will block downloaded copies on other Macs until notarized." ;;
   *)
-    echo "    Ad-hoc signed. NOTARIZATION SKIPPED: $WHY."
-    echo "    Fine on this Mac; on another Mac, Gatekeeper blocks a downloaded copy"
-    echo "    (right-click > Open, or System Settings > Privacy & Security > Open Anyway)." ;;
+    echo "    Locally/ad-hoc signed. NOTARIZATION SKIPPED: $WHY."
+    echo "    Fine on this Mac; on macOS 15+/26 Tahoe, an un-notarized downloaded copy requires"
+    echo "    System Settings > Privacy & Security > Open Anyway (or Developer ID notarization)." ;;
 esac
 echo "    Check it: scripts/check_dmg.sh $DMG"
 if [ "$CHECK" = 1 ]; then

@@ -1,0 +1,230 @@
+{
+  "schema": "trillion.share-transports.v1",
+  "_what": "Open DATA-driven global live-share reachability ladder, reach-scope UX rules, Decide-Once probe policy, and ICE/TURN server profiles for tools/share-live-screens-and-surfaces. Zero closed transport enums: add or reorder a route row here without recompiling code.",
+  "probe_policy": {
+    "decide_once_cache_ttl_ms": 300000,
+    "probe_timeout_ms": 1800,
+    "parallel_global_race": true,
+    "health_path": "/healthz",
+    "invalidate_on": [
+      "startup",
+      "network_change",
+      "wake_from_sleep",
+      "route_failure",
+      "manual_retry"
+    ]
+  },
+  "reach_scopes": {
+    "global": {
+      "id": "global",
+      "label": "Global internet",
+      "plain_status": "Live · Anyone with link can join",
+      "invited_status": "Live · Invited people only",
+      "allow_default_copy_link": true,
+      "primary_action": "Copy link",
+      "secondary_action": "Stop",
+      "requires_https": true
+    },
+    "lan": {
+      "id": "lan",
+      "label": "Same Wi-Fi only",
+      "plain_status": "Same Wi-Fi only — teammates outside your network cannot open this link",
+      "allow_default_copy_link": true,
+      "primary_action": "Copy Wi-Fi link",
+      "secondary_action": "Retry internet",
+      "requires_https": false
+    },
+    "loopback": {
+      "id": "loopback",
+      "label": "This Mac only",
+      "plain_status": "This Mac only — connect internet relay to share remotely",
+      "allow_default_copy_link": false,
+      "primary_action": "Retry internet connection",
+      "secondary_opt_in_action": "Copy local-only link (this Mac only)",
+      "requires_https": false
+    }
+  },
+  "ice_server_profiles": {
+    "managed_goxdive_ice": {
+      "id": "managed_goxdive_ice",
+      "label": "Managed STUN + TURN/TLS-443",
+      "stun_urls": [
+        "stun:stun.l.google.com:19302",
+        "stun:stun1.l.google.com:19302",
+        "stun:stun.cloudflare.com:3478",
+        "stun:turn.goxdive.com:3478"
+      ],
+      "turn_urls": [
+        "turns:turn.goxdive.com:443?transport=tcp",
+        "turn:turn.goxdive.com:3478?transport=udp",
+        "turn:turn.goxdive.com:3478?transport=tcp"
+      ],
+      "credential_mode": "ephemeral_hmac_sha1",
+      "credential_ttl_seconds": 600,
+      "credential_endpoint": "/rooms/{room_id}/ice-credentials",
+      "secret_env": "TURN_SHARED_SECRET",
+      "ice_transport_policy": "all"
+    },
+    "self_hosted_eturnal_ice": {
+      "id": "self_hosted_eturnal_ice",
+      "label": "Self-hosted eturnal TURN (Apache-2.0)",
+      "stun_urls": [
+        "stun:stun.l.google.com:19302",
+        "stun:stun.cloudflare.com:3478"
+      ],
+      "turn_urls": [],
+      "turn_urls_env": "XDIVE_TURN_URLS",
+      "credential_mode": "ephemeral_hmac_sha1",
+      "credential_ttl_seconds": 600,
+      "credential_endpoint": "/rooms/{room_id}/ice-credentials",
+      "secret_env": "TURN_SHARED_SECRET",
+      "ice_transport_policy": "all"
+    },
+    "cloudflare_realtime_turn_optional": {
+      "id": "cloudflare_realtime_turn_optional",
+      "label": "Optional Cloudflare Realtime anycast TURN",
+      "enabled": false,
+      "stun_urls": [
+        "stun:stun.cloudflare.com:3478"
+      ],
+      "turn_urls": [],
+      "credential_mode": "cloudflare_realtime_api",
+      "credential_ttl_seconds": 600,
+      "key_id_env": "CF_TURN_KEY_ID",
+      "api_token_env": "CF_TURN_API_TOKEN",
+      "ice_transport_policy": "all"
+    },
+    "lan_host_only_ice": {
+      "id": "lan_host_only_ice",
+      "label": "Local network host candidates only",
+      "stun_urls": [],
+      "turn_urls": [],
+      "credential_mode": "none",
+      "ice_transport_policy": "all"
+    }
+  },
+  "routes": [
+    {
+      "id": "managed_goxdive_rendezvous",
+      "priority": 10,
+      "enabled": true,
+      "default_visible": true,
+      "user_editable_origin": false,
+      "reach_scope": "global",
+      "kind": "https_rendezvous",
+      "origin": "https://join.goxdive.com",
+      "origin_env": "XDIVE_LIVE_SHARE_ORIGIN",
+      "ice_profile": "managed_goxdive_ice",
+      "label": "Managed global relay",
+      "description": "Default internet-reachable relay with zero setup and end-to-end encryption."
+    },
+    {
+      "id": "trillion_meeting_point",
+      "priority": 20,
+      "enabled": true,
+      "default_visible": false,
+      "user_editable_origin": false,
+      "reach_scope": "global",
+      "kind": "https_rendezvous",
+      "origin": null,
+      "origin_env": "TRILLION_MEETING_POINT_SIGNAL_URL",
+      "ice_profile": "managed_goxdive_ice",
+      "label": "Workspace meeting point",
+      "description": "Optional workspace signaling origin configured through environment or settings."
+    },
+    {
+      "id": "custom_self_hosted_relay",
+      "priority": 30,
+      "enabled": true,
+      "default_visible": false,
+      "user_editable_origin": true,
+      "reach_scope": "global",
+      "kind": "https_rendezvous",
+      "origin": null,
+      "origin_env": "XDIVE_CUSTOM_RELAY_URL",
+      "ice_profile": "self_hosted_eturnal_ice",
+      "label": "Custom self-hosted HTTPS relay",
+      "description": "Connect to your own self-hosted HTTPS signaling server and TURN relay."
+    },
+    {
+      "id": "managed_livekit_sfu",
+      "priority": 35,
+      "enabled": false,
+      "default_visible": false,
+      "auto_select_only_on_promotion": true,
+      "promote_above_peers": 4,
+      "reach_scope": "global",
+      "kind": "sfu_sframe",
+      "origin": "https://sfu.goxdive.com",
+      "origin_env": "XDIVE_SFU_ORIGIN",
+      "ice_profile": "managed_goxdive_ice",
+      "label": "Multi-viewer media router",
+      "description": "Optional Apache-2.0 LiveKit forwarder for rooms above four viewers carrying end-to-end encrypted frames only."
+    },
+    {
+      "id": "tailscale_funnel",
+      "priority": 40,
+      "enabled": true,
+      "default_visible": false,
+      "passive_detect_only": true,
+      "reach_scope": "global",
+      "kind": "tailscale_funnel",
+      "origin": null,
+      "origin_env": "XDIVE_TAILSCALE_FUNNEL_URL",
+      "ice_profile": "managed_goxdive_ice",
+      "label": "Existing Tailscale Funnel",
+      "description": "Passively detected only when an active Funnel URL is already configured on this machine."
+    },
+    {
+      "id": "cloudflared_quick_tunnel",
+      "priority": 50,
+      "enabled": false,
+      "default_visible": false,
+      "reach_scope": "global",
+      "kind": "cloudflared_quick_tunnel",
+      "origin": null,
+      "origin_env": "XDIVE_CLOUDFLARED_URL",
+      "ice_profile": "managed_goxdive_ice",
+      "label": "Quick tunnel fallback",
+      "description": "Optional last-resort instant HTTPS tunnel when no managed or custom relay is available."
+    },
+    {
+      "id": "iroh_native_p2p",
+      "priority": 55,
+      "enabled": false,
+      "default_visible": false,
+      "reach_scope": "global",
+      "kind": "native_quic_p2p",
+      "origin": null,
+      "ice_profile": "managed_goxdive_ice",
+      "label": "Direct native peer link",
+      "description": "Optional app-to-app direct channel."
+    },
+    {
+      "id": "lan_local_network",
+      "priority": 80,
+      "enabled": true,
+      "default_visible": false,
+      "reach_scope": "lan",
+      "kind": "local_lan",
+      "origin": null,
+      "origin_env": "XDIVE_LAN_SIGNAL_URL",
+      "ice_profile": "lan_host_only_ice",
+      "label": "Same Wi-Fi network",
+      "description": "Local Wi-Fi sharing when no internet relay is reachable."
+    },
+    {
+      "id": "loopback_this_mac_only",
+      "priority": 99,
+      "enabled": true,
+      "default_visible": false,
+      "reach_scope": "loopback",
+      "kind": "loopback_only",
+      "origin": null,
+      "allow_default_copy_link": false,
+      "ice_profile": "lan_host_only_ice",
+      "label": "This Mac only",
+      "description": "Local-only diagnostics; refused for remote sharing."
+    }
+  ]
+}

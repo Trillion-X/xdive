@@ -1,0 +1,41 @@
+{
+  "id": "plush-fluffies",
+  "name": "Fluffy 3D Plushies",
+  "description": "24 tactile 3D fuzzy plush creatures holding tiny glowing props with transparent backgrounds and live eye-blink overlay",
+  "subtitle": "24 fuzzy 3D plush creatures",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/plush-fluffies",
+  "avatars": [
+    "avatars/coral-flame.png",
+    "avatars/sky-cloud.png",
+    "avatars/sunny-star.png",
+    "avatars/aqua-drop.png",
+    "avatars/mint-leaf.png",
+    "avatars/violet-crystal.png",
+    "avatars/electric-bolt.png",
+    "avatars/peach-mushroom.png",
+    "avatars/lavender-ghost.png",
+    "avatars/lime-sprout.png",
+    "avatars/golden-sun.png",
+    "avatars/periwinkle-moon.png",
+    "avatars/berry-heart.png",
+    "avatars/lemon-chick.png",
+    "avatars/bubblegum-puff.png",
+    "avatars/snow-yeti.png",
+    "avatars/honey-bee.png",
+    "avatars/matcha-frog.png",
+    "avatars/plum-octo.png",
+    "avatars/tangerine-fox.png",
+    "avatars/teal-whale.png",
+    "avatars/rose-petal.png",
+    "avatars/moss-pebble.png",
+    "avatars/cocoa-bear.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Fluffy 3D Plushies 24-character pack, original work of Trillion-X"
+  }
+}

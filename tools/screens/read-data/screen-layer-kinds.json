@@ -1200,6 +1200,19 @@
       "resizable": true,
       "supports_improve": true,
       "default_size": { "width": 560, "height": 380 }
+    },
+    {
+      "kind": "sticker",
+      "label": "Sticker",
+      "renderer_owner": "screens",
+      "renderer": "sticker",
+      "frameless": true,
+      "interactive": true,
+      "resizable": true,
+      "supports_improve": false,
+      "default_size": { "width": 160, "height": 160 },
+      "mime_prefixes": ["image/png", "image/webp", "image/jpeg", "image/gif", "image/svg+xml"],
+      "extensions": [".png", ".webp", ".jpg", ".jpeg", ".gif", ".svg"]
     }
   ]
 }

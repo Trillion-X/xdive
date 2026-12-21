@@ -1,0 +1,38 @@
+{
+  "schema": "trillion.dmg-window-layout.v1",
+  "_what": "Declarative macOS 26 Tahoe Gatekeeper-clean 2-step DMG window geometry for dmgbuild (MIT) and hdiutil fallback.",
+  "volume_name": "xdive",
+  "filesystem": "APFS",
+  "format": "ULMO",
+  "window": {
+    "x": 200,
+    "y": 140,
+    "width": 660,
+    "height": 420
+  },
+  "icon_size": 96,
+  "text_size": 13,
+  "steps": [
+    {
+      "step": 1,
+      "title": "Step 1 — Drag xdive to Applications",
+      "items": [
+        { "name": "xdive.app", "x": 175, "y": 135 },
+        { "name": "Applications", "x": 485, "y": 135, "symlink_target": "/Applications" }
+      ]
+    },
+    {
+      "step": 2,
+      "title": "Step 2 — Copy AI Setup Prompt (optional, 1-click)",
+      "items": [
+        { "name": "Copy AI Setup Prompt.app", "x": 210, "y": 305 },
+        { "name": "AI Setup Prompt.txt", "x": 450, "y": 305 }
+      ]
+    }
+  ],
+  "banned_extensions": [
+    ".command",
+    ".sh",
+    ".webloc"
+  ]
+}

@@ -80,12 +80,7 @@ extension OnboardingView {
         var rows: [ConnectableApp] = []
         var covered = Set<String>()
         for cli in signedInCLIs {
-            let hID: String
-            switch cli {
-            case .codex: hID = "codex"
-            case .claude: hID = "claude-code"
-            case .antigravity: hID = "antigravity"
-            }
+            let hID = cli.harnessID
             covered.insert(hID)
             rows.append(ConnectableApp(
                 id: hID,
@@ -379,19 +374,11 @@ extension OnboardingView {
     }
 
     func accountProviderKey(_ cli: AgentCLI) -> String {
-        switch cli {
-        case .codex: return "openai"
-        case .claude: return "claude"
-        case .antigravity: return "antigravity"
-        }
+        cli.providerKey
     }
 
     private func accountDisplayName(_ cli: AgentCLI) -> String {
-        switch cli {
-        case .codex: return "ChatGPT / Codex"
-        case .claude: return "Claude"
-        case .antigravity: return "Antigravity"
-        }
+        cli.displayName
     }
 
     func isAppConnected(_ app: ConnectableApp) -> Bool {

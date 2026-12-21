@@ -1,33 +1,104 @@
-// Customizable per-actor cursor skins and preset collection loader.
+// Open-DATA per-actor cursor skins and preset collection loader (zero closed enums!).
 // Loads presets from read-data/cursor-collection.json at runtime (with built-in fallbacks if absent),
-// so any actor (human, AI, script, raccoon) can pick a preset, override fields, or invent a custom
-// shape from normalized [0..1, 0..1] polyline/cubic-bezier paths, SF Symbols, or glyphs.
+// so any actor (human, AI, script, raccoon) can pick any preset, compose arbitrary `layers`
+// (ring, dot, radial_glow, ax_snap_halo, hold_progress_arc, crosshair, custom paths), or invent
+// a custom skin ID without recompiling Swift.
 import AppKit
 import SwiftUI
 
-enum CursorShapeKind: String, Decodable, Equatable {
-    case pointer
-    case chevron
-    case ring
-    case orb
-    case spark
-    case symbol
-    case glyph
-    case path
+/// Open string-backed cursor shape identifier (zero closed enum; unknown strings tolerate cleanly).
+struct CursorShapeKind: RawRepresentable, Codable, Equatable, Hashable {
+    let rawValue: String
+    init(rawValue: String) {
+        self.rawValue = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    init(from decoder: Decoder) throws {
+        let single = try decoder.singleValueContainer()
+        self.init(rawValue: try single.decode(String.self))
+    }
+    func encode(to encoder: Encoder) throws {
+        var single = encoder.singleValueContainer()
+        try single.encode(rawValue)
+    }
+
+    static let pointer = CursorShapeKind(rawValue: "pointer")
+    static let chevron = CursorShapeKind(rawValue: "chevron")
+    static let ring = CursorShapeKind(rawValue: "ring")
+    static let orb = CursorShapeKind(rawValue: "orb")
+    static let spark = CursorShapeKind(rawValue: "spark")
+    static let symbol = CursorShapeKind(rawValue: "symbol")
+    static let glyph = CursorShapeKind(rawValue: "glyph")
+    static let path = CursorShapeKind(rawValue: "path")
 }
 
-enum CursorTrailStyle: String, Decodable, Equatable {
-    case none
-    case dots
-    case ribbon
+/// Open string-backed trail style identifier (zero closed enum).
+struct CursorTrailStyle: RawRepresentable, Codable, Equatable, Hashable {
+    let rawValue: String
+    init(rawValue: String) {
+        self.rawValue = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    init(from decoder: Decoder) throws {
+        let single = try decoder.singleValueContainer()
+        self.init(rawValue: try single.decode(String.self))
+    }
+    func encode(to encoder: Encoder) throws {
+        var single = encoder.singleValueContainer()
+        try single.encode(rawValue)
+    }
+
+    static let none = CursorTrailStyle(rawValue: "none")
+    static let dots = CursorTrailStyle(rawValue: "dots")
+    static let ribbon = CursorTrailStyle(rawValue: "ribbon")
 }
 
-enum CursorFillKind: String, Decodable, Equatable {
-    case solid
-    case linear
-    case angular
-    case radial
-    case glass
+/// Open string-backed fill kind identifier (zero closed enum).
+struct CursorFillKind: RawRepresentable, Codable, Equatable, Hashable {
+    let rawValue: String
+    init(rawValue: String) {
+        self.rawValue = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    init(from decoder: Decoder) throws {
+        let single = try decoder.singleValueContainer()
+        self.init(rawValue: try single.decode(String.self))
+    }
+    func encode(to encoder: Encoder) throws {
+        var single = encoder.singleValueContainer()
+        try single.encode(rawValue)
+    }
+
+    static let solid = CursorFillKind(rawValue: "solid")
+    static let linear = CursorFillKind(rawValue: "linear")
+    static let angular = CursorFillKind(rawValue: "angular")
+    static let radial = CursorFillKind(rawValue: "radial")
+    static let glass = CursorFillKind(rawValue: "glass")
+}
+
+/// Composable open-DATA cursor layer descriptor (`ring`, `dot`, `radial_glow`, `ax_snap_halo`,
+/// `hold_progress_arc`, `crosshair`, or any custom future layer kind).
+struct CursorLayerDescriptor: Equatable, Decodable {
+    let kind: String
+    let radiusPx: Double?
+    let strokeWidthPx: Double?
+    let color: String?
+    let strokeColor: String?
+    let colors: [String]?
+    let opacity: Double?
+    let paddingPx: Double?
+    let cornerRadiusPx: Double?
+    let pulseOnFreeze: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case radiusPx = "radius_px"
+        case strokeWidthPx = "stroke_width_px"
+        case color
+        case strokeColor = "stroke_color"
+        case colors
+        case opacity
+        case paddingPx = "padding_px"
+        case cornerRadiusPx = "corner_radius_px"
+        case pulseOnFreeze = "pulse_on_freeze"
+    }
 }
 
 /// One normalized [0..1, 0..1] path command or vertex.
@@ -43,7 +114,6 @@ enum CursorPathSegment: Equatable, Decodable {
     }
 
     init(from decoder: Decoder) throws {
-        // Support compact [x, y] pair arrays directly inside "path" or "points".
         if var arr = try? decoder.unkeyedContainer() {
             let x = try arr.decode(Double.self)
             let y = try arr.decode(Double.self)
@@ -83,8 +153,7 @@ enum CursorPathSegment: Equatable, Decodable {
     }
 }
 
-/// Wire fill spec: accepts either a hex string ("#6366F1"), `"glass"`, or an object
-/// `{"type":"linear"|"angular"|"radial"|"glass"|"solid", "color":..., "colors":[...], "angle":..., "animated":...}`.
+/// Wire fill spec: accepts either a hex string ("#6366F1"), `"glass"`, or an object.
 struct CursorFillSpec: Equatable, Decodable {
     let type: CursorFillKind
     let color: String?
@@ -136,6 +205,9 @@ struct CursorFillSpec: Equatable, Decodable {
 
 /// Partial skin specification sent over JSON or loaded from `read-data/cursor-collection.json`.
 struct CursorSkinSpec: Equatable, Decodable {
+    var renderer: String?
+    var layers: [CursorLayerDescriptor]?
+    var opacityByState: [String: Double]?
     var shape: CursorShapeKind?
     var fill: CursorFillSpec?
     var showLabel: Bool?
@@ -151,6 +223,8 @@ struct CursorSkinSpec: Equatable, Decodable {
     var tip: [Double]?
 
     private enum CodingKeys: String, CodingKey {
+        case renderer, layers
+        case opacityByState = "opacity_by_state"
         case shape, fill, showLabel, show_label, glowColor, glow_color
         case glowIntensity, glow_intensity, strokeColor, stroke_color
         case trailStyle, trail_style, scale, symbolName, symbol_name
@@ -158,6 +232,9 @@ struct CursorSkinSpec: Equatable, Decodable {
     }
 
     init(
+        renderer: String? = nil,
+        layers: [CursorLayerDescriptor]? = nil,
+        opacityByState: [String: Double]? = nil,
         shape: CursorShapeKind? = nil,
         fill: CursorFillSpec? = nil,
         showLabel: Bool? = nil,
@@ -172,6 +249,9 @@ struct CursorSkinSpec: Equatable, Decodable {
         points: [[Double]]? = nil,
         tip: [Double]? = nil
     ) {
+        self.renderer = renderer
+        self.layers = layers
+        self.opacityByState = opacityByState
         self.shape = shape
         self.fill = fill
         self.showLabel = showLabel
@@ -189,6 +269,9 @@ struct CursorSkinSpec: Equatable, Decodable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.renderer = try c.decodeIfPresent(String.self, forKey: .renderer)
+        self.layers = try c.decodeIfPresent([CursorLayerDescriptor].self, forKey: .layers)
+        self.opacityByState = try c.decodeIfPresent([String: Double].self, forKey: .opacityByState)
         self.shape = try c.decodeIfPresent(CursorShapeKind.self, forKey: .shape)
         self.fill = try c.decodeIfPresent(CursorFillSpec.self, forKey: .fill)
         self.showLabel = try c.decodeIfPresent(Bool.self, forKey: .showLabel)
@@ -210,9 +293,11 @@ struct CursorSkinSpec: Equatable, Decodable {
         self.tip = try c.decodeIfPresent([Double].self, forKey: .tip)
     }
 
-    /// Returns a new spec with non-nil fields from `override` layered on top of `self`.
     func merging(_ override: CursorSkinSpec) -> CursorSkinSpec {
         CursorSkinSpec(
+            renderer: override.renderer ?? self.renderer,
+            layers: override.layers ?? self.layers,
+            opacityByState: override.opacityByState ?? self.opacityByState,
             shape: override.shape ?? self.shape,
             fill: override.fill ?? self.fill,
             showLabel: override.showLabel ?? self.showLabel,
@@ -237,6 +322,9 @@ struct ResolvedCursorSkin: Equatable {
     static let minGlow: Double = 0.0
     static let maxGlow: Double = 2.5
 
+    let renderer: String
+    let layers: [CursorLayerDescriptor]
+    let opacityByState: [String: Double]
     let shape: CursorShapeKind
     let fillKind: CursorFillKind
     let fillColors: [Color]
@@ -255,6 +343,9 @@ struct ResolvedCursorSkin: Equatable {
     let tipAnchor: CGPoint
 
     static func resolve(spec: CursorSkinSpec?, fallbackTint: CursorTint) -> ResolvedCursorSkin {
+        let renderer = spec?.renderer ?? ((spec?.layers?.isEmpty == false) ? "composite_layers" : "sculpted")
+        let layers = spec?.layers ?? []
+        let opacityByState = spec?.opacityByState ?? [:]
         let shape = spec?.shape ?? .pointer
         let rawScale = spec?.scale ?? 1.0
         let scale = min(max(rawScale, Self.minScale), Self.maxScale)
@@ -263,7 +354,6 @@ struct ResolvedCursorSkin: Equatable {
         let showLabel = spec?.showLabel ?? true
         let trailStyle = spec?.trailStyle ?? .dots
 
-        // Resolve fill colors & kind
         let fillKind: CursorFillKind
         let fillColors: [Color]
         let fillNSColor: NSColor
@@ -318,7 +408,6 @@ struct ResolvedCursorSkin: Equatable {
             strokeColor = nil
         }
 
-        // Resolve custom path segments from either `path` or `points`.
         var segments: [CursorPathSegment] = []
         if let rawPath = spec?.path, !rawPath.isEmpty {
             segments = rawPath
@@ -335,16 +424,16 @@ struct ResolvedCursorSkin: Equatable {
         let tipAnchor: CGPoint
         if let tip = spec?.tip, tip.count >= 2 {
             tipAnchor = CGPoint(x: min(max(tip[0], 0), 1), y: min(max(tip[1], 0), 1))
+        } else if renderer == "composite_layers" || shape == .ring || shape == .orb || shape == .spark || shape == .symbol || shape == .glyph {
+            tipAnchor = CGPoint(x: 0.5, y: 0.5)
         } else {
-            switch shape {
-            case .pointer, .chevron, .path:
-                tipAnchor = CGPoint(x: 0.14, y: 0.14)
-            case .ring, .orb, .spark, .symbol, .glyph:
-                tipAnchor = CGPoint(x: 0.5, y: 0.5)
-            }
+            tipAnchor = CGPoint(x: 0.14, y: 0.14)
         }
 
         return ResolvedCursorSkin(
+            renderer: renderer,
+            layers: layers,
+            opacityByState: opacityByState,
             shape: shape,
             fillKind: fillKind,
             fillColors: fillColors,
@@ -364,14 +453,11 @@ struct ResolvedCursorSkin: Equatable {
         )
     }
 
-    /// Computes the SwiftUI ShapeStyle at animation time `t` (respecting `reduceMotion`).
     func fillStyle(at time: Double, reduceMotion: Bool) -> AnyShapeStyle {
         let colors = fillColors.isEmpty ? [Color.accentColor] : fillColors
         let animate = fillAnimated && !reduceMotion
-        switch fillKind {
-        case .solid:
-            return AnyShapeStyle(colors[0])
-        case .linear:
+        switch fillKind.rawValue {
+        case "linear":
             let deg = fillAngleDegrees + (animate ? sin(time * 1.4) * 32.0 : 0)
             let rad = deg * .pi / 180.0
             let dx = cos(rad) * 0.5
@@ -383,13 +469,13 @@ struct ResolvedCursorSkin: Equatable {
                     endPoint: UnitPoint(x: 0.5 + dx, y: 0.5 + dy)
                 )
             )
-        case .angular:
+        case "angular":
             let deg = fillAngleDegrees + (animate ? (time * 80.0).truncatingRemainder(dividingBy: 360.0) : 0)
             let loopColors = colors.count > 1 ? colors : [colors[0], colors[0].opacity(0.6), colors[0]]
             return AnyShapeStyle(
                 AngularGradient(colors: loopColors, center: .center, angle: .degrees(deg))
             )
-        case .radial:
+        case "radial":
             let endRadius: CGFloat = animate ? CGFloat(14 + 3 * sin(time * 2.2)) : 14
             return AnyShapeStyle(
                 RadialGradient(
@@ -399,7 +485,7 @@ struct ResolvedCursorSkin: Equatable {
                     endRadius: endRadius
                 )
             )
-        case .glass:
+        case "glass":
             let deg = fillAngleDegrees + (animate ? (time * 55.0).truncatingRemainder(dividingBy: 360.0) : 0)
             let prism = colors.count > 1 ? colors : [Color.cyan.opacity(0.7), Color.purple.opacity(0.65), Color.pink.opacity(0.6), Color.cyan.opacity(0.7)]
             return AnyShapeStyle(
@@ -409,6 +495,8 @@ struct ResolvedCursorSkin: Equatable {
                     angle: .degrees(deg)
                 )
             )
+        default:
+            return AnyShapeStyle(colors[0])
         }
     }
 
@@ -505,7 +593,6 @@ final class CursorCollection {
         }
         let exeURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
         let exeDir = exeURL.deletingLastPathComponent()
-        // Standard build layout: tools/agent-cursor/build/agent-cursor -> tools/agent-cursor/read-data/cursor-collection.json
         urls.append(exeDir.deletingLastPathComponent().appendingPathComponent("read-data/cursor-collection.json"))
         urls.append(exeDir.appendingPathComponent("read-data/cursor-collection.json"))
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
@@ -514,7 +601,6 @@ final class CursorCollection {
         return urls
     }
 
-    /// Safe fallback defaults when `read-data/cursor-collection.json` is absent.
     private static let builtInDefaults: [String: CursorSkinSpec] = [
         "xdive-indigo": CursorSkinSpec(
             shape: .pointer,
@@ -525,34 +611,49 @@ final class CursorCollection {
             trailStyle: .dots,
             scale: 1.0
         ),
-        "chromatic-prism": CursorSkinSpec(
-            shape: .pointer,
-            fill: CursorFillSpec(
-                type: .angular,
-                colors: ["#FF3B6B", "#FF9F1C", "#2EC4B6", "#3A86FF", "#8338EC", "#FF3B6B"],
-                angle: 0,
-                animated: true
-            ),
-            showLabel: true,
-            glowColor: "#8338EC",
-            glowIntensity: 1.3,
-            trailStyle: .ribbon,
-            scale: 1.05
+        "reticle": CursorSkinSpec(
+            renderer: "composite_layers",
+            layers: [
+                CursorLayerDescriptor(kind: "ring", radiusPx: 18, strokeWidthPx: 2.0, color: "#22D3EE", strokeColor: nil, colors: nil, opacity: 0.85, paddingPx: nil, cornerRadiusPx: nil, pulseOnFreeze: true),
+                CursorLayerDescriptor(kind: "dot", radiusPx: 2.5, strokeWidthPx: nil, color: "#FFFFFF", strokeColor: nil, colors: nil, opacity: 0.95, paddingPx: nil, cornerRadiusPx: nil, pulseOnFreeze: false),
+            ],
+            shape: .ring,
+            fill: CursorFillSpec(type: .solid, color: "#22D3EE"),
+            showLabel: false,
+            glowColor: "#22D3EE",
+            glowIntensity: 0.9,
+            trailStyle: CursorTrailStyle.none,
+            scale: 1.0,
+            tip: [0.5, 0.5]
         ),
-        "liquid-glass": CursorSkinSpec(
-            shape: .pointer,
-            fill: CursorFillSpec(
-                type: .glass,
-                colors: ["#E0F2FE", "#C4B5FD", "#FBCFE8", "#BAE6FD"],
-                angle: 30,
-                animated: true
-            ),
-            showLabel: true,
+        "soft_dot": CursorSkinSpec(
+            renderer: "composite_layers",
+            layers: [
+                CursorLayerDescriptor(kind: "dot", radiusPx: 4.5, strokeWidthPx: 1.0, color: "#06B6D4", strokeColor: "#FFFFFF", colors: nil, opacity: 0.85, paddingPx: nil, cornerRadiusPx: nil, pulseOnFreeze: false),
+            ],
+            shape: .orb,
+            fill: CursorFillSpec(type: .solid, color: "#06B6D4"),
+            showLabel: false,
+            glowColor: "#22D3EE",
+            glowIntensity: 0.75,
+            trailStyle: CursorTrailStyle.none,
+            scale: 0.85,
+            tip: [0.5, 0.5]
+        ),
+        "halo_ring": CursorSkinSpec(
+            renderer: "composite_layers",
+            layers: [
+                CursorLayerDescriptor(kind: "radial_glow", radiusPx: 26, strokeWidthPx: nil, color: nil, strokeColor: nil, colors: ["#E0F2FE", "#C4B5FD", "#BAE6FD"], opacity: 0.45, paddingPx: nil, cornerRadiusPx: nil, pulseOnFreeze: false),
+                CursorLayerDescriptor(kind: "ring", radiusPx: 14, strokeWidthPx: 1.5, color: "#FFFFFF", strokeColor: nil, colors: nil, opacity: 0.9, paddingPx: nil, cornerRadiusPx: nil, pulseOnFreeze: false),
+            ],
+            shape: .ring,
+            fill: CursorFillSpec(type: .glass, colors: ["#E0F2FE", "#C4B5FD", "#BAE6FD"], angle: 30, animated: true),
+            showLabel: false,
             glowColor: "#A5B4FC",
-            glowIntensity: 1.15,
-            strokeColor: "#FFFFFF",
-            trailStyle: .ribbon,
-            scale: 1.05
+            glowIntensity: 1.0,
+            trailStyle: CursorTrailStyle.none,
+            scale: 1.1,
+            tip: [0.5, 0.5]
         ),
     ]
 }

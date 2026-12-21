@@ -1,34 +1,72 @@
 {
-  "about": "Open DATA registry of voice transport adapters. Zero closed transport enums in Python; add or extend adapters here or at runtime via register_transport_adapter().",
+  "schema_version": 2,
+  "about": "Open DATA registry of voice transport adapters. Zero closed transport enums in Rust or Python; add or extend adapters here or at runtime via register_dialect().",
   "default_mode": "auto",
   "auto_mode_alias": "auto",
   "auto_resolution": {
     "fake_vendor_adapter": "realtime_native",
     "local_voice_adapter": "cascaded_duplex",
-    "cloud_live_adapter": "realtime_native",
+    "cloud_live_adapter": "gemini_live_duplex",
     "fallback_adapter": "cascaded_duplex"
   },
   "adapters": {
     "cascaded_duplex": {
       "id": "cascaded_duplex",
       "kind": "cascaded_duplex",
-      "description": "Local full-duplex voice pipeline (EarlybirdStream + hands-free EnergyVAD + Smart Turn + Silero + local STT/TTS).",
+      "wire_dialect": "local_cascade_inproc",
+      "description": "Local offline full-duplex voice pipeline (AudioRingBuffer + Sonora AEC3 + Silero VAD + Smart Turn v3.2 + Voice-Engines STT + Potion + Splash + Kokoro).",
       "allows_live_start": true,
       "duplex": true,
       "local_voice": true,
-      "audio_rate": 24000,
+      "audio_rate": 16000,
+      "input_resample_from_hz": 24000,
+      "output_audio_rate": 24000,
       "fps": 1.0,
       "provider_prefix": "cascaded",
-      "enabled": true
+      "enabled": true,
+      "video_policy": {
+        "mode": "on_demand_snapshot",
+        "max_fps": 1.0,
+        "burst_fps": 2.0,
+        "burst_s": 2.0,
+        "idle_gap_s": 3.0,
+        "max_edge_px": 1280,
+        "jpeg_quality": 75,
+        "prefers_crops": false
+      },
+      "tool_policy": {
+        "non_blocking_default": true,
+        "supports_tool_cancel": true,
+        "max_concurrent_tools": 8,
+        "idempotency_cache_size": 128,
+        "mutating_tools": [
+          "act",
+          "draw"
+        ]
+      },
+      "backpressure": {
+        "control_queue_cap": 256,
+        "audio_ring_cap": 64,
+        "audio_overflow_policy": "drop_oldest",
+        "reconnect_mic_replay_ms": 0,
+        "video_queue_mode": "latest_wins"
+      },
+      "pricing": {
+        "per_session_minute_usd": 0.0
+      }
     },
-    "realtime_native": {
-      "id": "realtime_native",
-      "kind": "realtime_native",
-      "description": "Native bidirectional cloud/provider realtime LiveAgent WebSocket transport.",
+    "duplex_cascade": {
+      "id": "duplex_cascade",
+      "kind": "cascaded_duplex",
+      "wire_dialect": "local_cascade_inproc",
+      "description": "Pluggable cascaded full-duplex alias descriptor (decoupled local VAD/STT/TTS cascade).",
       "allows_live_start": true,
       "duplex": true,
-      "local_voice": false,
-      "audio_rate": 24000,
+      "local_voice": true,
+      "audio_rate": 16000,
+      "output_audio_rate": 24000,
+      "fps": 1.0,
+      "provider_prefix": "duplex_cascade",
       "enabled": true
     },
     "turn_based": {
@@ -41,66 +79,339 @@
       "refusal_error": "voice_transport_mode is set to turn_based",
       "enabled": true
     },
-    "duplex_cascade": {
-      "id": "duplex_cascade",
-      "kind": "cascaded_duplex",
-      "description": "Pluggable cascaded full-duplex descriptor (decoupled local VAD/STT/TTS cascade).",
+    "realtime_native": {
+      "id": "realtime_native",
+      "kind": "realtime_native",
+      "wire_dialect": "gemini_interactions_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "Default native bidirectional cloud/provider realtime WebSocket alias.",
       "allows_live_start": true,
       "duplex": true,
-      "local_voice": true,
-      "audio_rate": 24000,
-      "fps": 1.0,
-      "provider_prefix": "duplex_cascade",
+      "local_voice": false,
+      "audio_rate": 16000,
+      "output_audio_rate": 24000,
       "enabled": true
     },
-    "amphion_live": {
-      "id": "amphion_live",
-      "kind": "external_duplex",
-      "fallback_kind": "cascaded_duplex",
-      "description": "Pluggable Amphion neural full-duplex voice transport descriptor.",
+    "gemini_live_duplex": {
+      "id": "gemini_live_duplex",
+      "kind": "realtime_native",
+      "wire_dialect": "gemini_interactions_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "Pluggable Gemini Interactions full-duplex Live descriptor.",
       "allows_live_start": true,
       "duplex": true,
-      "local_voice": true,
-      "audio_rate": 24000,
-      "fps": 1.0,
-      "provider_prefix": "amphion_live",
-      "endpoint_env": "XDIVE_AMPHION_LIVE_URL",
-      "enabled": true
+      "local_voice": false,
+      "default_provider": "gemini-duplex:gemini-live-duplex-1",
+      "audio_rate": 16000,
+      "output_audio_rate": 24000,
+      "enabled": true,
+      "endpoint": {
+        "url_template": "wss://{host}/{api_version}/interactions/live",
+        "default_host": "generativelanguage.googleapis.com",
+        "api_version": "v1beta",
+        "base_url_env": "GEMINI_BASE_URL",
+        "auth_header": "x-goog-api-key",
+        "auth_scheme": "raw",
+        "credential_name": "GEMINI_API_KEY",
+        "max_frame_bytes": 16777216
+      },
+      "session_policy": {
+        "setup_event_type": "interaction.create",
+        "store": false,
+        "supports_text_turns": false,
+        "emits_server_interrupted": false,
+        "emits_tool_cancel": false,
+        "suppress_turn_complete_after_interrupt": true,
+        "duplex_barge_in_on_user_transcript": true,
+        "silence_keepalive_ms": 100,
+        "reconnect_event_type": "interaction.connect",
+        "reconnect_trigger_event": "interaction.requires_reconnection",
+        "resumption_ttl_s": 7200,
+        "max_reconnects": 1000000
+      },
+      "video_policy": {
+        "mode": "realtime_video_stream",
+        "wire_event_type": "input.video.append",
+        "max_fps": 1.0,
+        "burst_fps": 1.0,
+        "burst_s": 0.0,
+        "idle_gap_s": 3.0,
+        "max_edge_px": 1280,
+        "jpeg_quality": 80,
+        "prefers_crops": false,
+        "max_coalesced_observations": 64
+      },
+      "tool_policy": {
+        "non_blocking_default": true,
+        "declaration_behavior": "NON_BLOCKING",
+        "supports_tool_cancel": false,
+        "max_concurrent_tools": 8,
+        "idempotency_cache_size": 128,
+        "mutating_tools": [
+          "act",
+          "draw"
+        ]
+      },
+      "backpressure": {
+        "control_queue_cap": 256,
+        "audio_ring_cap": 64,
+        "audio_overflow_policy": "drop_oldest",
+        "reconnect_mic_replay_ms": 1500,
+        "video_queue_mode": "latest_wins"
+      },
+      "circuit_breaker": {
+        "failure_rate_threshold": 0.5,
+        "minimum_volume": 4,
+        "window_s": 60,
+        "open_s": 30,
+        "half_open_probes": 3,
+        "half_open_success_threshold": 2,
+        "permanent_error_codes": [
+          "E_AUTH_401",
+          "E_AUTH_403",
+          "E_NOT_FOUND_404",
+          "E_INVALID_CONFIG"
+        ]
+      },
+      "pricing": {
+        "per_session_minute_usd": 0.105,
+        "in_text_per_m": 1.5,
+        "out_text_per_m": 7.5
+      }
     },
-    "gander": {
-      "id": "gander",
-      "kind": "external_duplex",
-      "fallback_kind": "cascaded_duplex",
-      "description": "Pluggable Gander low-latency voice transport descriptor.",
+    "gemini_live_bidi": {
+      "id": "gemini_live_bidi",
+      "kind": "realtime_native",
+      "wire_dialect": "gemini_bidi_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "Gemini Live BidiGenerateContent full-duplex WebSocket descriptor.",
       "allows_live_start": true,
       "duplex": true,
-      "local_voice": true,
-      "audio_rate": 24000,
-      "fps": 1.0,
-      "provider_prefix": "gander",
-      "endpoint_env": "XDIVE_GANDER_LIVE_URL",
-      "enabled": true
+      "local_voice": false,
+      "default_provider": "gemini-live:gemini-4-live",
+      "audio_rate": 16000,
+      "output_audio_rate": 24000,
+      "enabled": true,
+      "endpoint": {
+        "url_template": "wss://{host}/ws/google.ai.generativelanguage.{api_version}.GenerativeService.BidiGenerateContent",
+        "default_host": "generativelanguage.googleapis.com",
+        "api_version": "v1beta",
+        "base_url_env": "GEMINI_BASE_URL",
+        "auth_header": "x-goog-api-key",
+        "auth_scheme": "raw",
+        "credential_name": "GEMINI_API_KEY",
+        "max_frame_bytes": 16777216
+      },
+      "session_policy": {
+        "enable_context_compression": true,
+        "enable_session_resumption": true,
+        "resumption_ttl_s": 7200,
+        "activity_handling": "START_OF_ACTIVITY_INTERRUPTS",
+        "typed_turn_images_inline": true,
+        "supports_text_turns": true,
+        "emits_server_interrupted": true,
+        "emits_tool_cancel": true,
+        "suppress_turn_complete_after_interrupt": true
+      },
+      "video_policy": {
+        "mode": "realtime_video_stream",
+        "max_fps": 1.0,
+        "burst_fps": 1.0,
+        "idle_gap_s": 3.0,
+        "max_edge_px": 1280,
+        "jpeg_quality": 80,
+        "prefers_crops": false,
+        "max_coalesced_observations": 64
+      },
+      "tool_policy": {
+        "non_blocking_default": true,
+        "declaration_behavior": "NON_BLOCKING",
+        "supports_tool_cancel": true,
+        "max_concurrent_tools": 8,
+        "idempotency_cache_size": 128,
+        "mutating_tools": [
+          "act",
+          "draw"
+        ]
+      },
+      "backpressure": {
+        "control_queue_cap": 256,
+        "audio_ring_cap": 64,
+        "audio_overflow_policy": "drop_oldest",
+        "reconnect_mic_replay_ms": 1500,
+        "video_queue_mode": "latest_wins"
+      },
+      "pricing": {
+        "in_audio_per_m": 3.0,
+        "in_image_per_m": 1.0,
+        "out_audio_per_m": 12.0
+      }
     },
     "gpt_live": {
       "id": "gpt_live",
       "kind": "realtime_native",
+      "wire_dialect": "openai_realtime_ws",
+      "fallback_adapter": "cascaded_duplex",
       "description": "Pluggable OpenAI Realtime / GPT Live native full-duplex descriptor.",
       "allows_live_start": true,
       "duplex": true,
       "local_voice": false,
       "default_provider": "openai-realtime:gpt-realtime-2.1",
       "audio_rate": 24000,
-      "enabled": true
+      "output_audio_rate": 24000,
+      "enabled": true,
+      "endpoint": {
+        "url_template": "wss://{host}/v1/realtime?model={model}",
+        "default_host": "api.openai.com",
+        "base_url_env": "OPENAI_BASE_URL",
+        "auth_header": "Authorization",
+        "auth_scheme": "Bearer",
+        "credential_name": "OPENAI_API_KEY",
+        "standby_prewarm_ttl_s": 45,
+        "max_frame_bytes": 16777216
+      },
+      "session_policy": {
+        "setup_event_type": "session.update",
+        "supports_text_turns": true,
+        "emits_server_interrupted": true,
+        "emits_tool_cancel": false,
+        "server_vad_silence_ms": 300,
+        "input_transcription_model": "gpt-4o-mini-transcribe",
+        "send_response_create_on_tool_result": true,
+        "max_reconnects": 3
+      },
+      "video_policy": {
+        "mode": "conversation_image_item",
+        "max_fps": 0.5,
+        "burst_fps": 2.5,
+        "burst_s": 2.0,
+        "idle_gap_s": 3.0,
+        "max_edge_px": 1280,
+        "jpeg_quality": 75,
+        "prefers_crops": true,
+        "crop_below_fraction": 0.3,
+        "keep_images": 2
+      },
+      "tool_policy": {
+        "non_blocking_default": true,
+        "supports_tool_cancel": false,
+        "max_concurrent_tools": 8,
+        "idempotency_cache_size": 128,
+        "mutating_tools": [
+          "act",
+          "draw"
+        ]
+      },
+      "backpressure": {
+        "control_queue_cap": 256,
+        "audio_ring_cap": 64,
+        "audio_overflow_policy": "drop_oldest",
+        "reconnect_mic_replay_ms": 1500,
+        "video_queue_mode": "latest_wins"
+      },
+      "pricing": {
+        "in_text_per_m": 4.0,
+        "in_audio_per_m": 32.0,
+        "in_image_per_m": 5.0,
+        "out_text_per_m": 24.0,
+        "out_audio_per_m": 64.0
+      }
     },
-    "gemini_live_duplex": {
-      "id": "gemini_live_duplex",
+    "qwen_omni_ws": {
+      "id": "qwen_omni_ws",
       "kind": "realtime_native",
-      "description": "Pluggable Gemini Interactions full-duplex Live descriptor.",
+      "wire_dialect": "openai_realtime_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "Qwen Omni Realtime WebSocket descriptor (disabled until live tool-calling verified with DashScope key).",
       "allows_live_start": true,
       "duplex": true,
       "local_voice": false,
-      "default_provider": "gemini-duplex:gemini-live-duplex-1",
+      "default_provider": "qwen:qwen3.8-omni-flash-realtime",
+      "audio_rate": 16000,
+      "output_audio_rate": 24000,
+      "enabled": false,
+      "endpoint": {
+        "url_template": "wss://{host}/api-ws/v1/realtime?model={model}",
+        "default_host": "dashscope-intl.aliyuncs.com",
+        "base_url_env": "DASHSCOPE_BASE_URL",
+        "auth_header": "Authorization",
+        "auth_scheme": "Bearer",
+        "credential_name": "DASHSCOPE_API_KEY"
+      },
+      "session_policy": {
+        "function_call_event": "response.function_call_arguments.done",
+        "input_transcription_model": "gummy-realtime-v1",
+        "image_append_event": "input_image_buffer.append",
+        "require_audio_before_image": true
+      },
+      "video_policy": {
+        "mode": "image_buffer_append",
+        "max_fps": 1.0,
+        "prefers_crops": false
+      },
+      "pricing": {
+        "in_audio_per_m": 0.93,
+        "in_image_per_m": 0.23,
+        "out_audio_per_m": 1.87
+      }
+    },
+    "local_omni_ws": {
+      "id": "local_omni_ws",
+      "kind": "external_duplex",
+      "fallback_kind": "cascaded_duplex",
+      "wire_dialect": "openai_realtime_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "Local OpenAI-Realtime-compatible omni WebSocket server (vLLM Omni, SGLang, llama.cpp omni, Moshi bridge).",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "endpoint_env": "XDIVE_LOCAL_OMNI_WS_URL",
       "audio_rate": 24000,
+      "output_audio_rate": 24000,
+      "enabled": true,
+      "endpoint": {
+        "auth_header": "",
+        "auth_scheme": "none",
+        "credential_name": ""
+      },
+      "video_policy": {
+        "mode": "conversation_image_item",
+        "max_fps": 1.0,
+        "prefers_crops": false
+      }
+    },
+    "amphion_live": {
+      "id": "amphion_live",
+      "kind": "external_duplex",
+      "fallback_kind": "cascaded_duplex",
+      "wire_dialect": "openai_realtime_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "Pluggable Amphion neural full-duplex voice transport descriptor.",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "endpoint_env": "XDIVE_AMPHION_LIVE_URL",
+      "audio_rate": 24000,
+      "output_audio_rate": 24000,
+      "fps": 1.0,
+      "provider_prefix": "amphion_live",
+      "enabled": true
+    },
+    "gander": {
+      "id": "gander",
+      "kind": "external_duplex",
+      "fallback_kind": "cascaded_duplex",
+      "wire_dialect": "openai_realtime_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "Pluggable Gander low-latency voice transport descriptor.",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "endpoint_env": "XDIVE_GANDER_LIVE_URL",
+      "audio_rate": 24000,
+      "output_audio_rate": 24000,
+      "fps": 1.0,
+      "provider_prefix": "gander",
       "enabled": true
     }
   }

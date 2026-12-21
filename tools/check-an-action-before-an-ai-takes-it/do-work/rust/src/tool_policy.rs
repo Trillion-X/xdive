@@ -7,56 +7,136 @@
 //! - Monotonic fail-closed composition (`off > ask > auto`).
 //! - Pure functional sub-10-microsecond evaluation in native Rust.
 
+use chrono::{Datelike, DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_TOOL_POLICIES_JSON: &str = include_str!("../../../read-data/tool-policies.json");
 
 const FLOAT_EPS: f64 = 1e-9;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum DecisionMode {
-    Auto = 0,
-    Ask = 1,
-    Off = 2,
+/// Pattern 81 (Enum Dissolution): Open DATA mode descriptor replacing any closed mode enum.
+/// New modes (e.g., `"biometric"`, `"quarantine"`) can be added purely via `read-data/tool-policies.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionModeSpec {
+    pub id: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    pub rank: i32,
+    #[serde(default)]
+    pub deducts_budget: bool,
 }
 
-impl DecisionMode {
-    pub fn parse(raw: &str) -> (Self, bool) {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "auto" | "allow_auto" => (Self::Auto, true),
-            "ask" | "ask_confirm" => (Self::Ask, true),
-            "off" | "deny_off" => (Self::Off, true),
-            _ => (Self::Ask, false),
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedMode {
+    pub id: String,
+    pub rank: i32,
+    pub deducts_budget: bool,
+}
 
-    pub fn parse_escalation(raw: &str, fallback: Self) -> (Self, bool) {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "ask" | "ask_confirm" => (Self::Ask, true),
-            "off" | "deny_off" => (Self::Off, true),
-            "auto" | "allow_auto" => (Self::Auto, true),
-            _ => (fallback, false),
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Ask => "ask",
-            Self::Off => "off",
-        }
+impl ResolvedMode {
+    pub fn as_str(&self) -> &str {
+        &self.id
     }
 
     pub fn combine(self, other: Self) -> Self {
-        if self >= other {
+        if self.rank >= other.rank {
             self
         } else {
             other
         }
     }
+}
+
+pub fn default_decision_modes() -> Vec<DecisionModeSpec> {
+    vec![
+        DecisionModeSpec {
+            id: "auto".to_string(),
+            aliases: vec!["allow_auto".to_string()],
+            rank: 0,
+            deducts_budget: true,
+        },
+        DecisionModeSpec {
+            id: "ask".to_string(),
+            aliases: vec!["ask_confirm".to_string()],
+            rank: 1,
+            deducts_budget: false,
+        },
+        DecisionModeSpec {
+            id: "off".to_string(),
+            aliases: vec!["deny_off".to_string()],
+            rank: 2,
+            deducts_budget: false,
+        },
+    ]
+}
+
+fn effective_modes(policy: &ToolPolicyTable) -> &[DecisionModeSpec] {
+    static FALLBACK: OnceLock<Vec<DecisionModeSpec>> = OnceLock::new();
+    if policy.modes.is_empty() {
+        FALLBACK.get_or_init(default_decision_modes)
+    } else {
+        &policy.modes
+    }
+}
+
+fn find_mode_spec<'a>(modes: &'a [DecisionModeSpec], raw: &str) -> Option<&'a DecisionModeSpec> {
+    let key = raw.trim().to_ascii_lowercase();
+    modes.iter().find(|m| {
+        m.id.eq_ignore_ascii_case(&key)
+            || m.aliases.iter().any(|a| a.eq_ignore_ascii_case(&key))
+    })
+}
+
+fn mode_by_id(modes: &[DecisionModeSpec], id: &str, fallback_rank: i32) -> ResolvedMode {
+    if let Some(m) = find_mode_spec(modes, id) {
+        return ResolvedMode {
+            id: m.id.clone(),
+            rank: m.rank,
+            deducts_budget: m.deducts_budget,
+        };
+    }
+    ResolvedMode {
+        id: id.to_string(),
+        rank: fallback_rank,
+        deducts_budget: false,
+    }
+}
+
+fn parse_open_mode(modes: &[DecisionModeSpec], raw: &str, fallback_id: &str) -> (ResolvedMode, bool) {
+    if let Some(m) = find_mode_spec(modes, raw) {
+        return (
+            ResolvedMode {
+                id: m.id.clone(),
+                rank: m.rank,
+                deducts_budget: m.deducts_budget,
+            },
+            true,
+        );
+    }
+    (mode_by_id(modes, fallback_id, 1), false)
+}
+
+fn strictest_mode(modes: &[DecisionModeSpec]) -> ResolvedMode {
+    modes
+        .iter()
+        .max_by_key(|m| m.rank)
+        .map(|m| ResolvedMode {
+            id: m.id.clone(),
+            rank: m.rank,
+            deducts_budget: m.deducts_budget,
+        })
+        .unwrap_or_else(|| ResolvedMode {
+            id: "off".to_string(),
+            rank: 2,
+            deducts_budget: false,
+        })
 }
 
 fn default_wildcard() -> String {
@@ -145,6 +225,37 @@ pub struct SpendBudget {
     pub scope: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct PaymentApprovalConfig {
+    #[serde(default = "default_payment_kind")]
+    pub approval_kind: String,
+    #[serde(default = "default_owner_roles")]
+    pub required_grantor_roles: Vec<String>,
+    #[serde(default = "default_true_bool")]
+    pub forbid_self_grant: bool,
+    #[serde(default = "default_max_ttl")]
+    pub default_max_ttl_seconds: u64,
+    #[serde(default)]
+    pub purchase_tool_patterns: Vec<String>,
+    #[serde(default)]
+    pub purchase_verb_patterns: Vec<String>,
+    #[serde(default)]
+    pub refusal_reasons: BTreeMap<String, String>,
+}
+
+fn default_payment_kind() -> String {
+    "payment".to_string()
+}
+fn default_owner_roles() -> Vec<String> {
+    vec!["owner".to_string()]
+}
+fn default_true_bool() -> bool {
+    true
+}
+fn default_max_ttl() -> u64 {
+    300
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ToolPolicyTable {
     #[serde(default = "default_ask")]
@@ -154,11 +265,15 @@ pub struct ToolPolicyTable {
     #[serde(default = "default_off")]
     pub on_dnd: String,
     #[serde(default)]
+    pub modes: Vec<DecisionModeSpec>,
+    #[serde(default)]
     pub rules: Vec<ToolPolicyRule>,
     #[serde(default)]
     pub budgets: Vec<SpendBudget>,
     #[serde(default)]
     pub taint_firewall: Option<TaintFirewallConfig>,
+    #[serde(default)]
+    pub payment_approval: Option<PaymentApprovalConfig>,
 }
 
 impl Default for ToolPolicyTable {
@@ -235,6 +350,16 @@ pub struct ToolPolicyRequest {
     pub approval_grant_id: Option<String>,
     #[serde(default)]
     pub scope: Option<String>,
+    #[serde(default)]
+    pub payment_approval: Option<PaymentApprovalGrant>,
+    #[serde(default)]
+    pub enforce_payment_approval: bool,
+    #[serde(default)]
+    pub owner_actor_id: Option<String>,
+    #[serde(default)]
+    pub merchant: Option<String>,
+    #[serde(default)]
+    pub now: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
@@ -248,11 +373,13 @@ pub struct BudgetRemaining {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct ToolPolicyResponse {
-    pub decision: String, // "auto" | "ask" | "off"
+    pub decision: String,
     pub matched_rule_id: Option<String>,
     pub budget_remaining: BudgetRemaining,
     pub reason: String,
     pub elapsed_us: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_kind: Option<String>,
 }
 
 // ------------------------------------------------------------------ Iterative Glob Matcher
@@ -390,16 +517,18 @@ fn select_spend_snapshot<'a>(budget: &SpendBudget, req: &'a ToolPolicyRequest) -
 pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
     let t0 = Instant::now();
     let policy = req.policy.as_ref().unwrap_or_else(|| default_tool_policy());
+    let modes = effective_modes(policy);
     let mut reasons: Vec<String> = Vec::new();
 
     // 1. Validate numeric inputs (fail closed on NaN, infinity, or negative values).
     if !req.cost_usd.is_finite() || req.cost_usd < 0.0 {
         return ToolPolicyResponse {
-            decision: DecisionMode::Off.as_str().to_string(),
+            decision: strictest_mode(modes).id,
             matched_rule_id: None,
             budget_remaining: BudgetRemaining::default(),
             reason: "invalid cost_usd (must be finite and >= 0)".to_string(),
             elapsed_us: t0.elapsed().as_micros() as u64,
+            approval_kind: None,
         };
     }
     if !req.spent.is_valid()
@@ -410,17 +539,18 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
             .unwrap_or(false)
     {
         return ToolPolicyResponse {
-            decision: DecisionMode::Off.as_str().to_string(),
+            decision: strictest_mode(modes).id,
             matched_rule_id: None,
             budget_remaining: BudgetRemaining::default(),
             reason: "invalid spend snapshot (values must be finite and >= 0)".to_string(),
             elapsed_us: t0.elapsed().as_micros() as u64,
+            approval_kind: None,
         };
     }
 
-    // 2. Match highest-priority, most-specific rule (tie-break: stricter mode, then earlier index).
+    // 2. Match highest-priority, most-specific rule (tie-break: stricter mode rank, then earlier index).
     let mut best_idx: Option<usize> = None;
-    let mut best_key: Option<(i64, u32, DecisionMode)> = None;
+    let mut best_key: Option<(i64, u32, i32)> = None;
     for (idx, rule) in policy.rules.iter().enumerate() {
         if glob_match(&rule.actor_pattern, &req.actor)
             && glob_match(&rule.tool_pattern, &req.tool)
@@ -429,8 +559,8 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
             let spec = pattern_specificity(&rule.actor_pattern)
                 + pattern_specificity(&rule.tool_pattern)
                 + pattern_specificity(&rule.verb_pattern);
-            let (mode, _) = DecisionMode::parse(&rule.mode);
-            let key = (rule.priority, spec, mode);
+            let (mode, _) = parse_open_mode(modes, &rule.mode, "ask");
+            let key = (rule.priority, spec, mode.rank);
             if best_key.map(|bk| key > bk).unwrap_or(true) {
                 best_key = Some(key);
                 best_idx = Some(idx);
@@ -446,11 +576,11 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
             } else {
                 rule.id.clone()
             };
-            let (mode, valid) = DecisionMode::parse(&rule.mode);
+            let (mode, valid) = parse_open_mode(modes, &rule.mode, "ask");
             if !valid {
                 push_reason(
                     &mut reasons,
-                    format!("rule '{}' has unrecognized mode '{}'; defaulted to ask", rid, rule.mode),
+                    format!("rule '{}' has unrecognized mode '{}'; defaulted to {}", rid, rule.mode, mode.as_str()),
                 );
             } else {
                 push_reason(&mut reasons, format!("matched rule '{}' ({})", rid, mode.as_str()));
@@ -458,13 +588,14 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
             (mode, Some(rid), Some(rule))
         }
         None => {
-            let (mode, valid) = DecisionMode::parse(&policy.default_policy);
+            let (mode, valid) = parse_open_mode(modes, &policy.default_policy, "ask");
             if !valid {
                 push_reason(
                     &mut reasons,
                     format!(
-                        "no rule matched; unrecognized default_policy '{}' defaulted to ask",
-                        policy.default_policy
+                        "no rule matched; unrecognized default_policy '{}' defaulted to {}",
+                        policy.default_policy,
+                        mode.as_str()
                     ),
                 );
             } else {
@@ -481,16 +612,15 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
                 let state = state_raw.trim();
                 if !state.is_empty() && policy.dnd_states.iter().any(|pat| glob_match(pat, state)) {
                     let on_dnd_raw = rule.on_dnd.as_deref().unwrap_or(&policy.on_dnd);
-                    let (dnd_mode, _) = DecisionMode::parse_escalation(on_dnd_raw, DecisionMode::Off);
+                    let (dnd_mode, _) = parse_open_mode(modes, on_dnd_raw, "off");
+                    let dnd_label = dnd_mode.id.clone();
                     decision = decision.combine(dnd_mode);
                     let rid = matched_rule_id.as_deref().unwrap_or("rule");
                     push_reason(
                         &mut reasons,
                         format!(
                             "availability state '{}' gates rule '{}' (require_not_dnd -> {})",
-                            state,
-                            rid,
-                            dnd_mode.as_str()
+                            state, rid, dnd_label
                         ),
                     );
                 }
@@ -500,19 +630,18 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
         // 4. Enforce per-call cost limit if configured on the matched rule.
         if let Some(cap) = rule.max_cost_usd_per_call {
             if !cap.is_finite() || cap < 0.0 {
-                decision = DecisionMode::Off;
+                decision = strictest_mode(modes);
                 push_reason(&mut reasons, "invalid max_cost_usd_per_call in matched rule");
             } else if req.cost_usd > cap + FLOAT_EPS {
                 let esc_raw = rule.on_cost_exceed.as_deref().unwrap_or("ask");
-                let (esc, _) = DecisionMode::parse_escalation(esc_raw, DecisionMode::Ask);
+                let (esc, _) = parse_open_mode(modes, esc_raw, "ask");
+                let esc_label = esc.id.clone();
                 decision = decision.combine(esc);
                 push_reason(
                     &mut reasons,
                     format!(
                         "call cost ${:.4} exceeds per-call limit ${:.4} (-> {})",
-                        req.cost_usd,
-                        cap,
-                        esc.as_str()
+                        req.cost_usd, cap, esc_label
                     ),
                 );
             }
@@ -531,7 +660,7 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
 
     for budget in &matching_budgets {
         let spend = select_spend_snapshot(budget, req);
-        let (on_exceed, valid_exc) = DecisionMode::parse_escalation(&budget.on_exceed, DecisionMode::Ask);
+        let (on_exceed, valid_exc) = parse_open_mode(modes, &budget.on_exceed, "ask");
         let bid = if budget.id.trim().is_empty() {
             budget.actor_pattern.as_str()
         } else {
@@ -543,25 +672,20 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
                 return;
             };
             if !limit.is_finite() || limit < 0.0 {
-                decision = DecisionMode::Off;
+                decision = strictest_mode(modes);
                 push_reason(&mut reasons, format!("budget '{}' has invalid {} limit", bid, win_name));
                 return;
             }
             let cur = spend.spent_for_window(win_name);
             if cur + req.cost_usd > limit + FLOAT_EPS {
-                decision = decision.combine(on_exceed);
+                let exc_label = on_exceed.id.clone();
+                decision = decision.clone().combine(on_exceed.clone());
                 let suffix = if valid_exc { "" } else { " (unrecognized on_exceed defaulted to ask)" };
                 push_reason(
                     &mut reasons,
                     format!(
                         "{} budget '{}' exceeded: spent ${:.4} + cost ${:.4} > limit ${:.4} (-> {}){}",
-                        win_name,
-                        bid,
-                        cur,
-                        req.cost_usd,
-                        limit,
-                        on_exceed.as_str(),
-                        suffix
+                        win_name, bid, cur, req.cost_usd, limit, exc_label, suffix
                     ),
                 );
             }
@@ -575,9 +699,7 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
         }
     }
 
-    // 5b. Monotonic fail-closed taint firewall clamp (SPEC 01):
-    //     Untrusted ambient/call/web/screen/email sources can never invoke privileged verbs
-    //     without verified owner speaker-auth and an explicit approval grant.
+    // 5b. Monotonic fail-closed taint firewall clamp (SPEC 01)
     if let Some(tf) = policy
         .taint_firewall
         .as_ref()
@@ -632,31 +754,27 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
                             .any(|pat| glob_match(pat, trimmed))
                 })
                 .unwrap_or(false);
-            let (priv_mode, _) =
-                DecisionMode::parse_escalation(&tf.untrusted_privileged_mode, DecisionMode::Ask);
-            let (no_spk_mode, _) = DecisionMode::parse_escalation(
-                &tf.untrusted_without_speaker_auth_mode,
-                DecisionMode::Off,
-            );
+            let (priv_mode, _) = parse_open_mode(modes, &tf.untrusted_privileged_mode, "ask");
+            let (no_spk_mode, _) =
+                parse_open_mode(modes, &tf.untrusted_without_speaker_auth_mode, "off");
 
             if has_grant && speaker_ok {
                 if scope_needs_biometric {
-                    decision = decision.combine(DecisionMode::Ask);
+                    decision = decision.combine(mode_by_id(modes, "ask", 1));
                     push_reason(
                         &mut reasons,
                         "taint_firewall:biometric_scope_requires_confirmation",
                     );
                 } else {
+                    let lbl = priv_mode.id.clone();
                     decision = decision.combine(priv_mode);
                     push_reason(
                         &mut reasons,
-                        format!(
-                            "taint_firewall:verified_speaker_with_grant_clamped (-> {})",
-                            priv_mode.as_str()
-                        ),
+                        format!("taint_firewall:verified_speaker_with_grant_clamped (-> {lbl})"),
                     );
                 }
             } else if has_audio_taint {
+                let lbl = no_spk_mode.id.clone();
                 decision = decision.combine(no_spk_mode);
                 push_reason(
                     &mut reasons,
@@ -664,26 +782,52 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
                         "taint_firewall:untrusted_data_cannot_invoke_privileged_action (sources=[{}], speaker_verified={:?} -> {})",
                         matched_untrusted.join(","),
                         req.speaker_verified,
-                        no_spk_mode.as_str()
+                        lbl
                     ),
                 );
             } else {
+                let lbl = priv_mode.id.clone();
                 decision = decision.combine(priv_mode);
                 push_reason(
                     &mut reasons,
                     format!(
                         "taint_firewall:untrusted_data_cannot_invoke_privileged_action (sources=[{}] -> {})",
                         matched_untrusted.join(","),
-                        priv_mode.as_str()
+                        lbl
                     ),
                 );
             }
         }
     }
 
+    // 5c. V72-2d payment approval integration (matching xdive ToolPolicyGate.evaluate)
+    let mut approval_kind_out: Option<String> = None;
+    if req.enforce_payment_approval || req.payment_approval.is_some() {
+        let pay_res = check_payment_approval(&PaymentApprovalRequest {
+            actor: req.actor.clone(),
+            tool: req.tool.clone(),
+            verb: req.verb.clone(),
+            amount_usd: req.cost_usd,
+            merchant: req.merchant.clone(),
+            approval: req.payment_approval.clone(),
+            owner_actor_id: req.owner_actor_id.clone(),
+            now: req.now,
+            policy: Some(policy.clone()),
+        });
+        if pay_res.is_purchase_action {
+            approval_kind_out = Some(pay_res.approval_kind.clone());
+            if !pay_res.allowed {
+                decision = strictest_mode(modes);
+                reasons.insert(0, pay_res.reason);
+            } else if decision.as_str() == "ask" && req.payment_approval.is_some() {
+                decision = mode_by_id(modes, "auto", 0);
+                reasons.insert(0, pay_res.reason);
+            }
+        }
+    }
+
     // 6. Compute tightest remaining budget across all matching budgets.
-    //    If decision is `auto`, deduct this call's cost; if `ask` or `off`, leave balance unchanged.
-    let applied_cost = if decision == DecisionMode::Auto {
+    let applied_cost = if decision.deducts_budget {
         req.cost_usd
     } else {
         0.0
@@ -729,13 +873,526 @@ pub fn evaluate_tool_policy(req: &ToolPolicyRequest) -> ToolPolicyResponse {
     }
 
     ToolPolicyResponse {
-        decision: decision.as_str().to_string(),
+        decision: decision.id,
         matched_rule_id,
         budget_remaining: remaining,
         reason: reasons.join("; "),
         elapsed_us: t0.elapsed().as_micros() as u64,
+        approval_kind: approval_kind_out,
     }
 }
+
+// ------------------------------------------------------------------ V72-2d Payment Approval Gate
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PaymentApprovalGrant {
+    pub approval_kind: String,
+    pub granted_by: String,
+    #[serde(default = "default_owner_role")]
+    pub granted_by_role: String,
+    #[serde(default)]
+    pub grant_id: String,
+    #[serde(default)]
+    pub max_amount_usd: Option<f64>,
+    #[serde(default = "default_wildcard")]
+    pub allowed_tool_pattern: String,
+    #[serde(default)]
+    pub allowed_merchant: Option<String>,
+    #[serde(default)]
+    pub issued_at: Option<f64>,
+    #[serde(default)]
+    pub expires_at: Option<f64>,
+    #[serde(default)]
+    pub owner_actor_id: Option<String>,
+}
+
+fn default_owner_role() -> String {
+    "owner".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaymentApprovalResult {
+    pub allowed: bool,
+    pub approval_kind: String,
+    pub is_purchase_action: bool,
+    pub reason: String,
+    pub refusal_code: Option<String>,
+    pub grant_id: Option<String>,
+    pub elapsed_us: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PaymentApprovalRequest {
+    pub actor: String,
+    pub tool: String,
+    pub verb: String,
+    #[serde(default)]
+    pub amount_usd: f64,
+    #[serde(default)]
+    pub merchant: Option<String>,
+    #[serde(default)]
+    pub approval: Option<PaymentApprovalGrant>,
+    #[serde(default)]
+    pub owner_actor_id: Option<String>,
+    #[serde(default)]
+    pub now: Option<f64>,
+    #[serde(default)]
+    pub policy: Option<ToolPolicyTable>,
+}
+
+pub fn is_purchase_action(tool: &str, verb: &str, policy: Option<&ToolPolicyTable>) -> bool {
+    let pol = policy.unwrap_or_else(|| default_tool_policy());
+    let Some(cfg) = pol
+        .payment_approval
+        .as_ref()
+        .or_else(|| default_tool_policy().payment_approval.as_ref())
+    else {
+        return false;
+    };
+    cfg.purchase_tool_patterns.iter().any(|p| glob_match(p, tool))
+        || cfg.purchase_verb_patterns.iter().any(|p| glob_match(p, verb))
+}
+
+fn current_unix_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// V72-2d: Enforce that every purchase/billing action by an AI/agent sits behind an explicit
+/// owner-granted `approval_kind='payment'` grant.
+pub fn check_payment_approval(req: &PaymentApprovalRequest) -> PaymentApprovalResult {
+    let t0 = Instant::now();
+    let pol = req.policy.as_ref().unwrap_or_else(|| default_tool_policy());
+    let cfg = pol
+        .payment_approval
+        .as_ref()
+        .or_else(|| default_tool_policy().payment_approval.as_ref());
+    let required_kind = cfg
+        .map(|c| c.approval_kind.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("payment")
+        .to_string();
+
+    if !is_purchase_action(&req.tool, &req.verb, Some(pol)) {
+        return PaymentApprovalResult {
+            allowed: true,
+            approval_kind: required_kind,
+            is_purchase_action: false,
+            reason: "not a purchase action".to_string(),
+            refusal_code: None,
+            grant_id: None,
+            elapsed_us: t0.elapsed().as_micros() as u64,
+        };
+    }
+
+    let refuse = |code: &str, fallback: &str, grant_id: Option<String>| PaymentApprovalResult {
+        allowed: false,
+        approval_kind: required_kind.clone(),
+        is_purchase_action: true,
+        reason: cfg
+            .and_then(|c| c.refusal_reasons.get(code).cloned())
+            .unwrap_or_else(|| fallback.to_string()),
+        refusal_code: Some(code.to_string()),
+        grant_id,
+        elapsed_us: t0.elapsed().as_micros() as u64,
+    };
+
+    if !req.amount_usd.is_finite() || req.amount_usd < 0.0 {
+        return refuse("amount_exceeded", "Purchase refused: invalid purchase amount.", None);
+    }
+
+    let Some(grant) = req.approval.as_ref() else {
+        return refuse(
+            "missing_grant",
+            "Purchase refused: requires owner payment approval grant.",
+            None,
+        );
+    };
+    let gid = if grant.grant_id.trim().is_empty() {
+        None
+    } else {
+        Some(grant.grant_id.clone())
+    };
+
+    if grant.approval_kind.trim().to_ascii_lowercase() != required_kind.to_ascii_lowercase() {
+        return refuse(
+            "wrong_approval_kind",
+            "Purchase refused: grant approval_kind does not match required 'payment'.",
+            gid,
+        );
+    }
+
+    let allowed_roles: Vec<String> = cfg
+        .map(|c| {
+            c.required_grantor_roles
+                .iter()
+                .map(|r| r.trim().to_ascii_lowercase())
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| vec!["owner".to_string()]);
+    let eff_owner = req
+        .owner_actor_id
+        .as_deref()
+        .or(grant.owner_actor_id.as_deref());
+
+    if grant.granted_by.trim().is_empty()
+        || !allowed_roles.contains(&grant.granted_by_role.trim().to_ascii_lowercase())
+    {
+        return refuse(
+            "unauthorized_grantor",
+            "Purchase refused: only owner may grant payment approval.",
+            gid,
+        );
+    }
+    if let Some(owner) = eff_owner {
+        if grant.granted_by.trim() != owner.trim() {
+            return refuse(
+                "unauthorized_grantor",
+                "Purchase refused: grantor does not match owner identity.",
+                gid,
+            );
+        }
+    }
+
+    if cfg.map(|c| c.forbid_self_grant).unwrap_or(true)
+        && !req.actor.trim().is_empty()
+        && grant.granted_by.trim() == req.actor.trim()
+        && eff_owner.map(|o| req.actor.trim() != o.trim()).unwrap_or(true)
+    {
+        return refuse(
+            "self_grant",
+            "Purchase refused: actor cannot self-grant payment approval.",
+            gid,
+        );
+    }
+
+    let ts_now = req.now.unwrap_or_else(current_unix_seconds);
+    if let Some(exp) = grant.expires_at {
+        if !exp.is_finite() || !ts_now.is_finite() || ts_now > exp {
+            return refuse(
+                "expired_grant",
+                "Purchase refused: payment approval grant expired.",
+                gid,
+            );
+        }
+    }
+
+    if let Some(cap) = grant.max_amount_usd {
+        if !cap.is_finite() || cap < 0.0 || req.amount_usd > cap + FLOAT_EPS {
+            return refuse(
+                "amount_exceeded",
+                "Purchase refused: amount exceeds approved payment cap.",
+                gid,
+            );
+        }
+    }
+
+    let tool_pat = if grant.allowed_tool_pattern.trim().is_empty() {
+        "*"
+    } else {
+        grant.allowed_tool_pattern.as_str()
+    };
+    if !glob_match(tool_pat, &req.tool) {
+        return refuse(
+            "target_mismatch",
+            "Purchase refused: tool not covered by payment grant.",
+            gid,
+        );
+    }
+
+    if let (Some(gm), Some(rm)) = (grant.allowed_merchant.as_deref(), req.merchant.as_deref()) {
+        if gm.trim().to_ascii_lowercase() != rm.trim().to_ascii_lowercase() {
+            return refuse(
+                "target_mismatch",
+                "Purchase refused: merchant not covered by payment grant.",
+                gid,
+            );
+        }
+    }
+
+    PaymentApprovalResult {
+        allowed: true,
+        approval_kind: required_kind.clone(),
+        is_purchase_action: true,
+        reason: format!(
+            "payment approved by owner '{}' (approval_kind='{}')",
+            grant.granted_by, required_kind
+        ),
+        refusal_code: None,
+        grant_id: gid,
+        elapsed_us: t0.elapsed().as_micros() as u64,
+    }
+}
+
+// ------------------------------------------------------------------ Monotonic SpendLedger
+
+fn utc_window_keys(ts_secs: f64) -> (String, String, String) {
+    let secs = ts_secs.trunc() as i64;
+    let dt = DateTime::<Utc>::from_timestamp(secs, 0).unwrap_or_else(Utc::now);
+    let iso = dt.iso_week();
+    (
+        dt.format("%Y-%m-%d").to_string(),
+        format!("{:04}-W{:02}", iso.year(), iso.week()),
+        dt.format("%Y-%m").to_string(),
+    )
+}
+
+/// Monotonic spend ledger tracking per-actor and global spend across UTC daily/weekly/monthly
+/// and arbitrary custom windows, with `(mtime_ns, size)` disk-change sync and optional JSONL persistence.
+#[derive(Debug, Default)]
+pub struct SpendLedger {
+    pub path: Option<PathBuf>,
+    actor_totals: BTreeMap<(String, String, String), f64>,
+    global_totals: BTreeMap<(String, String), f64>,
+    loaded_stat: Option<(i64, i64, u64)>,
+}
+
+fn file_stat_sig(path: &Path) -> Option<(i64, i64, u64)> {
+    let md = fs::metadata(path).ok()?;
+    Some((md.mtime(), md.mtime_nsec(), md.size()))
+}
+
+impl SpendLedger {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        let mut ledger = Self {
+            path,
+            actor_totals: BTreeMap::new(),
+            global_totals: BTreeMap::new(),
+            loaded_stat: None,
+        };
+        if ledger.path.as_ref().map(|p| p.is_file()).unwrap_or(false) {
+            let _ = ledger.reload_from_disk();
+        }
+        ledger
+    }
+
+    pub fn sync_from_disk(&mut self) {
+        let Some(ref path) = self.path else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        let sig = file_stat_sig(path);
+        if sig != self.loaded_stat {
+            let _ = self.reload_from_disk();
+        }
+    }
+
+    pub fn reload_from_disk(&mut self) -> Result<(), String> {
+        let Some(ref path) = self.path else {
+            return Ok(());
+        };
+        if !path.is_file() {
+            return Ok(());
+        }
+        let sig = file_stat_sig(path);
+        let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        self.actor_totals.clear();
+        self.global_totals.clear();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(row) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                continue;
+            };
+            let Some(cost) = row.get("cost_usd").and_then(|v| v.as_f64()) else {
+                continue;
+            };
+            if !cost.is_finite() || cost < 0.0 {
+                continue;
+            }
+            let actor = row
+                .get("actor")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Some(buckets) = row.get("buckets").and_then(|v| v.as_object()) {
+                let bmap: BTreeMap<String, String> = buckets
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                    .collect();
+                self.apply_buckets(&actor, cost, &bmap);
+            } else {
+                let ts = row
+                    .get("ts")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or_else(current_unix_seconds);
+                let (d, w, m) = utc_window_keys(ts);
+                let bmap = BTreeMap::from([
+                    ("daily".to_string(), d),
+                    ("weekly".to_string(), w),
+                    ("monthly".to_string(), m),
+                ]);
+                self.apply_buckets(&actor, cost, &bmap);
+            }
+        }
+        self.loaded_stat = sig;
+        Ok(())
+    }
+
+    fn apply_buckets(&mut self, actor: &str, cost_usd: f64, buckets: &BTreeMap<String, String>) {
+        for (win, bucket) in buckets {
+            *self
+                .actor_totals
+                .entry((actor.to_string(), win.clone(), bucket.clone()))
+                .or_insert(0.0) += cost_usd;
+            *self
+                .global_totals
+                .entry((win.clone(), bucket.clone()))
+                .or_insert(0.0) += cost_usd;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(
+        &mut self,
+        actor: &str,
+        tool: &str,
+        verb: &str,
+        cost_usd: f64,
+        ts: Option<f64>,
+        custom_windows: Option<&BTreeMap<String, String>>,
+        decision: Option<&str>,
+        matched_rule_id: Option<&str>,
+    ) -> Result<SpendSnapshot, String> {
+        self.sync_from_disk();
+        if !cost_usd.is_finite() || cost_usd < 0.0 {
+            return Err("cost_usd must be finite and >= 0".to_string());
+        }
+        let now = ts.unwrap_or_else(current_unix_seconds);
+        let (d, w, m) = utc_window_keys(now);
+        let mut buckets = BTreeMap::from([
+            ("daily".to_string(), d),
+            ("weekly".to_string(), w),
+            ("monthly".to_string(), m),
+        ]);
+        if let Some(cw) = custom_windows {
+            for (k, v) in cw {
+                buckets.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(ref path) = self.path {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+            }
+            let mut entry = serde_json::json!({
+                "ts": now,
+                "actor": actor,
+                "tool": tool,
+                "verb": verb,
+                "cost_usd": cost_usd,
+                "buckets": buckets,
+            });
+            if let Some(obj) = entry.as_object_mut() {
+                if let Some(dec) = decision {
+                    obj.insert("decision".to_string(), serde_json::json!(dec));
+                }
+                if let Some(rid) = matched_rule_id {
+                    obj.insert("matched_rule_id".to_string(), serde_json::json!(rid));
+                }
+            }
+            let mut f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|e| e.to_string())?;
+            writeln!(f, "{}", serde_json::to_string(&entry).unwrap_or_default())
+                .map_err(|e| e.to_string())?;
+            f.flush().map_err(|e| e.to_string())?;
+            self.loaded_stat = file_stat_sig(path);
+        }
+        self.apply_buckets(actor, cost_usd, &buckets);
+        Ok(self.actor_spent(actor, Some(now), custom_windows))
+    }
+
+    pub fn actor_spent(
+        &mut self,
+        actor: &str,
+        ts: Option<f64>,
+        custom_windows: Option<&BTreeMap<String, String>>,
+    ) -> SpendSnapshot {
+        self.sync_from_disk();
+        let (d, w, m) = utc_window_keys(ts.unwrap_or_else(current_unix_seconds));
+        let mut windows = BTreeMap::new();
+        if let Some(cw) = custom_windows {
+            for (k, b) in cw {
+                let v = self
+                    .actor_totals
+                    .get(&(actor.to_string(), k.clone(), b.clone()))
+                    .copied()
+                    .unwrap_or(0.0);
+                windows.insert(k.clone(), v);
+            }
+        }
+        SpendSnapshot {
+            daily: self
+                .actor_totals
+                .get(&(actor.to_string(), "daily".to_string(), d))
+                .copied()
+                .unwrap_or(0.0),
+            weekly: self
+                .actor_totals
+                .get(&(actor.to_string(), "weekly".to_string(), w))
+                .copied()
+                .unwrap_or(0.0),
+            monthly: self
+                .actor_totals
+                .get(&(actor.to_string(), "monthly".to_string(), m))
+                .copied()
+                .unwrap_or(0.0),
+            windows,
+        }
+    }
+
+    pub fn global_spent(
+        &mut self,
+        ts: Option<f64>,
+        custom_windows: Option<&BTreeMap<String, String>>,
+    ) -> SpendSnapshot {
+        self.sync_from_disk();
+        let (d, w, m) = utc_window_keys(ts.unwrap_or_else(current_unix_seconds));
+        let mut windows = BTreeMap::new();
+        if let Some(cw) = custom_windows {
+            for (k, b) in cw {
+                let v = self
+                    .global_totals
+                    .get(&(k.clone(), b.clone()))
+                    .copied()
+                    .unwrap_or(0.0);
+                windows.insert(k.clone(), v);
+            }
+        }
+        SpendSnapshot {
+            daily: self
+                .global_totals
+                .get(&("daily".to_string(), d))
+                .copied()
+                .unwrap_or(0.0),
+            weekly: self
+                .global_totals
+                .get(&("weekly".to_string(), w))
+                .copied()
+                .unwrap_or(0.0),
+            monthly: self
+                .global_totals
+                .get(&("monthly".to_string(), m))
+                .copied()
+                .unwrap_or(0.0),
+            windows,
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _path_ref_marker(_: &Path) {}
 
 #[cfg(test)]
 mod tests {
@@ -746,6 +1403,7 @@ mod tests {
             default_policy: "ask".to_string(),
             dnd_states: vec!["dnd".to_string(), "lock".to_string()],
             on_dnd: "off".to_string(),
+            modes: default_decision_modes(),
             rules: vec![
                 ToolPolicyRule {
                     id: "read-auto".to_string(),
@@ -809,6 +1467,7 @@ mod tests {
                 },
             ],
             taint_firewall: default_tool_policy().taint_firewall.clone(),
+            payment_approval: default_tool_policy().payment_approval.clone(),
         }
     }
 
@@ -1107,5 +1766,124 @@ mod tests {
         assert!(verified_resp
             .reason
             .contains("taint_firewall:biometric_scope_requires_confirmation"));
+    }
+
+    #[test]
+    fn payment_approval_v72_2d_and_spend_ledger_monotonic() {
+        assert!(is_purchase_action("tool:checkout-cart", "submit", None));
+        assert!(is_purchase_action("browser", "pay_invoice", None));
+        assert!(!is_purchase_action("docs", "read_page", None));
+
+        // Missing grant refuses
+        let no_grant = check_payment_approval(&PaymentApprovalRequest {
+            actor: "agent:buyer".into(),
+            tool: "checkout".into(),
+            verb: "pay_order".into(),
+            amount_usd: 25.0,
+            ..Default::default()
+        });
+        assert!(!no_grant.allowed);
+        assert_eq!(no_grant.refusal_code.as_deref(), Some("missing_grant"));
+
+        // Self-grant refused
+        let self_grant = check_payment_approval(&PaymentApprovalRequest {
+            actor: "agent:buyer".into(),
+            tool: "checkout".into(),
+            verb: "pay_order".into(),
+            amount_usd: 25.0,
+            approval: Some(PaymentApprovalGrant {
+                approval_kind: "payment".into(),
+                granted_by: "agent:buyer".into(),
+                granted_by_role: "owner".into(),
+                max_amount_usd: Some(50.0),
+                allowed_tool_pattern: "*".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(!self_grant.allowed);
+        assert_eq!(self_grant.refusal_code.as_deref(), Some("self_grant"));
+
+        // Valid owner grant succeeds
+        let ok = check_payment_approval(&PaymentApprovalRequest {
+            actor: "agent:buyer".into(),
+            tool: "checkout".into(),
+            verb: "pay_order".into(),
+            amount_usd: 25.0,
+            merchant: Some("Acme".into()),
+            now: Some(1000.0),
+            approval: Some(PaymentApprovalGrant {
+                approval_kind: "payment".into(),
+                granted_by: "person:owner".into(),
+                granted_by_role: "owner".into(),
+                grant_id: "record:payment-approval:1".into(),
+                max_amount_usd: Some(50.0),
+                allowed_tool_pattern: "*checkout*".into(),
+                allowed_merchant: Some("acme".into()),
+                expires_at: Some(1300.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(ok.allowed);
+
+        // SpendLedger persists, syncs external writes via (mtime,size), and records decision/rule_id
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spend.jsonl");
+        let mut ledger1 = SpendLedger::new(Some(path.clone()));
+        let mut ledger2 = SpendLedger::new(Some(path.clone()));
+        ledger1
+            .record("actor:a", "llm", "decide", 0.25, Some(1_700_000_000.0), None, Some("auto"), Some("r-1"))
+            .unwrap();
+        ledger1
+            .record("actor:b", "llm", "decide", 0.75, Some(1_700_000_000.0), None, Some("auto"), Some("r-2"))
+            .unwrap();
+        // ledger2 detects external appends via (mtime_ns, size) sync_from_disk!
+        assert!((ledger2.actor_spent("actor:a", Some(1_700_000_000.0), None).daily - 0.25).abs() < 1e-9);
+        assert!((ledger2.global_spent(Some(1_700_000_000.0), None).daily - 1.0).abs() < 1e-9);
+        let raw_jsonl = fs::read_to_string(&path).unwrap();
+        assert!(raw_jsonl.contains("\"decision\":\"auto\""));
+        assert!(raw_jsonl.contains("\"matched_rule_id\":\"r-1\""));
+
+        // Integrated V72-2d payment approval inside evaluate_tool_policy
+        let blocked_buy = evaluate_tool_policy(&ToolPolicyRequest {
+            actor: "agent:buyer".into(),
+            tool: "checkout".into(),
+            verb: "pay_order".into(),
+            cost_usd: 25.0,
+            enforce_payment_approval: true,
+            ..Default::default()
+        });
+        assert_eq!(blocked_buy.decision, "off");
+        assert_eq!(blocked_buy.approval_kind.as_deref(), Some("payment"));
+
+        // Pattern 81 open DATA mode extension (custom mode `"biometric"` with rank 10, zero Rust enum changes!)
+        let mut custom_pol = sample_policy();
+        custom_pol.modes.push(DecisionModeSpec {
+            id: "biometric".into(),
+            aliases: vec!["touch_id".into()],
+            rank: 10,
+            deducts_budget: false,
+        });
+        custom_pol.rules.push(ToolPolicyRule {
+            id: "vault-bio".into(),
+            actor_pattern: "*".into(),
+            tool_pattern: "vault".into(),
+            verb_pattern: "export*".into(),
+            mode: "touch_id".into(),
+            max_cost_usd_per_call: None,
+            on_cost_exceed: None,
+            require_not_dnd: false,
+            on_dnd: None,
+            priority: 999,
+        });
+        let bio_resp = evaluate_tool_policy(&ToolPolicyRequest {
+            actor: "actor:alice".into(),
+            tool: "vault".into(),
+            verb: "export_keys".into(),
+            policy: Some(custom_pol),
+            ..Default::default()
+        });
+        assert_eq!(bio_resp.decision, "biometric");
     }
 }

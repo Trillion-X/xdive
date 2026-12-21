@@ -1,0 +1,48 @@
+{
+  "schema": "trillion.projection-codecs.v1",
+  "_what": "Declarative projection and config-patching codecs used by transactional harness unification and DATA-driven MCP registration. Zero hardcoded format switches.",
+  "codecs": {
+    "symlink_pointer": {
+      "kind": "symlink_pointer",
+      "atomic_swap": true,
+      "refuse_overwrite_regular_without_backup": true,
+      "description": "Replaces or creates a symlink pointing directly to the canonical rules file."
+    },
+    "markdown_fence": {
+      "kind": "markdown_fence",
+      "start_marker": "<!-- xdive:pointer-v1:start -->",
+      "end_marker": "<!-- xdive:pointer-v1:end -->",
+      "include_template": "@{canonical_path}",
+      "note_template": "Pointer managed by mount-system-context-by-pointer (canonical: {canonical_path})",
+      "preserve_outside_content": true,
+      "description": "Non-destructive fenced pointer block that preserves surrounding user content."
+    },
+    "include_directive": {
+      "kind": "include_directive",
+      "directive_prefix": "@",
+      "ensure_leading_line": true,
+      "preserve_existing_content": true,
+      "description": "Prepends a single @{canonical_path} include directive if not already present."
+    },
+    "json_patch": {
+      "kind": "json_patch",
+      "indent_spaces": 2,
+      "trailing_newline": true,
+      "preserve_sibling_keys": true,
+      "description": "Deterministic JSON object path patcher preserving unrelated keys."
+    },
+    "toml_table": {
+      "kind": "toml_table",
+      "trailing_newline": true,
+      "preserve_comments": true,
+      "description": "Deterministic TOML table section upserter preserving existing comments and tables."
+    },
+    "yaml_map": {
+      "kind": "yaml_map",
+      "indent_spaces": 2,
+      "trailing_newline": true,
+      "preserve_sibling_keys": true,
+      "description": "Deterministic YAML mapping upserter preserving unrelated sections."
+    }
+  }
+}

@@ -15,9 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const BUNDLED_APP_PYTHON: &str =
-    "/Applications/xdive.app/Contents/Resources/brain/python/bin/python3";
-pub const MCP_ARGS: &[&str] = &["-I", "-B", "-m", "xdive.cli", "mcp"];
+pub const BUNDLED_APP_DAEMON: &str = "/Applications/xdive.app/Contents/MacOS/xdive-daemon";
+pub const MCP_ARGS: &[&str] = &["mcp"];
 pub const SERVER_NAME: &str = "xdive";
 
 const HARNESS_CATALOG_CANDIDATES: &[&str] = &[
@@ -45,20 +44,27 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 pub fn resolve_mcp_command(
-    bundled_python: Option<&Path>,
+    bundled_daemon: Option<&Path>,
     executable: Option<&str>,
 ) -> (String, Vec<String>) {
-    let bundled = bundled_python
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(BUNDLED_APP_PYTHON));
     let args: Vec<String> = MCP_ARGS.iter().map(|s| (*s).to_string()).collect();
-    if is_executable_file(&bundled) {
-        return (bundled.to_string_lossy().into_owned(), args);
+    if let Some(explicit) = bundled_daemon {
+        if is_executable_file(explicit) {
+            return (explicit.to_string_lossy().into_owned(), args);
+        }
+    }
+    let system_daemon = PathBuf::from(BUNDLED_APP_DAEMON);
+    if is_executable_file(&system_daemon) {
+        return (system_daemon.to_string_lossy().into_owned(), args);
+    }
+    let user_daemon = default_home_dir().join("Applications/xdive.app/Contents/MacOS/xdive-daemon");
+    if is_executable_file(&user_daemon) {
+        return (user_daemon.to_string_lossy().into_owned(), args);
     }
     let fallback = executable
         .filter(|s| !s.trim().is_empty())
         .map(String::from)
-        .unwrap_or_else(|| "python3".to_string());
+        .unwrap_or_else(|| "xdive".to_string());
     (fallback, args)
 }
 
@@ -1070,16 +1076,35 @@ fn attach_yaml_config(
 
 fn attach_from_spec(
     root: &Path,
+    item: &Value,
     spec: &Map<String, Value>,
     command: &str,
     args: &[String],
     dry_run: bool,
 ) -> Value {
-    let rel_path = spec
+    let mut rel_targets: Vec<String> = Vec::new();
+    if let Some(arr) = spec.get("targets").and_then(|v| v.as_array()) {
+        for t in arr {
+            if let Some(s) = t.as_str().filter(|s| !s.is_empty()) {
+                if !rel_targets.iter().any(|x| x == s) {
+                    rel_targets.push(s.to_string());
+                }
+            }
+        }
+    }
+    if let Some(cp) = spec
         .get("config_path")
         .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let path = root.join(rel_path);
+        .filter(|s| !s.is_empty())
+    {
+        if !rel_targets.iter().any(|x| x == cp) {
+            rel_targets.insert(0, cp.to_string());
+        }
+    }
+    if rel_targets.is_empty() {
+        return json!({ "path": "", "status": "skipped", "reason": "no config_path" });
+    }
+
     let require_file = spec
         .get("require_config_file")
         .and_then(|v| v.as_bool())
@@ -1093,12 +1118,30 @@ fn attach_from_spec(
                 .collect()
         })
         .unwrap_or_default();
+    let app_bundles: Vec<String> = item
+        .get("app_bundles")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let binaries: Vec<String> = item
+        .get("binaries")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
 
-    let installed = if require_file {
-        path.is_file()
-    } else {
-        path.is_file() || detect_dirs.iter().any(|d| d.is_dir())
-    };
+    let apps_dirs = default_apps_dirs(root);
+    let search_path = default_path_env(root, None);
+    let app_found = !app_bundles.is_empty() && find_app_bundle(&app_bundles, &apps_dirs).is_some();
+    let bin_found = binaries.iter().any(|b| which_in_path(b, &search_path).is_some());
+    let dir_found = detect_dirs.iter().any(|d| d.is_dir());
 
     let fmt = spec
         .get("format")
@@ -1121,11 +1164,58 @@ fn attach_from_spec(
         .filter(|s| !s.is_empty())
         .unwrap_or("standard");
 
-    match fmt.as_str() {
-        "toml" => attach_toml_config(&path, installed, servers_key, command, args, dry_run),
-        "yaml" => attach_yaml_config(&path, installed, servers_key, command, args, dry_run),
-        _ => attach_json_config(&path, installed, servers_key, entry_style, command, args, dry_run),
+    let run_one = |path: &Path| -> Value {
+        let installed = if require_file {
+            path.is_file()
+        } else {
+            path.is_file() || dir_found || app_found || bin_found
+        };
+        match fmt.as_str() {
+            "toml" => attach_toml_config(path, installed, servers_key, command, args, dry_run),
+            "yaml" => attach_yaml_config(path, installed, servers_key, command, args, dry_run),
+            _ => attach_json_config(path, installed, servers_key, entry_style, command, args, dry_run),
+        }
+    };
+
+    if rel_targets.len() == 1 {
+        return run_one(&root.join(&rel_targets[0]));
     }
+
+    let mut per_target: Vec<Value> = Vec::with_capacity(rel_targets.len());
+    let mut paths: Vec<String> = Vec::with_capacity(rel_targets.len());
+    let mut any_attached = false;
+    let mut all_already = true;
+    let mut any_updated = false;
+    for rel in &rel_targets {
+        let p = root.join(rel);
+        paths.push(p.to_string_lossy().into_owned());
+        let res = run_one(&p);
+        let st = res.get("status").and_then(|v| v.as_str()).unwrap_or("skipped");
+        if st == "attached" {
+            any_attached = true;
+            all_already = false;
+            if res.get("updated").and_then(|v| v.as_bool()) == Some(true) {
+                any_updated = true;
+            }
+        } else if st != "already_attached" {
+            all_already = false;
+        }
+        per_target.push(res);
+    }
+    let agg_status = if any_attached {
+        "attached"
+    } else if all_already {
+        "already_attached"
+    } else {
+        "skipped"
+    };
+    json!({
+        "path": paths.first().cloned().unwrap_or_default(),
+        "paths": paths,
+        "status": agg_status,
+        "updated": any_updated,
+        "targets": per_target,
+    })
 }
 
 pub fn attach_all_harnesses(
@@ -1194,7 +1284,7 @@ pub fn attach_all_harnesses(
             continue;
         }
 
-        let info = attach_from_spec(&root, spec, &command, &args, dry_run);
+        let info = attach_from_spec(&root, &item, spec, &command, &args, dry_run);
         let status = info.get("status").and_then(|v| v.as_str()).unwrap_or("skipped");
         if status == "attached" {
             attached.push(harness_id.clone());
@@ -1982,13 +2072,62 @@ pub fn dispatch_harness_op(op: &str, req: &Value) -> Option<Value> {
     match op {
         "harness_resolve_mcp_command" => {
             let bundled = req
-                .get("bundled_python")
+                .get("bundled_daemon")
+                .or_else(|| req.get("bundled_python"))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from);
             let executable = req.get("executable").and_then(|v| v.as_str());
             let (cmd, args) = resolve_mcp_command(bundled.as_deref(), executable);
             Some(json!({ "ok": true, "command": cmd, "args": args }))
+        }
+        "bootstrap_plan" | "bootstrap_apply" | "bootstrap_verify" | "bootstrap_rollback" => {
+            let mut opts = bootstrap_workspace::BootstrapOptions::default();
+            if let Some(h) = req.get("home").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                opts.home = PathBuf::from(h);
+                opts.apps_dirs = vec![PathBuf::from("/Applications"), opts.home.join("Applications")];
+            }
+            if let Some(ws) = req.get("workspace").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                opts.workspace = Some(PathBuf::from(ws));
+            }
+            if let Some(ref cat) = catalog_path {
+                opts.catalog_path = Some(cat.clone());
+            }
+            if let Some(d) = req.get("daemon").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                opts.daemon_binary_override = Some(PathBuf::from(d));
+            }
+            if let Some(ph) = req.get("plan_hash").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                opts.plan_hash = Some(ph.to_string());
+            }
+            if let Some(arr) = req.get("harnesses").and_then(|v| v.as_array()) {
+                let list: Vec<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                if !list.is_empty() {
+                    opts.harnesses = Some(list);
+                }
+            }
+            opts.dry_run = req.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+            let res: Result<Value, String> = match op {
+                "bootstrap_plan" => bootstrap_workspace::plan(&opts)
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                "bootstrap_apply" => bootstrap_workspace::apply(&opts)
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                "bootstrap_verify" => bootstrap_workspace::verify(&opts)
+                    .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string())),
+                "bootstrap_rollback" => {
+                    let txn = req.get("txn_id").and_then(|v| v.as_str());
+                    let force = req.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+                    bootstrap_workspace::rollback(&opts, txn, force)
+                        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+                }
+                _ => unreachable!(),
+            };
+            match res {
+                Ok(v) => Some(v),
+                Err(e) => Some(json!({ "ok": false, "error": e })),
+            }
         }
         "harness_invite_chat_payload" => {
             let port = req.get("port").and_then(|v| v.as_u64()).unwrap_or(8765) as u16;
@@ -2152,12 +2291,13 @@ mod tests {
     #[test]
     fn toml_and_yaml_and_json_attach_idempotently_and_preserve_comments() {
         let tmp = make_temp_dir("attach");
-        let fake_py = tmp.join("bin/python3");
-        make_exec(&fake_py);
+        let fake_daemon = tmp.join("bin/xdive-daemon");
+        make_exec(&fake_daemon);
         let home = tmp.join("home");
         fs::create_dir_all(home.join(".codex")).unwrap();
         fs::create_dir_all(home.join(".hermes")).unwrap();
         fs::create_dir_all(home.join(".cursor")).unwrap();
+        fs::create_dir_all(home.join(".gemini/antigravity")).unwrap();
 
         let codex_path = home.join(".codex/config.toml");
         fs::write(
@@ -2190,6 +2330,17 @@ mod tests {
                         "mcp_config": { "config_path": ".hermes/config.yaml", "detect_dirs": [".hermes"], "format": "yaml", "servers_key": "mcp_servers", "auto_attach": true }
                     },
                     {
+                        "id": "antigravity",
+                        "mcp_config": {
+                            "config_path": ".gemini/config/mcp_config.json",
+                            "targets": [".gemini/config/mcp_config.json", ".gemini/antigravity/mcp_config.json"],
+                            "detect_dirs": [".gemini", ".gemini/antigravity"],
+                            "format": "json",
+                            "servers_key": "mcpServers",
+                            "auto_attach": true
+                        }
+                    },
+                    {
                         "id": "cursor",
                         "mcp_config": { "config_path": ".cursor/mcp.json", "detect_dirs": [".cursor"], "format": "json", "servers_key": "mcpServers", "auto_attach": true }
                     }
@@ -2201,7 +2352,7 @@ mod tests {
 
         let first = attach_all_harnesses(
             Some(&home),
-            Some(&fake_py),
+            Some(&fake_daemon),
             None,
             false,
             None,
@@ -2209,13 +2360,18 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(first["attached"], json!(["codex", "hermes"]));
+        assert_eq!(first["command"], json!(fake_daemon.to_string_lossy()));
+        assert_eq!(first["args"], json!(["mcp"]));
+        assert_eq!(first["attached"], json!(["codex", "hermes", "antigravity"]));
         assert_eq!(first["skipped"], json!(["cursor"]));
         assert_eq!(fs::read_to_string(&cursor_path).unwrap(), "{corrupt json");
+        assert!(home.join(".gemini/config/mcp_config.json").is_file());
+        assert!(home.join(".gemini/antigravity/mcp_config.json").is_file());
 
         let codex_after = fs::read_to_string(&codex_path).unwrap();
         assert!(codex_after.contains("# Codex configuration"));
         assert!(codex_after.contains("enabled = true"));
+        assert!(codex_after.contains("args = [\"mcp\"]"));
         assert!(codex_after.contains("startup_timeout_sec = 30"));
         assert!(codex_after.contains("[mcp_servers.keep_me]"));
 
@@ -2223,11 +2379,12 @@ mod tests {
         assert!(hermes_after.contains("# Hermes config"));
         assert!(hermes_after.contains("other:"));
         assert!(hermes_after.contains("xdive:"));
+        assert!(hermes_after.contains("args: [\"mcp\"]"));
 
         // Second run is 100% idempotent
         let second = attach_all_harnesses(
             Some(&home),
-            Some(&fake_py),
+            Some(&fake_daemon),
             None,
             false,
             None,
@@ -2236,7 +2393,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second["attached"], json!([]));
-        assert_eq!(second["already_attached"], json!(["codex", "hermes"]));
+        assert_eq!(second["already_attached"], json!(["codex", "hermes", "antigravity"]));
 
         let _ = fs::remove_dir_all(&tmp);
     }

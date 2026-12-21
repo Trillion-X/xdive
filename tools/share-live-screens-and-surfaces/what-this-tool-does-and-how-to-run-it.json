@@ -1,0 +1,51 @@
+{
+  "kind": "package-set-records",
+  "record_set": "share-live-screens-and-surfaces-tool-rows",
+  "what_this_is": "Global zero-config, zero-knowledge end-to-end encrypted live screen and multi-surface sharing over direct WebRTC P2P (STUN/ICE UDP + ephemeral RFC 8489 TURN/TLS-443 fallback) with open-DATA reachability ladder, fail-closed loopback refusal, fragment-only #t=&k= E2EE (HKDF-SHA256 -> RFC 9605 SFrame + AES-256-GCM + SDP DTLS fingerprint MAC), <500ms instant revocation (410 Gone tombstone), universal human/AI actor parity (/snapshot, /input, /draw), and turnkey Apache-2.0 self-hosting.",
+  "records": [
+    {
+      "payload": {
+        "kind": "ai-tool-descriptor",
+        "id": "tool:start-live-surface-signaling-room",
+        "label": "Start a zero-knowledge WebRTC P2P signaling room for live shared screens and surfaces",
+        "job": "Run a zero-dependency HTTP/SSE signaling room (default PORT=0 locally, 8791 managed) that introduces Host and Remote Peers (human or AI) via fragment-only capability links (/r/<room_id>#t=...&k=...), rejects ?token= query parameters fail-closed, mints ephemeral 600s TURN credentials, relays WebRTC SDP/ICE with DTLS fingerprint MACs, supports /snapshot and /input parity, and tombstones revoked rooms with 410 Gone in <500ms.",
+        "command": "node do-work/signal_server.mjs --host 127.0.0.1 --port 0 [--public-url https://join.goxdive.com] [--create-room --host-actor host --peer-actor guest --peer-acl draw]",
+        "reads": "read-data/surface-policies.json, read-data/share-transports.json, show/viewer.html, show/viewer.js",
+        "writes": "in-memory room signaling state"
+      }
+    },
+    {
+      "payload": {
+        "kind": "ai-tool-descriptor",
+        "id": "tool:resolve-live-share-route",
+        "label": "Resolve the best internet-reachable live share route using the open-DATA reachability ladder",
+        "job": "Classify candidate signaling origins fail-closed (refusing loopback for remote sharing and plaintext HTTP on public hosts), race enabled global routes from read-data/share-transports.json once with Decide-Once caching, and return the active route, reach_scope, plain-language status, and ICE profile without closed transport enums.",
+        "command": "node do-work/reachability_ladder.mjs [--custom-origin https://join.example.com] [--classify URL]",
+        "reads": "read-data/share-transports.json",
+        "writes": "nothing"
+      }
+    },
+    {
+      "payload": {
+        "kind": "ai-tool-descriptor",
+        "id": "tool:bridge-remote-surface-overlay-to-xdive",
+        "label": "Bridge remote pixel-locked cursors and drawings onto the host macOS xdive overlay",
+        "job": "Subscribe to a live shared-surface room over Bearer-authenticated SSE, enforce fail-closed ACLs, map normalized (u, v) coordinates to host display/window pixels via surface_coords.py, and dispatch live draw lines, cursor pins, and toggleable per-actor SpaceLayer rows to ~/.xdive/control-8765.sock.",
+        "command": "python3 do-work/capture_bridge.py --signal-url URL --room-id ROOM --token HOST_TOKEN [--socket ~/.xdive/control-8765.sock]",
+        "reads": "signaling room SSE events, read-data/surface-policies.json",
+        "writes": "xdive control socket (~/.xdive/control-8765.sock)"
+      }
+    },
+    {
+      "payload": {
+        "kind": "ai-tool-descriptor",
+        "id": "tool:map-shared-surface-coordinates",
+        "label": "Map letterboxed viewer pointer coordinates to pixel-exact host desktop coordinates",
+        "job": "Pure deterministic object-fit: contain, Retina backingScale, multi-monitor negative origin, and window-bounds coordinate mapping between viewer viewport (vx, vy), normalized surface (u, v), and host screen/stream pixels in both JavaScript and Python.",
+        "module": "do-work/surface_coords.mjs",
+        "reads": "nothing",
+        "writes": "nothing"
+      }
+    }
+  ]
+}

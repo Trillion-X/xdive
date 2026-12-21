@@ -1,26 +1,45 @@
 //! `xdive-daemon` — Standalone native arm64 Rust control-socket & loopback HTTP core daemon.
 
+pub mod action_ladder;
 pub mod actors;
 pub mod app_status;
 pub mod byo;
+pub mod check_verifier;
 pub mod cli_ops;
+pub mod computer_rpc;
+pub mod coordinator;
+pub mod device_sync;
 pub mod doctor;
+pub mod element_store;
 pub mod flow_dispatch;
+pub mod flow_engine;
 pub mod harness_attach;
 pub mod http;
 pub mod hub_control;
 pub mod hub_lifecycle;
 pub mod hub_ops;
+pub mod instructions;
 pub mod mcp_ops;
+pub mod mcp_stdio;
 pub mod moment_tours;
 pub mod platform;
 pub mod proactive;
 pub mod profiles;
+pub mod routines;
+pub mod screen_audio_share;
+pub mod screen_drafts;
+pub mod screen_items_ops;
 pub mod screen_layer;
+pub mod screen_pages;
+pub mod screen_safety_a11y;
 pub mod socket;
+pub mod sound_gestures;
 pub mod state;
+pub mod stickers_media;
+pub mod surfaces_party;
+pub mod target_resolver;
 pub mod tours_engine;
-pub mod upstream;
+pub mod voice;
 pub mod wake;
 pub mod wake_seeds;
 pub mod ws;
@@ -28,7 +47,6 @@ pub mod ws;
 use crate::http::HttpServer;
 use crate::socket::SocketServer;
 use crate::state::{DaemonConfig, DaemonState};
-use crate::upstream::UpstreamSupervisor;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
@@ -44,7 +62,6 @@ pub struct DaemonHandle {
     http_addr: SocketAddr,
     url_file: Option<PathBuf>,
     written_url: Option<String>,
-    upstream: Option<UpstreamSupervisor>,
     socket_thread: Option<JoinHandle<()>>,
     http_thread: Option<JoinHandle<()>>,
 }
@@ -55,13 +72,6 @@ impl DaemonHandle {
         let http_host = config.http_host.clone();
         let http_port = config.http_port;
         let url_file = config.screen_layer_url_file.clone();
-        let upstream_cmd_json = config.upstream_cmd_json.clone();
-        let owner_token = config.owner_token.clone();
-        let sl_port = config
-            .upstream_screen_layer_http
-            .as_deref()
-            .and_then(|s| s.rsplit_once(':'))
-            .and_then(|(_, p)| p.parse::<u16>().ok());
 
         let state = Arc::new(DaemonState::new(config));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -69,6 +79,12 @@ impl DaemonHandle {
         let http_server = HttpServer::bind(&http_host, http_port)?;
         let http_addr = http_server.local_addr();
         state.set_actual_http_port(http_addr.port());
+
+        // Immediately warm loopback Splash (:8181) weights + static KV prefix in the background
+        // at daemon startup so the user's very first voice or chat turn hits warm TTFT (~36-55ms).
+        if http_port > 0 || std::env::var("XDIVE_COORDINATOR_KEEP_WARM").as_deref() == Ok("1") {
+            state.coordinator_runtime().start_background_keep_warm();
+        }
 
         let socket_server = SocketServer::bind(socket_path.clone())?;
 
@@ -95,18 +111,6 @@ impl DaemonHandle {
             }
         }
 
-        let upstream = if let Some(ref raw_cmd) = upstream_cmd_json {
-            match UpstreamSupervisor::spawn_from_json(raw_cmd, owner_token.as_deref(), sl_port) {
-                Ok(sup) => Some(sup),
-                Err(e) => {
-                    eprintln!("xdive-daemon upstream spawn warning: {e}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
         Ok(Self {
             state,
             shutdown,
@@ -114,7 +118,6 @@ impl DaemonHandle {
             http_addr,
             url_file,
             written_url,
-            upstream,
             socket_thread: Some(socket_thread),
             http_thread: Some(http_thread),
         })
@@ -141,9 +144,6 @@ impl DaemonHandle {
     }
 
     pub fn stop(&mut self) {
-        if let Some(mut sup) = self.upstream.take() {
-            sup.stop();
-        }
         if let (Some(ref uf), Some(ref ours)) = (&self.url_file, &self.written_url) {
             if fs::read_to_string(uf).ok().as_deref() == Some(ours.as_str()) {
                 let _ = fs::remove_file(uf);

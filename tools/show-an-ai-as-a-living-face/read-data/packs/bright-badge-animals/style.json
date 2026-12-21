@@ -1,0 +1,41 @@
+{
+  "id": "bright-badge-animals",
+  "name": "Vibrant Critters",
+  "description": "24 bright, joyful front-facing mascot badge animal portraits with crisp black ink outlines and vivid pop colors",
+  "subtitle": "24 vibrant happy critters",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/bright-badge-animals",
+  "avatars": [
+    "avatars/alligator.png",
+    "avatars/bear.png",
+    "avatars/tiger.png",
+    "avatars/fox.png",
+    "avatars/wolf.png",
+    "avatars/pelican.png",
+    "avatars/raccoon.png",
+    "avatars/bulldog.png",
+    "avatars/owl.png",
+    "avatars/rhino.png",
+    "avatars/duck.png",
+    "avatars/frog.png",
+    "avatars/shark.png",
+    "avatars/sloth.png",
+    "avatars/eagle.png",
+    "avatars/panda.png",
+    "avatars/otter.png",
+    "avatars/moose.png",
+    "avatars/bison.png",
+    "avatars/panther.png",
+    "avatars/monkey.png",
+    "avatars/flamingo.png",
+    "avatars/toucan.png",
+    "avatars/walrus.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Vibrant Critters 24-character pack, original work of Trillion-X"
+  }
+}

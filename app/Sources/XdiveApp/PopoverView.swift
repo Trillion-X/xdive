@@ -12,31 +12,187 @@ extension EnvironmentValues {
     }
 }
 
+/// Resize edge/corner hit-target for user-resizable `PopoverPanel`.
+enum PopoverResizeEdge: Equatable, Sendable {
+    case left
+    case right
+    case bottom
+    case bottomLeft
+    case bottomRight
+
+    var affectsWidth: Bool { self != .bottom }
+    var affectsHeight: Bool { self == .bottom || self == .bottomLeft || self == .bottomRight }
+}
+
+/// Exact concentric corner geometry for the Coordinator card, inline chat thread,
+/// composer tray, mention dropdown, decision actions, and working shimmer pill.
+/// Every nested surface satisfies `R_outer - inset = R_inner` with equal corner inset (`px == py`).
+enum PopoverCoordinatorMetrics {
+    /// Crisp Screen Look card corner (`12pt`, matching `Theme.Radius.card` — NEVER a 16pt pill on a 34pt collapsed bar).
+    static let cardRadius: CGFloat = Theme.Radius.card // 12pt
+    static let chatBodyInset: CGFloat = 3
+    static let composerTrayRadius: CGFloat = Theme.Radius.concentricInner(outer: cardRadius, inset: chatBodyInset) // 9pt (Theme.Radius.segment)
+    static let composerRailInset: CGFloat = 3
+    static let composerButtonRadius: CGFloat = Theme.Radius.concentricInner(outer: composerTrayRadius, inset: composerRailInset) // 6pt (Theme.Radius.chip)
+    static let headerBadgeInset: CGFloat = 6
+    static let headerBadgeRadius: CGFloat = Theme.Radius.concentricInner(outer: cardRadius, inset: headerBadgeInset) // 6pt (34pt row -> 22pt badge = 6pt vertical inset)
+    static let mentionOuterRadius: CGFloat = Theme.Radius.card // 12pt
+    static let mentionInset: CGFloat = 4
+    static let mentionRowRadius: CGFloat = Theme.Radius.concentricInner(outer: mentionOuterRadius, inset: mentionInset) // 8pt
+    static let workingPillInset: CGFloat = 4
+    static let workingPillStopRadius: CGFloat = Theme.Radius.chip // 6pt
+    static let workingPillRadius: CGFloat = Theme.Radius.concentricOuter(inner: workingPillStopRadius, inset: workingPillInset) // 10pt
+    static let decisionInset: CGFloat = 4
+    static let decisionButtonRadius: CGFloat = Theme.Radius.concentricInner(outer: cardRadius, inset: decisionInset) // 8pt (matches Live button)
+}
+
+/// Candidate item displayed inside the native Screen Look `@mention` picker above the inline popover composer.
+struct InlineMentionOption: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let avatarKey: String
+    let provider: String?
+    let status: ActorAvatarStatus
+    let subtitle: String?
+    let isCoordinator: Bool
+}
+
+/// Pure, deterministic `@mention` trigger detection, filtering, and insertion helper
+/// for the inline Mac menu bar popover Coordinator Chat composer.
+enum InlineMentionParser {
+    struct ActiveQuery: Equatable {
+        let range: Range<String.Index>
+        let query: String
+    }
+
+    /// Detects an active `@query` token at the trailing end of `text`
+    /// (preceded by start-of-string or whitespace, up to 32 non-whitespace characters).
+    static func activeQuery(in text: String) -> ActiveQuery? {
+        guard !text.isEmpty else { return nil }
+        var idx = text.endIndex
+        var scanned = 0
+        while idx > text.startIndex && scanned <= 33 {
+            idx = text.index(before: idx)
+            let ch = text[idx]
+            if ch == "@" {
+                if idx == text.startIndex || text[text.index(before: idx)].isWhitespace {
+                    let queryStart = text.index(after: idx)
+                    return ActiveQuery(range: idx..<text.endIndex, query: String(text[queryStart..<text.endIndex]))
+                }
+                return nil
+            }
+            if ch.isWhitespace {
+                return nil
+            }
+            scanned += 1
+        }
+        return nil
+    }
+
+    /// Filters mention candidates case-insensitively by `name`, `provider`, or `subtitle`,
+    /// ranking prefix matches first.
+    static func filter(_ options: [InlineMentionOption], query: String) -> [InlineMentionOption] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return options }
+        var prefixMatches: [InlineMentionOption] = []
+        var substringMatches: [InlineMentionOption] = []
+        for option in options {
+            let nameLower = option.name.lowercased()
+            let providerLower = (option.provider ?? "").lowercased()
+            let subLower = (option.subtitle ?? "").lowercased()
+            if nameLower.hasPrefix(needle) {
+                prefixMatches.append(option)
+            } else if nameLower.contains(needle) || providerLower.contains(needle) || subLower.contains(needle) {
+                substringMatches.append(option)
+            }
+        }
+        return prefixMatches + substringMatches
+    }
+
+    /// Inserts `@Name ` cleanly into `text`, replacing any active `@query` token at the end.
+    static func insert(_ option: InlineMentionOption, into text: String) -> String {
+        let token = "@\(option.name) "
+        if let active = activeQuery(in: text) {
+            var next = text
+            next.replaceSubrange(active.range, with: token)
+            return next
+        }
+        if text.isEmpty {
+            return token
+        }
+        if text.last?.isWhitespace == true {
+            return text + token
+        }
+        return text + " " + token
+    }
+
+    /// Appends an `@` trigger token (with a leading space when following non-whitespace text)
+    /// unless an active `@query` is already open.
+    static func insertTrigger(into text: String) -> String {
+        if activeQuery(in: text) != nil {
+            return text
+        }
+        if text.isEmpty || text.last?.isWhitespace == true {
+            return text + "@"
+        }
+        return text + " @"
+    }
+}
+
 /// Menu-bar popover: ultra-calm, zero-repetition Liquid Glass command jewel.
-/// Width 360, height <= 420.
+/// Default width 360, user-resizable across `340...640` × `260...840`.
 struct PopoverView: View {
-    /// Fixed horizontal width so no child can ever widen or clip the menu-bar popover.
+    /// Default horizontal width when no custom user width is saved.
     static let fixedWidth: CGFloat = 360
-    /// Hard compact ceiling so the popover never overflows the screen.
+    /// User-resizable width bounds (`340...640`).
+    static let minWidth: CGFloat = 340
+    static let maxWidth: CGFloat = 640
+    /// User-resizable height bounds (`260...840`).
+    static let minHeight: CGFloat = 260
+    static let maxHeight: CGFloat = 840
+    /// Hard compact ceiling when auto-sizing without a custom height.
     static let maxCompactHeight: CGFloat = 420
+    /// Expanded ceiling when the inline Coordinator Chat drawer is open without a custom height.
+    static let maxExpandedChatHeight: CGFloat = 520
     /// Continuous corner radius of the unified popover card silhouette.
     static let cornerRadius: CGFloat = PopoverBubbleShape.defaultCornerRadius
     /// Height of the seamless top arrow caret pointing at the menu-bar icon.
     static let arrowHeight: CGFloat = PopoverBubbleShape.defaultArrowHeight
 
+    static func clampedWidth(_ width: CGFloat) -> CGFloat {
+        min(maxWidth, max(minWidth, width.rounded()))
+    }
+
+    static func clampedHeight(_ height: CGFloat, screenLimit: CGFloat? = nil) -> CGFloat {
+        let ceiling = min(maxHeight, screenLimit ?? maxHeight)
+        return min(ceiling, max(minHeight, height.rounded()))
+    }
+
     @ObservedObject var state: AppState
+    @ObservedObject private var soundEngine: SoundFeedbackEngine = .shared
+    @ObservedObject private var cursorVisibility: AgentCursorVisibilityStore = .shared
     var openSettings: () -> Void = {}
     var openGuide: () -> Void = {}
     /// The tallest the box may be on the screen it opens on (`CommandBox.maxHeight`);
-    /// nil for previews and `--shot` renders. Always bounded by `maxCompactHeight`.
+    /// nil for previews and `--shot` renders.
     var maximumHeight: CGFloat?
     /// Step trace is collapsed by default so the active card reads cleanly in 0.5 seconds.
     var initialStepsExpanded: Bool = false
+    /// Inline Coordinator Chat starts collapsed by default; clicking `Coordinator · Chat` toggles it in-place.
+    var initialCoordinatorChatExpanded: Bool = false
+    /// Optional initial `@mention` picker state for deterministic screenshots and tests.
+    var initialMentionPickerOpen: Bool = false
+    /// Optional initial inline chat draft for deterministic screenshots and tests.
+    var initialInlineChatDraft: String = ""
+    /// Optional explicit width override (e.g., live user drag-resize width).
+    var preferredWidth: CGFloat? = nil
+    /// Optional explicit height override (e.g., live user drag-resize height).
+    var preferredHeight: CGFloat? = nil
     /// Whether to include the seamless top arrow caret (true in the menu-bar popover
     /// and screenshots; false in the detached floating panel).
     var showArrow: Bool = true
-    /// Horizontal center of the top arrow caret in local coordinates (`0...fixedWidth`).
-    /// `nil` centers the caret at `fixedWidth / 2`.
+    /// Horizontal center of the top arrow caret in local coordinates (`0...activeWidth`).
+    /// `nil` centers the caret at `activeWidth / 2`.
     var arrowOffsetX: CGFloat? = nil
     /// True when detached from the menu bar into a sleek floating glass panel.
     var isFloating: Bool = false
@@ -47,11 +203,30 @@ struct PopoverView: View {
     /// Screen-space header drag callbacks (`NSEvent.mouseLocation`) for tear-off & floating move.
     var onHeaderDragChanged: ((CGPoint) -> Void)? = nil
     var onHeaderDragEnded: (() -> Void)? = nil
+    /// Screen-space edge/corner drag callbacks (`NSEvent.mouseLocation`) for live user resizing.
+    var onResizeChanged: ((PopoverResizeEdge, CGPoint) -> Void)? = nil
+    var onResizeEnded: (() -> Void)? = nil
+    var onResetSize: (() -> Void)? = nil
+    /// Notifies the panel controller when the inline `@mention` picker opens/closes so `Esc` closes the menu first.
+    var onMentionPickerOpenChanged: ((Bool) -> Void)? = nil
+    var registerDismissMentionPicker: ((@escaping () -> Void) -> Void)? = nil
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = all active).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)? = nil
 
     @ViewState private var activityHeight: CGFloat = 0
+    @ViewState private var chatThreadHeight: CGFloat = 92
     @ViewState private var stepsExpanded: Bool
+    @ViewState private var coordinatorChatExpanded: Bool
+    @ViewState private var inlineChatDraft: String
+    @ViewState private var mentionPickerForcedOpen: Bool
+    @ViewState private var mentionPickerSuppressed: Bool = false
+    @ViewState private var mentionHighlightedIndex: Int = 0
+    @ViewState private var mentionHoveredIndex: Int? = nil
+    @ViewState private var composerCancelHovered = false
+    @ViewState private var composerStopHovered = false
+    @ViewState private var composerMentionHovered = false
+    @ViewState private var composerMicHovered = false
+    @ViewState private var resizeGripHovered = false
     @ViewState private var focusedActorID: String?
     @ViewState private var targetedActorIDs: [String] = []
     @ViewState private var stepsHovered = false
@@ -63,6 +238,10 @@ struct PopoverView: View {
     @ViewState private var openInPresented = false
     @ViewState private var messageExpanded = false
     @ViewState private var multiMessageExpanded = false
+    @ViewState private var audioMixerExpanded = false
+    @ViewState private var micMuteHovered = false
+    @ViewState private var speakerMixerHovered = false
+    @FocusState private var inlineComposerFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -73,6 +252,11 @@ struct PopoverView: View {
         openGuide: @escaping () -> Void = {},
         maximumHeight: CGFloat? = nil,
         initialStepsExpanded: Bool = false,
+        initialCoordinatorChatExpanded: Bool = false,
+        initialMentionPickerOpen: Bool = false,
+        initialInlineChatDraft: String = "",
+        preferredWidth: CGFloat? = nil,
+        preferredHeight: CGFloat? = nil,
         showArrow: Bool = true,
         arrowOffsetX: CGFloat? = nil,
         isFloating: Bool = false,
@@ -80,6 +264,11 @@ struct PopoverView: View {
         onToggleDock: (() -> Void)? = nil,
         onHeaderDragChanged: ((CGPoint) -> Void)? = nil,
         onHeaderDragEnded: (() -> Void)? = nil,
+        onResizeChanged: ((PopoverResizeEdge, CGPoint) -> Void)? = nil,
+        onResizeEnded: (() -> Void)? = nil,
+        onResetSize: (() -> Void)? = nil,
+        onMentionPickerOpenChanged: ((Bool) -> Void)? = nil,
+        registerDismissMentionPicker: ((@escaping () -> Void) -> Void)? = nil,
         onOpenSurfaceViewer: (([ActorSeen]) -> Void)? = nil
     ) {
         self.state = state
@@ -87,6 +276,11 @@ struct PopoverView: View {
         self.openGuide = openGuide
         self.maximumHeight = maximumHeight
         self.initialStepsExpanded = initialStepsExpanded
+        self.initialCoordinatorChatExpanded = initialCoordinatorChatExpanded
+        self.initialMentionPickerOpen = initialMentionPickerOpen
+        self.initialInlineChatDraft = initialInlineChatDraft
+        self.preferredWidth = preferredWidth
+        self.preferredHeight = preferredHeight
         self.showArrow = showArrow
         self.arrowOffsetX = arrowOffsetX
         self.isFloating = isFloating
@@ -94,13 +288,36 @@ struct PopoverView: View {
         self.onToggleDock = onToggleDock
         self.onHeaderDragChanged = onHeaderDragChanged
         self.onHeaderDragEnded = onHeaderDragEnded
+        self.onResizeChanged = onResizeChanged
+        self.onResizeEnded = onResizeEnded
+        self.onResetSize = onResetSize
+        self.onMentionPickerOpenChanged = onMentionPickerOpenChanged
+        self.registerDismissMentionPicker = registerDismissMentionPicker
         self.onOpenSurfaceViewer = onOpenSurfaceViewer
         _stepsExpanded = ViewState(initialValue: initialStepsExpanded)
+        _coordinatorChatExpanded = ViewState(initialValue: initialCoordinatorChatExpanded)
+        _inlineChatDraft = ViewState(initialValue: initialInlineChatDraft)
+        _mentionPickerForcedOpen = ViewState(initialValue: initialMentionPickerOpen)
+    }
+
+    /// Active horizontal width (`340...640`, defaulting to `360` when untouched).
+    var activeWidth: CGFloat {
+        Self.clampedWidth(preferredWidth ?? state.popoverCustomWidth ?? Self.fixedWidth)
+    }
+
+    /// Explicit user-resized height (`260...840`, clamped to display `maximumHeight`), or `nil` for auto-size.
+    var activeCustomHeight: CGFloat? {
+        guard let raw = preferredHeight ?? state.popoverCustomHeight else { return nil }
+        return Self.clampedHeight(raw, screenLimit: maximumHeight)
     }
 
     /// Effective vertical ceiling when hosted in the menu-bar popover or floating panel.
     var effectiveMaxHeight: CGFloat? {
-        maximumHeight.map { min($0, Self.maxCompactHeight) }
+        if let customH = activeCustomHeight {
+            return customH
+        }
+        let ceiling = coordinatorChatExpanded ? Self.maxExpandedChatHeight : Self.maxCompactHeight
+        return maximumHeight.map { min($0, ceiling) }
     }
 
     private var connectedActorNames: Set<String> {
@@ -232,6 +449,8 @@ struct PopoverView: View {
 
     var body: some View {
         let _ = state.screenLookRevision
+        let width = activeWidth
+        let customHeight = activeCustomHeight
         let activeArrowHeight: CGFloat = showArrow ? Self.arrowHeight : 0
         let bubbleShape = PopoverBubbleShape(
             cornerRadius: Self.cornerRadius,
@@ -240,14 +459,14 @@ struct PopoverView: View {
             arrowOffsetX: arrowOffsetX
         )
 
-        ZStack(alignment: .top) {
+        let cardBody = ZStack(alignment: .top) {
             popoverGlassBacking
 
             // Continuous optical prism refraction flowing smoothly from the triangle
             // tip (y = 0) down through the header and softly fading to 0 around y = 140pt.
             // Never clipped internally — the outer PopoverBubbleShape is the single clip.
-            prismaticEdgeRefraction
-                .frame(width: Self.fixedWidth)
+            prismaticEdgeRefraction(width: width)
+                .frame(width: width)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
@@ -257,13 +476,14 @@ struct PopoverView: View {
                     onDragChanged: onHeaderDragChanged,
                     onDragEnded: onHeaderDragEnded
                 )
-                .frame(width: Self.fixedWidth, height: activeArrowHeight + 16)
+                .frame(width: width, height: activeArrowHeight + 16)
             }
 
             VStack(spacing: 10) {
                 header
 
                 coordinatorSection
+                    .frame(maxHeight: (customHeight != nil && coordinatorChatExpanded) ? .infinity : nil, alignment: .top)
 
                 if let note = state.brainNote, state.status != .connected, !hasConnectedLiveAgents {
                     brainProblem(note)
@@ -272,7 +492,19 @@ struct PopoverView: View {
                     modelOffer(offer)
                 }
 
-                askField
+                if !coordinatorChatExpanded {
+                    VStack(spacing: 2) {
+                        if (state.listening || isLiveOn) && !state.liveVoicePartialText.isEmpty {
+                            VoiceWavelengthEmanationStrip(
+                                text: state.liveVoicePartialText,
+                                reduceMotion: reduceMotion || shotStatic
+                            )
+                            .transition(.opacity)
+                        }
+                        askField
+                    }
+                    .clipped()
+                }
 
                 if let note = state.talkMovedNote ?? state.shortcutNote {
                     shortcutNotice(note, dismissable: state.talkMovedNote != nil)
@@ -294,16 +526,30 @@ struct PopoverView: View {
                     }
                 }
 
+                if customHeight != nil && !coordinatorChatExpanded {
+                    Spacer(minLength: 0)
+                }
+
                 footer
             }
             .padding(.top, activeArrowHeight + 16)
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
-            .frame(width: Self.fixedWidth)
+            .frame(width: width)
+            .frame(height: customHeight, alignment: .top)
         }
-        .frame(width: Self.fixedWidth)
-        .frame(maxHeight: effectiveMaxHeight)
-        .fixedSize(horizontal: false, vertical: true)
+
+        Group {
+            if let customHeight {
+                cardBody
+                    .frame(width: width, height: customHeight)
+            } else {
+                cardBody
+                    .frame(width: width)
+                    .frame(maxHeight: effectiveMaxHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
         .clipShape(bubbleShape)
         .overlay(
             bubbleShape
@@ -329,9 +575,43 @@ struct PopoverView: View {
                     .transition(.opacity)
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if onResizeChanged != nil || customHeight != nil || width != Self.fixedWidth {
+                PopoverResizeCornerGlyph(hovered: resizeGripHovered)
+                    .padding(.trailing, 8)
+                    .padding(.bottom, 8)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .overlay {
+            if !shotStatic, let onResizeChanged {
+                PopoverResizeHandlesOverlay(
+                    topInset: activeArrowHeight + 14,
+                    onResizeChanged: onResizeChanged,
+                    onResizeEnded: onResizeEnded,
+                    onResetSize: onResetSize,
+                    onCornerHoverChanged: { resizeGripHovered = $0 }
+                )
+            }
+        }
         .contentShape(bubbleShape)
         .animation(.easeOut(duration: 0.18), value: stepsExpanded)
+        .animation(Theme.Motion.snappy, value: coordinatorChatExpanded)
         .animation(Theme.Motion.snappy, value: focusedActorID)
+        .onAppear {
+            registerDismissMentionPicker? {
+                dismissMentionPicker()
+            }
+            onMentionPickerOpenChanged?(isMentionPickerVisible)
+            state.setCoordinatorChatExpanded(coordinatorChatExpanded)
+        }
+        .onChange(of: isMentionPickerVisible) { _, open in
+            onMentionPickerOpenChanged?(open)
+        }
+        .onChange(of: coordinatorChatExpanded) { _, expanded in
+            state.setCoordinatorChatExpanded(expanded)
+        }
     }
 
     /// Crisp high-contrast Liquid Glass backing spanning the entire unified
@@ -377,30 +657,31 @@ struct PopoverView: View {
     /// Continuous optical Liquid Glass prism refraction starting at `y = 0` (so warm
     /// light flows unbroken all the way into the rounded triangle tip) and feathering
     /// smoothly to 0.0 around `y = 140pt` with zero horizontal cut line.
-    private var prismaticEdgeRefraction: some View {
+    private func prismaticEdgeRefraction(width: CGFloat) -> some View {
         let boost: Double = isActivelyEngaged ? 1.0 : 0.65
+        let scale = max(1.0, width / Self.fixedWidth)
         return ZStack(alignment: .top) {
-            HStack(spacing: -26) {
+            HStack(spacing: -26 * scale) {
                 Ellipse()
                     .fill(P.prismWarm.opacity(boost))
-                    .frame(width: 124, height: 76)
+                    .frame(width: 124 * scale, height: 76)
                     .blur(radius: 34)
                 Ellipse()
                     .fill(P.prismCoral.opacity(boost))
-                    .frame(width: 108, height: 72)
+                    .frame(width: 108 * scale, height: 72)
                     .blur(radius: 36)
                 Ellipse()
                     .fill(P.prismViolet.opacity(boost))
-                    .frame(width: 104, height: 74)
+                    .frame(width: 104 * scale, height: 74)
                     .blur(radius: 36)
                 Ellipse()
                     .fill(P.prismCobalt.opacity(boost))
-                    .frame(width: 120, height: 76)
+                    .frame(width: 120 * scale, height: 76)
                     .blur(radius: 34)
             }
             .offset(x: 8, y: -24)
         }
-        .frame(width: Self.fixedWidth, height: 148, alignment: .top)
+        .frame(width: width, height: 148, alignment: .top)
         .mask(
             LinearGradient(
                 stops: [
@@ -452,6 +733,11 @@ struct PopoverView: View {
     }
 
     // MARK: - Header (1 clean line: brand + quiet Party pill + utility icons; drag to tear off / redock)
+
+    /// Plain human tooltip copy for the Show All / Hide All agent cursors header toggle.
+    static func allCursorsTooltip(showAll: Bool) -> String {
+        showAll ? "Hide all agent cursors" : "Show all agent cursors"
+    }
 
     private func openSurfaceViewer(_ actors: [ActorSeen]) {
         if let onOpenSurfaceViewer {
@@ -555,10 +841,18 @@ struct PopoverView: View {
                         openSurfaceViewer(targetedActors.isEmpty ? liveAgents.visible : targetedActors)
                     }
                 }
+                CompactHeaderIconButton(
+                    icon: cursorVisibility.showAllCursors ? "eye" : "eye.slash",
+                    tooltip: Self.allCursorsTooltip(showAll: cursorVisibility.showAllCursors),
+                    mutedAlert: !cursorVisibility.showAllCursors
+                ) {
+                    cursorVisibility.toggleShowAllCursors()
+                }
                 if let onToggleDock {
                     CompactHeaderIconButton(
-                        icon: isFloating ? "arrow.up.to.line" : "macwindow.on.rectangle",
-                        tooltip: isFloating ? "Dock back to menu bar" : "Undock as floating panel"
+                        icon: isFloating ? "pin.slash" : "pin",
+                        tooltip: isFloating ? "Unpin & dock back to menu bar" : "Pin as floating panel",
+                        isActive: isFloating
                     ) {
                         onToggleDock()
                     }
@@ -588,74 +882,175 @@ struct PopoverView: View {
         let hasPending = pendingCount > 0
         let topDecision = state.pendingDecisions.first
         let coordinatorName = state.coordinatorDisplayName
-        let coordinatorOnline = state.status == .connected || state.coordinatorActor != nil || hasPending
+        let showRoleSuffix = coordinatorName.caseInsensitiveCompare(CoordinatorIdentity.defaultName) != .orderedSame
+        let workingState = state.coordinatorWorkingState
+        let coordinatorAvatarStatus: ActorAvatarStatus = {
+            if state.coordinatorActor?.speaking ?? false { return .speaking }
+            if workingState.isActive { return .working }
+            return .idle
+        }()
 
         return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                state.onOpenCoordinatorDesk?()
-            } label: {
-                HStack(spacing: 8) {
-                    ZStack(alignment: .bottomTrailing) {
-                        LivingActorAvatar(
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(Theme.Motion.snappy) {
+                        coordinatorChatExpanded.toggle()
+                    }
+                    if coordinatorChatExpanded {
+                        Task { @MainActor in
+                            async let msgs: () = state.refreshCoordinatorMessages()
+                            async let turns: () = state.refreshActiveCoordinatorTurns()
+                            _ = await (msgs, turns)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        ActorIdentityStack(
                             actorId: coordinatorAvatarKey,
                             size: 22,
-                            speaking: state.coordinatorActor?.speaking ?? false,
+                            status: coordinatorAvatarStatus,
                             speechLevel: 0,
-                            provider: state.coordinatorActor?.provider
+                            provider: state.resolvedCoordinatorProvider
                         )
-                        Circle()
-                            .fill(hasPending ? P.canopy : (coordinatorOnline ? P.landed : P.ink3))
-                            .frame(width: 7, height: 7)
-                            .overlay(Circle().stroke(P.surface, lineWidth: 1.25))
-                            .offset(x: 1, y: 1)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(width: 24, height: 24)
 
-                    HStack(spacing: 4) {
-                        Text(coordinatorName)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(P.ink)
-                            .lineLimit(1)
-                        Text("· Coordinator")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(P.ink3)
-                            .lineLimit(1)
-                    }
-                    .layoutPriority(1)
+                        HStack(spacing: 4) {
+                            Text(coordinatorName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(P.ink)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            if showRoleSuffix && !workingState.isActive {
+                                Text("· Coordinator")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(P.ink3)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+                        .layoutPriority(1)
+                        .fixedSize(horizontal: true, vertical: false)
 
-                    Spacer(minLength: 6)
-
-                    if hasPending {
-                        Text("\(pendingCount) waiting")
-                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(P.buttonPrimaryText)
+                        if workingState.isActive && !coordinatorChatExpanded {
+                            CoordinatorHeaderWorkingBadge(
+                                label: workingState.displayLabel,
+                                startedAt: workingState.startedAt ?? Date(),
+                                reduceMotion: reduceMotion || shotStatic
+                            )
+                            .layoutPriority(0)
+                            .frame(maxWidth: 165, alignment: .leading)
+                        } else if case .timedOut = workingState, !coordinatorChatExpanded {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(P.cutaway)
+                                    .frame(width: 5, height: 5)
+                                Text("No reply")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(P.cutaway)
+                                    .lineLimit(1)
+                            }
                             .padding(.horizontal, 7)
-                            .frame(height: 19)
-                            .background(Capsule(style: .continuous).fill(P.canopy))
-                            .fixedSize()
-                    } else {
-                        Text("Ask")
+                            .frame(height: 22)
+                            .background(
+                                RoundedRectangle(cornerRadius: PopoverCoordinatorMetrics.headerBadgeRadius, style: .continuous)
+                                    .fill(P.cutaway.opacity(colorScheme == .dark ? 0.16 : 0.10))
+                            )
+                            .fixedSize(horizontal: true, vertical: false)
+                        } else if !coordinatorChatExpanded && state.silentAckActive {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(P.ink3)
+                                    .accessibilityHidden(true)
+                                Text("Heard · staying quiet")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(P.ink2)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 7)
+                            .frame(height: 22)
+                            .background(
+                                RoundedRectangle(cornerRadius: PopoverCoordinatorMetrics.headerBadgeRadius, style: .continuous)
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+                            )
+                            .fixedSize(horizontal: true, vertical: false)
+                            .transition(.opacity)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("Heard, staying quiet")
+                        } else if !coordinatorChatExpanded && (state.heardVoiceActive || state.activeSpeakerVerified) {
+                            let speakerShort = state.activeSpeakerName?
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                                .split(separator: " ")
+                                .first
+                                .map(String.init)
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(state.activeSpeakerVerified ? P.landed : P.canopy)
+                                    .frame(width: 5, height: 5)
+                                    .accessibilityHidden(true)
+                                Image(systemName: state.heardVoiceActive ? "waveform" : "checkmark.seal.fill")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(state.activeSpeakerVerified ? P.landed : P.ink2)
+                                    .accessibilityHidden(true)
+                                Text(state.heardVoiceActive
+                                     ? "Heard"
+                                     : (speakerShort ?? "Verified"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(P.ink2)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 7)
+                            .frame(height: 22)
+                            .background(
+                                RoundedRectangle(cornerRadius: PopoverCoordinatorMetrics.headerBadgeRadius, style: .continuous)
+                                    .fill(state.activeSpeakerVerified
+                                          ? P.landedSoft
+                                          : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)))
+                            )
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(state.activeSpeakerVerified
+                                                ? "Verified speaker: \(state.activeSpeakerName ?? "Owner")"
+                                                : "Voice heard")
+                        }
+
+                        Spacer(minLength: 6)
+
+                        Text(coordinatorChatExpanded ? "Hide" : "Chat")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(coordinatorHovered ? P.ink : P.ink2)
                             .fixedSize()
+
+                        Image(systemName: coordinatorChatExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(coordinatorHovered ? P.ink : P.ink3)
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, 10)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 34)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(TactilePressStyle())
+                .onHover { coordinatorHovered = $0 }
+                .accessibilityLabel(coordinatorChatExpanded ? "Collapse \(coordinatorName) chat" : "\(coordinatorName). Expand inline chat")
+                .accessibilityValue(workingState.isActive ? workingState.displayLabel : (coordinatorChatExpanded ? "Expanded" : "Collapsed"))
+                .xdiveTooltip(coordinatorChatExpanded ? "Collapse inline chat" : "Chat with \(coordinatorName) right here")
+            }
+
+            if coordinatorChatExpanded {
+                VStack(alignment: .leading, spacing: 0) {
+                    if state.coordinatorMessages.isEmpty && state.coordinatorWorkingState == .idle {
+                        Rectangle()
+                            .fill(P.hairline)
+                            .frame(height: 0.5)
+                            .padding(.horizontal, 10)
                     }
 
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(coordinatorHovered ? P.ink : P.ink3)
+                    inlineCoordinatorChatBody(coordinatorName: coordinatorName)
                 }
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity)
-                .frame(height: 34)
-                .contentShape(Rectangle())
+                .clipped()
+                .transition(.opacity)
             }
-            .buttonStyle(TactilePressStyle())
-            .onHover { coordinatorHovered = $0 }
-            .accessibilityLabel(hasPending
-                ? "\(coordinatorName), Coordinator, \(pendingCount) waiting. Open Coordinator Desk"
-                : "\(coordinatorName), Coordinator. Open Coordinator Desk")
-            .xdiveTooltip("Open Coordinator Desk", shortcut: "⌘⇧K")
 
             if let decision = topDecision {
                 Rectangle()
@@ -680,6 +1075,7 @@ struct PopoverView: View {
 
                     HStack(spacing: 6) {
                         let actions = decision.quickActions
+                        let decisionRadius = PopoverCoordinatorMetrics.decisionButtonRadius
                         ForEach(Array(actions.enumerated()), id: \.element.id) { index, choice in
                             let isPrimary = index == 0 || choice.isPrimaryAction
                             Button {
@@ -689,7 +1085,7 @@ struct PopoverView: View {
                             } label: {
                                 Text(choice.label)
                                     .font(.system(size: 11.5, weight: isPrimary ? .semibold : .medium))
-                                    .foregroundStyle(isPrimary ? P.buttonPrimaryText : P.ink2)
+                                    .foregroundStyle(isPrimary ? P.buttonPrimaryText : P.ink)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                     .padding(.horizontal, 10)
@@ -697,17 +1093,12 @@ struct PopoverView: View {
                                     .frame(height: 28)
                                     .background {
                                         if isPrimary {
-                                            TactileButtonFace(primary: true, pressed: false, cornerRadius: Theme.Radius.button)
+                                            TactileButtonFace(primary: true, pressed: false, cornerRadius: decisionRadius)
                                         } else {
-                                            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                                                .fill(P.glassElevated)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                                                        .strokeBorder(P.glassBorder, lineWidth: 0.5)
-                                                )
+                                            TactileButtonFace(primary: false, pressed: false, cornerRadius: decisionRadius)
                                         }
                                     }
-                                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+                                    .contentShape(RoundedRectangle(cornerRadius: decisionRadius, style: .continuous))
                             }
                             .buttonStyle(TactilePressStyle())
                             .accessibilityLabel("\(choice.label): \(decision.title)")
@@ -724,10 +1115,10 @@ struct PopoverView: View {
                                         .font(.system(size: 11.5, weight: .medium))
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(P.ink2)
+                                .foregroundStyle(P.ink)
                                 .padding(.horizontal, 9)
                                 .frame(height: 28)
-                                .glassControlFace(elevated: true, cornerRadius: Theme.Radius.button)
+                                .glassControlFace(elevated: true, cornerRadius: decisionRadius)
                             }
                             .buttonStyle(TactilePressStyle())
                             .accessibilityLabel("Open proof for \(decision.title)")
@@ -735,18 +1126,694 @@ struct PopoverView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
+                .padding(PopoverCoordinatorMetrics.decisionInset)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassControlFace(elevated: hasPending, hovered: !hasPending && coordinatorHovered, cornerRadius: Theme.Radius.card)
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                .strokeBorder(hasPending ? P.canopy.opacity(0.45) : Color.clear, lineWidth: 0.75)
-                .allowsHitTesting(false)
+        .clipShape(RoundedRectangle(cornerRadius: PopoverCoordinatorMetrics.cardRadius, style: .continuous))
+        .glassControlFace(
+            elevated: hasPending || coordinatorChatExpanded,
+            hovered: !hasPending && !coordinatorChatExpanded && coordinatorHovered,
+            cornerRadius: PopoverCoordinatorMetrics.cardRadius
         )
+        .clipShape(RoundedRectangle(cornerRadius: PopoverCoordinatorMetrics.cardRadius, style: .continuous))
         .animation(Theme.Motion.snappy, value: state.pendingDecisions)
+    }
+
+    private func sendInlineChatMessage(_ raw: String? = nil) {
+        let text = (raw ?? inlineChatDraft).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if raw == nil {
+            inlineChatDraft = ""
+            mentionPickerForcedOpen = false
+            mentionPickerSuppressed = false
+            mentionHighlightedIndex = 0
+        }
+        state.ask(text)
+    }
+
+    /// All live actors (plus Coordinator) formatted as `@mention` candidates with overlapping Avatar + AI Model icons.
+    var mentionCandidates: [InlineMentionOption] {
+        let visible = liveAgents.visible
+        let avatarMap = Self.distinctAvatarKeys(for: visible)
+        var options: [InlineMentionOption] = []
+        var seenNames = Set<String>()
+
+        let coordName = state.coordinatorDisplayName
+        let coordKey = coordName.lowercased()
+        let coordProvider = state.resolvedCoordinatorProvider
+        let coordSubtitle: String = {
+            if coordName.caseInsensitiveCompare(CoordinatorIdentity.defaultName) != .orderedSame {
+                return "Coordinator"
+            }
+            if let p = coordProvider?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+                return p.prefix(1).uppercased() + p.dropFirst()
+            }
+            return "Ready"
+        }()
+        seenNames.insert(coordKey)
+        options.append(
+            InlineMentionOption(
+                id: "mention:coordinator",
+                name: coordName,
+                avatarKey: coordinatorAvatarKey,
+                provider: coordProvider,
+                status: (state.coordinatorActor?.speaking ?? false) ? .speaking : .idle,
+                subtitle: coordSubtitle,
+                isCoordinator: true
+            )
+        )
+
+        for actor in visible {
+            let short = ActiveActors.shortName(for: actor.name).trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = short.isEmpty ? actor.name : short
+            let key = displayName.lowercased()
+            guard !displayName.isEmpty, !seenNames.contains(key) else { continue }
+            seenNames.insert(key)
+            let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle: String? = {
+                if let work, !work.isEmpty { return work }
+                return ActiveActors.isOnCall(actor) ? "On the call" : "Ready"
+            }()
+            options.append(
+                InlineMentionOption(
+                    id: "mention:\(actor.id)",
+                    name: displayName,
+                    avatarKey: avatarMap[actor.id] ?? Self.avatarIdentityKey(for: actor),
+                    provider: ActiveActors.provider(for: actor, fallback: nil),
+                    status: ActiveActors.status(for: actor),
+                    subtitle: subtitle,
+                    isCoordinator: false
+                )
+            )
+        }
+        return options
+    }
+
+    private var activeMentionQuery: InlineMentionParser.ActiveQuery? {
+        InlineMentionParser.activeQuery(in: inlineChatDraft)
+    }
+
+    private var filteredMentionOptions: [InlineMentionOption] {
+        let query = activeMentionQuery?.query ?? ""
+        return InlineMentionParser.filter(mentionCandidates, query: query)
+    }
+
+    private var isMentionPickerVisible: Bool {
+        guard coordinatorChatExpanded, !mentionPickerSuppressed else { return false }
+        let triggered = mentionPickerForcedOpen || activeMentionQuery != nil
+        return triggered && !filteredMentionOptions.isEmpty
+    }
+
+    private func dismissMentionPicker() {
+        mentionPickerForcedOpen = false
+        mentionPickerSuppressed = activeMentionQuery != nil
+        mentionHighlightedIndex = 0
+        mentionHoveredIndex = nil
+    }
+
+    private func toggleMentionPickerButton() {
+        if isMentionPickerVisible {
+            dismissMentionPicker()
+            if inlineChatDraft.hasSuffix(" @") {
+                inlineChatDraft.removeLast(2)
+            } else if inlineChatDraft == "@" {
+                inlineChatDraft = ""
+            }
+            return
+        }
+        mentionPickerSuppressed = false
+        mentionPickerForcedOpen = true
+        mentionHighlightedIndex = 0
+        inlineChatDraft = InlineMentionParser.insertTrigger(into: inlineChatDraft)
+        inlineComposerFocused = true
+    }
+
+    private func selectMentionOption(_ option: InlineMentionOption) {
+        inlineChatDraft = InlineMentionParser.insert(option, into: inlineChatDraft)
+        mentionPickerForcedOpen = false
+        mentionPickerSuppressed = false
+        mentionHighlightedIndex = 0
+        mentionHoveredIndex = nil
+        inlineComposerFocused = true
+    }
+
+    @ViewBuilder
+    private func inlineCoordinatorChatBody(coordinatorName: String) -> some View {
+        let isActiveMic = state.listening || isLiveOn
+        let speaker = speakingActor
+        let waveActive = isActiveMic || speaker != nil
+        let canSend = !inlineChatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let placeholder = "Message \(coordinatorName) or @mention..."
+        let isCustomHeight = activeCustomHeight != nil
+
+        VStack(alignment: .leading, spacing: 6) {
+            if state.coordinatorMessages.isEmpty && state.coordinatorWorkingState == .idle {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Ask \(coordinatorName) anything, or speak hands-free.")
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(P.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        ForEach(["Status check", "Pending calls"], id: \.self) { prompt in
+                            Button {
+                                sendInlineChatMessage(
+                                    prompt == "Status check"
+                                        ? "What's running across connected agents right now?"
+                                        : "Summarize any pending decisions or blockers."
+                                )
+                            } label: {
+                                Text(prompt)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(P.ink2)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 24)
+                                    .background(
+                                        BorderlessTonalGlassWell(cornerRadius: Theme.Radius.button, lifted: true)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+                            }
+                            .buttonStyle(TactilePressStyle())
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.top, 4)
+                if isCustomHeight {
+                    Spacer(minLength: 0)
+                }
+            } else {
+                let visibleMessages = Array(state.coordinatorMessages.suffix(20))
+                let workingState = state.coordinatorWorkingState
+                let workingAnchorID = "coordinator-working-pill"
+                let bubbleRadius = PopoverCoordinatorMetrics.composerTrayRadius
+                let messageList = VStack(alignment: .leading, spacing: 7) {
+                    ForEach(visibleMessages) { msg in
+                        HStack(alignment: .top, spacing: 6) {
+                            if msg.isUser {
+                                Spacer(minLength: 28)
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                        if msg.modality == "voice" {
+                                            Image(systemName: "waveform")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(msg.speakerVerified ? P.landed.opacity(0.85) : P.ink3)
+                                                .accessibilityHidden(true)
+                                        }
+                                        if msg.partial && msg.modality == "voice" {
+                                            FluidBlurStreamingText(
+                                                text: msg.text,
+                                                isStreaming: true,
+                                                fontSize: 12.5,
+                                                textColor: P.ink,
+                                                reduceMotion: reduceMotion || shotStatic
+                                            )
+                                        } else {
+                                            Text(msg.partial ? "\(msg.text) …" : msg.text)
+                                                .font(.system(size: 12.5, weight: .regular))
+                                                .foregroundStyle(P.ink)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        BorderlessTonalGlassWell(cornerRadius: bubbleRadius, lifted: true)
+                                    )
+                                    .textSelection(.enabled)
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel({
+                                        if msg.modality == "voice" {
+                                            let who = msg.speakerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                                            let prefix = msg.speakerVerified && !who.isEmpty ? "Voice from \(who)" : "Voice message"
+                                            return "\(prefix): \(msg.text)"
+                                        }
+                                        return msg.text
+                                    }())
+
+                                    if msg.stayedQuiet {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 8.5, weight: .semibold))
+                                                .foregroundStyle(P.ink3)
+                                                .accessibilityHidden(true)
+                                            Text("Heard · staying quiet")
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundStyle(P.ink3)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.trailing, 3)
+                                        .transition(.opacity)
+                                        .accessibilityElement(children: .combine)
+                                        .accessibilityLabel("Heard, staying quiet")
+                                    }
+                                }
+                            } else {
+                                ActorIdentityStack(
+                                    actorId: coordinatorAvatarKey,
+                                    size: 18,
+                                    status: .idle,
+                                    speechLevel: 0,
+                                    provider: state.resolvedCoordinatorProvider
+                                )
+                                .padding(.top, 3)
+                                Group {
+                                    if msg.partial {
+                                        FluidBlurStreamingText(
+                                            text: msg.text,
+                                            isStreaming: true,
+                                            fontSize: 12.5,
+                                            textColor: P.ink,
+                                            reduceMotion: reduceMotion || shotStatic
+                                        )
+                                    } else {
+                                        Text(msg.text)
+                                            .font(.system(size: 12.5, weight: .regular))
+                                            .foregroundStyle(P.ink)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(
+                                    BorderlessTonalGlassWell(cornerRadius: bubbleRadius, lifted: false)
+                                )
+                                .textSelection(.enabled)
+                                Spacer(minLength: 16)
+                            }
+                        }
+                        .id(msg.id)
+                    }
+
+                    if workingState != .idle {
+                        HStack(alignment: .center, spacing: 6) {
+                            ActorIdentityStack(
+                                actorId: coordinatorAvatarKey,
+                                size: 18,
+                                status: workingState.isActive ? .working : .idle,
+                                speechLevel: 0,
+                                provider: state.resolvedCoordinatorProvider
+                            )
+                            CoordinatorThreadWorkingPill(
+                                workingState: workingState,
+                                reduceMotion: reduceMotion || shotStatic,
+                                onStop: { state.stop() },
+                                onRetry: { state.retryLastCoordinatorTurn() }
+                            )
+                            Spacer(minLength: 8)
+                        }
+                        .id(workingAnchorID)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
+                if shotStatic {
+                    messageList
+                        .modifier(
+                            ChatStreamScrollFadeModifier(
+                                staticTopProgress: visibleMessages.count > 2 ? 1.0 : 0.0,
+                                staticBottomProgress: 0.0
+                            )
+                        )
+                    if isCustomHeight {
+                        Spacer(minLength: 0)
+                    }
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            messageList
+                                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { h in
+                                    if abs(h - chatThreadHeight) > 0.5 {
+                                        chatThreadHeight = h
+                                    }
+                                }
+                        }
+                        .frame(
+                            minHeight: isCustomHeight ? 72 : nil,
+                            idealHeight: isCustomHeight ? nil : min(max(chatThreadHeight, 44), 156),
+                            maxHeight: isCustomHeight ? .infinity : min(max(chatThreadHeight, 44), 156)
+                        )
+                        .scrollBounceBehavior(.basedOnSize)
+                        .modifier(ChatStreamScrollFadeModifier())
+                        .onAppear {
+                            let target = workingState != .idle ? workingAnchorID : visibleMessages.last?.id
+                            if let target {
+                                proxy.scrollTo(target, anchor: .bottom)
+                            }
+                        }
+                        .onChange(of: state.coordinatorMessages.count) { _, _ in
+                            let target = state.coordinatorWorkingState != .idle ? workingAnchorID : state.coordinatorMessages.last?.id
+                            if let target {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    proxy.scrollTo(target, anchor: .bottom)
+                                }
+                            }
+                        }
+                        .onChange(of: state.coordinatorWorkingState) { _, next in
+                            let target = next != .idle ? workingAnchorID : state.coordinatorMessages.last?.id
+                            if let target {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    proxy.scrollTo(target, anchor: .bottom)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Real HTTP/network error notice when typed Coordinator dispatch fails.
+            if let dispatchError = state.coordinatorDispatchError, !dispatchError.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(P.cutaway)
+                        .accessibilityHidden(true)
+                    Text(dispatchError)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(P.cutaway)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: PopoverCoordinatorMetrics.composerTrayRadius, style: .continuous)
+                        .fill(P.cutaway.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                )
+            }
+
+            // Voice Wavelength Emanation: live partial spoken words bloom softly upward right above the wavelength bar.
+            if isActiveMic && !state.liveVoicePartialText.isEmpty {
+                VoiceWavelengthEmanationStrip(
+                    text: state.liveVoicePartialText,
+                    reduceMotion: reduceMotion || shotStatic
+                )
+                .clipped()
+                .transition(.opacity)
+            }
+
+            // Native Screen Look @mention picker directly above the rounded composer tray
+            // Concentric geometry: outer card 12pt - 4pt inset = inner row 8pt.
+            if isMentionPickerVisible {
+                inlineMentionPickerDropdown(options: filteredMentionOptions)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            // Unified Screen Look rounded composer container:
+            // - Borderless tonal Liquid Glass well (zero flat stroke borders)
+            // - Real 3D tactile Liquid Glass controls matching FooterLiveButton
+            // - Exact concentric ladder: 16pt card - 4pt inset = 12pt tray; 12pt tray - 4pt inset = 8pt buttons
+            inlineCoordinatorComposer(
+                coordinatorName: coordinatorName,
+                placeholder: placeholder,
+                isActiveMic: isActiveMic,
+                waveActive: waveActive,
+                canSend: canSend
+            )
+        }
+        .padding(PopoverCoordinatorMetrics.chatBodyInset)
+        .frame(maxHeight: isCustomHeight ? .infinity : nil, alignment: .top)
+        .onChange(of: inlineChatDraft) { _, newValue in
+            mentionPickerSuppressed = false
+            mentionHighlightedIndex = 0
+            if InlineMentionParser.activeQuery(in: newValue) == nil {
+                mentionPickerForcedOpen = false
+            }
+        }
+        .animation(Theme.Motion.snappy, value: isMentionPickerVisible)
+    }
+
+    @ViewBuilder
+    private func inlineMentionPickerDropdown(options: [InlineMentionOption]) -> some View {
+        let clampedHighlight = min(max(0, mentionHighlightedIndex), max(0, options.count - 1))
+        let outerRadius = PopoverCoordinatorMetrics.mentionOuterRadius // 12pt
+        let inset = PopoverCoordinatorMetrics.mentionInset // 4pt
+        let innerRadius = PopoverCoordinatorMetrics.mentionRowRadius // 8pt
+
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("Mention")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(P.ink3)
+                Spacer(minLength: 6)
+                Text("↑↓ · ↵")
+                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(P.ink3)
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 2)
+            .padding(.bottom, 2)
+
+            ForEach(Array(options.prefix(6).enumerated()), id: \.element.id) { index, option in
+                let isHighlighted = index == clampedHighlight || mentionHoveredIndex == index
+                Button {
+                    selectMentionOption(option)
+                } label: {
+                    HStack(spacing: 8) {
+                        ActorIdentityStack(
+                            actorId: option.avatarKey,
+                            size: 20,
+                            status: option.status,
+                            speechLevel: 0,
+                            provider: option.provider
+                        )
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(option.name)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(P.ink)
+                                .lineLimit(1)
+                            if let subtitle = option.subtitle, !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.system(size: 10.5, weight: .regular))
+                                    .foregroundStyle(P.ink3)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if index == clampedHighlight {
+                            Text("↵")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(P.ink3)
+                                .padding(.horizontal, 4)
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
+                            .fill(isHighlighted ? P.glassHover : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    if hovering {
+                        mentionHoveredIndex = index
+                        mentionHighlightedIndex = index
+                    } else if mentionHoveredIndex == index {
+                        mentionHoveredIndex = nil
+                    }
+                }
+                .accessibilityLabel("Mention \(option.name)")
+            }
+        }
+        .padding(inset)
+        .background(
+            RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+                .fill(P.popoverGlassBacking)
+        )
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.34 : 0.12), radius: 12, x: 0, y: 4)
+    }
+
+    @ViewBuilder
+    private func inlineCoordinatorComposer(
+        coordinatorName: String,
+        placeholder: String,
+        isActiveMic: Bool,
+        waveActive: Bool,
+        canSend: Bool
+    ) -> some View {
+        let trayRadius = PopoverCoordinatorMetrics.composerTrayRadius // 12pt (16pt card - 4pt inset)
+        let railInset = PopoverCoordinatorMetrics.composerRailInset // 4pt equal corner inset
+        let buttonRadius = PopoverCoordinatorMetrics.composerButtonRadius // 8pt (12pt tray - 4pt inset)
+        let buttonSize: CGFloat = 28
+
+        VStack(alignment: .leading, spacing: 4) {
+            // Top text input row: crisp 13.5pt type, placeholder "Message Coordinator or @mention..."
+            Group {
+                if shotStatic {
+                    Text(inlineChatDraft.isEmpty ? placeholder : inlineChatDraft)
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(inlineChatDraft.isEmpty ? P.ink3 : P.ink)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                } else {
+                    TextField(placeholder, text: $inlineChatDraft, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(P.ink)
+                        .lineLimit(1...4)
+                        .focused($inlineComposerFocused)
+                        .onSubmit {
+                            if isMentionPickerVisible {
+                                let opts = filteredMentionOptions
+                                let idx = min(max(0, mentionHighlightedIndex), max(0, opts.count - 1))
+                                if idx < opts.count {
+                                    selectMentionOption(opts[idx])
+                                }
+                            } else {
+                                sendInlineChatMessage()
+                            }
+                        }
+                        .onKeyPress(.downArrow) {
+                            guard isMentionPickerVisible else { return .ignored }
+                            let count = min(filteredMentionOptions.count, 6)
+                            guard count > 0 else { return .ignored }
+                            mentionHighlightedIndex = (mentionHighlightedIndex + 1) % count
+                            return .handled
+                        }
+                        .onKeyPress(.upArrow) {
+                            guard isMentionPickerVisible else { return .ignored }
+                            let count = min(filteredMentionOptions.count, 6)
+                            guard count > 0 else { return .ignored }
+                            mentionHighlightedIndex = (mentionHighlightedIndex - 1 + count) % count
+                            return .handled
+                        }
+                        .onKeyPress(.escape) {
+                            guard isMentionPickerVisible else { return .ignored }
+                            dismissMentionPicker()
+                            return .handled
+                        }
+                        .onKeyPress(.return) {
+                            guard isMentionPickerVisible else { return .ignored }
+                            let opts = filteredMentionOptions
+                            let idx = min(max(0, mentionHighlightedIndex), max(0, opts.count - 1))
+                            if idx < opts.count {
+                                selectMentionOption(opts[idx])
+                                return .handled
+                            }
+                            return .ignored
+                        }
+                        .accessibilityLabel(placeholder)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 9)
+            .padding(.bottom, 4)
+
+            // Bottom action row INSIDE the borderless tonal Liquid Glass composer container
+            HStack(spacing: 6) {
+                if isActiveMic {
+                    // Left: [ ✕ ] Cancel voice (real 3D tactile Liquid Glass face)
+                    Button {
+                        state.cancelDeskVoice()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(composerCancelHovered ? P.ink : P.ink2)
+                            .frame(width: buttonSize, height: buttonSize)
+                            .glassControlFace(elevated: true, hovered: composerCancelHovered, cornerRadius: buttonRadius)
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .onHover { composerCancelHovered = $0 }
+                    .accessibilityLabel("Cancel voice")
+                    .xdiveTooltip("Cancel voice without sending")
+
+                    // Center: Glowing Screen Look Threads wavelength prism ribbon inside the composer
+                    PopoverLiveWaveView(
+                        meter: state.overlay.model.audioMeter,
+                        active: waveActive,
+                        shortcutWords: state.companion.talk.words,
+                        reduceMotion: reduceMotion,
+                        shotStatic: shotStatic,
+                        height: buttonSize
+                    ) {
+                        state.stopDeskVoice()
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    // Right: [ ■ ] 3D tactile destructive-red Liquid Glass Stop button
+                    Button {
+                        state.stopDeskVoice()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .frame(width: buttonSize, height: buttonSize)
+                            .destructiveButtonFace(hovered: composerStopHovered, cornerRadius: buttonRadius)
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .onHover { composerStopHovered = $0 }
+                    .accessibilityLabel("Stop live voice")
+                    .xdiveTooltip("Stop live voice")
+                } else {
+                    // Left: [ @ ] Mention button (real 3D tactile Liquid Glass face)
+                    Button {
+                        toggleMentionPickerButton()
+                    } label: {
+                        Image(systemName: "at")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(isMentionPickerVisible ? P.canopy : (composerMentionHovered ? P.ink : P.ink2))
+                            .frame(width: buttonSize, height: buttonSize)
+                            .glassControlFace(elevated: true, hovered: composerMentionHovered, cornerRadius: buttonRadius)
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .onHover { composerMentionHovered = $0 }
+                    .accessibilityLabel("Mention a teammate")
+                    .xdiveTooltip("Mention an active actor (@)")
+
+                    Spacer(minLength: 6)
+
+                    // Right: Voice mic button (real 3D tactile Liquid Glass face) + [ ↑ ] Send button
+                    Button {
+                        state.startDeskHandsFreeVoice()
+                    } label: {
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(composerMicHovered ? P.ink : P.ink2)
+                            .frame(width: buttonSize, height: buttonSize)
+                            .glassControlFace(elevated: true, hovered: composerMicHovered, cornerRadius: buttonRadius)
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .onHover { composerMicHovered = $0 }
+                    .accessibilityLabel("Talk hands-free")
+                    .xdiveTooltip("Talk hands-free (auto-sends when you pause)")
+
+                    Button {
+                        sendInlineChatMessage()
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(canSend ? P.buttonPrimaryText : P.ink3)
+                            .frame(width: buttonSize, height: buttonSize)
+                            .background {
+                                if canSend {
+                                    TactileButtonFace(primary: true, pressed: false, cornerRadius: buttonRadius)
+                                } else {
+                                    BorderlessTonalGlassWell(cornerRadius: buttonRadius, lifted: true)
+                                }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: buttonRadius, style: .continuous))
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send message")
+                }
+            }
+            .padding(.horizontal, railInset)
+            .padding(.bottom, railInset)
+            .padding(.top, 2)
+        }
+        .background(
+            BorderlessTonalGlassWell(cornerRadius: trayRadius, focused: inlineComposerFocused)
+        )
     }
 
     // MARK: - Living Signal Ribbon (velvety Siri-silk wave with generous vertical breathing room)
@@ -767,12 +1834,10 @@ struct PopoverView: View {
             reduceMotion: reduceMotion,
             shotStatic: shotStatic
         ) {
-            if isLiveOn {
-                state.setLive(false)
-            } else if state.listening {
-                state.stopListening()
+            if isLiveOn || state.listening {
+                state.stopDeskVoice()
             } else {
-                state.startListening()
+                state.startDeskHandsFreeVoice()
             }
         }
     }
@@ -1265,8 +2330,51 @@ struct PopoverView: View {
 
     // MARK: - Single Calm Footer Row (teammate chips on left + Live / Talk button on right)
 
+    /// Clean plain human tooltip copy for the `Live` footer toggle (never exposes raw internal engine strings).
+    static func liveButtonTooltip(isLiveOn: Bool) -> String {
+        isLiveOn ? "Live mode on — click to stop" : "Talk while xdive watches and acts"
+    }
+
+    /// Clean plain human tooltip copy for YOUR microphone mute button.
+    static func micMuteTooltip(isMicMuted: Bool) -> String {
+        isMicMuted ? "Unmute your mic" : "Mute your mic"
+    }
+
+    /// Clean plain human tooltip copy for the AI speaker / voice + sound effects mixer button.
+    static func speakerMixerTooltip(voiceMuted: Bool, sfxMuted: Bool) -> String {
+        if voiceMuted && sfxMuted {
+            return "AI voice & sound effects muted — click to adjust"
+        }
+        return "Adjust AI voice & sound effects"
+    }
+
     var footer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let voiceMuted = state.voiceMuted || state.voiceVolume <= 0.001
+        let sfxMuted = !soundEngine.enabled || soundEngine.packID == SoundFeedbackEngine.silentPackID || soundEngine.volume <= 0.001
+        let allOutputMuted = voiceMuted && sfxMuted
+        let sfxMutedBinding = Binding<Bool>(
+            get: { !soundEngine.enabled || soundEngine.packID == SoundFeedbackEngine.silentPackID || soundEngine.volume <= 0.001 },
+            set: { nextMuted in
+                soundEngine.enabled = !nextMuted
+                if !nextMuted && soundEngine.packID == SoundFeedbackEngine.silentPackID {
+                    soundEngine.packID = SoundFeedbackEngine.defaultPackID
+                }
+            }
+        )
+
+        return VStack(alignment: .leading, spacing: 8) {
+            if audioMixerExpanded {
+                ScreenLookAudioMixerPanel(
+                    voiceMuted: $state.voiceMuted,
+                    voiceVolume: $state.voiceVolume,
+                    sfxMuted: sfxMutedBinding,
+                    sfxVolume: $soundEngine.volume,
+                    isSpeakingNow: speakingActor != nil,
+                    onSkipCurrentReply: { state.stopSpeakingNow() }
+                )
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
             HStack(spacing: 6) {
                 if !liveAgents.visible.isEmpty {
                     TeammatesView(
@@ -1279,9 +2387,11 @@ struct PopoverView: View {
                         installedHarnesses: installedHarnesses,
                         loadingHarnesses: loadingHarnesses,
                         inviteCopied: inviteCopied,
+                        mutedActorIDs: state.mutedActorIDs,
                         onLoadHarnesses: { actor in loadInstalledHarnesses(for: actor) },
                         onOpenIn: { actor, harness in openActor(actor, in: harness) },
                         onSendMessage: { actor, text in await sendMessage(to: actor, text: text) },
+                        onToggleMute: { actor in state.toggleMute(for: actor) },
                         onInvite: { _ in copyInviteAndAttach() },
                         onLeave: { leaveCall(for: $0) },
                         onRename: { state.promptRenameActor($0) },
@@ -1307,7 +2417,7 @@ struct PopoverView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .layoutPriority(0)
                 } else {
-                    Text("Hold \(state.companion.talk.display) to talk")
+                    Text("No teammates connected")
                         .font(.system(size: 11.5, weight: .regular))
                         .foregroundStyle(P.ink3)
                         .lineLimit(1)
@@ -1316,11 +2426,51 @@ struct PopoverView: View {
                         .layoutPriority(0)
                 }
 
+                // Separate Microphone mute toggle (mutes YOUR mic only)
+                Button {
+                    state.toggleMicMute()
+                } label: {
+                    Image(systemName: state.isMicMuted ? "mic.slash.fill" : "mic.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(state.isMicMuted ? P.cutaway : (micMuteHovered ? P.ink : P.ink2))
+                        .frame(width: 28, height: 28)
+                        .glassControlFace(elevated: state.isMicMuted, hovered: micMuteHovered, cornerRadius: Theme.Radius.button)
+                }
+                .buttonStyle(TactilePressStyle())
+                .onHover { micMuteHovered = $0 }
+                .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
+                .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
+                .fixedSize()
+                .layoutPriority(1)
+
+                // Separate Speaker / Audio Mixer toggle (AI Voice + Sound Effects)
+                Button {
+                    let next = !audioMixerExpanded
+                    if next {
+                        XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+                    }
+                    withAnimation(Theme.Motion.snappy) {
+                        audioMixerExpanded = next
+                    }
+                } label: {
+                    Image(systemName: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(allOutputMuted ? P.cutaway : (audioMixerExpanded || speakerMixerHovered ? P.ink : P.ink2))
+                        .frame(width: 28, height: 28)
+                        .glassControlFace(elevated: audioMixerExpanded || allOutputMuted, hovered: speakerMixerHovered, cornerRadius: Theme.Radius.button)
+                }
+                .buttonStyle(TactilePressStyle())
+                .onHover { speakerMixerHovered = $0 }
+                .xdiveTooltip(audioMixerExpanded ? nil : Self.speakerMixerTooltip(voiceMuted: voiceMuted, sfxMuted: sfxMuted))
+                .accessibilityLabel("Adjust AI voice and sound effects")
+                .fixedSize()
+                .layoutPriority(1)
+
                 FooterLiveButton(
                     icon: "waveform",
                     label: isLiveOn ? "Live" : "Talk",
                     active: isLiveOn,
-                    tooltip: isLiveOn ? (state.liveDetail ?? "Live voice is on — click to stop") : "Talk while xdive watches and acts"
+                    tooltip: Self.liveButtonTooltip(isLiveOn: isLiveOn)
                 ) {
                     state.setLive(!isLiveOn)
                 }
@@ -1371,6 +2521,7 @@ struct PopoverLiveWaveView: View {
     let shortcutWords: String
     let reduceMotion: Bool
     let shotStatic: Bool
+    var height: CGFloat = 40
     let onTap: () -> Void
 
     var body: some View {
@@ -1396,7 +2547,7 @@ struct PopoverLiveWaveView: View {
                     signal: bands,
                     colors: LivingSignalPalette.screenLookPrism,
                     active: active,
-                    compact: false,
+                    compact: height <= 32,
                     time: t,
                     ribbonCount: 14,
                     reduceMotion: reduceMotion,
@@ -1405,7 +2556,7 @@ struct PopoverLiveWaveView: View {
                 .frame(maxWidth: .infinity)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 40)
+            .frame(height: height)
             .contentShape(Rectangle())
         }
         .buttonStyle(TactilePressStyle())
@@ -1511,18 +2662,32 @@ private struct CompactHeaderIconButton: View {
     let tooltip: String
     var shortcut: String? = nil
     var destructive = false
+    var mutedAlert = false
+    var isActive = false
     let action: () -> Void
     @ViewState private var hovered = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(destructive && hovered ? P.cutaway : (hovered ? P.ink : P.ink2))
+                .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(
+                    mutedAlert
+                        ? P.cutaway
+                        : (isActive
+                            ? P.canopy
+                            : (destructive && hovered ? P.cutaway : (hovered ? P.ink : P.ink2)))
+                )
                 .frame(width: 24, height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                        .fill(hovered ? (destructive ? P.cutaway.opacity(0.12) : P.glassHover) : Color.clear)
+                        .fill(
+                            mutedAlert
+                                ? P.cutaway.opacity(hovered ? 0.18 : 0.11)
+                                : (isActive
+                                    ? P.canopy.opacity(hovered ? 0.18 : 0.12)
+                                    : (hovered ? (destructive ? P.cutaway.opacity(0.12) : P.glassHover) : Color.clear))
+                        )
                 )
                 .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
         }
@@ -1533,13 +2698,265 @@ private struct CompactHeaderIconButton: View {
     }
 }
 
-/// Live horizontal arrow-caret and dock/floating anchor shared between `AppDelegate`'s borderless
-/// `PopoverPanel` and SwiftUI `PopoverView` so clamping near display edges or tearing off into
-/// a floating panel updates seamlessly without tearing down the view hierarchy.
+/// Live horizontal arrow-caret, dock/floating anchor, and live user resize dimensions
+/// shared between `AppDelegate`'s borderless `PopoverPanel` and SwiftUI `PopoverView`
+/// so clamping near display edges, tearing off, or edge-resizing updates seamlessly without
+/// tearing down the view hierarchy.
 final class PopoverAnchorState: ObservableObject {
     @Published var arrowOffsetX: CGFloat?
     @Published var isFloating: Bool = false
     @Published var isNearRedockZone: Bool = false
+    @Published var customWidth: CGFloat?
+    @Published var customHeight: CGFloat?
+    var isMentionPickerOpen: Bool = false
+    var onDismissMentionPicker: (() -> Void)?
+}
+
+/// Whisper-quiet diagonal micro-grip indicator in the bottom-right corner of the resizable popover.
+private struct PopoverResizeCornerGlyph: View {
+    let hovered: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            var path = Path()
+            path.move(to: CGPoint(x: size.width - 1.5, y: size.height - 7.5))
+            path.addLine(to: CGPoint(x: size.width - 7.5, y: size.height - 1.5))
+            path.move(to: CGPoint(x: size.width - 1.5, y: size.height - 3.5))
+            path.addLine(to: CGPoint(x: size.width - 3.5, y: size.height - 1.5))
+            ctx.stroke(
+                path,
+                with: .color(hovered ? P.ink2.opacity(0.85) : P.ink3.opacity(0.45)),
+                style: StrokeStyle(lineWidth: 1.1, lineCap: .round)
+            )
+        }
+        .frame(width: 10, height: 10)
+    }
+}
+
+/// First-mouse AppKit edge/corner resize hit-target for borderless `PopoverPanel`.
+/// Sets the appropriate macOS resize cursor on hover and runs an `NSEvent` tracking loop
+/// so dragging left/right/bottom edges or bottom corners resizes smoothly while keeping
+/// the top caret anchored beneath the menu-bar icon.
+final class PopoverResizeEdgeNSView: NSView {
+    var edge: PopoverResizeEdge = .bottomRight
+    var onResizeChanged: ((PopoverResizeEdge, CGPoint) -> Void)?
+    var onResizeEnded: (() -> Void)?
+    var onResetSize: (() -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
+    private var trackingAreaRef: NSTrackingArea?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    private func resizeCursor() -> NSCursor {
+        switch edge {
+        case .left, .right:
+            return .resizeLeftRight
+        case .bottom:
+            return .resizeUpDown
+        case .bottomLeft:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .bottomLeft, directions: .all)
+            }
+            return .crosshair
+        case .bottomRight:
+            if #available(macOS 15.0, *) {
+                return .frameResize(position: .bottomRight, directions: .all)
+            }
+            return .crosshair
+        }
+    }
+
+    override func resetCursorRects() {
+        discardCursorRects()
+        addCursorRect(bounds, cursor: resizeCursor())
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        resizeCursor().set()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        resizeCursor().set()
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        NSCursor.arrow.set()
+        onHoverChanged?(false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else {
+            super.mouseDown(with: event)
+            return
+        }
+        if event.clickCount == 2 {
+            onResetSize?()
+            return
+        }
+        guard let onResizeChanged else {
+            super.mouseDown(with: event)
+            return
+        }
+        let panel = window as? PopoverPanel
+        panel?.beginUserResize()
+        resizeCursor().push()
+        defer {
+            NSCursor.pop()
+            panel?.endUserResize()
+        }
+
+        let startScreenPoint = NSEvent.mouseLocation
+        onResizeChanged(edge, startScreenPoint)
+
+        window.trackEvents(
+            matching: [.leftMouseDragged, .leftMouseUp],
+            timeout: NSEvent.foreverDuration,
+            mode: .eventTracking
+        ) { nextEvent, stop in
+            guard let nextEvent else { return }
+            switch nextEvent.type {
+            case .leftMouseDragged:
+                onResizeChanged(self.edge, NSEvent.mouseLocation)
+            case .leftMouseUp:
+                self.onResizeEnded?()
+                stop.pointee = true
+            default:
+                break
+            }
+        }
+    }
+}
+
+private struct PopoverResizeEdgeHandle: NSViewRepresentable {
+    let edge: PopoverResizeEdge
+    let onResizeChanged: (PopoverResizeEdge, CGPoint) -> Void
+    let onResizeEnded: (() -> Void)?
+    let onResetSize: (() -> Void)?
+    var onHoverChanged: ((Bool) -> Void)? = nil
+
+    func makeNSView(context: Context) -> PopoverResizeEdgeNSView {
+        let v = PopoverResizeEdgeNSView(frame: .zero)
+        v.edge = edge
+        v.onResizeChanged = onResizeChanged
+        v.onResizeEnded = onResizeEnded
+        v.onResetSize = onResetSize
+        v.onHoverChanged = onHoverChanged
+        return v
+    }
+
+    func updateNSView(_ nsView: PopoverResizeEdgeNSView, context: Context) {
+        nsView.edge = edge
+        nsView.onResizeChanged = onResizeChanged
+        nsView.onResizeEnded = onResizeEnded
+        nsView.onResetSize = onResetSize
+        nsView.onHoverChanged = onHoverChanged
+    }
+}
+
+/// Overlay installing slim invisible resize edges (left, right, bottom) and bottom corner
+/// targets along the perimeter of `PopoverView`.
+private struct PopoverResizeHandlesOverlay: View {
+    let topInset: CGFloat
+    let onResizeChanged: (PopoverResizeEdge, CGPoint) -> Void
+    let onResizeEnded: (() -> Void)?
+    let onResetSize: (() -> Void)?
+    let onCornerHoverChanged: (Bool) -> Void
+
+    private let edgeThickness: CGFloat = 6
+    private let cornerSize: CGFloat = 14
+
+    var body: some View {
+        ZStack {
+            // Left edge
+            HStack {
+                PopoverResizeEdgeHandle(
+                    edge: .left,
+                    onResizeChanged: onResizeChanged,
+                    onResizeEnded: onResizeEnded,
+                    onResetSize: onResetSize
+                )
+                .frame(width: edgeThickness)
+                .padding(.top, topInset)
+                .padding(.bottom, cornerSize)
+                Spacer(minLength: 0)
+            }
+
+            // Right edge
+            HStack {
+                Spacer(minLength: 0)
+                PopoverResizeEdgeHandle(
+                    edge: .right,
+                    onResizeChanged: onResizeChanged,
+                    onResizeEnded: onResizeEnded,
+                    onResetSize: onResetSize
+                )
+                .frame(width: edgeThickness)
+                .padding(.top, topInset)
+                .padding(.bottom, cornerSize)
+            }
+
+            // Bottom edge
+            VStack {
+                Spacer(minLength: 0)
+                PopoverResizeEdgeHandle(
+                    edge: .bottom,
+                    onResizeChanged: onResizeChanged,
+                    onResizeEnded: onResizeEnded,
+                    onResetSize: onResetSize
+                )
+                .frame(height: edgeThickness)
+                .padding(.horizontal, cornerSize)
+            }
+
+            // Bottom-left corner
+            VStack {
+                Spacer(minLength: 0)
+                HStack {
+                    PopoverResizeEdgeHandle(
+                        edge: .bottomLeft,
+                        onResizeChanged: onResizeChanged,
+                        onResizeEnded: onResizeEnded,
+                        onResetSize: onResetSize
+                    )
+                    .frame(width: cornerSize, height: cornerSize)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            // Bottom-right corner
+            VStack {
+                Spacer(minLength: 0)
+                HStack {
+                    Spacer(minLength: 0)
+                    PopoverResizeEdgeHandle(
+                        edge: .bottomRight,
+                        onResizeChanged: onResizeChanged,
+                        onResizeEnded: onResizeEnded,
+                        onResetSize: onResetSize,
+                        onHoverChanged: onCornerHoverChanged
+                    )
+                    .frame(width: cornerSize, height: cornerSize)
+                }
+            }
+        }
+    }
 }
 
 /// AppKit `NSVisualEffectView` backdrop that accepts first mouse on inactive
@@ -1664,17 +3081,17 @@ private struct PopoverDragHandle: NSViewRepresentable {
     }
 }
 
-/// Host wrapper for `PopoverPanel`: relays live layout height changes back to
+/// Host wrapper for `PopoverPanel`: relays live layout size changes back to
 /// AppKit so the arrow tip stays pinned beneath the `X` menu-bar icon while
 /// macOS WindowServer (`panel.hasShadow = true`) casts a native unclipped shadow
 /// around `PopoverBubbleShape`'s alpha channel.
 struct PopoverPanelHostView: View {
     @ObservedObject var anchor: PopoverAnchorState
-    let buildContent: (CGFloat?, Bool, Bool) -> PopoverView
+    let buildContent: (CGFloat?, Bool, Bool, CGFloat?, CGFloat?) -> PopoverView
     let onSizeChange: (CGSize) -> Void
 
     var body: some View {
-        buildContent(anchor.arrowOffsetX, anchor.isFloating, anchor.isNearRedockZone)
+        buildContent(anchor.arrowOffsetX, anchor.isFloating, anchor.isNearRedockZone, anchor.customWidth, anchor.customHeight)
             .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
                 guard size.width > 0, size.height > 0 else { return }
                 onSizeChange(size)
@@ -1682,5 +3099,562 @@ struct PopoverPanelHostView: View {
             .padding(.top, PopoverPlacement.shadowTop)
             .padding(.bottom, PopoverPlacement.shadowBottom)
             .padding(.horizontal, PopoverPlacement.shadowHorizontal)
+    }
+}
+
+// MARK: - Live Coordinator Working / Thinking Shimmer Pills (Header + Chat Thread)
+
+/// Subtle Screen Look animated 3-dot pulse used inside Coordinator working pills.
+private struct CoordinatorPulseDots: View {
+    let phase: Double
+    let reduceMotion: Bool
+
+    var body: some View {
+        HStack(spacing: 2.5) {
+            ForEach(0..<3, id: \.self) { idx in
+                let offset = reduceMotion ? 0.65 : (0.32 + 0.68 * (0.5 + 0.5 * sin(phase * 4.2 - Double(idx) * 1.05)))
+                Circle()
+                    .fill(P.ink2.opacity(offset))
+                    .frame(width: 4, height: 4)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Subtle Screen Look shimmer sweep over active step copy (calm typography, zero neon glare).
+private struct CoordinatorShimmerLabel: View {
+    let text: String
+    let fontSize: CGFloat
+    let phase: Double
+    let reduceMotion: Bool
+
+    var body: some View {
+        let base = Text(text)
+            .font(.system(size: fontSize, weight: .medium))
+            .lineLimit(1)
+            .truncationMode(.tail)
+
+        if reduceMotion {
+            base.foregroundStyle(P.ink2)
+        } else {
+            let sweep = (phase * 0.65).truncatingRemainder(dividingBy: 1.0)
+            let lo = max(0.0, sweep - 0.24)
+            let mid = sweep
+            let hi = min(1.0, sweep + 0.24)
+            base
+                .foregroundStyle(P.ink2)
+                .overlay {
+                    LinearGradient(
+                        stops: [
+                            .init(color: P.ink2.opacity(0.0), location: lo),
+                            .init(color: P.ink.opacity(0.92), location: mid),
+                            .init(color: P.ink2.opacity(0.0), location: hi),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .mask(base)
+                }
+        }
+    }
+}
+
+/// Compact live working pill displayed directly in the Coordinator header row
+/// so the user immediately sees Coordinator activity even when inline chat is collapsed.
+private struct CoordinatorHeaderWorkingBadge: View {
+    let label: String
+    let startedAt: Date
+    let reduceMotion: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 : 1.0 / 24.0, paused: reduceMotion)) { context in
+            let elapsed = max(0.0, context.date.timeIntervalSince(startedAt))
+            let phase = reduceMotion ? 0.5 : context.date.timeIntervalSinceReferenceDate
+
+            HStack(spacing: 5) {
+                CoordinatorPulseDots(phase: phase, reduceMotion: reduceMotion)
+
+                CoordinatorShimmerLabel(
+                    text: label,
+                    fontSize: 10.5,
+                    phase: phase,
+                    reduceMotion: reduceMotion
+                )
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(0)
+
+                Text(String(format: "%.1fs", elapsed))
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(P.ink3)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: PopoverCoordinatorMetrics.headerBadgeRadius, style: .continuous)
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
+            )
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Coordinator working: \(label)")
+    }
+}
+
+/// Live activity row rendered directly at the bottom of the Coordinator chat thread while
+/// Coordinator is thinking/working — calm borderless tonal Liquid Glass shimmer row with
+/// a real 3D tactile destructive-red Stop button (exact concentric 10pt -> 4pt inset -> 6pt stop).
+private struct CoordinatorThreadWorkingPill: View {
+    let workingState: CoordinatorWorkingState
+    let reduceMotion: Bool
+    let onStop: () -> Void
+    let onRetry: () -> Void
+
+    @ViewState private var stopHovered = false
+
+    var body: some View {
+        let pillRadius = PopoverCoordinatorMetrics.workingPillRadius // 10pt
+        let pillInset = PopoverCoordinatorMetrics.workingPillInset // 4pt
+        let controlRadius = PopoverCoordinatorMetrics.workingPillStopRadius // 6pt
+
+        switch workingState {
+        case .idle:
+            EmptyView()
+
+        case .thinking(let label, let startedAt), .working(let label, let startedAt):
+            TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 : 1.0 / 24.0, paused: reduceMotion)) { context in
+                let elapsed = max(0.0, context.date.timeIntervalSince(startedAt))
+                let phase = reduceMotion ? 0.5 : context.date.timeIntervalSinceReferenceDate
+
+                HStack(spacing: 7) {
+                    CoordinatorPulseDots(phase: phase, reduceMotion: reduceMotion)
+
+                    CoordinatorShimmerLabel(
+                        text: label,
+                        fontSize: 12,
+                        phase: phase,
+                        reduceMotion: reduceMotion
+                    )
+
+                    Text(String(format: "%.1fs", elapsed))
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(P.ink3)
+                        .fixedSize()
+
+                    Button(action: onStop) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 22, height: 22)
+                            .destructiveButtonFace(hovered: stopHovered, cornerRadius: controlRadius)
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .onHover { stopHovered = $0 }
+                    .accessibilityLabel("Stop Coordinator")
+                    .xdiveTooltip("Stop")
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, pillInset)
+                .padding(.vertical, pillInset)
+                .background(
+                    BorderlessTonalGlassWell(cornerRadius: pillRadius, lifted: false)
+                )
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Coordinator status: \(label)")
+
+        case .timedOut(let lastPrompt):
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(P.ink2)
+
+                Text("No follow-up received")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(P.ink2)
+                    .lineLimit(1)
+
+                if !lastPrompt.isEmpty {
+                    Button(action: onRetry) {
+                        Text("Retry")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(P.buttonPrimaryText)
+                            .padding(.horizontal, 9)
+                            .frame(height: 22)
+                            .buttonFace(primary: true, pressed: false, cornerRadius: controlRadius)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .accessibilityLabel("Retry last message")
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, pillInset)
+            .padding(.vertical, pillInset)
+            .background(
+                BorderlessTonalGlassWell(cornerRadius: pillRadius, lifted: false)
+            )
+        }
+    }
+}
+
+/// Metrics & pure scroll-overflow math for the Coordinator chat stream progressive opacity + blur edges.
+/// Mirrors `SettingsTopScrollFadeScrim` (Raycast-grade progressive translucency, never a hard opaque wall).
+enum ChatStreamScrollFadeMetrics {
+    static let topFadeHeight: CGFloat = 28
+    static let bottomFadeHeight: CGFloat = 22
+    static let fadeStartOverflow: CGFloat = 2
+    static let fadeFullOverflow: CGFloat = 24
+    static let topBlurMaxOpacity: Double = 0.72
+    static let bottomBlurMaxOpacity: Double = 0.66
+
+    static let edgeBlurMaskStops: [(location: CGFloat, opacity: Double)] = [
+        (0.00, 0.88),
+        (0.48, 0.44),
+        (1.00, 0.00),
+    ]
+
+    static func progress(forOverflow overflow: CGFloat) -> Double {
+        guard fadeFullOverflow > fadeStartOverflow else {
+            return overflow > fadeStartOverflow ? 1.0 : 0.0
+        }
+        return min(1.0, max(0.0, Double((overflow - fadeStartOverflow) / (fadeFullOverflow - fadeStartOverflow))))
+    }
+
+    static func edgeProgress(
+        contentOffsetY: CGFloat,
+        topInset: CGFloat,
+        contentHeight: CGFloat,
+        viewportHeight: CGFloat
+    ) -> ChatStreamScrollEdgeProgress {
+        let topOverflow = max(0, contentOffsetY + topInset)
+        let bottomOverflow = max(0, contentHeight - viewportHeight - topOverflow)
+        return ChatStreamScrollEdgeProgress(
+            top: progress(forOverflow: topOverflow),
+            bottom: progress(forOverflow: bottomOverflow)
+        )
+    }
+}
+
+struct ChatStreamScrollEdgeProgress: Equatable, Sendable {
+    var top: Double = 0
+    var bottom: Double = 0
+}
+
+private struct ChatStreamEdgeBlurScrim: View {
+    enum Edge { case top, bottom }
+
+    let edge: Edge
+    let progress: Double
+
+    private var height: CGFloat {
+        edge == .top ? ChatStreamScrollFadeMetrics.topFadeHeight : ChatStreamScrollFadeMetrics.bottomFadeHeight
+    }
+
+    private var maxOpacity: Double {
+        edge == .top ? ChatStreamScrollFadeMetrics.topBlurMaxOpacity : ChatStreamScrollFadeMetrics.bottomBlurMaxOpacity
+    }
+
+    private var alphaMask: LinearGradient {
+        LinearGradient(
+            stops: ChatStreamScrollFadeMetrics.edgeBlurMaskStops.map {
+                Gradient.Stop(color: Color.black.opacity($0.opacity), location: $0.location)
+            },
+            startPoint: edge == .top ? .top : .bottom,
+            endPoint: edge == .top ? .bottom : .top
+        )
+    }
+
+    var body: some View {
+        let clamped = min(1.0, max(0.0, progress))
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .mask(alphaMask)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .opacity(clamped * maxOpacity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Applies Raycast-grade progressive opacity fade + subtle `.ultraThinMaterial` blur dissolution
+/// on the top and bottom edges of the Coordinator chat message stream whenever messages overflow,
+/// eliminating hard clipping against the header bar and composer tray.
+struct ChatStreamScrollFadeModifier: ViewModifier {
+    var staticTopProgress: Double? = nil
+    var staticBottomProgress: Double? = nil
+
+    @State private var dynamicProgress = ChatStreamScrollEdgeProgress()
+
+    private var activeTop: Double {
+        min(1.0, max(0.0, staticTopProgress ?? dynamicProgress.top))
+    }
+
+    private var activeBottom: Double {
+        min(1.0, max(0.0, staticBottomProgress ?? dynamicProgress.bottom))
+    }
+
+    @ViewBuilder
+    private func applySoftScrollEdge<V: View>(_ view: V) -> some View {
+        if #available(macOS 26.0, *) {
+            view.scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        } else {
+            view
+        }
+    }
+
+    @ViewBuilder
+    private func applyScrollGeometryTracking<V: View>(_ view: V) -> some View {
+        if staticTopProgress != nil || staticBottomProgress != nil {
+            view
+        } else if #available(macOS 15.0, *) {
+            view.onScrollGeometryChange(for: ChatStreamScrollEdgeProgress.self) { geo in
+                let raw = ChatStreamScrollFadeMetrics.edgeProgress(
+                    contentOffsetY: geo.contentOffset.y,
+                    topInset: geo.contentInsets.top,
+                    contentHeight: geo.contentSize.height,
+                    viewportHeight: geo.containerSize.height
+                )
+                return ChatStreamScrollEdgeProgress(
+                    top: (raw.top * 20).rounded() / 20,
+                    bottom: (raw.bottom * 20).rounded() / 20
+                )
+            } action: { _, next in
+                guard abs(dynamicProgress.top - next.top) > 0.01
+                    || abs(dynamicProgress.bottom - next.bottom) > 0.01 else { return }
+                withAnimation(Theme.Motion.snappy) {
+                    dynamicProgress = next
+                }
+            }
+        } else {
+            view
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let top = activeTop
+        let bottom = activeBottom
+
+        applyScrollGeometryTracking(applySoftScrollEdge(content))
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black.opacity(1.0 - 0.94 * top), location: 0.0),
+                            .init(color: Color.black.opacity(1.0 - 0.42 * top), location: 0.45),
+                            .init(color: Color.black, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: ChatStreamScrollFadeMetrics.topFadeHeight)
+
+                    Color.black
+
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black, location: 0.0),
+                            .init(color: Color.black.opacity(1.0 - 0.38 * bottom), location: 0.55),
+                            .init(color: Color.black.opacity(1.0 - 0.90 * bottom), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: ChatStreamScrollFadeMetrics.bottomFadeHeight)
+                }
+            }
+            .overlay(alignment: .top) {
+                ChatStreamEdgeBlurScrim(edge: .top, progress: top)
+            }
+            .overlay(alignment: .bottom) {
+                ChatStreamEdgeBlurScrim(edge: .bottom, progress: bottom)
+            }
+    }
+}
+
+// MARK: - Fluid Blur-In Word Streaming & Voice Wavelength Emanation
+
+/// Wrapping horizontal layout placing stable word tokens neatly across lines without
+/// shifting or recreating already-settled words as new streaming deltas arrive.
+private struct FluidBlurWordFlowLayout: Layout {
+    var spacingX: CGFloat = 3.5
+    var spacingY: CGFloat = 2.0
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var lineWidth: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var totalHeight: CGFloat = 0
+        var maxLineWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if lineWidth > 0 && lineWidth + spacingX + size.width > maxWidth {
+                maxLineWidth = max(maxLineWidth, lineWidth)
+                totalHeight += lineHeight + spacingY
+                lineWidth = size.width
+                lineHeight = size.height
+            } else {
+                lineWidth = lineWidth > 0 ? (lineWidth + spacingX + size.width) : size.width
+                lineHeight = max(lineHeight, size.height)
+            }
+        }
+        maxLineWidth = max(maxLineWidth, lineWidth)
+        totalHeight += lineHeight
+        return CGSize(width: maxWidth.isFinite ? min(maxWidth, maxLineWidth) : maxLineWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + spacingX + size.width > bounds.maxX {
+                x = bounds.minX
+                y += lineHeight + spacingY
+                lineHeight = 0
+            } else if x > bounds.minX {
+                x += spacingX
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width
+            lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
+
+private struct FluidBlurWordTokenView: View {
+    let word: String
+    let fontSize: CGFloat
+    let weight: Font.Weight
+    let textColor: Color
+    let animateIn: Bool
+    let blurRadius: CGFloat
+    let yOffset: CGFloat
+    let duration: Double
+
+    @State private var revealed: Bool
+
+    init(
+        word: String,
+        fontSize: CGFloat,
+        weight: Font.Weight,
+        textColor: Color,
+        animateIn: Bool,
+        blurRadius: CGFloat,
+        yOffset: CGFloat,
+        duration: Double
+    ) {
+        self.word = word
+        self.fontSize = fontSize
+        self.weight = weight
+        self.textColor = textColor
+        self.animateIn = animateIn
+        self.blurRadius = blurRadius
+        self.yOffset = yOffset
+        self.duration = duration
+        self._revealed = State(initialValue: !animateIn)
+    }
+
+    var body: some View {
+        Text(word)
+            .font(.system(size: fontSize, weight: weight))
+            .foregroundStyle(textColor)
+            .lineLimit(1)
+            .fixedSize()
+            .opacity(revealed ? 1.0 : 0.0)
+            .blur(radius: revealed ? 0.0 : blurRadius)
+            .offset(y: revealed ? 0.0 : yOffset)
+            .onAppear {
+                guard animateIn, !revealed else { return }
+                withAnimation(.easeOut(duration: duration)) {
+                    revealed = true
+                }
+            }
+    }
+}
+
+/// Reusable Screen Look fluid word-by-word blur-in streaming text view.
+/// Splits text into stable indexed word tokens so already-settled words never jump or
+/// flicker, while newly arriving words bloom cleanly from blurred/offset transparent into
+/// crisp opaque text (respecting `reduceMotion`).
+struct FluidBlurStreamingText: View {
+    let text: String
+    var isStreaming: Bool = true
+    var fontSize: CGFloat = 12.5
+    var weight: Font.Weight = .regular
+    var textColor: Color = P.ink
+    var reduceMotion: Bool = false
+    var emanation: Bool = false
+
+    static func tokens(from raw: String) -> [String] {
+        raw.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    }
+
+    private var blurRadius: CGFloat { emanation ? 6.0 : 5.0 }
+    private var yOffset: CGFloat { emanation ? 8.0 : 4.0 }
+    private var duration: Double { emanation ? 0.24 : 0.22 }
+
+    var body: some View {
+        let words = Self.tokens(from: text)
+        if words.isEmpty {
+            EmptyView()
+        } else {
+            FluidBlurWordFlowLayout(spacingX: 3.5, spacingY: 2.0) {
+                ForEach(Array(words.enumerated()), id: \.offset) { _, word in
+                    FluidBlurWordTokenView(
+                        word: word,
+                        fontSize: fontSize,
+                        weight: weight,
+                        textColor: textColor,
+                        animateIn: isStreaming && !reduceMotion,
+                        blurRadius: blurRadius,
+                        yOffset: yOffset,
+                        duration: duration
+                    )
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+        }
+    }
+}
+
+/// Soft emanating live-speech strip hovering directly above the voice wavelength bar while
+/// the user is speaking (`opacity 0->1, blur 6->0, y +8->0`) before settling into the thread.
+private struct VoiceWavelengthEmanationStrip: View {
+    let text: String
+    let reduceMotion: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "waveform")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(P.canopy.opacity(0.85))
+                .accessibilityHidden(true)
+
+            FluidBlurStreamingText(
+                text: text,
+                isStreaming: true,
+                fontSize: 11.5,
+                weight: .medium,
+                textColor: P.ink2,
+                reduceMotion: reduceMotion,
+                emanation: true
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            BorderlessTonalGlassWell(cornerRadius: PopoverCoordinatorMetrics.composerTrayRadius, lifted: false)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Speaking: \(text)")
     }
 }

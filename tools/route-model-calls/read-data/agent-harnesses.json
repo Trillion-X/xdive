@@ -1,6 +1,17 @@
 {
-  "_what": "Single canonical DATA catalog of local and protocol-based agent harnesses, MCP config paths/formats, macOS terminal apps, and unified wake/spawn/steer/busy-probe contracts shared by Python (harness_attach.py, wake.py), Swift (HarnessMCPInstaller.swift), and Node (harnesses-and-byo.mjs). Add a harness here once — zero hardcoded harness registries in code.",
+  "_what": "Single canonical DATA catalog of local and protocol-based agent harnesses, native 34-tool pure-Rust xdive-daemon MCP config paths/formats/targets, macOS terminal apps, context pointer slots, account checks, and unified wake/spawn/steer/busy-probe contracts shared by Rust (bootstrap-workspace, harness_attach.rs), Swift (HarnessMCPInstaller.swift, AgentAccounts.swift), and Node (harnesses-and-byo.mjs). Add a harness here once — zero hardcoded harness registries in code.",
   "schema_version": 2,
+  "mcp_default": {
+    "server_name": "xdive",
+    "transport": "stdio",
+    "command_candidates": [
+      "/Applications/xdive.app/Contents/MacOS/xdive-daemon",
+      "{home}/Applications/xdive.app/Contents/MacOS/xdive-daemon"
+    ],
+    "fallback_command": "xdive",
+    "args": ["mcp"],
+    "tool_count_min": 34
+  },
   "categories": ["cli", "ide", "orchestrator", "protocol"],
   "protocols": ["mcp", "acp", "unix-socket", "openai-compat"],
   "terminal_apps": [
@@ -38,12 +49,32 @@
         "binary": "claude",
         "session_arg": "{CLAUDE_CODE_SESSION_ID}"
       },
+      "account_check": {
+        "card_id": "claude",
+        "binary": "claude",
+        "status_args": ["auth", "status"],
+        "route_kind": "manual",
+        "route_target": "Anthropic",
+        "classifier": "json_logged_in",
+        "provider_key": "claude",
+        "display_name": "Claude"
+      },
+      "context_slots": [
+        "{home}/.claude/CLAUDE.md",
+        "{home}/.claude/skills",
+        "{workspace}/CLAUDE.md"
+      ],
       "mcp_config": {
         "config_path": ".claude.json",
         "detect_dirs": [".claude"],
         "format": "json",
         "servers_key": "mcpServers",
         "entry_style": "stdio_type",
+        "entry_template": {
+          "type": "stdio",
+          "command": "{command}",
+          "args": "{args}"
+        },
         "auto_attach": true
       }
     },
@@ -73,12 +104,32 @@
         "binary": "codex",
         "session_arg": "{CODEX_SESSION_ID}"
       },
+      "account_check": {
+        "card_id": "codex",
+        "binary": "codex",
+        "status_args": ["login", "status"],
+        "explicit_env": "XDIVE_CODEX_BIN",
+        "route_kind": "provider",
+        "route_target": "ChatGPT plan",
+        "classifier": "chatgpt_plan",
+        "provider_key": "openai",
+        "display_name": "ChatGPT / Codex"
+      },
+      "context_slots": [
+        "{home}/.codex/AGENTS.md",
+        "{home}/.agents/skills",
+        "{workspace}/AGENTS.md"
+      ],
       "mcp_config": {
         "config_path": ".codex/config.toml",
         "detect_dirs": [".codex"],
         "format": "toml",
         "servers_key": "mcp_servers",
         "entry_style": "toml_table",
+        "entry_template": {
+          "command": "{command}",
+          "args": "{args}"
+        },
         "auto_attach": true
       }
     },
@@ -107,12 +158,34 @@
         "binary": "agy",
         "session_arg": "{AGY_CONVERSATION_ID}"
       },
+      "account_check": {
+        "card_id": "antigravity",
+        "binary": "agy",
+        "status_args": ["login", "--status"],
+        "route_kind": "manual",
+        "route_target": "Gemini",
+        "classifier": "exit_zero",
+        "provider_key": "antigravity",
+        "display_name": "Antigravity"
+      },
+      "context_slots": [
+        "{workspace}/AGENTS.md",
+        "{workspace}/.agents/skills"
+      ],
       "mcp_config": {
         "config_path": ".gemini/config/mcp_config.json",
-        "detect_dirs": [".gemini"],
+        "targets": [
+          ".gemini/config/mcp_config.json",
+          ".gemini/antigravity/mcp_config.json"
+        ],
+        "detect_dirs": [".gemini", ".gemini/antigravity"],
         "format": "json",
         "servers_key": "mcpServers",
         "entry_style": "standard",
+        "entry_template": {
+          "command": "{command}",
+          "args": "{args}"
+        },
         "auto_attach": true
       }
     },
@@ -165,7 +238,7 @@
       "protocols": ["mcp", "acp", "openai-compat"],
       "status_args": ["--version"],
       "cli_resume_flag": ["--session"],
-      "connect_hint": "Add xdive in opencode.json MCP config or connect via ACP.",
+      "connect_hint": "Add your MCP server in opencode.json MCP config or connect via ACP.",
       "default_socket_env": "OPENCODE_SOCKET",
       "session_env_keys": ["OPENCODE_SESSION_ID"],
       "send_cmd": ["opencode", "run", "--session", "{OPENCODE_SESSION_ID}"],
@@ -181,11 +254,16 @@
       },
       "mcp_config": {
         "config_path": ".config/opencode/opencode.json",
-        "detect_dirs": [],
-        "require_config_file": true,
+        "detect_dirs": [".config/opencode"],
+        "require_config_file": false,
         "format": "json",
         "servers_key": "mcp",
         "entry_style": "opencode_local",
+        "entry_template": {
+          "type": "local",
+          "command": ["{command}", "{...args}"],
+          "enabled": true
+        },
         "auto_attach": true
       }
     },
@@ -246,12 +324,21 @@
         "binary": "hermes",
         "session_arg": "{HERMES_SESSION_ID}"
       },
+      "context_slots": [
+        "{home}/.hermes/MEMORY.md",
+        "{home}/.hermes/USER.md",
+        "{home}/.hermes/skills"
+      ],
       "mcp_config": {
         "config_path": ".hermes/config.yaml",
         "detect_dirs": [".hermes"],
         "format": "yaml",
         "servers_key": "mcp_servers",
         "entry_style": "yaml_map",
+        "entry_template": {
+          "command": "{command}",
+          "args": "{args}"
+        },
         "auto_attach": true
       }
     },
@@ -266,7 +353,7 @@
       "status_args": ["--version"],
       "cli_resume_flag": ["--resume"],
       "accepts_workspace_arg": true,
-      "connect_hint": "Register xdive in Cursor MCP settings.",
+      "connect_hint": "Register your MCP server in Cursor MCP settings.",
       "default_socket_env": "CURSOR_SOCKET",
       "session_env_keys": ["CURSOR_SESSION_ID"],
       "send_cmd": ["cursor-agent", "--resume", "{CURSOR_SESSION_ID}", "--print"],
@@ -280,12 +367,20 @@
         "binary": "cursor-agent",
         "session_arg": "{CURSOR_SESSION_ID}"
       },
+      "context_slots": [
+        "{workspace}/.cursor/rules",
+        "{workspace}/AGENTS.md"
+      ],
       "mcp_config": {
         "config_path": ".cursor/mcp.json",
         "detect_dirs": [".cursor"],
         "format": "json",
         "servers_key": "mcpServers",
         "entry_style": "standard",
+        "entry_template": {
+          "command": "{command}",
+          "args": "{args}"
+        },
         "auto_attach": true
       }
     },
@@ -299,7 +394,7 @@
       "protocols": ["mcp"],
       "status_args": ["--version"],
       "accepts_workspace_arg": true,
-      "connect_hint": "Add xdive to Windsurf Cascade MCP config.",
+      "connect_hint": "Add your MCP server to Windsurf Cascade MCP config.",
       "default_socket_env": "WINDSURF_SOCKET",
       "session_env_keys": ["WINDSURF_SESSION_ID"],
       "send_cmd": null,
@@ -327,10 +422,10 @@
       "provider": "claude",
       "category": "ide",
       "binaries": [],
-      "app_bundles": [],
+      "app_bundles": ["Claude.app"],
       "protocols": ["mcp"],
       "status_args": [],
-      "connect_hint": "Register xdive in Claude Desktop MCP config.",
+      "connect_hint": "Register your MCP server in Claude Desktop MCP config.",
       "default_socket_env": "CLAUDE_DESKTOP_SOCKET",
       "session_env_keys": ["CLAUDE_DESKTOP_SESSION_ID"],
       "send_cmd": null,
@@ -349,7 +444,11 @@
         "format": "json",
         "servers_key": "mcpServers",
         "entry_style": "standard",
-        "auto_attach": false
+        "entry_template": {
+          "command": "{command}",
+          "args": "{args}"
+        },
+        "auto_attach": true
       }
     },
     {
@@ -360,7 +459,7 @@
       "app_bundles": [],
       "protocols": ["mcp"],
       "status_args": ["--version"],
-      "connect_hint": "Register xdive inside Cline MCP servers.",
+      "connect_hint": "Register your MCP server inside Cline MCP servers.",
       "default_socket_env": "CLINE_SOCKET",
       "session_env_keys": ["CLINE_SESSION_ID"],
       "send_cmd": ["cline", "task", "send", "{CLINE_SESSION_ID}"],
@@ -383,7 +482,7 @@
       "app_bundles": [],
       "protocols": ["mcp"],
       "status_args": ["--version"],
-      "connect_hint": "Register xdive inside Roo Code MCP settings.",
+      "connect_hint": "Register your MCP server inside Roo Code MCP settings.",
       "default_socket_env": "ROO_CODE_SOCKET",
       "session_env_keys": ["ROO_CODE_SESSION_ID"],
       "send_cmd": ["roo", "task", "send", "{ROO_CODE_SESSION_ID}"],
@@ -431,7 +530,7 @@
       "protocols": ["mcp", "acp"],
       "status_args": ["--version"],
       "cli_resume_flag": ["session", "--name"],
-      "connect_hint": "Enable xdive as a Goose MCP extension.",
+      "connect_hint": "Enable your MCP server as a Goose MCP extension.",
       "default_socket_env": "GOOSE_SOCKET",
       "session_env_keys": ["GOOSE_SESSION_ID"],
       "send_cmd": ["goose", "run", "--name", "{GOOSE_SESSION_ID}", "--resume", "--instructions", "-"],
@@ -504,7 +603,7 @@
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["--version"],
       "cli_resume_flag": ["--resume"],
-      "connect_hint": "Register xdive in ~/.gemini/settings.json MCP servers or connect via ACP.",
+      "connect_hint": "Register your MCP server in ~/.gemini/settings.json MCP servers or connect via ACP.",
       "default_socket_env": "GEMINI_CLI_SOCKET",
       "session_env_keys": ["GEMINI_SESSION_ID"],
       "send_cmd": ["gemini", "--resume", "{GEMINI_SESSION_ID}", "--prompt", "-"],
@@ -518,13 +617,21 @@
         "binary": "gemini",
         "session_arg": "{GEMINI_SESSION_ID}"
       },
+      "context_slots": [
+        "{home}/.gemini/GEMINI.md",
+        "{workspace}/GEMINI.md"
+      ],
       "mcp_config": {
         "config_path": ".gemini/settings.json",
         "detect_dirs": [".gemini"],
         "format": "json",
         "servers_key": "mcpServers",
         "entry_style": "standard",
-        "auto_attach": false
+        "entry_template": {
+          "command": "{command}",
+          "args": "{args}"
+        },
+        "auto_attach": true
       }
     },
     {
@@ -536,7 +643,7 @@
       "app_bundles": [],
       "protocols": ["mcp", "unix-socket"],
       "status_args": ["--version"],
-      "connect_hint": "Register xdive inside Amp MCP configuration.",
+      "connect_hint": "Register your MCP server inside Amp MCP configuration.",
       "default_socket_env": "AMP_SOCKET",
       "session_env_keys": ["AMP_SESSION_ID"],
       "send_cmd": ["amp", "threads", "continue", "{AMP_SESSION_ID}", "--execute"],
@@ -584,7 +691,7 @@
       "app_bundles": [],
       "protocols": ["mcp", "unix-socket"],
       "status_args": ["--version"],
-      "connect_hint": "Register xdive in GitHub Copilot CLI MCP settings.",
+      "connect_hint": "Register your MCP server in GitHub Copilot CLI MCP settings.",
       "default_socket_env": "GITHUB_COPILOT_SOCKET",
       "session_env_keys": ["GITHUB_COPILOT_SESSION_ID"],
       "send_cmd": ["copilot", "--resume", "{GITHUB_COPILOT_SESSION_ID}", "-p", "-"],

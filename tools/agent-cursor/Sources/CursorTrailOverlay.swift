@@ -192,10 +192,10 @@ private final class TrailCanvasView: NSView {
         for actorId in actorOrder {
             guard let list = byActor[actorId], !list.isEmpty else { continue }
             let style = list.last?.style ?? .dots
-            switch style {
-            case .none:
+            switch style.rawValue {
+            case "none":
                 continue
-            case .dots:
+            case "dots":
                 for sample in list {
                     let age = (data.now - sample.createdAt) / data.lifetime
                     guard age >= 0, age < 1 else { continue }
@@ -214,7 +214,7 @@ private final class TrailCanvasView: NSView {
                     ctx.setFillColor(sample.color.withAlphaComponent(0.62 * eased).cgColor)
                     ctx.fillEllipse(in: CGRect(x: lx - coreR, y: ly - coreR, width: coreR * 2, height: coreR * 2))
                 }
-            case .ribbon:
+            case "ribbon":
                 guard list.count >= 2 else { continue }
                 ctx.setLineCap(.round)
                 ctx.setLineJoin(.round)
@@ -244,6 +244,8 @@ private final class TrailCanvasView: NSView {
                     ctx.addLine(to: pB)
                     ctx.strokePath()
                 }
+            default:
+                continue
             }
         }
 

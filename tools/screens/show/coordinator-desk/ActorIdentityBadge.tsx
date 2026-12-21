@@ -6,7 +6,7 @@
 //
 // Composed strictly from canonical `show-an-ai-as-a-living-face` character SVG
 // generator + bundled `read-data/provider-icons.json` DATA + Screen Look CSS custom
-// properties (ZERO raw hex/rgba, ZERO green-square letter placeholders, ZERO weird dots).
+// properties (ZERO raw hex/rgba, ZERO green-square letter placeholders, ZERO circular badges).
 
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { characterSvg } from '../../../show-an-ai-as-a-living-face/do-work/generated-shape.mjs';
@@ -24,8 +24,6 @@ const EXACT_ALIASES: Record<string, string> = {
   gemini: 'gemini',
   google: 'gemini',
   'google-gemini': 'gemini',
-  neon: 'gemini',
-  coordinator: 'gemini',
   antigravity: 'antigravity',
   agy: 'antigravity',
   anthropic: 'claude',
@@ -46,13 +44,18 @@ const EXACT_ALIASES: Record<string, string> = {
   ollama: 'ollama',
   mlx: 'mlx',
   'apple-mlx': 'mlx',
+  qwen: 'qwen',
+  qwen3: 'qwen',
+  qwen4: 'qwen',
+  splash: 'qwen',
 };
 
 const TOKEN_ALIASES: Array<[string[], string]> = [
+  [['qwen', 'qwen3', 'qwen4', 'qwen2'], 'qwen'],
   [['antigravity', 'agy'], 'antigravity'],
   [['claude', 'anthropic', 'claudeagent', 'sonnet', 'opus', 'haiku'], 'claude'],
   [['openai', 'chatgpt', 'codex', 'gpt'], 'openai'],
-  [['gemini', 'google', 'neon'], 'gemini'],
+  [['gemini', 'google'], 'gemini'],
   [['cursor'], 'cursor'],
   [['opencode'], 'opencode'],
   [['hermes'], 'hermes'],
@@ -164,7 +167,7 @@ export function ActorIdentityBadge({
   const uid = rawUid.replace(/[^a-zA-Z0-9_-]/g, '');
   const scheme = useLookScheme();
 
-  const characterKey = (name || actorId || 'Neon').trim() || 'Neon';
+  const characterKey = (name || actorId || 'Coordinator').trim() || 'Coordinator';
   const providerKey = showProvider ? resolveDeskProviderKey(actorId, name, provider) : null;
   const providerIcon = providerKey ? PROVIDER_ICONS[providerKey] ?? null : null;
 
@@ -190,8 +193,7 @@ export function ActorIdentityBadge({
     return namespaceSvgIds(sized, `prov-${uid}`);
   }, [providerIcon, size, uid]);
 
-  const overlapPx = Math.round(size * 0.28);
-  const opticalOffsetPx = Math.max(2, Math.round(size * 0.1));
+  const overlapPx = Math.round(size * 0.24);
 
   return (
     <span
@@ -202,10 +204,10 @@ export function ActorIdentityBadge({
       style={{ height: size }}
       aria-hidden="true"
     >
-      {/* Left circle: real illustrated xdive character portrait */}
+      {/* Left circular portrait matching macOS ActorIdentityStack cleanly (zero circle-inside-square double container) */}
       <span
         data-slot="actor-character-avatar"
-        className="relative z-20 inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--bg-surface)] ring-2 ring-[var(--bg-surface)]"
+        className="relative z-20 inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--border-secondary)] bg-[var(--bg-surface)]"
         style={{ width: size, height: size }}
       >
         {avatarUrl ? (
@@ -217,18 +219,18 @@ export function ActorIdentityBadge({
           />
         ) : portraitMarkup ? (
           <span
-            className="block h-full w-full [&_svg]:block [&_svg]:h-full [&_svg]:w-full"
+            className="flex h-full w-full items-center justify-center [&_svg]:block [&_svg]:h-full [&_svg]:w-full"
             dangerouslySetInnerHTML={{ __html: portraitMarkup }}
           />
         ) : null}
       </span>
 
-      {/* Right overlapped circle: official Provider AI Icon */}
+      {/* Right overlapped circular provider badge — strictly centered (zero right-shift) */}
       {providerIcon && providerMarkup ? (
         <span
           data-slot="actor-provider-badge"
           title={providerIcon.label}
-          className="relative z-10 inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--border-secondary)] bg-[var(--bg-surface)] ring-2 ring-[var(--bg-surface)]"
+          className="relative z-10 inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--border-secondary)] bg-[var(--bg-surface)]"
           style={{
             width: size,
             height: size,
@@ -237,8 +239,7 @@ export function ActorIdentityBadge({
           }}
         >
           <span
-            className="inline-flex items-center justify-center [&_svg]:block"
-            style={{ transform: `translateX(${opticalOffsetPx}px)` }}
+            className="inline-flex h-full w-full items-center justify-center [&_svg]:block"
             dangerouslySetInnerHTML={{ __html: providerMarkup }}
           />
         </span>

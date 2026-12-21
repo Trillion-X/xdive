@@ -1,0 +1,924 @@
+//! L101 Wave B2 Atomic Cutover Parity Gate (`tests/wave_b2_cutover.rs`).
+//!
+//! Proves all 5 final non-voice capabilities run 100% natively in Rust `xdive-daemon`
+//! with ZERO Python `:8767` upstream:
+//! 1. `wespeaker_resnet34.onnx` live 256-dim embedding via `ort` + `profile_voice_enroll`
+//! 2. Computer-use session RPCs (`observe`, `act`, `elements`, `tasks`, `mode`, `cancel`) bridged to `/v1/session`
+//! 3. WebRTC / shared-surface & grants ops (`surface_*`, `share_*`)
+//! 4. Party / roster / drop ops (`party_*`, `roster_*`, `drop_*`)
+//! 5. Native stdio JSON-RPC 2.0 MCP subcommand (`xdive-daemon mcp`)
+
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use xdive_daemon::state::DaemonConfig;
+use xdive_daemon::voice::audio_capture::{MediaFrame, MediaKind};
+use xdive_daemon::DaemonHandle;
+
+fn temp_dir(label: &str) -> PathBuf {
+    let nanos = (SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+        & 0xffff_ffff) as u32;
+    let short = &label[..label.len().min(6)];
+    let dir = PathBuf::from("/tmp").join(format!("xb2-{short}-{}-{nanos:x}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn start_daemon(dir: &Path) -> DaemonHandle {
+    let mut cfg = DaemonConfig::default();
+    cfg.socket_path = dir.join("control.sock");
+    cfg.http_host = "127.0.0.1".to_string();
+    cfg.http_port = 0;
+    cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
+    cfg.enable_native_engines = true;
+    DaemonHandle::start(cfg).expect("start xdive-daemon")
+}
+
+fn send_socket(sock: &Path, payload: &Value) -> Value {
+    let mut stream = UnixStream::connect(sock).expect("connect control socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut line = serde_json::to_string(payload).unwrap();
+    line.push('\n');
+    stream.write_all(line.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut reply = String::new();
+    reader.read_line(&mut reply).unwrap();
+    serde_json::from_str(&reply).expect("valid json reply")
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Minimal valid JPEG containing SOF0 (320x240) + EOI for frame-store verification.
+fn minimal_jpeg_320x240() -> Vec<u8> {
+    vec![
+        0xFF, 0xD8, // SOI
+        0xFF, 0xC0, 0x00, 0x0B, // SOF0, length 11
+        0x08, // 8-bit precision
+        0x00, 0xF0, // height = 240
+        0x01, 0x40, // width = 320
+        0x01, 0x01, 0x11, 0x00, // 1 component
+        0xFF, 0xD9, // EOI
+    ]
+}
+
+fn synth_voiced_pcm16(duration_s: f64, f0_hz: f64) -> Vec<i16> {
+    let n = (16_000.0 * duration_s) as usize;
+    (0..n)
+        .map(|i| {
+            let t = (i as f64) / 16_000.0;
+            let env = (std::f64::consts::PI * (t / duration_s)).sin().powf(0.3);
+            let sig = 0.50 * (2.0 * std::f64::consts::PI * f0_hz * t).sin()
+                + 0.30 * (2.0 * std::f64::consts::PI * (f0_hz * 2.0) * t).sin()
+                + 0.15 * (2.0 * std::f64::consts::PI * (f0_hz * 3.0) * t).sin()
+                + 0.05 * (2.0 * std::f64::consts::PI * (f0_hz * 5.0) * t).sin();
+            (sig * env * 14000.0).clamp(-32767.0, 32767.0) as i16
+        })
+        .collect()
+}
+
+fn pcm16_to_le_bytes(samples: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+// ------------------------------------------------------------------ Minimal RFC 6455 Test Client
+
+fn ws_connect(addr: std::net::SocketAddr, path: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).expect("connect ws tcp");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let req = format!(
+        "GET {path} HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let mut buf = Vec::new();
+    let mut b = [0u8; 1];
+    while !buf.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut b).unwrap();
+        buf.push(b[0]);
+    }
+    let header = String::from_utf8_lossy(&buf);
+    assert!(header.starts_with("HTTP/1.1 101"), "unexpected upgrade: {header}");
+    stream
+}
+
+fn ws_send_masked(stream: &mut TcpStream, opcode: u8, payload: &[u8]) {
+    let mask = [0x12u8, 0x34, 0x56, 0x78];
+    let mut hdr = Vec::with_capacity(14);
+    hdr.push(0x80 | (opcode & 0x0F));
+    if payload.len() < 126 {
+        hdr.push(0x80 | (payload.len() as u8));
+    } else if payload.len() <= u16::MAX as usize {
+        hdr.push(0x80 | 126);
+        hdr.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        hdr.push(0x80 | 127);
+        hdr.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    hdr.extend_from_slice(&mask);
+    let mut masked = payload.to_vec();
+    for (i, byte) in masked.iter_mut().enumerate() {
+        *byte ^= mask[i & 3];
+    }
+    stream.write_all(&hdr).unwrap();
+    stream.write_all(&masked).unwrap();
+    stream.flush().unwrap();
+}
+
+fn ws_read_text(stream: &mut TcpStream) -> Option<Value> {
+    let mut hdr = [0u8; 2];
+    if stream.read_exact(&mut hdr).is_err() {
+        return None;
+    }
+    let opcode = hdr[0] & 0x0F;
+    let mut len = (hdr[1] & 0x7F) as usize;
+    if len == 126 {
+        let mut ext = [0u8; 2];
+        stream.read_exact(&mut ext).ok()?;
+        len = u16::from_be_bytes(ext) as usize;
+    } else if len == 127 {
+        let mut ext = [0u8; 8];
+        stream.read_exact(&mut ext).ok()?;
+        len = u64::from_be_bytes(ext) as usize;
+    }
+    let mut payload = vec![0u8; len];
+    if len > 0 {
+        stream.read_exact(&mut payload).ok()?;
+    }
+    if opcode == 0x1 {
+        serde_json::from_slice(&payload).ok()
+    } else {
+        None
+    }
+}
+
+// ================================================================== TEST 1: WeSpeaker ONNX + profile_voice_enroll
+
+#[test]
+fn wave_b2_wespeaker_resnet34_onnx_embedding_and_profile_voice_enroll() {
+    let dir = temp_dir("wespeaker");
+    let mut handle = start_daemon(&dir);
+    let sock = handle.socket_path().to_path_buf();
+
+    // 1. Verify WeSpeaker ONNX is present & reported ready
+    let readiness = send_socket(&sock, &json!({ "op": "voice_readiness" }));
+    assert_eq!(
+        readiness["value"]["wespeaker_onnx_ready"], true,
+        "wespeaker_resnet34.onnx must be exported and ready: {readiness}"
+    );
+
+    // 2. Direct live `ort` embedding verification: exact [256] L2-normalized vector
+    let pcm = synth_voiced_pcm16(1.2, 165.0);
+    let gate = handle.state().voice_runtime().speaker_gate();
+    assert!(gate.has_wespeaker_onnx(), "SpeakerGateEngine must load wespeaker_resnet34.onnx");
+    let emb = gate
+        .embed_16k(handle.state(), &pcm)
+        .expect("live WeSpeaker ResNet34-LM ONNX embedding");
+    assert_eq!(emb.len(), 256, "WeSpeaker embedding must be exactly 256 dimensions");
+    let norm: f64 = emb.iter().map(|x| x * x).sum::<f64>().sqrt();
+    assert!(
+        (norm - 1.0).abs() < 1e-4,
+        "WeSpeaker embedding must be L2-normalized, got norm={norm}"
+    );
+
+    // 3. Control-socket `profile_voice_enroll`: fail-closed without consent
+    let prints_file = dir.join("voice-print.json");
+    let b64_audio = base64_encode(&pcm16_to_le_bytes(&pcm));
+    let refused = send_socket(
+        &sock,
+        &json!({
+            "op": "profile_voice_enroll",
+            "name": "Brian",
+            "consent": false,
+            "audio_b64": b64_audio,
+            "prints_path": prints_file.display().to_string(),
+        }),
+    );
+    assert!(
+        refused.get("error").is_some(),
+        "consent=false must be refused fail-closed: {refused}"
+    );
+
+    // 4. First enrollment -> writes voice-print.json natively in Rust
+    let enroll1 = send_socket(
+        &sock,
+        &json!({
+            "op": "profile_voice_enroll",
+            "name": "Brian",
+            "me": true,
+            "consent": true,
+            "sample_rate": 16000,
+            "audio_b64": b64_audio,
+            "prints_path": prints_file.display().to_string(),
+        }),
+    );
+    assert_eq!(enroll1["value"]["ok"], true, "enroll1 failed: {enroll1}");
+    assert_eq!(enroll1["value"]["person"], "brian");
+    assert_eq!(enroll1["value"]["samples_count"], 1);
+    assert_eq!(enroll1["value"]["prior_samples_count"], 0);
+    assert_eq!(enroll1["value"]["embedding_dim"], 256);
+    assert!(prints_file.is_file(), "voice-print.json must be written to disk");
+
+    // 5. Second enrollment -> preserves prior sample and computes high cosine match_score
+    let enroll2 = send_socket(
+        &sock,
+        &json!({
+            "op": "profile_voice_enroll",
+            "name": "Brian",
+            "me": true,
+            "consent": true,
+            "sample_rate": 16000,
+            "audio_b64": b64_audio,
+            "prints_path": prints_file.display().to_string(),
+        }),
+    );
+    assert_eq!(enroll2["value"]["ok"], true, "enroll2 failed: {enroll2}");
+    assert_eq!(enroll2["value"]["samples_count"], 2);
+    assert_eq!(enroll2["value"]["prior_samples_count"], 1);
+    let score = enroll2["value"]["match_score"].as_f64().unwrap_or(0.0);
+    assert!(score > 0.95, "same voice must match >0.95, got {score}");
+
+    // 6. Verify persisted JSON schema matches voice-print.json contract
+    let persisted: Value =
+        serde_json::from_str(&fs::read_to_string(&prints_file).unwrap()).unwrap();
+    assert_eq!(persisted["brian"]["samples"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        persisted["brian"]["samples"][0].as_array().unwrap().len(),
+        256
+    );
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ================================================================== TEST 2: Computer-Use Session RPCs
+
+#[test]
+fn wave_b2_computer_use_session_rpcs_over_live_ws_and_socket() {
+    let dir = temp_dir("computer-rpc");
+    let mut handle = start_daemon(&dir);
+    let sock = handle.socket_path().to_path_buf();
+    let http_addr = handle.http_addr();
+
+    let stop_ws = Arc::new(AtomicBool::new(false));
+    let stop_ws_clone = Arc::clone(&stop_ws);
+    let jpeg_bytes = minimal_jpeg_320x240();
+    let expected_jpeg_b64 = base64_encode(&jpeg_bytes);
+
+    // Spawn mock Swift app connected to `/v1/session`
+    let ws_ready = Arc::new(AtomicBool::new(false));
+    let ws_ready_clone = Arc::clone(&ws_ready);
+    let mode_seen = Arc::new(std::sync::Mutex::new(None::<String>));
+    let mode_seen_clone = Arc::clone(&mode_seen);
+
+    let ws_thread = thread::spawn(move || {
+        let mut ws = ws_connect(http_addr, "/v1/session");
+        let create = json!({
+            "type": "session.create",
+            "data": { "session_id": "test-b2-session", "mode": "background" }
+        });
+        ws_send_masked(&mut ws, 0x1, create.to_string().as_bytes());
+
+        // Drain initial session.created + startup envelopes
+        let _ = ws.set_read_timeout(Some(Duration::from_millis(200)));
+        for _ in 0..8 {
+            if let Some(msg) = ws_read_text(&mut ws) {
+                if msg["type"] == "mic.state" {
+                    break;
+                }
+            }
+        }
+
+        // Push a real MediaFrame JPEG (seq=42, 320x240)
+        let mf = MediaFrame {
+            kind: MediaKind::Jpeg,
+            seq: 42,
+            ts: 1.0,
+            payload: jpeg_bytes,
+        };
+        ws_send_masked(&mut ws, 0x2, &mf.encode());
+        ws_ready_clone.store(true, Ordering::Release);
+
+        // Respond to incoming RPC frames (`computer.commands`, `ax.query`, `session.configure`)
+        let _ = ws.set_read_timeout(Some(Duration::from_millis(50)));
+        while !stop_ws_clone.load(Ordering::Acquire) {
+            if let Some(msg) = ws_read_text(&mut ws) {
+                match msg["type"].as_str().unwrap_or("") {
+                    "computer.commands" => {
+                        let cmds = msg["data"]["cmds"].as_array().cloned().unwrap_or_default();
+                        let results: Vec<Value> = cmds
+                            .iter()
+                            .map(|c| {
+                                json!({
+                                    "cmd_id": c["cmd_id"],
+                                    "ok": true,
+                                    "line": c["line"],
+                                })
+                            })
+                            .collect();
+                        let reply = json!({
+                            "type": "computer.command.results",
+                            "data": { "results": results }
+                        });
+                        ws_send_masked(&mut ws, 0x1, reply.to_string().as_bytes());
+                    }
+                    "ax.query" => {
+                        let qid = msg["data"]["query_id"].as_str().unwrap_or("").to_string();
+                        let reply = json!({
+                            "type": "ax.result",
+                            "data": {
+                                "query_id": qid,
+                                "elements": [
+                                    { "id": "el_1", "role": "AXButton", "title": "Apply", "x": 120, "y": 80 },
+                                    { "id": "el_2", "role": "AXTextField", "title": "Search", "x": 40, "y": 20 }
+                                ]
+                            }
+                        });
+                        ws_send_masked(&mut ws, 0x1, reply.to_string().as_bytes());
+                    }
+                    "session.configure" => {
+                        if let Some(m) = msg["data"]["mode"].as_str() {
+                            *mode_seen_clone.lock().unwrap() = Some(m.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+
+    while !ws_ready.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(40));
+
+    // 1. `observe`
+    let obs = send_socket(&sock, &json!({ "op": "observe" }));
+    assert_eq!(obs["value"]["seq"], 42, "observe failed: {obs}");
+    assert_eq!(obs["value"]["width"], 320);
+    assert_eq!(obs["value"]["height"], 240);
+    assert_eq!(obs["value"]["jpeg"], expected_jpeg_b64);
+    assert_eq!(obs["value"]["mode"], "background");
+
+    // 2. `act`
+    let act = send_socket(
+        &sock,
+        &json!({ "op": "act", "allow_raw_coords": true, "lines": ["click 120 80", "say \"Clicked\""] }),
+    );
+    assert_eq!(
+        act["value"],
+        json!(["click 120 80 (ok)", "say \"Clicked\" (ok)"]),
+        "act failed: {act}"
+    );
+
+    // 3. `elements`
+    let elems = send_socket(
+        &sock,
+        &json!({ "op": "elements", "role": "AXButton" }),
+    );
+    assert_eq!(elems["value"]["ok"], true, "elements failed: {elems}");
+    assert_eq!(elems["value"]["source"], "live_ws");
+    assert_eq!(elems["value"]["count"], 1);
+    assert_eq!(elems["value"]["elements"][0]["title"], "Apply");
+
+    // 4. `mode` / `set_mode`
+    let mode_res = send_socket(&sock, &json!({ "op": "mode", "mode": "guide" }));
+    assert_eq!(mode_res["value"]["mode"], "guide");
+    thread::sleep(Duration::from_millis(60));
+    assert_eq!(mode_seen.lock().unwrap().as_deref(), Some("guide"));
+
+    // 5. `run_task` + `tasks` + `cancel`
+    let started_task = send_socket(
+        &sock,
+        &json!({ "op": "run_task", "text": "Verify Wave B2 native RPCs" }),
+    );
+    let tid = started_task["value"]["task_id"].as_u64().unwrap();
+    let tasks_list = send_socket(&sock, &json!({ "op": "tasks" }));
+    assert_eq!(tasks_list["value"].as_array().unwrap().len(), 1);
+    assert_eq!(tasks_list["value"][0]["state"], "active");
+
+    let cancelled = send_socket(&sock, &json!({ "op": "cancel", "task_id": tid }));
+    assert_eq!(cancelled["value"]["cancelled"], true);
+    let tasks_after = send_socket(&sock, &json!({ "op": "tasks" }));
+    assert_eq!(tasks_after["value"][0]["state"], "stopped");
+    assert_eq!(tasks_after["value"][0]["outcome"], "stopped");
+
+    stop_ws.store(true, Ordering::Release);
+    let _ = ws_thread.join();
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ================================================================== TEST 3: Shared Surfaces & Grants
+
+#[test]
+fn wave_b2_shared_surfaces_and_grants_control_ops() {
+    let dir = temp_dir("surfaces");
+    let mut handle = start_daemon(&dir);
+    let sock = handle.socket_path().to_path_buf();
+
+    // 1. surface_share
+    let shared = send_socket(
+        &sock,
+        &json!({
+            "op": "surface_share",
+            "host_actor": "actor:brian",
+            "peer_actor": "actor:jibran",
+            "peer_acl": "draw"
+        }),
+    );
+    assert_eq!(shared["value"]["ok"], true, "surface_share failed: {shared}");
+    let room_id = shared["value"]["room_id"].as_str().unwrap().to_string();
+    let room_grant = shared["value"]["grant"].as_str().unwrap().to_string();
+
+    // 2. surface_publish
+    let pub_res = send_socket(
+        &sock,
+        &json!({
+            "op": "surface_publish",
+            "surface_id": "main-display",
+            "title": "Primary Display",
+            "surface_kind": "display",
+            "width": 1920,
+            "height": 1080
+        }),
+    );
+    assert_eq!(pub_res["value"]["surface_id"], "main-display");
+
+    // 3. surface_list
+    let list_res = send_socket(&sock, &json!({ "op": "surface_list" }));
+    assert_eq!(list_res["value"]["active"], true);
+    assert_eq!(list_res["value"]["room_id"], room_id);
+    assert_eq!(list_res["value"]["surfaces"].as_array().unwrap().len(), 1);
+
+    // 4. surface_join
+    let join_res = send_socket(
+        &sock,
+        &json!({
+            "op": "surface_join",
+            "actor_id": "actor:alice",
+            "acl_mode": "draw"
+        }),
+    );
+    assert_eq!(join_res["value"]["ok"], true);
+    assert_eq!(join_res["value"]["acl_mode"], "draw");
+    assert!(join_res["value"]["join_url"].as_str().unwrap().contains(&room_id));
+
+    // 5. surface_draw: fail-closed for `view`, pixel-locked for `draw`
+    let denied = send_socket(
+        &sock,
+        &json!({
+            "op": "surface_draw",
+            "surface_id": "main-display",
+            "actor_id": "actor:viewer",
+            "acl_mode": "view",
+            "draw_kind": "circle",
+            "u": 0.5,
+            "v": 0.5
+        }),
+    );
+    assert!(denied.get("error").is_some(), "view ACL must refuse draw: {denied}");
+
+    let drawn = send_socket(
+        &sock,
+        &json!({
+            "op": "surface_draw",
+            "surface_id": "main-display",
+            "actor_id": "actor:alice",
+            "acl_mode": "draw",
+            "draw_kind": "circle",
+            "u": 0.5,
+            "v": 0.25,
+            "radius": 28
+        }),
+    );
+    assert_eq!(drawn["value"]["ok"], true, "surface_draw failed: {drawn}");
+    assert_eq!(drawn["value"]["pixel_coords"]["x"], 960.0);
+    assert_eq!(drawn["value"]["pixel_coords"]["y"], 270.0);
+    assert_eq!(drawn["value"]["draw_lines"], json!(["circle 960 270 28"]));
+
+    // 6. share_grant, share_access, share_list, share_revoke
+    let granted = send_socket(
+        &sock,
+        &json!({
+            "op": "share_grant",
+            "target_type": "screen",
+            "target_id": "desk-1",
+            "actor_ids": ["actor:jibran", "actor:alice"],
+            "preset": "draw",
+            "link": true
+        }),
+    );
+    assert_eq!(granted["value"]["ok"], true);
+    let g_addr = granted["value"]["grant"].as_str().unwrap().to_string();
+    assert!(granted["value"]["link_key"].as_str().unwrap().starts_with("sk_"));
+
+    let acc = send_socket(&sock, &json!({ "op": "share_access", "grant": g_addr }));
+    assert_eq!(acc["value"]["active"], true);
+    assert_eq!(acc["value"]["principals"].as_array().unwrap().len(), 2);
+
+    let slist = send_socket(&sock, &json!({ "op": "share_list" }));
+    assert!(slist["value"]["grants"].as_array().unwrap().len() >= 2);
+
+    let rev = send_socket(
+        &sock,
+        &json!({ "op": "share_revoke", "grant": g_addr, "actor_id": "actor:alice" }),
+    );
+    assert_eq!(rev["value"]["revoked"], true);
+    let acc2 = send_socket(&sock, &json!({ "op": "share_access", "grant": g_addr }));
+    assert_eq!(acc2["value"]["principals"], json!(["actor:jibran"]));
+
+    // 7. surface_stop
+    let stopped = send_socket(&sock, &json!({ "op": "surface_stop" }));
+    assert_eq!(stopped["value"]["stopped"], true);
+    let list_after = send_socket(&sock, &json!({ "op": "surface_list" }));
+    assert_eq!(list_after["value"]["active"], false);
+    let room_acc = send_socket(&sock, &json!({ "op": "share_access", "grant": room_grant }));
+    assert_eq!(room_acc["value"]["active"], false);
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ================================================================== TEST 4: Party / Roster / Drop
+
+#[test]
+fn wave_b2_party_roster_and_drop_control_ops() {
+    let dir = temp_dir("party-drop");
+    let mut handle = start_daemon(&dir);
+    let sock = handle.socket_path().to_path_buf();
+
+    // 1. Roster upsert & list
+    let up = send_socket(
+        &sock,
+        &json!({
+            "op": "roster_upsert",
+            "actor_id": "actor:jibran",
+            "display_name": "Jibran",
+            "actor_kind": "human",
+            "relationship": "cofounder",
+            "presence_status": "online",
+            "tags": ["core"]
+        }),
+    );
+    assert_eq!(up["value"]["ok"], true);
+    let rlist = send_socket(&sock, &json!({ "op": "roster_list", "online_only": true, "tag": "core" }));
+    assert_eq!(rlist["value"]["count"], 1);
+
+    // 2. Party posture priority (`lock > dnd > knock > open`) + schedule alias (`meeting` -> `dnd`)
+    let mode_dnd = send_socket(
+        &sock,
+        &json!({
+            "op": "party_set_mode",
+            "actor_id": "actor:brian",
+            "posture": "open",
+            "schedule_availability": { "availability": "meeting" }
+        }),
+    );
+    assert_eq!(mode_dnd["value"]["configured_posture"], "open");
+    assert_eq!(mode_dnd["value"]["effective_posture"], "dnd");
+
+    let status = send_socket(&sock, &json!({ "op": "party_status", "actor_id": "actor:brian" }));
+    assert_eq!(status["value"]["effective_posture"], "dnd");
+
+    // 3. Knock while effective posture is `dnd` -> politely refused with inbox_available=true
+    let knock_refused = send_socket(
+        &sock,
+        &json!({
+            "op": "party_knock",
+            "from_actor_id": "actor:jibran",
+            "to_actor_id": "actor:brian",
+            "note": "Quick check"
+        }),
+    );
+    assert_eq!(knock_refused["value"]["knock"]["status"], "refused");
+    assert_eq!(knock_refused["value"]["knock"]["inbox_available"], true);
+
+    // 4. Switch to `knock`, knock again, accept -> creates grant + live session
+    let _ = send_socket(
+        &sock,
+        &json!({ "op": "party_set_mode", "actor_id": "actor:brian", "posture": "knock" }),
+    );
+    let knock_pending = send_socket(
+        &sock,
+        &json!({
+            "op": "party_knock",
+            "from_actor_id": "actor:jibran",
+            "to_actor_id": "actor:brian",
+            "note": "Ready to pair?"
+        }),
+    );
+    assert_eq!(knock_pending["value"]["knock"]["status"], "pending");
+    let kid = knock_pending["value"]["knock"]["knock_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let responded = send_socket(
+        &sock,
+        &json!({
+            "op": "party_respond",
+            "knock_id": kid,
+            "accept": true,
+            "grant_scope": "view_draw"
+        }),
+    );
+    assert_eq!(responded["value"]["knock"]["status"], "accepted");
+
+    // 5. Drop fail-closed for ungranted stranger
+    let stranger = send_socket(
+        &sock,
+        &json!({
+            "op": "drop_send",
+            "from_actor_id": "actor:stranger",
+            "to_actor_id": "actor:brian",
+            "payload_kind": "note",
+            "payload": { "title": "Spam" }
+        }),
+    );
+    assert!(stranger.get("error").is_some(), "ungranted stranger must be refused: {stranger}");
+
+    // 6. Drop when recipient is `dnd` -> diverts to `inbox` with zero screen interruption
+    let drop_dnd = send_socket(
+        &sock,
+        &json!({
+            "op": "drop_send",
+            "from_actor_id": "actor:jibran",
+            "to_actor_id": "actor:brian",
+            "payload_kind": "note",
+            "payload": { "title": "Async note" },
+            "preferred_channel": "screen_layer",
+            "recipient_posture": "dnd"
+        }),
+    );
+    assert_eq!(drop_dnd["value"]["ok"], true);
+    assert_eq!(drop_dnd["value"]["drop"]["delivered_channel"], "inbox");
+    assert_eq!(drop_dnd["value"]["drop"]["diverted"], true);
+    let drop_id_1 = drop_dnd["value"]["drop_id"].as_str().unwrap().to_string();
+
+    // 7. Drop when recipient is `open` -> delivers directly to `screen_layer` + placed items
+    let drop_open = send_socket(
+        &sock,
+        &json!({
+            "op": "drop_send",
+            "from_actor_id": "actor:jibran",
+            "to_actor_id": "actor:brian",
+            "payload_kind": "card",
+            "payload": { "title": "Live Drop Card" },
+            "preferred_channel": "screen_layer",
+            "recipient_posture": "open"
+        }),
+    );
+    assert_eq!(drop_open["value"]["drop"]["delivered_channel"], "screen_layer");
+    assert_eq!(drop_open["value"]["drop"]["diverted"], false);
+    assert!(drop_open["value"]["drop"]["screen_layer_put"].is_object());
+
+    // 8. drop_list + drop_ack
+    let dlist = send_socket(
+        &sock,
+        &json!({ "op": "drop_list", "actor_id": "actor:brian", "unread_only": true }),
+    );
+    assert_eq!(dlist["value"]["count"], 2);
+
+    let ack = send_socket(
+        &sock,
+        &json!({ "op": "drop_ack", "drop_id": drop_id_1, "actor_id": "actor:brian" }),
+    );
+    assert_eq!(ack["value"]["drop"]["acked"], true);
+
+    let dlist_after = send_socket(
+        &sock,
+        &json!({ "op": "drop_list", "actor_id": "actor:brian", "unread_only": true }),
+    );
+    assert_eq!(dlist_after["value"]["count"], 1);
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ================================================================== TEST 5: Native Stdio MCP Subcommand
+
+#[test]
+fn wave_b2_native_stdio_mcp_subcommand_e2e() {
+    let dir = temp_dir("mcp-stdio");
+    let mut handle = start_daemon(&dir);
+    let sock = handle.socket_path().to_path_buf();
+
+    // Seed a JPEG frame on computer_rpc so `xdive_observe` returns both text + image blocks
+    handle
+        .state()
+        .computer_rpc()
+        .record_jpeg_frame(7, minimal_jpeg_320x240());
+
+    let bin = env!("CARGO_BIN_EXE_xdive-daemon");
+    let mut child = Command::new(bin)
+        .arg("mcp")
+        .arg("--socket")
+        .arg(&sock)
+        .arg("--no-present")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn xdive-daemon mcp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let mut rpc = |msg: Value| -> Value {
+        let mut s = serde_json::to_string(&msg).unwrap();
+        s.push('\n');
+        stdin.write_all(s.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("valid jsonrpc reply")
+    };
+
+    // 1. initialize
+    let init = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "clientInfo": { "name": "claude-code", "version": "1.0" },
+            "capabilities": {}
+        }
+    }));
+    assert_eq!(init["jsonrpc"], "2.0");
+    assert_eq!(init["id"], 1);
+    assert_eq!(init["result"]["serverInfo"]["name"], "xdive-daemon");
+
+    // 2. tools/list
+    let tools_resp = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {}
+    }));
+    let tool_names: Vec<String> = tools_resp["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(String::from))
+        .collect();
+    for required in [
+        "xdive_observe",
+        "xdive_act",
+        "xdive_elements",
+        "xdive_say",
+        "xdive_listen",
+        "xdive_actors",
+        "xdive_steer",
+        "xdive_decisions",
+        "xdive_surface_share",
+        "xdive_surface_list",
+        "xdive_surface_stop",
+    ] {
+        assert!(
+            tool_names.iter().any(|n| n == required),
+            "tools/list missing {required}; got {tool_names:?}"
+        );
+    }
+
+    // 3. tools/call -> xdive_observe (returns text + image blocks)
+    let obs_call = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": { "name": "xdive_observe", "arguments": {} }
+    }));
+    assert_eq!(obs_call["result"]["isError"], false);
+    let obs_content = obs_call["result"]["content"].as_array().unwrap();
+    assert_eq!(obs_content.len(), 2, "observe must return text + image content");
+    assert_eq!(obs_content[0]["type"], "text");
+    assert_eq!(obs_content[1]["type"], "image");
+    assert_eq!(obs_content[1]["mimeType"], "image/jpeg");
+
+    // 4. tools/call -> xdive_steer + xdive_listen
+    let steer_call = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "xdive_steer",
+            "arguments": { "text": "Ship Wave B2 cleanly", "targeted_actor_ids": ["worker-a"] }
+        }
+    }));
+    assert_eq!(steer_call["result"]["isError"], false);
+
+    let listen_call = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+            "name": "xdive_listen",
+            "arguments": { "name": "worker-a", "timeout_s": 0.2 }
+        }
+    }));
+    assert_eq!(listen_call["result"]["isError"], false);
+    let heard: Value =
+        serde_json::from_str(listen_call["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap();
+    assert_eq!(heard["heard"], true);
+    assert_eq!(heard["text"], "Ship Wave B2 cleanly");
+
+    // 5. tools/call -> xdive_actors, xdive_decisions, xdive_surface_share/list/stop, xdive_act (draw)
+    let actors_call = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": { "name": "xdive_actors", "arguments": {} }
+    }));
+    assert_eq!(actors_call["result"]["isError"], false);
+
+    let dec_call = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": { "name": "xdive_decisions", "arguments": {} }
+    }));
+    assert_eq!(dec_call["result"]["isError"], false);
+
+    let surf_call = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+            "name": "xdive_surface_share",
+            "arguments": { "host_actor": "actor:brian", "peer_actor": "actor:jibran" }
+        }
+    }));
+    assert_eq!(surf_call["result"]["isError"], false);
+
+    let act_draw = rpc(json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+            "name": "xdive_act",
+            "arguments": { "lines": ["circle 100 100 20"] }
+        }
+    }));
+    assert_eq!(act_draw["result"]["isError"], false);
+
+    drop(stdin);
+    let status = child.wait().expect("wait mcp child");
+    assert!(status.success(), "xdive-daemon mcp exited non-zero: {status}");
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}

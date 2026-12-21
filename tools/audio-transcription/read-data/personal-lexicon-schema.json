@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trillion.dev/schemas/personal-lexicon.v1.json",
+  "title": "Trillion Personal Lexicon & Post-Dictation Edit-Diff Store",
+  "description": "Cross-language (Rust serde / Swift Codable / Python) JSON contract for user-owned personal vocabulary stored at ~/.xdive/personal-lexicon.json and consent-gated anonymized LoRA manifest exports. Generic across any domain; zero hardcoded terms.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "format_id",
+    "updated_at",
+    "settings",
+    "entries",
+    "verified_samples"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "format_id": {
+      "type": "string",
+      "const": "trillion.personal-lexicon.v1"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "auto_learn_enabled",
+        "min_occurrences_to_activate",
+        "immediate_activate_similarity",
+        "min_edit_similarity",
+        "max_rewrite_ratio",
+        "max_phrase_tokens",
+        "lora_export_consent_granted",
+        "consent_version"
+      ],
+      "properties": {
+        "auto_learn_enabled": { "type": "boolean", "default": true },
+        "min_occurrences_to_activate": { "type": "integer", "minimum": 1, "default": 2 },
+        "immediate_activate_similarity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.84 },
+        "min_edit_similarity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.45 },
+        "max_rewrite_ratio": { "type": "number", "minimum": 0.05, "maximum": 1.0, "default": 0.55 },
+        "max_phrase_tokens": { "type": "integer", "minimum": 1, "maximum": 6, "default": 3 },
+        "lora_export_consent_granted": { "type": "boolean", "default": false },
+        "consent_version": { "type": "string", "default": "v1-local-anonymized" }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "heard",
+          "canonical",
+          "occurrences",
+          "rejections",
+          "similarity",
+          "confidence",
+          "case_policy",
+          "source",
+          "active",
+          "first_seen_at",
+          "last_seen_at"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 8 },
+          "heard": { "type": "string", "minLength": 1 },
+          "canonical": { "type": "string", "minLength": 1 },
+          "occurrences": { "type": "integer", "minimum": 1 },
+          "rejections": { "type": "integer", "minimum": 0 },
+          "similarity": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+          "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+          "case_policy": {
+            "type": "string",
+            "enum": ["preserve_canonical", "match_surface"]
+          },
+          "source": {
+            "type": "string",
+            "description": "Open string describing origin (e.g., edit_diff, manual, context_harvest)."
+          },
+          "domain_tag": {
+            "type": ["string", "null"]
+          },
+          "active": { "type": "boolean" },
+          "first_seen_at": { "type": "string", "format": "date-time" },
+          "last_seen_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "verified_samples": {
+      "type": "array",
+      "description": "Consent-gated verified (audio_ref, verified_text) pairs recorded for optional user-owned personal LoRA training.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sample_id",
+          "audio_ref_sha256",
+          "verified_text",
+          "dictated_text",
+          "duration_s",
+          "consent_granted",
+          "recorded_at"
+        ],
+        "properties": {
+          "sample_id": { "type": "string", "minLength": 8 },
+          "audio_ref_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "verified_text": { "type": "string", "minLength": 1 },
+          "dictated_text": { "type": "string" },
+          "duration_s": { "type": ["number", "null"], "minimum": 0.0 },
+          "language": { "type": ["string", "null"] },
+          "consent_granted": { "type": "boolean" },
+          "recorded_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}

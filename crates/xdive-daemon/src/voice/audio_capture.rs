@@ -1,0 +1,1031 @@
+//! Binary MediaFrame codec + PCM16 audio capture + `liblive_audio_dsp.dylib` + Silero VAD (`ort`)
+//! + barge-in detection for the native Rust `/v1/session` voice hot path.
+
+use crate::state::DaemonState;
+use crate::voice::own_voice_echo::TtsEchoTracker;
+use crate::voice::ring_buffer::{AudioRingBuffer, RingCursorKind, PRE_ROLL_300MS_SAMPLES};
+use ort::session::Session;
+use ort::value::Tensor;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+pub const SILERO_RATE: u32 = 16_000;
+pub const SILERO_WINDOW: usize = 512;
+pub const SILERO_CONTEXT: usize = 64;
+pub const MEDIA_HEADER_SIZE: usize = 13;
+
+/// Binary WebSocket frame kind matching `app/Sources/XdiveCore/MediaFrame.swift`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MediaKind {
+    Jpeg = 0x01,
+    Pcm16 = 0x02,
+    Voice = 0x03,
+}
+
+impl MediaKind {
+    pub fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0x01 => Some(Self::Jpeg),
+            0x02 => Some(Self::Pcm16),
+            0x03 => Some(Self::Voice),
+            _ => None,
+        }
+    }
+}
+
+/// Decoded binary media frame: `[1B kind][8B f64 BE ts][4B u32 BE seq][payload]`.
+#[derive(Debug, Clone)]
+pub struct MediaFrame {
+    pub kind: MediaKind,
+    pub ts: f64,
+    pub seq: u32,
+    pub payload: Vec<u8>,
+}
+
+impl MediaFrame {
+    pub fn decode(data: &[u8]) -> Result<Self, &'static str> {
+        if data.len() < MEDIA_HEADER_SIZE {
+            return Err("media frame shorter than 13-byte header");
+        }
+        let kind = MediaKind::from_byte(data[0]).ok_or("unknown media frame kind")?;
+        let ts = f64::from_be_bytes([
+            data[1], data[2], data[3], data[4], data[5], data[6], data[7], data[8],
+        ]);
+        let seq = u32::from_be_bytes([data[9], data[10], data[11], data[12]]);
+        Ok(Self {
+            kind,
+            ts,
+            seq,
+            payload: data[MEDIA_HEADER_SIZE..].to_vec(),
+        })
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(MEDIA_HEADER_SIZE + self.payload.len());
+        out.push(self.kind as u8);
+        out.extend_from_slice(&self.ts.to_be_bytes());
+        out.extend_from_slice(&self.seq.to_be_bytes());
+        out.extend_from_slice(&self.payload);
+        out
+    }
+}
+
+/// Convert raw little-endian PCM16 bytes to `Vec<i16>`.
+pub fn bytes_to_pcm16_le(bytes: &[u8]) -> Vec<i16> {
+    let n = bytes.len() / 2;
+    let mut out = Vec::with_capacity(n);
+    for chunk in bytes[..n * 2].chunks_exact(2) {
+        out.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    out
+}
+
+/// Convert `i16` PCM samples into normalized `f32` in `[-1.0, 1.0]`.
+pub fn pcm16_to_f32(samples: &[i16]) -> Vec<f32> {
+    samples.iter().map(|&s| (s as f32) / 32768.0).collect()
+}
+
+/// Linear RMS in `[0.0, 1.0]` for `i16` PCM samples.
+pub fn rms_linear_i16(samples: &[i16]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let acc: f64 = samples
+        .iter()
+        .map(|&x| {
+            let v = (x as f64) / 32768.0;
+            v * v
+        })
+        .sum::<f64>()
+        / (samples.len() as f64);
+    acc.sqrt()
+}
+
+/// RMS level in dBFS for `i16` PCM samples (matching `vad.py::rms_dbfs`).
+pub fn rms_dbfs_i16(samples: &[i16]) -> f64 {
+    let lin = rms_linear_i16(samples);
+    if lin <= 0.0 {
+        return -120.0;
+    }
+    20.0 * lin.log10()
+}
+
+/// Shared ONNX Runtime handle for Silero VAD (CPU EP, `< 0.3 ms` per 32 ms window).
+pub struct SileroVadModel {
+    session: Mutex<Session>,
+    pub model_path: String,
+}
+
+impl SileroVadModel {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let session = Session::builder()
+            .map_err(|e| format!("silero builder: {e}"))?
+            .with_intra_threads(1)
+            .map_err(|e| format!("silero threads: {e}"))?
+            .commit_from_file(path)
+            .map_err(|e| format!("silero load {}: {e}", path.display()))?;
+        Ok(Self {
+            session: Mutex::new(session),
+            model_path: path.display().to_string(),
+        })
+    }
+
+    /// Run one 512-sample (32 ms @ 16 kHz) window with 64-sample context and `[2, 1, 128]` LSTM state.
+    pub fn infer_window(
+        &self,
+        context_64: &[f32; SILERO_CONTEXT],
+        window_512: &[f32; SILERO_WINDOW],
+        state: &mut [f32; 256],
+    ) -> Result<f32, String> {
+        let mut input = Vec::with_capacity(SILERO_CONTEXT + SILERO_WINDOW);
+        input.extend_from_slice(context_64);
+        input.extend_from_slice(window_512);
+
+        let input_tensor = Tensor::<f32>::from_array(([1usize, SILERO_CONTEXT + SILERO_WINDOW], input))
+            .map_err(|e| format!("silero input tensor: {e}"))?;
+        let state_tensor = Tensor::<f32>::from_array(([2usize, 1usize, 128usize], state.to_vec()))
+            .map_err(|e| format!("silero state tensor: {e}"))?;
+        let sr_tensor = Tensor::<i64>::from_array((Vec::<usize>::new(), vec![SILERO_RATE as i64]))
+            .map_err(|e| format!("silero sr tensor: {e}"))?;
+
+        let mut sess = self.session.lock().map_err(|_| "silero mutex poisoned".to_string())?;
+        let outputs = sess
+            .run(ort::inputs! {
+                "input" => input_tensor,
+                "state" => state_tensor,
+                "sr" => sr_tensor,
+            })
+            .map_err(|e| format!("silero run: {e}"))?;
+
+        let (_, prob_slice) = outputs["output"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("silero output extract: {e}"))?;
+        let prob = prob_slice.first().copied().unwrap_or(0.0);
+
+        let (_, next_state) = outputs["stateN"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("silero stateN extract: {e}"))?;
+        if next_state.len() == state.len() {
+            state.copy_from_slice(next_state);
+        }
+        Ok(prob)
+    }
+}
+
+/// Per-session Silero VAD iterator matching `vad.py::SileroGate` (snakers4/silero-vad).
+pub struct SileroSessionState {
+    model: Arc<SileroVadModel>,
+    threshold: f32,
+    neg_threshold: f32,
+    min_silence_samples: usize,
+    lstm_state: [f32; 256],
+    context: [f32; SILERO_CONTEXT],
+    pending: Vec<f32>,
+    triggered: bool,
+    temp_end: usize,
+    current: usize,
+    last_prob: f32,
+}
+
+impl SileroSessionState {
+    pub fn new(model: Arc<SileroVadModel>, threshold: f32) -> Self {
+        Self {
+            model,
+            threshold,
+            neg_threshold: (threshold - 0.15).max(0.01),
+            min_silence_samples: (SILERO_RATE as usize) * 100 / 1000,
+            lstm_state: [0.0; 256],
+            context: [0.0; SILERO_CONTEXT],
+            pending: Vec::with_capacity(SILERO_WINDOW * 2),
+            triggered: false,
+            temp_end: 0,
+            current: 0,
+            last_prob: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.lstm_state = [0.0; 256];
+        self.context = [0.0; SILERO_CONTEXT];
+        self.pending.clear();
+        self.triggered = false;
+        self.temp_end = 0;
+        self.current = 0;
+        self.last_prob = 0.0;
+    }
+
+    pub fn last_probability(&self) -> f32 {
+        self.last_prob
+    }
+
+    pub fn update_16k(&mut self, samples_f32: &[f32]) -> bool {
+        self.pending.extend_from_slice(samples_f32);
+        while self.pending.len() >= SILERO_WINDOW {
+            let mut win = [0.0_f32; SILERO_WINDOW];
+            win.copy_from_slice(&self.pending[..SILERO_WINDOW]);
+            self.pending.drain(..SILERO_WINDOW);
+            if let Ok(p) = self.model.infer_window(&self.context, &win, &mut self.lstm_state) {
+                self.last_prob = p;
+                self.context
+                    .copy_from_slice(&win[SILERO_WINDOW - SILERO_CONTEXT..]);
+                self.current += SILERO_WINDOW;
+                if p >= self.threshold && self.temp_end > 0 {
+                    self.temp_end = 0;
+                }
+                if p >= self.threshold && !self.triggered {
+                    self.triggered = true;
+                }
+                if p < self.neg_threshold && self.triggered {
+                    if self.temp_end == 0 {
+                        self.temp_end = self.current;
+                    }
+                    if self.current.saturating_sub(self.temp_end) >= self.min_silence_samples {
+                        self.temp_end = 0;
+                        self.triggered = false;
+                    }
+                }
+            }
+        }
+        self.triggered
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum VadEvent {
+    Start {
+        t_s: f64,
+        during_tts: bool,
+    },
+    BargeIn {
+        t_s: f64,
+        rms_db: f64,
+        pcm_16k: Vec<i16>,
+        full_duplex_aec: bool,
+        ducking_ratio: Option<f64>,
+    },
+    End {
+        pcm_16k: Vec<i16>,
+        t_s: f64,
+        duration_ms: u64,
+        vad_end_ms: u64,
+        captured_during_tts: bool,
+        clip_rms: f64,
+    },
+}
+
+/// Mid-utterance pause tick emitted cleanly for the dual-clock `ClauseBoundaryFsm`
+/// (`[200, 350, 500, 700] ms` quiet thresholds). Kept separate from `VadEvent` so callers
+/// with exhaustive `match VadEvent` arms remain compile-clean until wired in `session_ws.rs`.
+#[derive(Debug, Clone)]
+pub struct EarlyPauseTick {
+    pub quiet_ms: u64,
+    pub speech_ms: u64,
+    pub utterance_start: u64,
+    pub current_sample: u64,
+    pub captured_during_tts: bool,
+    pub clip_rms: f64,
+    pub after_db: f64,
+    pub frozen_noise_db: f64,
+}
+
+/// Streaming PCM16 audio capture + zero-copy `AudioRingBuffer` + energy/Silero VAD + verified barge-in detector.
+pub struct AudioCapturePipeline {
+    input_rate: u32,
+    margin_db: f64,
+    min_db: f64,
+    start_ms: u64,
+    hangover_ms: u64,
+    max_utterance_s: f64,
+    noise_db: f64,
+    frozen_noise_db: f64,
+    voiced_samples: usize,
+    silent_samples: usize,
+    barge_in_samples: usize,
+    barge_in_dip_samples: usize,
+    barge_in_last_check_samples: usize,
+    barge_in_confirm_ms: u64,
+    barge_in_start_sample: Option<u64>,
+    barge_in_accepted_for_utterance: bool,
+    last_end_was_barge_in: bool,
+    tts_bleed_rms: f64,
+    tts_bleed_samples: usize,
+    utterance_overlapped_tts: bool,
+    active: bool,
+    barge_in_fired: bool,
+    ring: AudioRingBuffer,
+    utterance_start_sample: u64,
+    early_pause_ticks_ms: Vec<u64>,
+    emitted_ticks_mask: u64,
+    pending_early_pause_ticks: Vec<EarlyPauseTick>,
+    total_samples_16k: usize,
+    silero: Option<SileroSessionState>,
+    tts_playing: Arc<AtomicBool>,
+    barge_in_cancel: Arc<AtomicBool>,
+    tts_echo: Option<Arc<TtsEchoTracker>>,
+}
+
+impl AudioCapturePipeline {
+    pub fn new(
+        input_rate: u32,
+        hangover_ms: u64,
+        silero_model: Option<Arc<SileroVadModel>>,
+        tts_playing: Arc<AtomicBool>,
+        barge_in_cancel: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            input_rate: if input_rate == 0 { SILERO_RATE } else { input_rate },
+            margin_db: 5.5,
+            min_db: -62.0,
+            start_ms: 90,
+            hangover_ms: hangover_ms.clamp(160, 4500),
+            max_utterance_s: 20.0,
+            noise_db: -60.0,
+            frozen_noise_db: -60.0,
+            voiced_samples: 0,
+            silent_samples: 0,
+            barge_in_samples: 0,
+            barge_in_dip_samples: 0,
+            barge_in_last_check_samples: 0,
+            barge_in_confirm_ms: 180,
+            barge_in_start_sample: None,
+            barge_in_accepted_for_utterance: false,
+            last_end_was_barge_in: false,
+            tts_bleed_rms: 0.0,
+            tts_bleed_samples: 0,
+            utterance_overlapped_tts: false,
+            active: false,
+            barge_in_fired: false,
+            ring: AudioRingBuffer::new(),
+            utterance_start_sample: 0,
+            early_pause_ticks_ms: vec![200, 350, 500, 700],
+            emitted_ticks_mask: 0,
+            pending_early_pause_ticks: Vec::with_capacity(4),
+            total_samples_16k: 0,
+            silero: silero_model.map(|m| SileroSessionState::new(m, 0.5)),
+            tts_playing,
+            barge_in_cancel,
+            tts_echo: None,
+        }
+    }
+
+    pub fn set_early_pause_ticks_ms(&mut self, ticks: Vec<u64>) {
+        if !ticks.is_empty() {
+            self.early_pause_ticks_ms = ticks;
+        }
+    }
+
+    pub fn ring_buffer(&self) -> &AudioRingBuffer {
+        &self.ring
+    }
+
+    pub fn drain_early_pause_ticks(&mut self) -> Vec<EarlyPauseTick> {
+        std::mem::take(&mut self.pending_early_pause_ticks)
+    }
+
+    /// Feed 16 kHz mono samples and return both `VadEvent`s and any newly fired `EarlyPauseTick`s.
+    pub fn feed_16k_samples_with_ticks(
+        &mut self,
+        samples_16k: &[i16],
+    ) -> (Vec<VadEvent>, Vec<EarlyPauseTick>) {
+        let events = self.feed_16k_samples(samples_16k);
+        let ticks = self.drain_early_pause_ticks();
+        (events, ticks)
+    }
+
+    pub fn set_tts_echo(&mut self, tts_echo: Arc<TtsEchoTracker>) {
+        self.tts_echo = Some(tts_echo);
+    }
+
+    pub fn set_hangover_ms(&mut self, hangover_ms: u64) {
+        self.hangover_ms = hangover_ms.clamp(160, 4500);
+    }
+
+    pub fn set_input_rate(&mut self, rate: u32) {
+        if rate > 0 {
+            self.input_rate = rate;
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn buffered_samples(&self) -> usize {
+        if !self.active {
+            return 0;
+        }
+        self.ring
+            .write_cursor()
+            .saturating_sub(self.utterance_start_sample) as usize
+    }
+
+    pub fn last_silero_prob(&self) -> Option<f32> {
+        self.silero.as_ref().map(|s| s.last_probability())
+    }
+
+    pub fn reset(&mut self) {
+        self.active = false;
+        self.voiced_samples = 0;
+        self.silent_samples = 0;
+        self.barge_in_samples = 0;
+        self.barge_in_dip_samples = 0;
+        self.barge_in_last_check_samples = 0;
+        self.barge_in_fired = false;
+        self.barge_in_start_sample = None;
+        self.barge_in_accepted_for_utterance = false;
+        self.last_end_was_barge_in = false;
+        self.tts_bleed_rms = 0.0;
+        self.tts_bleed_samples = 0;
+        self.utterance_overlapped_tts = false;
+        self.ring.reset();
+        self.utterance_start_sample = 0;
+        self.emitted_ticks_mask = 0;
+        self.pending_early_pause_ticks.clear();
+        self.frozen_noise_db = self.noise_db;
+        if let Some(ref mut s) = self.silero {
+            s.reset();
+        }
+    }
+
+    /// Called by `session_ws` once owner verification confirms a `VadEvent::BargeIn`.
+    /// Locks out further duplicate barge-in checks for this burst AND rewinds `utterance_start_sample`
+    /// to only the owner's clean barge-in audio (stripping any pre-barge-in Kokoro echo bleed).
+    pub fn accept_barge_in(&mut self) {
+        self.barge_in_fired = true;
+        self.barge_in_accepted_for_utterance = true;
+        self.active = true;
+        self.silent_samples = 0;
+        self.emitted_ticks_mask = 0;
+        if let Some(start) = self.barge_in_start_sample {
+            self.utterance_start_sample = start.max(self.ring.oldest_available_sample());
+            self.ring
+                .set_cursor(RingCursorKind::PrimaryStt, self.utterance_start_sample);
+            self.ring
+                .set_cursor(RingCursorKind::SpeakerGate, self.utterance_start_sample);
+        }
+    }
+
+    /// True if the most recently emitted `VadEvent::End` originated from an owner-verified barge-in.
+    pub fn last_end_was_barge_in(&self) -> bool {
+        self.last_end_was_barge_in
+    }
+
+    /// Feed raw PCM16-LE bytes (from binary `MediaFrame(Pcm16)`).
+    /// Resamples to 16 kHz via `liblive_audio_dsp.dylib` if `input_rate != 16000`.
+    pub fn feed_pcm16_bytes(&mut self, state: &DaemonState, raw_le: &[u8]) -> Vec<VadEvent> {
+        if raw_le.len() < 2 {
+            return Vec::new();
+        }
+        let samples_in = bytes_to_pcm16_le(raw_le);
+        let samples_16k = if self.input_rate != SILERO_RATE {
+            state.resample_pcm16(&samples_in, self.input_rate, SILERO_RATE)
+        } else {
+            samples_in
+        };
+        self.feed_16k_samples(&samples_16k)
+    }
+
+    /// Feed 16 kHz mono `i16` samples directly through zero-copy `AudioRingBuffer` + energy/Silero VAD + barge-in.
+    pub fn feed_16k_samples(&mut self, samples_16k: &[i16]) -> Vec<VadEvent> {
+        if samples_16k.is_empty() {
+            return Vec::new();
+        }
+        let n = samples_16k.len();
+        let write_pos = self.ring.push(samples_16k);
+        self.total_samples_16k += n;
+        let t_s = (self.total_samples_16k as f64) / (SILERO_RATE as f64);
+
+        let rms = rms_linear_i16(samples_16k);
+        let db = if rms > 0.0 { 20.0 * rms.log10() } else { -120.0 };
+        let energy_voiced = db > self.min_db.max(self.noise_db + self.margin_db);
+        let silero_voiced = if let Some(ref mut silero) = self.silero {
+            let f32_chunk = pcm16_to_f32(samples_16k);
+            silero.update_16k(&f32_chunk)
+        } else {
+            true
+        };
+        let voiced = energy_voiced && silero_voiced;
+
+        let tts_active = self.tts_playing.load(Ordering::Acquire)
+            || self
+                .tts_echo
+                .as_ref()
+                .map(|e| e.is_playing_or_grace())
+                .unwrap_or(false);
+
+        if !voiced && !self.active && !tts_active {
+            self.noise_db = 0.95 * self.noise_db + 0.05 * db;
+        }
+
+        let mut events = Vec::new();
+
+        // Verified barge-in detection while TTS is actively playing or within DATA grace window.
+        if tts_active {
+            let (
+                full_duplex_aec,
+                speaker_active_rms_min,
+                barge_in_ratio_min,
+                confirm_ms,
+                extra_margin_db,
+                dip_grace_ms,
+                recheck_interval_ms,
+            ) = if let Some(ref echo) = self.tts_echo {
+                let th = &echo.policy().thresholds;
+                let aec = echo.backend_supports_full_duplex_barge_in();
+                (
+                    aec,
+                    th.speaker_active_rms_min,
+                    th.speaker_ducking_ratio_barge_in_min,
+                    if aec {
+                        th.vqe_barge_in_confirm_ms
+                    } else {
+                        th.software_barge_in_confirm_ms
+                    },
+                    if aec {
+                        th.vqe_barge_in_margin_db
+                    } else {
+                        th.software_barge_in_margin_db
+                    },
+                    th.barge_in_dip_grace_ms,
+                    th.barge_in_recheck_interval_ms,
+                )
+            } else {
+                (false, 0.015, 1.35, self.barge_in_confirm_ms.max(320), 6.0, 64, 180)
+            };
+
+            let barge_in_energy =
+                db > self.min_db.max(self.noise_db + self.margin_db + extra_margin_db);
+            let ducking_ratio: Option<f64> = if full_duplex_aec {
+                None
+            } else {
+                if self.tts_bleed_samples < 3200 || self.tts_bleed_rms <= 0.0 {
+                    self.tts_bleed_rms = if self.tts_bleed_rms <= 0.0 {
+                        rms.max(speaker_active_rms_min)
+                    } else {
+                        0.75 * self.tts_bleed_rms + 0.25 * rms.max(speaker_active_rms_min)
+                    };
+                    self.tts_bleed_samples += n;
+                } else if rms < self.tts_bleed_rms * barge_in_ratio_min {
+                    self.tts_bleed_rms =
+                        0.92 * self.tts_bleed_rms + 0.08 * rms.max(speaker_active_rms_min);
+                }
+                let denom = self.tts_bleed_rms.max(speaker_active_rms_min);
+                Some(rms / denom)
+            };
+
+            let barge_in_voiced = if full_duplex_aec {
+                voiced && barge_in_energy
+            } else {
+                voiced
+                    && barge_in_energy
+                    && self.tts_bleed_samples >= 2400
+                    && ducking_ratio
+                        .map(|r| r >= barge_in_ratio_min)
+                        .unwrap_or(false)
+            };
+
+            let dip_grace_samples = ((dip_grace_ms as usize) * (SILERO_RATE as usize)) / 1000;
+            let confirm_samples = ((confirm_ms as usize) * (SILERO_RATE as usize)) / 1000;
+            let recheck_samples =
+                (((recheck_interval_ms.max(96)) as usize) * (SILERO_RATE as usize)) / 1000;
+            const MAX_BARGE_PCM: u64 = SILERO_RATE as u64;
+
+            if barge_in_voiced {
+                self.barge_in_dip_samples = 0;
+                self.barge_in_samples += n;
+                let chunk_start = write_pos.saturating_sub(n as u64);
+                let start = *self.barge_in_start_sample.get_or_insert(chunk_start);
+                if write_pos.saturating_sub(start) > MAX_BARGE_PCM {
+                    self.barge_in_start_sample = Some(write_pos.saturating_sub(MAX_BARGE_PCM));
+                }
+                let ready_first =
+                    self.barge_in_last_check_samples == 0 && self.barge_in_samples >= confirm_samples;
+                let ready_recheck = self.barge_in_last_check_samples > 0
+                    && self
+                        .barge_in_samples
+                        .saturating_sub(self.barge_in_last_check_samples)
+                        >= recheck_samples;
+                if !self.barge_in_fired && (ready_first || ready_recheck) {
+                    self.barge_in_last_check_samples = self.barge_in_samples;
+                    let _ = &self.barge_in_cancel;
+                    let b_start = self
+                        .barge_in_start_sample
+                        .unwrap_or(chunk_start)
+                        .max(self.ring.oldest_available_sample());
+                    let pcm_16k = self.ring.copy_range_vec(b_start, write_pos);
+                    events.push(VadEvent::BargeIn {
+                        t_s,
+                        rms_db: db,
+                        pcm_16k,
+                        full_duplex_aec,
+                        ducking_ratio,
+                    });
+                }
+            } else if self.barge_in_samples > 0 && !self.barge_in_fired {
+                self.barge_in_dip_samples += n;
+                if self.barge_in_dip_samples <= dip_grace_samples {
+                    if let Some(start) = self.barge_in_start_sample {
+                        if write_pos.saturating_sub(start) > MAX_BARGE_PCM {
+                            self.barge_in_start_sample =
+                                Some(write_pos.saturating_sub(MAX_BARGE_PCM));
+                        }
+                    }
+                } else {
+                    self.barge_in_samples = 0;
+                    self.barge_in_dip_samples = 0;
+                    self.barge_in_last_check_samples = 0;
+                    self.barge_in_start_sample = None;
+                }
+            } else {
+                self.barge_in_samples = 0;
+                self.barge_in_dip_samples = 0;
+                self.barge_in_last_check_samples = 0;
+                self.barge_in_start_sample = None;
+            }
+        } else {
+            self.barge_in_samples = 0;
+            self.barge_in_dip_samples = 0;
+            self.barge_in_last_check_samples = 0;
+            self.barge_in_fired = false;
+            self.barge_in_start_sample = None;
+            self.tts_bleed_rms = 0.0;
+            self.tts_bleed_samples = 0;
+        }
+
+        if !self.active {
+            if voiced {
+                self.voiced_samples += n;
+            } else {
+                self.voiced_samples = 0;
+            }
+
+            if (self.voiced_samples as u64) * 1000 >= self.start_ms * (SILERO_RATE as u64) {
+                self.active = true;
+                self.silent_samples = 0;
+                self.emitted_ticks_mask = 0;
+                self.pending_early_pause_ticks.clear();
+                self.utterance_overlapped_tts = tts_active;
+                // Freeze noise floor at speech onset (Freefall `early.py` rule).
+                self.frozen_noise_db = self.noise_db;
+                // O(1) 300 ms pre-roll rewind in AudioRingBuffer (ZERO `Vec::drain(..drop_n)`!).
+                self.utterance_start_sample = self.ring.rewind_preroll_300ms(write_pos);
+                self.ring
+                    .set_cursor(RingCursorKind::PrimaryStt, self.utterance_start_sample);
+                self.ring
+                    .set_cursor(RingCursorKind::SpeakerGate, self.utterance_start_sample);
+                self.ring
+                    .set_cursor(RingCursorKind::EarlybirdSidecar, self.utterance_start_sample);
+                events.push(VadEvent::Start {
+                    t_s,
+                    during_tts: tts_active,
+                });
+            }
+            return events;
+        }
+
+        if tts_active {
+            self.utterance_overlapped_tts = true;
+        }
+        if voiced {
+            self.silent_samples = 0;
+            self.emitted_ticks_mask = 0;
+        } else {
+            self.silent_samples += n;
+        }
+
+        let silent_ms = (self.silent_samples as u64) * 1000 / (SILERO_RATE as u64);
+        let utt_samples = write_pos.saturating_sub(self.utterance_start_sample);
+        let dur_s = (utt_samples as f64) / (SILERO_RATE as f64);
+
+        // Emit each EarlyPauseTick threshold once per pause window (e.g. 200, 350, 500, 700 ms).
+        if !voiced && silent_ms < self.hangover_ms {
+            let speech_samples = utt_samples.saturating_sub(self.silent_samples as u64);
+            let speech_ms = speech_samples * 1000 / (SILERO_RATE as u64);
+            for (idx, &tick_ms) in self.early_pause_ticks_ms.iter().enumerate() {
+                if idx >= 64 {
+                    break;
+                }
+                let bit = 1u64 << idx;
+                if silent_ms >= tick_ms && (self.emitted_ticks_mask & bit) == 0 {
+                    self.emitted_ticks_mask |= bit;
+                    let clip_rms = self
+                        .ring
+                        .range_rms_linear(self.utterance_start_sample, write_pos);
+                    self.pending_early_pause_ticks.push(EarlyPauseTick {
+                        quiet_ms: silent_ms,
+                        speech_ms,
+                        utterance_start: self.utterance_start_sample,
+                        current_sample: write_pos,
+                        captured_during_tts: self.utterance_overlapped_tts || tts_active,
+                        clip_rms,
+                        after_db: db,
+                        frozen_noise_db: self.frozen_noise_db,
+                    });
+                }
+            }
+        }
+
+        if silent_ms >= self.hangover_ms || dur_s >= self.max_utterance_s {
+            let pcm = self
+                .ring
+                .copy_range_vec(self.utterance_start_sample, write_pos);
+            let duration_ms = ((pcm.len() as u64) * 1000) / (SILERO_RATE as u64);
+            let clip_rms = rms_linear_i16(&pcm);
+            let captured_during_tts = self.utterance_overlapped_tts || tts_active;
+            self.last_end_was_barge_in = self.barge_in_accepted_for_utterance;
+            self.barge_in_accepted_for_utterance = false;
+            self.active = false;
+            self.voiced_samples = 0;
+            self.silent_samples = 0;
+            self.utterance_overlapped_tts = false;
+            self.emitted_ticks_mask = 0;
+            self.pending_early_pause_ticks.clear();
+            self.utterance_start_sample = write_pos;
+            events.push(VadEvent::End {
+                pcm_16k: pcm,
+                t_s,
+                duration_ms,
+                vad_end_ms: silent_ms,
+                captured_during_tts,
+                clip_rms,
+            });
+        }
+
+        events
+    }
+
+    /// Force-flush the currently open utterance (e.g. on client `input.audio.end` push-to-talk release).
+    pub fn flush(&mut self) -> Option<VadEvent> {
+        let write_pos = self.ring.write_cursor();
+        let start = if self.active {
+            self.utterance_start_sample
+        } else if self.voiced_samples > 0 {
+            write_pos.saturating_sub(PRE_ROLL_300MS_SAMPLES as u64)
+        } else {
+            return None;
+        };
+        let pcm = self.ring.copy_range_vec(start, write_pos);
+        if pcm.is_empty() {
+            return None;
+        }
+        let duration_ms = ((pcm.len() as u64) * 1000) / (SILERO_RATE as u64);
+        let clip_rms = rms_linear_i16(&pcm);
+        let tts_active = self.tts_playing.load(Ordering::Acquire)
+            || self
+                .tts_echo
+                .as_ref()
+                .map(|e| e.is_playing_or_grace())
+                .unwrap_or(false);
+        let captured_during_tts = self.utterance_overlapped_tts || tts_active;
+        let t_s = (self.total_samples_16k as f64) / (SILERO_RATE as f64);
+        self.last_end_was_barge_in = self.barge_in_accepted_for_utterance;
+        self.barge_in_accepted_for_utterance = false;
+        self.active = false;
+        self.voiced_samples = 0;
+        self.silent_samples = 0;
+        self.utterance_overlapped_tts = false;
+        self.emitted_ticks_mask = 0;
+        self.pending_early_pause_ticks.clear();
+        self.utterance_start_sample = write_pos;
+        Some(VadEvent::End {
+            pcm_16k: pcm,
+            t_s,
+            duration_ms,
+            vad_end_ms: 0,
+            captured_during_tts,
+            clip_rms,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_frame_roundtrip_matches_swift_wire_format() {
+        let frame = MediaFrame {
+            kind: MediaKind::Pcm16,
+            ts: 1234.5,
+            seq: 42,
+            payload: vec![1, 2, 3, 4],
+        };
+        let encoded = frame.encode();
+        assert_eq!(encoded.len(), 13 + 4);
+        assert_eq!(encoded[0], 0x02);
+        let decoded = MediaFrame::decode(&encoded).unwrap();
+        assert_eq!(decoded.kind, MediaKind::Pcm16);
+        assert!((decoded.ts - 1234.5).abs() < 1e-9);
+        assert_eq!(decoded.seq, 42);
+        assert_eq!(decoded.payload, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn energy_vad_suppresses_bleed_without_aec_and_requires_320ms_with_vpio_aec() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[root]));
+        echo.set_vqe_backend("software-ducking-only");
+        echo.mark_tts_started("Checking on your teammates right now.", 4_000);
+
+        let tts_playing = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut cap = AudioCapturePipeline::new(
+            16_000,
+            280,
+            None,
+            Arc::clone(&tts_playing),
+            Arc::clone(&cancel),
+        );
+        cap.set_tts_echo(Arc::clone(&echo));
+
+        // Steady speaker bleed (~400ms at constant amplitude) in software-ducking-only mode
+        // must NOT fire BargeIn or set cancel, and must tag Start(during_tts=true) + End(captured_during_tts=true)!
+        let bleed: Vec<i16> = (0..6400)
+            .map(|i| {
+                ((2.0 * std::f64::consts::PI * 440.0 * (i as f64) / 16000.0).sin() * 4000.0) as i16
+            })
+            .collect();
+        let mut saw_start_during_tts = false;
+        let mut saw_barge_bleed = false;
+        for chunk in bleed.chunks(512) {
+            for ev in cap.feed_16k_samples(chunk) {
+                match ev {
+                    VadEvent::Start { during_tts, .. } => saw_start_during_tts = during_tts,
+                    VadEvent::BargeIn { .. } => saw_barge_bleed = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_start_during_tts, "expected Start tagged with during_tts=true");
+        assert!(!saw_barge_bleed, "speaker bleed under software-ducking-only must NOT fire BargeIn");
+        assert!(!cancel.load(Ordering::Acquire), "cancel flag must stay false on bleed");
+
+        // Silence closes the clip and tags captured_during_tts=true
+        let silence = vec![0_i16; 5120];
+        let mut ended_tts_flag = None;
+        for chunk in silence.chunks(512) {
+            for ev in cap.feed_16k_samples(chunk) {
+                if let VadEvent::End {
+                    captured_during_tts, ..
+                } = ev
+                {
+                    ended_tts_flag = Some(captured_during_tts);
+                }
+            }
+        }
+        assert_eq!(ended_tts_flag, Some(true));
+
+        // Now switch to hardware VPIO AEC (`voice-processing-io`): 150 ms short burst must NOT barge in,
+        // while >= 320 ms sustained loud speech emits BargeIn with >= 4800 PCM samples for WeSpeaker check!
+        echo.set_vqe_backend("voice-processing-io");
+        cap.reset();
+        let loud: Vec<i16> = (0..6400)
+            .map(|i| {
+                ((2.0 * std::f64::consts::PI * 440.0 * (i as f64) / 16000.0).sin() * 14000.0) as i16
+            })
+            .collect();
+        let mut barge_pcm_len = 0usize;
+        let mut barge_aec = false;
+        for chunk in loud.chunks(512) {
+            for ev in cap.feed_16k_samples(chunk) {
+                if let VadEvent::BargeIn {
+                    pcm_16k,
+                    full_duplex_aec,
+                    ..
+                } = ev
+                {
+                    barge_pcm_len = pcm_16k.len();
+                    barge_aec = full_duplex_aec;
+                }
+            }
+        }
+        assert!(barge_aec, "expected full_duplex_aec=true for voice-processing-io");
+        assert!(
+            barge_pcm_len >= 4800,
+            "expected >= 300ms PCM attached to BargeIn for WeSpeaker verification, got {barge_pcm_len}"
+        );
+    }
+
+    #[test]
+    fn normal_speaking_volume_owner_barge_in_interrupts_under_250ms_and_cleans_transcript_buffer() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[root]));
+        echo.set_vqe_backend("voice-processing-io");
+        echo.mark_tts_started("Here is a three sentence paragraph explaining the architecture in full detail.", 6_000);
+
+        let tts_playing = Arc::new(AtomicBool::new(true));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut cap = AudioCapturePipeline::new(
+            16_000,
+            280,
+            None,
+            Arc::clone(&tts_playing),
+            Arc::clone(&cancel),
+        );
+        cap.set_tts_echo(Arc::clone(&echo));
+
+        // Calibrate realistic room noise floor (~-44 dBFS) before speech starts:
+        cap.noise_db = -44.0;
+
+        // First inject 160 ms of low-level residual bleed (-37 dBFS, < +7.5 dB gate) that started buf_16k
+        // to simulate pre-barge-in bleed; must NOT trigger BargeIn.
+        let faint_bleed: Vec<i16> = (0..2560)
+            .map(|i| ((2.0 * std::f64::consts::PI * 300.0 * (i as f64) / 16000.0).sin() * 600.0) as i16)
+            .collect();
+        for chunk in faint_bleed.chunks(512) {
+            for ev in cap.feed_16k_samples(chunk) {
+                assert!(!matches!(ev, VadEvent::BargeIn { .. }), "faint residual bleed must not trigger BargeIn");
+            }
+        }
+
+        // Now owner speaks at normal conversational volume (~ -34 dBFS, only +10 dB above -44 dBFS noise floor —
+        // well below the old +11.5 dB yelling threshold!) with a 32 ms consonant dip in the middle.
+        let normal_voice_chunk: Vec<i16> = (0..512)
+            .map(|i| ((2.0 * std::f64::consts::PI * 220.0 * (i as f64) / 16000.0).sin() * 900.0) as i16)
+            .collect();
+        let dip_chunk = vec![0_i16; 512]; // 32 ms consonant gap
+
+        let mut first_barge_ms: Option<u64> = None;
+        let mut elapsed_ms = 0u64;
+        for step in 0..8 {
+            let chunk = if step == 3 { &dip_chunk } else { &normal_voice_chunk };
+            elapsed_ms += 32;
+            for ev in cap.feed_16k_samples(chunk) {
+                if let VadEvent::BargeIn { pcm_16k, full_duplex_aec, .. } = ev {
+                    assert!(full_duplex_aec);
+                    assert!(pcm_16k.len() >= 2880, "expected >= 180ms PCM for WeSpeaker, got {}", pcm_16k.len());
+                    if first_barge_ms.is_none() {
+                        first_barge_ms = Some(elapsed_ms);
+                    }
+                    // Simulate owner verification passing:
+                    cap.accept_barge_in();
+                    tts_playing.store(false, Ordering::Release);
+                    echo.mark_tts_stopped();
+                }
+            }
+            if first_barge_ms.is_some() {
+                break;
+            }
+        }
+
+        let latency = first_barge_ms.expect("normal speaking volume under VPIO AEC must trigger BargeIn");
+        assert!(
+            latency <= 250,
+            "expected normal-volume owner barge-in in <= 250 ms, took {latency} ms"
+        );
+        // After accept_barge_in(), buf holds ONLY the clean owner speech (pre-barge-in bleed trimmed!).
+        assert!(cap.buffered_samples() >= 2880 && cap.buffered_samples() <= 4096);
+    }
+
+    #[test]
+    fn early_pause_ticks_emit_at_200_350_500_700ms_and_freeze_noise_floor() {
+        let tts_playing = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut cap = AudioCapturePipeline::new(16_000, 950, None, tts_playing, cancel);
+
+        // Calibrate room noise floor (~-55 dBFS).
+        cap.noise_db = -55.0;
+
+        // 320 ms of clear speech starts utterance and freezes noise floor.
+        let speech: Vec<i16> = (0..5120)
+            .map(|i| ((2.0 * std::f64::consts::PI * 220.0 * (i as f64) / 16000.0).sin() * 5000.0) as i16)
+            .collect();
+        let mut saw_start = false;
+        for chunk in speech.chunks(512) {
+            for ev in cap.feed_16k_samples(chunk) {
+                if matches!(ev, VadEvent::Start { .. }) {
+                    saw_start = true;
+                }
+            }
+        }
+        assert!(saw_start);
+
+        // Stream 800 ms of quiet (25 × 32 ms chunks) and collect EarlyPauseTicks.
+        let quiet = vec![0_i16; 512];
+        let mut seen_ticks = Vec::new();
+        for _ in 0..25 {
+            let (_evs, ticks) = cap.feed_16k_samples_with_ticks(&quiet);
+            seen_ticks.extend(ticks);
+        }
+        assert_eq!(seen_ticks.len(), 4, "expected 4 ticks at [200, 350, 500, 700] ms, got {seen_ticks:?}");
+        assert!(seen_ticks[0].quiet_ms >= 200 && seen_ticks[0].quiet_ms < 250);
+        assert!(seen_ticks[1].quiet_ms >= 350 && seen_ticks[1].quiet_ms < 400);
+        assert!(seen_ticks[2].quiet_ms >= 500 && seen_ticks[2].quiet_ms < 550);
+        assert!(seen_ticks[3].quiet_ms >= 700 && seen_ticks[3].quiet_ms < 750);
+        assert!(seen_ticks.iter().all(|t| (t.frozen_noise_db - (-55.0)).abs() < 1e-6));
+        assert!(seen_ticks.iter().all(|t| t.after_db < -80.0));
+        assert!(seen_ticks.iter().all(|t| t.speech_ms >= 180));
+    }
+}

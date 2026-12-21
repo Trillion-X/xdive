@@ -146,6 +146,33 @@ const RENDERER_TABLE: Record<string, RendererFn> = {
     body.appendChild(img);
   },
 
+  sticker(body, item) {
+    const src = safeHref(item.data.src ?? item.data.data_uri ?? item.data.url ?? item.data.file ?? '');
+    const wrap = document.createElement('div');
+    wrap.className = 'sl-sticker-wrap';
+    const img = document.createElement('img');
+    img.className = 'sl-sticker-image';
+    img.src = src;
+    img.alt = String(item.data.alt ?? item.title ?? 'Sticker');
+    img.draggable = false;
+    wrap.appendChild(img);
+    const memeTop = String(item.data.meme_top ?? '').trim();
+    const memeBottom = String(item.data.meme_bottom ?? '').trim();
+    if (memeTop) {
+      const cap = document.createElement('div');
+      cap.className = 'sl-meme-caption is-top';
+      cap.textContent = memeTop;
+      wrap.appendChild(cap);
+    }
+    if (memeBottom) {
+      const cap = document.createElement('div');
+      cap.className = 'sl-meme-caption is-bottom';
+      cap.textContent = memeBottom;
+      wrap.appendChild(cap);
+    }
+    body.appendChild(wrap);
+  },
+
   video(body, item) {
     const src = safeHref(item.data.src ?? item.data.url ?? item.data.file ?? '');
     const video = document.createElement('video');
@@ -508,7 +535,7 @@ const SCREEN_LAYER_KIND_MAP: Record<string, ResolvedKindDescriptor> = Object.fro
   ]),
 );
 
-function resolveScreenOrBoardKind(kind: string): ResolvedKindDescriptor {
+export function resolveScreenOrBoardKind(kind: string): ResolvedKindDescriptor {
   const local = SCREEN_LAYER_KIND_MAP[kind];
   if (local) return local;
   return resolveItemKind(kind) as ResolvedKindDescriptor;

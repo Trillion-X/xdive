@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "about": "Pattern 113 Post-Action Verification Ladder (HOW TO PROVE IT LANDED). Non-vision-safe; never sends OS/clipboard digests to cloud.",
+  "tiers": [
+    {
+      "id": "ax_exact_delta",
+      "structured": true,
+      "requires_vision": false,
+      "budget_ms": 2.0
+    },
+    {
+      "id": "roi_xxh3_diff",
+      "structured": true,
+      "requires_vision": false,
+      "min_changed_fraction": 0.002,
+      "grid_width_px": 160,
+      "budget_ms": 5.0
+    },
+    {
+      "id": "ax_predicate_text",
+      "structured": true,
+      "requires_vision": false,
+      "endpoint_role": "checker_text",
+      "threshold": 0.5,
+      "budget_ms": 400.0
+    },
+    {
+      "id": "vision_predicate",
+      "structured": false,
+      "requires_vision": true,
+      "endpoint_role": "checker_vision",
+      "threshold": 0.75,
+      "budget_ms": 1500.0
+    }
+  ],
+  "decision_schema": "typesafe_system_one_v1",
+  "question_kinds": [
+    "predicate",
+    "choice",
+    "score"
+  ],
+  "post_action_settle_ms": 150,
+  "post_action_wait_ms": 1200,
+  "ax_verify_budget_ms": 2.0,
+  "predicate_threshold": 0.5,
+  "max_ax_delta_items": 80,
+  "redact_secure_roles": [
+    "AXSecureTextField"
+  ],
+  "never_send_to_cloud": [
+    "clipboard",
+    "secure_fields",
+    "os_metadata_digests"
+  ],
+  "fail_closed": true,
+  "honest_blind_reason": "visual_verification_unavailable"
+}

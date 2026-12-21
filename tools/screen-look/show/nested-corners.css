@@ -17,17 +17,29 @@
  * A holder inside a holder writes its corner out as the outer corner less the outer gap: a property cannot read the
  * value its parent gave the same name.
  */
+/*
+ * Equal-corner-inset prerequisite (Rule 20, Jibran Dec 20 2026):
+ * At any nested corner, leading/horizontal inset MUST equal vertical inset (`px == py == p`) —
+ * otherwise no inner radius can be concentric. With equal corner inset:
+ *   R_inner = max(0px, R_outer - p)   (`--sl-radius-inner` / `--corner-in`)
+ *   R_outer = R_inner + p             (`--sl-radius-outer-computed` / `--corner-out`)
+ */
 :where(
   [data-corner-holder],
   [data-tab-draggable],
   [data-surface-container],
+  [data-dropdown-content],
+  [data-dropdown-submenu],
+  [data-slot="menu-popup"],
   .composer-field,
   .glass-surface,
   .coss-floating-panel,
   .notification-root
 ) {
-  --corner-in: max(0px, calc(var(--corner, 0px) - var(--corner-inset, 0px)));
-  --corner-out: calc(var(--corner-held, 0px) + var(--corner-inset, 0px));
+  --sl-radius-inner: max(0px, calc(var(--sl-radius-outer, var(--corner, 0px)) - var(--sl-inset, var(--corner-inset, 0px))));
+  --sl-radius-outer-computed: calc(var(--sl-radius-inner-held, var(--corner-held, 0px)) + var(--sl-inset, var(--corner-inset, 0px)));
+  --corner-in: var(--sl-radius-inner);
+  --corner-out: var(--sl-radius-outer-computed);
 }
 
 /* Holders: each one's own corner and the gap to what sits in its corners. */
@@ -44,6 +56,10 @@
 [data-surface-container] { --corner: calc(var(--radius-card, 1rem) - 1px); --corner-inset: 0.5rem; }
 /* A floating panel (a tour card, a picker): its own corner, its top row's controls 3px in. */
 .coss-floating-panel { --corner: var(--radius-lg, 12px); --corner-inset: 4px; }
+/* Dropdown popovers and submenus (p-1 = 4px + 1px border = 5px symmetric corner inset). */
+[data-dropdown-content],
+[data-dropdown-submenu] { --sl-radius-outer: var(--radius-card, 12px); --sl-inset: 5px; --corner: var(--sl-radius-outer); --corner-inset: var(--sl-inset); }
+[data-slot="menu-popup"] { --sl-radius-outer: var(--radius-lg, 8px); --sl-inset: 5px; --corner: var(--sl-radius-outer); --corner-inset: var(--sl-inset); }
 
 /* Holders inside holders. */
 /* The message box sits a quarter rem in from its window's line. */

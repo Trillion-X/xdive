@@ -1,0 +1,41 @@
+{
+  "id": "editorial-athletes",
+  "name": "Editorial Athletes",
+  "description": "24 front-facing textured dry-brush gouache and chalk-grain editorial portraits of iconic sports athletes",
+  "subtitle": "24 editorial gouache athletes",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/editorial-athletes",
+  "avatars": [
+    "avatars/soccer-ten.png",
+    "avatars/tennis-maestro.png",
+    "avatars/hoops-goat.png",
+    "avatars/hoops-king.png",
+    "avatars/hoops-shooter.png",
+    "avatars/tennis-queen.png",
+    "avatars/football-qb.png",
+    "avatars/football-wr.png",
+    "avatars/baseball-slugger.png",
+    "avatars/f1-racer.png",
+    "avatars/golf-champ.png",
+    "avatars/track-bolt.png",
+    "avatars/boxing-champ.png",
+    "avatars/soccer-seven.png",
+    "avatars/hockey-captain.png",
+    "avatars/swim-gold.png",
+    "avatars/ski-alpine.png",
+    "avatars/gymnast-star.png",
+    "avatars/surf-pro.png",
+    "avatars/skate-street.png",
+    "avatars/cricket-captain.png",
+    "avatars/rugby-allblack.png",
+    "avatars/volleyball-ace.png",
+    "avatars/cycling-yellow.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Editorial Athletes 24-character pack, original work of Trillion-X"
+  }
+}

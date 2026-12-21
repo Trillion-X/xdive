@@ -1,0 +1,275 @@
+{
+  "schema": "trillion.context-sources.v1",
+  "_what": "Declarative open-DATA rules, standing instructions, and skills discovery catalog using portable root tokens ({home}, {workspace}, {xdg_config}, {app_support}, {data_dir}). Zero hardcoded HOME paths, zero closed harness enums.",
+  "root_tokens": [
+    "{home}",
+    "{workspace}",
+    "{xdg_config}",
+    "{app_support}",
+    "{data_dir}"
+  ],
+  "budgets": {
+    "max_discovery_ms": 80,
+    "max_files_scanned": 2000,
+    "max_dir_depth": 4,
+    "max_source_bytes": 262144,
+    "max_include_depth": 6,
+    "tier0_inline_budget_bytes": 4096,
+    "tier0_index_budget_bytes": 3072,
+    "max_skills_in_index": 80,
+    "description_max_chars": 160
+  },
+  "deny_globs": [
+    ".env",
+    ".env.*",
+    "*.env",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "*id_rsa*",
+    "*id_ed25519*",
+    "*id_ecdsa*",
+    "*credentials*",
+    "*secret*",
+    "*secrets*",
+    "*.keychain*",
+    ".git/**",
+    "node_modules/**",
+    "target/**",
+    "*.sqlite",
+    "*.sqlite3",
+    "*.db"
+  ],
+  "legacy_compat": {
+    "stack_instructions_config_path": "{data_dir}/stack-instructions.json",
+    "user_mounts_config_path": "{data_dir}/context-mounts.json",
+    "stack_instructions_env": "XDIVE_STACK_INSTRUCTIONS_CONFIG",
+    "instruction_files_env": "XDIVE_INSTRUCTION_FILES",
+    "skill_roots_env": "XDIVE_SKILL_ROOTS",
+    "discover_workspace_env": "XDIVE_DISCOVER_WORKSPACE_INSTRUCTIONS"
+  },
+  "sources": [
+    {
+      "id": "xdive-coordinator-instructions",
+      "kind": "standing_rules",
+      "path_template": "{data_dir}/coordinator-instructions.md",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "inline_standing",
+      "priority": 10,
+      "harness_hint": "xdive",
+      "description": "User-authored coordinator standing rules managed by voice and chat."
+    },
+    {
+      "id": "xdive-memory",
+      "kind": "memory_file",
+      "path_template": "{data_dir}/memory.json",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 20,
+      "harness_hint": "xdive",
+      "description": "User durable memory facts stored in the local data directory."
+    },
+    {
+      "id": "global-claude-md",
+      "kind": "instruction_file",
+      "path_template": "{home}/.claude/CLAUDE.md",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 30,
+      "harness_hint": "claude-code",
+      "description": "Global Claude instructions pointer."
+    },
+    {
+      "id": "global-codex-agents-md",
+      "kind": "instruction_file",
+      "path_template": "{home}/.codex/AGENTS.md",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 31,
+      "harness_hint": "codex",
+      "description": "Global Codex instructions pointer."
+    },
+    {
+      "id": "global-gemini-md",
+      "kind": "instruction_file",
+      "path_template": "{home}/.gemini/GEMINI.md",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 32,
+      "harness_hint": "gemini-cli",
+      "description": "Global Gemini CLI instructions pointer."
+    },
+    {
+      "id": "global-antigravity-agents-md",
+      "kind": "instruction_file",
+      "path_template": "{home}/.gemini/antigravity/AGENTS.md",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 33,
+      "harness_hint": "antigravity",
+      "description": "Global Antigravity instructions pointer."
+    },
+    {
+      "id": "global-hermes-memory-md",
+      "kind": "instruction_file",
+      "path_template": "{home}/.hermes/MEMORY.md",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 34,
+      "harness_hint": "hermes",
+      "description": "Global Hermes memory pointer."
+    },
+    {
+      "id": "global-hermes-user-md",
+      "kind": "instruction_file",
+      "path_template": "{home}/.hermes/USER.md",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 35,
+      "harness_hint": "hermes",
+      "description": "Global Hermes user profile pointer."
+    },
+    {
+      "id": "global-opencode-agents-md",
+      "kind": "instruction_file",
+      "path_template": "{xdg_config}/opencode/AGENTS.md",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 36,
+      "harness_hint": "opencode",
+      "description": "Global OpenCode instructions pointer."
+    },
+    {
+      "id": "global-claude-desktop-instructions",
+      "kind": "instruction_file",
+      "path_template": "{app_support}/Claude/CLAUDE.md",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 37,
+      "harness_hint": "claude-desktop",
+      "description": "Optional Claude Desktop user instructions pointer."
+    },
+    {
+      "id": "global-agents-skills",
+      "kind": "skill_root",
+      "path_template": "{home}/.agents/skills",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 40,
+      "harness_hint": "dotagents",
+      "description": "Global .agents/skills progressive-disclosure skill directory."
+    },
+    {
+      "id": "global-claude-skills",
+      "kind": "skill_root",
+      "path_template": "{home}/.claude/skills",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 41,
+      "harness_hint": "claude-code",
+      "description": "Global Claude skills directory."
+    },
+    {
+      "id": "global-codex-skills",
+      "kind": "skill_root",
+      "path_template": "{home}/.codex/skills",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 42,
+      "harness_hint": "codex",
+      "description": "Global Codex skills directory."
+    },
+    {
+      "id": "global-hermes-skills",
+      "kind": "skill_root",
+      "path_template": "{home}/.hermes/skills",
+      "trust_tier": "owner_trusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 43,
+      "harness_hint": "hermes",
+      "description": "Global Hermes skills directory."
+    },
+    {
+      "id": "workspace-agents-md",
+      "kind": "instruction_file",
+      "path_template": "{workspace}/AGENTS.md",
+      "trust_tier": "workspace_untrusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 50,
+      "harness_hint": "generic",
+      "description": "Workspace AGENTS.md instructions (untrusted until blessed by owner)."
+    },
+    {
+      "id": "workspace-claude-md",
+      "kind": "instruction_file",
+      "path_template": "{workspace}/CLAUDE.md",
+      "trust_tier": "workspace_untrusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 51,
+      "harness_hint": "claude-code",
+      "description": "Workspace CLAUDE.md instructions (untrusted until blessed by owner)."
+    },
+    {
+      "id": "workspace-gemini-md",
+      "kind": "instruction_file",
+      "path_template": "{workspace}/GEMINI.md",
+      "trust_tier": "workspace_untrusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 52,
+      "harness_hint": "gemini-cli",
+      "description": "Workspace GEMINI.md instructions (untrusted until blessed by owner)."
+    },
+    {
+      "id": "workspace-cursorrules",
+      "kind": "instruction_file",
+      "path_template": "{workspace}/.cursorrules",
+      "trust_tier": "workspace_untrusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 53,
+      "harness_hint": "cursor",
+      "description": "Workspace legacy .cursorrules pointer."
+    },
+    {
+      "id": "workspace-cursor-rules-mdc",
+      "kind": "rules_glob",
+      "path_template": "{workspace}/.cursor/rules/*.mdc",
+      "trust_tier": "workspace_untrusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 54,
+      "harness_hint": "cursor",
+      "description": "Workspace Cursor .mdc rule files."
+    },
+    {
+      "id": "workspace-agents-skills",
+      "kind": "skill_root",
+      "path_template": "{workspace}/.agents/skills",
+      "trust_tier": "workspace_untrusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 55,
+      "harness_hint": "dotagents",
+      "description": "Workspace .agents/skills directory."
+    },
+    {
+      "id": "workspace-claude-skills",
+      "kind": "skill_root",
+      "path_template": "{workspace}/.claude/skills",
+      "trust_tier": "workspace_untrusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 56,
+      "harness_hint": "claude-code",
+      "description": "Workspace .claude/skills directory."
+    },
+    {
+      "id": "workspace-how-our-stack-works",
+      "kind": "instruction_file",
+      "path_template": "{workspace}/how-our-stack-works.md",
+      "trust_tier": "workspace_untrusted",
+      "disposition_preference": "indexed_pointer",
+      "priority": 60,
+      "harness_hint": "custom",
+      "description": "Optional workspace stack overview pointer (supports arbitrary user-added pointers too)."
+    }
+  ]
+}

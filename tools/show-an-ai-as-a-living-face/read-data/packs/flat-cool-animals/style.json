@@ -1,0 +1,41 @@
+{
+  "id": "flat-cool-animals",
+  "name": "Cool Flat Animals",
+  "description": "24 crisp flat-outline cool animals",
+  "subtitle": "24 crisp flat-outline cool animals",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/flat-cool-animals",
+  "avatars": [
+    "avatars/chicken.png",
+    "avatars/cat.png",
+    "avatars/frog.png",
+    "avatars/duck.png",
+    "avatars/penguin.png",
+    "avatars/bear.png",
+    "avatars/fox.png",
+    "avatars/owl.png",
+    "avatars/dog.png",
+    "avatars/shark.png",
+    "avatars/capybara.png",
+    "avatars/panda.png",
+    "avatars/bunny.png",
+    "avatars/raccoon.png",
+    "avatars/tiger.png",
+    "avatars/octopus.png",
+    "avatars/flamingo.png",
+    "avatars/sloth.png",
+    "avatars/wolf.png",
+    "avatars/gorilla.png",
+    "avatars/koala.png",
+    "avatars/hedgehog.png",
+    "avatars/bull.png",
+    "avatars/llama.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Cool Flat Animals 24-character pack, original work of Trillion-X"
+  }
+}

@@ -1,0 +1,114 @@
+{
+  "kind": "package-set-records",
+  "record_set": "act-on-what-any-device-sees-tool-rows",
+  "what_this_is": "The Workshop rows for tools/act-on-what-any-device-sees: programs the person's AI runs on the person's own computer that act on what any of their devices sees or hears, live and in the background, each device given as a row (tools/look-at-screen/read-data/device-senses.json) and every frame masked for secrets before any model sees it.",
+  "records": [
+    {
+      "payload": {
+        "kind": "ai-tool-descriptor",
+        "id": "tool:name-what-each-device-sees-live",
+        "label": "Name what each of my devices sees, live, with my own labels (runs on your computer)",
+        "job": "Label what my cameras, screens or recordings show, frame by frame, with labels I choose",
+        "description": "Every masked frame from every device row gets one of the person's own labels, scored by a small image-and-words model on this computer (open_clip ViT-B-32 laion2b by default, read-data/settings.json classify). Any number of devices at once; it takes no window and prints one JSON line per labelled frame, then an answer with frames, frames a second, per-frame and model times (p50, p95) and peak memory.",
+        "status": "active",
+        "read_only": true,
+        "input_schema": { "type": "object", "required": ["devices", "labels"], "properties": {
+          "devices": { "type": "array", "description": "Device rows { id, kind, sense, ...facts }; each kind and sense is a row of tools/look-at-screen/read-data/device-senses.json." },
+          "labels": { "type": "array", "items": { "type": "string" }, "minItems": 2, "description": "The person's own labels, in their words." },
+          "seconds": { "type": "number", "description": "How long to watch (20 by default)." },
+          "every_seconds": { "type": "number", "description": "How often each device is looked at (0.2 by default)." } } },
+        "output_schema": { "type": "object", "properties": { "answer": { "type": "object" } } },
+        "invoke": { "kind": "on-your-computer", "repository": "https://github.com/Trillion-X/trillion-workshop", "get_it": ["git clone https://github.com/Trillion-X/trillion-workshop.git", "python3 -m pip install open_clip_torch torch opencv-python blake3"],
+          "run": "python3 -I trillion-workshop/tools/act-on-what-any-device-sees/do-work/classify.py {request_file}",
+          "needs": ["macOS (the resident secret masker uses Apple Vision)", "ffmpeg on PATH for camera and recording rows", "node on PATH (the masker)"],
+          "say": "Write the request to a file and run it. Report the answer line: frames, fps, per_frame_ms and model_ms (p50, p95), mask_ms, rss_mb and the labels seen." },
+        "placements": ["placement:your-computer"],
+        "licence_class": "licence:maker-own",
+        "maker": "maker:act-on-what-any-device-sees",
+        "provenance": { "source": "Made for the person's use case of real-time classification from the posts he shared (SkalskiP's webcam meme classifier, Dec 16 2026; Jonathan Chang: run it locally with an embedding model), run 1797512999-37204337432000. Model: open_clip (MIT), weights laion2b_s34b_b79k (MIT)." },
+        "uses_tools": ["tool:look-at-a-device"]
+      }
+    },
+    {
+      "payload": {
+        "kind": "ai-tool-descriptor",
+        "id": "tool:steer-a-live-stream-by-voice-or-head",
+        "label": "Start, stop and switch a live stream by voice or by turning my head (runs on your computer)",
+        "job": "Run my stream hands-free: say start, stop or switch to a device, or turn my head to switch cameras",
+        "description": "Every picture device of the stream is read at once (masked before any model); a small local speech model hears the listening row in overlapping pieces and a command row decides start, stop or switch (to the device whose own words were heard); the face landmarker reads a head turn on the watched device and switches to the device named for that side. One ffmpeg encoder writes the chosen device's frames to `to` (a file, one part per live stretch with {part}, or the address tool:plan-the-address-a-live-camera-streams-to planned). In the background; prints one line per command with the time from the end of the words to the stream changing.",
+        "status": "active",
+        "read_only": false,
+        "input_schema": { "type": "object", "required": ["devices", "to"], "properties": {
+          "devices": { "type": "array", "description": "Picture device rows { id, kind, sense, words?, ...facts }; `words` are the person's names for the device." },
+          "listen": { "type": "object", "description": "The sound row heard for commands (kind mac sense sound, or a recording)." },
+          "watch": { "type": "string", "description": "The device id watched for head turns." },
+          "turns": { "type": "object", "description": "{ left: device id, right: device id }." },
+          "to": { "type": "string", "description": "Where the stream goes: a file path ({part} numbers each live stretch) or an address." },
+          "seconds": { "type": "number" }, "fps": { "type": "number" }, "start_on": { "enum": ["now", "word"] } } },
+        "output_schema": { "type": "object", "properties": { "answer": { "type": "object" } } },
+        "invoke": { "kind": "on-your-computer", "repository": "https://github.com/Trillion-X/trillion-workshop", "get_it": ["git clone https://github.com/Trillion-X/trillion-workshop.git", "python3 -m pip install faster-whisper mediapipe opencv-python numpy blake3"],
+          "run": "python3 -I trillion-workshop/tools/act-on-what-any-device-sees/do-work/steer-a-stream.py {request_file}",
+          "needs": ["macOS (the resident secret masker uses Apple Vision)", "ffmpeg on PATH", "node on PATH (the masker)"],
+          "say": "Report each command line (what was heard, what the stream showed, command_to_change_ms) and the answer: command_to_change_ms p50 and p95, speech_ms, frames_sent, rss_mb and the parts written." },
+        "placements": ["placement:your-computer"],
+        "licence_class": "licence:maker-own",
+        "maker": "maker:act-on-what-any-device-sees",
+        "provenance": { "source": "Made for the person's use case of stream control from the posts he shared (Romain Lanery: turn my head and it switches cameras, Dec 2026), run 1797512987-35010977517000. Speech: faster-whisper (MIT) tiny.en; face: MediaPipe face landmarker (Apache-2.0)." },
+        "uses_tools": ["tool:look-at-a-device", "tool:plan-the-address-a-live-camera-streams-to"]
+      }
+    },
+    {
+      "payload": {
+        "kind": "ai-tool-descriptor",
+        "id": "tool:act-on-a-deliberate-gesture-while-looking",
+        "label": "Click on my Mac with a deliberate hand gesture while I look at the screen (runs on your computer)",
+        "job": "Use my hands and eyes from a camera as an input that acts only when I mean it",
+        "description": "Each masked camera frame goes through MediaPipe's gesture recognizer and face landmarker on this computer. A gesture acts only when it is one of the deliberate rows (read-data/settings.json gestures.deliberate), held for hold_frames frames at min_score, made while the irises say the eyes are on the screen; it acts again only after the hand drops it. Each act is one request to tool:click-on-this-macs-screen at the index fingertip mapped onto the screen, a dry run unless the request says act. In the background; prints one line per act and an answer with per-frame and model times and peak memory.",
+        "status": "active",
+        "read_only": false,
+        "input_schema": { "type": "object", "required": ["devices", "app"], "properties": {
+          "devices": { "type": "array", "description": "Camera device rows { id, kind, sense: camera, ...facts }." },
+          "app": { "type": "string", "description": "The app tool:click-on-this-macs-screen acts in." },
+          "screen": { "type": "object", "description": "{ width, height } in points." },
+          "act": { "type": "boolean", "description": "true to act; a dry run otherwise." },
+          "seconds": { "type": "number" }, "every_seconds": { "type": "number" } } },
+        "output_schema": { "type": "object", "properties": { "answer": { "type": "object" } } },
+        "invoke": { "kind": "on-your-computer", "repository": "https://github.com/Trillion-X/trillion-workshop", "get_it": ["git clone https://github.com/Trillion-X/trillion-workshop.git", "python3 -m pip install mediapipe opencv-python blake3"],
+          "run": "python3 -I trillion-workshop/tools/act-on-what-any-device-sees/do-work/gestures.py {request_file}",
+          "needs": ["macOS (the resident secret masker uses Apple Vision)", "a camera row the app's camera relay can open", "node on PATH (the masker and tool:click-on-this-macs-screen)"],
+          "say": "Report each act (gesture, gaze, where it clicked, what click-on-this-macs-screen said, frame_to_decision_ms) and the answer: frames, frames with a hand and a face, per_frame_ms, model_ms, rss_mb." },
+        "placements": ["placement:your-computer"],
+        "licence_class": "licence:maker-own",
+        "maker": "maker:act-on-what-any-device-sees",
+        "provenance": { "source": "Made for the person's use case of gestures and gaze from the posts he shared (Fovea eye tracking; a webcam gesture tracker so he need not touch the keyboard), run 1797512995-36292490994000. Models: MediaPipe gesture recognizer and face landmarker with irises (Apache-2.0, Google)." },
+        "uses_tools": ["tool:look-at-a-device", "tool:click-on-this-macs-screen"]
+      }
+    },
+    {
+      "payload": {
+        "kind": "ai-tool-descriptor",
+        "id": "tool:teach-the-next-step-from-a-camera",
+        "label": "Say the next step toward a picture from what my camera sees (runs on your computer)",
+        "job": "Watch my work through a camera and tell me the one next thing to change so it looks like the picture I am working toward",
+        "description": "Each masked camera frame is straightened onto the target picture (the request's four corners of the work in the frame, from tool:calibrate-a-camera-frame, or the whole frame), both are cut into the grid of read-data/settings.json teach and compared in CIE Lab, and the cell furthest from the target is said as the next step with its place and the change it needs (lighter, darker, more blue...). A step is said again only when it changes or repeat_seconds pass. In the background; prints one line per step said and an answer with frame-to-step times and peak memory.",
+        "status": "active",
+        "read_only": true,
+        "input_schema": { "type": "object", "required": ["devices", "target"], "properties": {
+          "devices": { "type": "array", "description": "One camera device row { id, kind, sense: camera, ...facts }." },
+          "target": { "type": "string", "description": "The picture the work is heading toward, a file path." },
+          "corners": { "type": "array", "description": "Four [x, y] points of the work in the frame: top-left, top-right, bottom-right, bottom-left." },
+          "seconds": { "type": "number" }, "every_seconds": { "type": "number" } } },
+        "output_schema": { "type": "object", "properties": { "answer": { "type": "object" } } },
+        "invoke": { "kind": "on-your-computer", "repository": "https://github.com/Trillion-X/trillion-workshop", "get_it": ["git clone https://github.com/Trillion-X/trillion-workshop.git", "python3 -m pip install opencv-python numpy"],
+          "run": "python3 -I trillion-workshop/tools/act-on-what-any-device-sees/do-work/teach.py {request_file}",
+          "needs": ["macOS (the resident secret masker uses Apple Vision)", "a camera row the app's camera relay can open", "node on PATH (the masker)"],
+          "say": "Say each step line as it comes (step, cell, gap, match, frame_to_step_ms) and the answer: frames, steps_said, frame_to_step_ms, rss_mb, last_match." },
+        "placements": ["placement:your-computer"],
+        "licence_class": "licence:maker-own",
+        "maker": "maker:act-on-what-any-device-sees",
+        "provenance": { "source": "Made for the person's use case of teaching from a webcam, from the posts he shared, run 1797512983-33194991197000." },
+        "uses_tools": ["tool:look-at-a-device", "tool:calibrate-a-camera-frame"]
+      }
+    }
+  ]
+}

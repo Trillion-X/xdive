@@ -162,7 +162,7 @@ let expectedLabels: [OnboardingStep: [String]] = [
     let outcomes = HarnessMCPInstaller.connectAll(
         harnessIDs: ids,
         home: tmpHome.path,
-        commandOverride: ("/usr/bin/python3", ["-I", "-m", "xdive.cli", "mcp"])
+        commandOverride: ("/Applications/xdive.app/Contents/MacOS/xdive-daemon", ["mcp"])
     )
     #expect(outcomes.allSatisfy { $0.connected })
     for id in ids {
@@ -188,4 +188,167 @@ let expectedLabels: [OnboardingStep: [String]] = [
                       "asks first before sends", "Kept on this Mac"] {
         #expect(!labels.contains { $0.contains(forbidden) }, "Unexpected legacy clutter on finish step: \(forbidden)")
     }
+}
+
+// MARK: - Phase 4C.3: <12s / 0-Click Express Onboarding Tests
+
+@MainActor
+@Test func expressOnboardingZeroClickReceiptHandoffPerHarnessOptInAndUnifyFalseDefault() throws {
+    _ = NSApplication.shared
+
+    // 1. Canonical bootstrap-manifest.json loads with zero hardcoded prompt copy & unify == false default.
+    let manifest = try #require(BootstrapManifestLoader.load(), "bootstrap-manifest.json must resolve from canonical tool DATA")
+    #expect(manifest.schema == "trillion.bootstrap-manifest.v1")
+    #expect(!manifest.aiSetupPrompt.isEmpty)
+    #expect(manifest.contextDiscovery.unifyHarnessesByDefault == false)
+    #expect(manifest.contextDiscovery.perHarnessOptInOnly == true)
+    #expect(BootstrapManifestLoader.canonicalSetupPrompt() == manifest.aiSetupPrompt)
+
+    // 2. Create an isolated temp home & workspace with real read-only context pointers + a denied .env file.
+    let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-express-\(UUID().uuidString)")
+    let tmpHome = tmpRoot.appendingPathComponent("home")
+    let tmpData = tmpHome.appendingPathComponent(".xdive")
+    let tmpWorkspace = tmpRoot.appendingPathComponent("workspace")
+    try FileManager.default.createDirectory(at: tmpData, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: tmpHome.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: tmpHome.appendingPathComponent(".codex"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: tmpHome.appendingPathComponent(".agents/skills/demo-skill"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: tmpWorkspace, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+    try "# Global Claude rules\n".write(to: tmpHome.appendingPathComponent(".claude/CLAUDE.md"), atomically: true, encoding: .utf8)
+    try "# Global Codex rules\n".write(to: tmpHome.appendingPathComponent(".codex/AGENTS.md"), atomically: true, encoding: .utf8)
+    try "# How our stack works\n".write(to: tmpWorkspace.appendingPathComponent("how-our-stack-works.md"), atomically: true, encoding: .utf8)
+    try "SECRET=nope\n".write(to: tmpWorkspace.appendingPathComponent(".env"), atomically: true, encoding: .utf8)
+
+    // 3. Standard 1-click Express discovery (<80ms, read-only pointers, unify == false default, per-harness toggles).
+    var snap = ExpressOnboardingEngine.discover(
+        home: tmpHome.path,
+        dataDir: tmpData,
+        workspace: tmpWorkspace.path
+    )
+    #expect(snap.isZeroClickHandoffReady == false)
+    #expect(snap.unifyHarnesses == false, "Unifying harnesses must NEVER be forced ON by default")
+    #expect(snap.aiSetupPrompt == manifest.aiSetupPrompt)
+    #expect(snap.contextPointers.contains { $0.displayName.contains("CLAUDE.md") })
+    #expect(snap.contextPointers.contains { $0.displayName.contains("AGENTS.md") })
+    #expect(snap.contextPointers.contains { $0.displayName.contains("how-our-stack-works.md") })
+    #expect(snap.contextPointers.contains { $0.isSkillsDirectory })
+    #expect(!snap.contextPointers.contains { $0.path.hasSuffix(".env") }, "Denied .env must never be mounted")
+
+    // Inject two harnesses and verify individual per-harness toggle + CLI apply arguments.
+    snap.harnesses = [
+        ExpressHarnessItem(id: "claude-code", name: "Claude Code", providerKey: "claude", installed: true, alreadyConnected: false),
+        ExpressHarnessItem(id: "codex", name: "Codex CLI", providerKey: "openai", installed: true, alreadyConnected: false),
+    ]
+    snap.selectedHarnessIDs = ["claude-code", "codex"]
+    snap.toggleHarness("codex")
+    #expect(snap.selectedHarnessIDs == ["claude-code"])
+    let applyArgs = snap.bootstrapApplyArguments(workspace: tmpWorkspace.path, home: tmpHome.path)
+    #expect(applyArgs.contains("--apply"))
+    #expect(applyArgs.contains("--harnesses"))
+    #expect(applyArgs.contains("claude-code"))
+    #expect(!applyArgs.contains("codex"))
+
+    // 4. Render 1-screen Express Setup (both standard + Customize drawer) and verify VoiceOver labels & hints.
+    let state = onboardingState()
+    OBAccessibilityLog.entries = []
+    OBAccessibilityLog.recording = true
+    let expressRenderer = ImageRenderer(
+        content: OnboardingView(
+            state: state,
+            presentationMode: .express,
+            previewExpressSnapshot: snap,
+            initialCustomizeOpen: true,
+            previewGrants: [true, false, false]
+        )
+        .environment(\.onboardingStatic, true)
+        .environment(\.colorScheme, .dark)
+    )
+    expressRenderer.scale = 1
+    let expressImg = try #require(expressRenderer.cgImage, "Express Onboarding must render cleanly")
+    #expect(expressImg.width >= 600 && expressImg.height >= 600)
+    let expressEntries = OBAccessibilityLog.entries
+    OBAccessibilityLog.recording = false
+
+    let expressLabels = expressEntries.map(\.label)
+    #expect(expressLabels.contains("Lock in your stack"))
+    #expect(expressLabels.contains(ExpressOnboardingSnapshot.primaryConnectCTA))
+    #expect(expressLabels.contains(ExpressOnboardingSnapshot.copyPromptCTA))
+    #expect(expressLabels.contains(ExpressOnboardingSnapshot.unifyRulesLabel))
+    #expect(expressLabels.contains("Hide customize"))
+    #expect(expressLabels.contains("Connect Claude Code"))
+    #expect(expressLabels.contains("Connect Codex CLI"))
+    #expect(expressLabels.contains(state.disclosureText))
+    for entry in expressEntries where entry.control {
+        #expect(!(entry.hint ?? "").isEmpty, "Express control '\(entry.label)' must provide a VoiceOver hint")
+    }
+
+    // 5. Legacy Python MCP receipt is rejected; verified pure-Rust v1 receipt activates 0-click handoff!
+    let legacyReceipt = """
+    {
+      "schema": "trillion.bootstrap-receipt.v1",
+      "txn_id": "txn-legacy",
+      "applied_at_epoch_ms": 1766268000000,
+      "manifest_blake3": "abc",
+      "plan_blake3": "def",
+      "daemon_binary": "/Applications/xdive.app/Contents/MacOS/xdive-daemon",
+      "cli_shim_path": "~/.local/bin/xdive",
+      "mcp_command": "python3",
+      "mcp_args": ["-m", "xdive.cli", "mcp"],
+      "attached_harnesses": [{"harness_id": "claude-code", "config_path": "~/.claude.json", "status": "attached"}],
+      "mounted_context_pointers": [],
+      "backup_manifest_path": "~/.xdive/backups/txn-legacy/manifest.json"
+    }
+    """
+    try legacyReceipt.write(to: tmpData.appendingPathComponent("bootstrap-receipt.json"), atomically: true, encoding: .utf8)
+    #expect(BootstrapReceiptData.loadVerified(dataDir: tmpData) == nil, "Legacy Python MCP receipt must be rejected")
+
+    let validReceipt = """
+    {
+      "schema": "trillion.bootstrap-receipt.v1",
+      "txn_id": "txn-valid-001",
+      "applied_at_epoch_ms": 1766268000000,
+      "manifest_blake3": "abc123",
+      "plan_blake3": "def456",
+      "daemon_binary": "/Applications/xdive.app/Contents/MacOS/xdive-daemon",
+      "cli_shim_path": "~/.local/bin/xdive",
+      "mcp_command": "/Applications/xdive.app/Contents/MacOS/xdive-daemon",
+      "mcp_args": ["mcp"],
+      "attached_harnesses": [{"harness_id": "claude-code", "config_path": "~/.claude.json", "status": "attached"}],
+      "mounted_context_pointers": [
+        {"id": "claude-global-rules", "kind": "rules_file", "path": "\(tmpHome.path)/.claude/CLAUDE.md", "trust_tier": "owner_trusted", "disposition": "mounted_pointer"}
+      ],
+      "backup_manifest_path": "~/.xdive/backups/txn-valid-001/manifest.json"
+    }
+    """
+    try validReceipt.write(to: tmpData.appendingPathComponent("bootstrap-receipt.json"), atomically: true, encoding: .utf8)
+
+    let handoffSnap = ExpressOnboardingEngine.discover(
+        home: tmpHome.path,
+        dataDir: tmpData,
+        workspace: tmpWorkspace.path
+    )
+    #expect(handoffSnap.isZeroClickHandoffReady == true)
+    #expect(handoffSnap.unifyHarnesses == false)
+
+    OBAccessibilityLog.entries = []
+    OBAccessibilityLog.recording = true
+    let handoffRenderer = ImageRenderer(
+        content: OnboardingView(
+            state: state,
+            presentationMode: .express,
+            previewExpressSnapshot: handoffSnap
+        )
+        .environment(\.onboardingStatic, true)
+        .environment(\.colorScheme, .light)
+    )
+    handoffRenderer.scale = 1
+    let handoffImg = try #require(handoffRenderer.cgImage, "0-Click Handoff Express Onboarding must render cleanly")
+    #expect(handoffImg.width >= 600 && handoffImg.height >= 600)
+    let handoffLabels = OBAccessibilityLog.entries.map(\.label)
+    OBAccessibilityLog.recording = false
+
+    #expect(handoffLabels.contains(ExpressOnboardingSnapshot.readyHandoffTitle))
+    #expect(handoffLabels.contains("Open xdive"))
 }

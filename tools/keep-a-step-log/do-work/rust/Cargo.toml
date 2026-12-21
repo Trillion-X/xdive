@@ -1,9 +1,9 @@
 [package]
 name = "step-log-engine"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Sub-millisecond NDJSON step-log & sequenced event-store engine plus DATA-driven presence/heartbeat merge, dedupe, and stale-actor GC reducer"
+description = "Sub-millisecond NDJSON step-log, hash-chained relational audit ledger (SHA-256 + BLAKE3 + Epoch Genesis compaction), claim verifier, disk budget guard, held-out eval harness, history timeline, owner parity matrix, progress checklist tab, step-check view, and watch controller"
 
 [lib]
 name = "step_log_engine"
@@ -15,9 +15,15 @@ name = "step-log-engine"
 path = "src/main.rs"
 
 [dependencies]
+blake3 = "1"
+chrono = { version = "0.4", features = ["serde"] }
+fancy-regex = "0.13"
+hex = "0.4"
 memchr = "2"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

@@ -11,7 +11,7 @@
 //!   with RFC 6455 status `1008` ("expected /v1/session") so `BrainProcess.probe()` recognizes
 //!   `xdive-daemon` as a genuine xdive brain.
 
-use crate::state::{constant_time_eq, now_epoch_ms, DaemonState, DAEMON_NAME, DAEMON_VERSION};
+use crate::state::DaemonState;
 use serde_json::{json, Map, Value};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -179,8 +179,9 @@ pub fn owner_proof(token: &str, role: &str, nonce: &str) -> String {
 
 #[derive(Debug)]
 #[allow(dead_code)]
-enum WsFrame {
+pub(crate) enum WsFrameEx {
     Text(String),
+    Binary(Vec<u8>),
     Ping(Vec<u8>),
     Pong(Vec<u8>),
     Close(u16, String),
@@ -190,7 +191,7 @@ fn read_exact_bytes(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
     stream.read_exact(buf)
 }
 
-fn read_ws_frame(stream: &mut TcpStream) -> io::Result<Option<WsFrame>> {
+pub(crate) fn read_ws_frame_ex(stream: &mut TcpStream) -> io::Result<Option<WsFrameEx>> {
     let mut hdr = [0u8; 2];
     match read_exact_bytes(stream, &mut hdr) {
         Ok(()) => {}
@@ -244,9 +245,10 @@ fn read_ws_frame(stream: &mut TcpStream) -> io::Result<Option<WsFrame>> {
     }
 
     match opcode {
-        0x1 => Ok(Some(WsFrame::Text(
+        0x1 => Ok(Some(WsFrameEx::Text(
             String::from_utf8_lossy(&payload).into_owned(),
         ))),
+        0x2 => Ok(Some(WsFrameEx::Binary(payload))),
         0x8 => {
             let (code, reason) = if payload.len() >= 2 {
                 let code = u16::from_be_bytes([payload[0], payload[1]]);
@@ -255,15 +257,15 @@ fn read_ws_frame(stream: &mut TcpStream) -> io::Result<Option<WsFrame>> {
             } else {
                 (1000, String::new())
             };
-            Ok(Some(WsFrame::Close(code, reason)))
+            Ok(Some(WsFrameEx::Close(code, reason)))
         }
-        0x9 => Ok(Some(WsFrame::Ping(payload))),
-        0xA => Ok(Some(WsFrame::Pong(payload))),
-        _ => Ok(Some(WsFrame::Pong(Vec::new()))),
+        0x9 => Ok(Some(WsFrameEx::Ping(payload))),
+        0xA => Ok(Some(WsFrameEx::Pong(payload))),
+        _ => Ok(Some(WsFrameEx::Pong(Vec::new()))),
     }
 }
 
-fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+pub(crate) fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let mut header = Vec::with_capacity(10);
     header.push(0x80 | (opcode & 0x0F));
     if payload.len() < 126 {
@@ -288,7 +290,7 @@ fn send_ws_json(stream: &mut TcpStream, val: &Value) -> io::Result<()> {
     write_ws_frame(stream, 0x1, &bytes)
 }
 
-fn send_ws_close(stream: &mut TcpStream, code: u16, reason: &str) -> io::Result<()> {
+pub(crate) fn send_ws_close(stream: &mut TcpStream, code: u16, reason: &str) -> io::Result<()> {
     let mut payload = Vec::with_capacity(2 + reason.len());
     payload.extend_from_slice(&code.to_be_bytes());
     payload.extend_from_slice(reason.as_bytes());
@@ -303,15 +305,6 @@ pub fn handle_websocket(
     path: &str,
     sec_ws_key: &str,
 ) {
-    // Full-duplex zero-copy RFC 6455 TCP tunnel for /v1/session when upstream Python worker is configured
-    // (preserves 16 MB binary MediaFrame screen/mic/TTS + mutual HMAC owner_proof with zero regressions).
-    if path == "/v1/session" {
-        if let Some(ref upstream_addr) = state.config().upstream_http {
-            proxy_ws_to_upstream(stream, upstream_addr, path, sec_ws_key);
-            return;
-        }
-    }
-
     let accept = ws_accept_key(sec_ws_key);
     let resp = format!(
         "HTTP/1.1 101 Switching Protocols\r\n\
@@ -327,326 +320,11 @@ pub fn handle_websocket(
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     match path {
-        "/v1/session" => run_session_ws(stream, state),
+        "/v1/session" => crate::voice::session_ws::run_native_session_ws(stream, state),
         "/ws" => run_screen_layer_ws(stream, state),
         _ => {
             // Exact BrainProcess.probe() contract: Close 1008 with "expected /v1/session"
             let _ = send_ws_close(&mut stream, 1008, "expected /v1/session");
-        }
-    }
-}
-
-fn proxy_ws_to_upstream(mut client: TcpStream, upstream_addr: &str, path: &str, sec_ws_key: &str) {
-    use std::net::Shutdown;
-    use std::thread;
-    use std::time::Instant;
-
-    let target = upstream_addr
-        .strip_prefix("http://")
-        .or_else(|| upstream_addr.strip_prefix("ws://"))
-        .unwrap_or(upstream_addr)
-        .trim_end_matches('/');
-
-    // Wait up to 15s for supervised upstream Python worker to finish cold import and bind its port.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut upstream = loop {
-        match TcpStream::connect(target) {
-            Ok(s) => break s,
-            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            Err(_) => {
-                let _ = client.write_all(
-                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
-                let _ = client.flush();
-                return;
-            }
-        }
-    };
-    let _ = upstream.set_nodelay(true);
-    let _ = client.set_nodelay(true);
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(15)));
-    let _ = upstream.set_write_timeout(Some(Duration::from_secs(5)));
-
-    // Intentionally omit Origin header (Python websockets enforces origins=[None]).
-    let upgrade_req = format!(
-        "GET {path} HTTP/1.1\r\n\
-         Host: {target}\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Key: {sec_ws_key}\r\n\
-         Sec-WebSocket-Version: 13\r\n\r\n"
-    );
-    if upstream.write_all(upgrade_req.as_bytes()).is_err() || upstream.flush().is_err() {
-        return;
-    }
-
-    // Relay upstream HTTP 101 response headers + any trailing bytes verbatim.
-    let mut resp_buf = Vec::with_capacity(512);
-    let mut tmp = [0u8; 2048];
-    loop {
-        match upstream.read(&mut tmp) {
-            Ok(0) => return,
-            Ok(n) => {
-                resp_buf.extend_from_slice(&tmp[..n]);
-                if resp_buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
-                }
-                if resp_buf.len() > 16384 {
-                    return;
-                }
-            }
-            Err(_) => return,
-        }
-    }
-    if client.write_all(&resp_buf).is_err() || client.flush().is_err() {
-        return;
-    }
-
-    // Clear short read timeouts so long-lived idle sessions stay open indefinitely.
-    let _ = client.set_read_timeout(None);
-    let _ = client.set_write_timeout(None);
-    let _ = upstream.set_read_timeout(None);
-    let _ = upstream.set_write_timeout(None);
-
-    let Ok(mut client_r) = client.try_clone() else { return };
-    let Ok(mut upstream_w) = upstream.try_clone() else { return };
-
-    let c2u = thread::Builder::new()
-        .name("xdive-ws-c2u".to_string())
-        .spawn(move || {
-            let _ = io::copy(&mut client_r, &mut upstream_w);
-            let _ = upstream_w.shutdown(Shutdown::Both);
-        });
-
-    let _ = io::copy(&mut upstream, &mut client);
-    let _ = client.shutdown(Shutdown::Both);
-    let _ = upstream.shutdown(Shutdown::Both);
-    if let Ok(h) = c2u {
-        let _ = h.join();
-    }
-}
-
-fn run_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
-    let mut session_id = format!("rust-sess-{}", now_epoch_ms());
-    let mut session_open = false;
-
-    loop {
-        match read_ws_frame(&mut stream) {
-            Ok(Some(WsFrame::Ping(data))) => {
-                if write_ws_frame(&mut stream, 0xA, &data).is_err() {
-                    break;
-                }
-            }
-            Ok(Some(WsFrame::Pong(_))) => continue,
-            Ok(Some(WsFrame::Close(code, _))) => {
-                let _ = send_ws_close(&mut stream, code, "");
-                break;
-            }
-            Ok(Some(WsFrame::Text(txt))) => {
-                let Ok(val) = serde_json::from_str::<Value>(&txt) else {
-                    let _ = send_ws_json(
-                        &mut stream,
-                        &json!({ "type": "error", "error": "invalid json frame" }),
-                    );
-                    continue;
-                };
-                let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                match msg_type {
-                    "session.create" => {
-                        let requested_id = val
-                            .get("session_id")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.trim().is_empty());
-                        if let Some(id) = requested_id {
-                            session_id = id.to_string();
-                        }
-                        let nonce = val
-                            .get("owner_nonce")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let app_proof = val
-                            .get("owner_proof")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-
-                        let mut is_owner = false;
-                        let mut brain_proof: Option<String> = None;
-                        if let Some(token) = state.owner_token() {
-                            if !nonce.is_empty() && !app_proof.is_empty() {
-                                let expected = owner_proof(token, "xdive owner app\n", nonce);
-                                if constant_time_eq(expected.as_bytes(), app_proof.as_bytes()) {
-                                    is_owner = true;
-                                    brain_proof =
-                                        Some(owner_proof(token, "xdive owner brain\n", nonce));
-                                }
-                            }
-                        }
-
-                        session_open = true;
-                        let mut created = json!({
-                            "type": "session.created",
-                            "session_id": session_id,
-                            "daemon": DAEMON_NAME,
-                            "version": DAEMON_VERSION,
-                            "engine": "rust",
-                            "owner": is_owner,
-                            "voice_local": true,
-                            "native_engines": state.status_payload()["native_engines"],
-                            "ts_ms": now_epoch_ms(),
-                        });
-                        if let Some(bp) = brain_proof {
-                            created["owner_proof"] = Value::String(bp);
-                        }
-                        if send_ws_json(&mut stream, &created).is_err() {
-                            break;
-                        }
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({
-                                "type": "actors.updated",
-                                "actors": state.list_actors(None)["actors"],
-                            }),
-                        );
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({
-                                "type": "decisions.updated",
-                                "decisions": state.list_decisions(None)["decisions"],
-                            }),
-                        );
-                    }
-                    "ping" => {
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({
-                                "type": "pong",
-                                "ts_ms": now_epoch_ms(),
-                                "echo": val.get("ts").cloned().unwrap_or(Value::Null),
-                            }),
-                        );
-                    }
-                    "clock.sync" => {
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({
-                                "type": "clock.synced",
-                                "client_ts": val.get("client_ts").cloned().unwrap_or(Value::Null),
-                                "server_ts_ms": now_epoch_ms(),
-                            }),
-                        );
-                    }
-                    "status" => {
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({
-                                "type": "status",
-                                "session_open": session_open,
-                                "value": state.status_payload(),
-                            }),
-                        );
-                    }
-                    "policy.check" => {
-                        let action = val.get("action").cloned().unwrap_or_else(|| val.clone());
-                        let reply = match state.evaluate_auto_approve(&action) {
-                            Ok(res) => json!({ "type": "policy.result", "ok": true, "value": res }),
-                            Err(e) => {
-                                json!({ "type": "policy.result", "ok": false, "error": e.message() })
-                            }
-                        };
-                        let _ = send_ws_json(&mut stream, &reply);
-                    }
-                    "turn.route" => {
-                        let reply = match state.route_turn(&val) {
-                            Ok(res) => json!({ "type": "turn.routed", "ok": true, "value": res }),
-                            Err(e) => {
-                                json!({ "type": "turn.routed", "ok": false, "error": e.message() })
-                            }
-                        };
-                        let _ = send_ws_json(&mut stream, &reply);
-                    }
-                    "decision.respond" => {
-                        let obj = val.as_object();
-                        let decision_id = val
-                            .get("decision_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let choice_id = val
-                            .get("choice_id")
-                            .or_else(|| val.get("decision"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let modality = val.get("modality").and_then(|v| v.as_str());
-                        let actor = val.get("actor").and_then(|v| v.as_str());
-                        let metadata = val.get("metadata").cloned();
-                        let reply = match state.decision_respond(
-                            decision_id,
-                            choice_id,
-                            modality,
-                            actor,
-                            metadata,
-                            obj,
-                        ) {
-                            Ok(res) => {
-                                json!({ "type": "decision.updated", "ok": true, "value": res })
-                            }
-                            Err(e) => json!({
-                                "type": "decision.updated",
-                                "ok": false,
-                                "error": e.message()
-                            }),
-                        };
-                        let _ = send_ws_json(&mut stream, &reply);
-                    }
-                    "actors.list" => {
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({
-                                "type": "actors.updated",
-                                "actors": state.list_actors(None)["actors"],
-                            }),
-                        );
-                    }
-                    "placed.list" => {
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({
-                                "type": "placed.updated",
-                                "items": state.list_placed_items(&Map::new())["items"],
-                            }),
-                        );
-                    }
-                    "mic.set" => {
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({
-                                "type": "mic.updated",
-                                "active": val.get("active").and_then(|v| v.as_bool()).unwrap_or(false),
-                                "ts_ms": now_epoch_ms(),
-                            }),
-                        );
-                    }
-                    _ => {
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({
-                                "type": "ack",
-                                "received": msg_type,
-                                "ts_ms": now_epoch_ms(),
-                            }),
-                        );
-                    }
-                }
-            }
-            Ok(None) => break,
-            Err(ref e)
-                if e.kind() == io::ErrorKind::WouldBlock
-                    || e.kind() == io::ErrorKind::TimedOut =>
-            {
-                if write_ws_frame(&mut stream, 0x9, b"hb").is_err() {
-                    break;
-                }
-            }
-            Err(_) => break,
         }
     }
 }
@@ -684,18 +362,18 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
             }
         }
 
-        match read_ws_frame(&mut stream) {
-            Ok(Some(WsFrame::Ping(data))) => {
+        match read_ws_frame_ex(&mut stream) {
+            Ok(Some(WsFrameEx::Ping(data))) => {
                 if write_ws_frame(&mut stream, 0xA, &data).is_err() {
                     break;
                 }
             }
-            Ok(Some(WsFrame::Pong(_))) => continue,
-            Ok(Some(WsFrame::Close(code, _))) => {
+            Ok(Some(WsFrameEx::Pong(_))) | Ok(Some(WsFrameEx::Binary(_))) => continue,
+            Ok(Some(WsFrameEx::Close(code, _))) => {
                 let _ = send_ws_close(&mut stream, code, "");
                 break;
             }
-            Ok(Some(WsFrame::Text(txt))) => {
+            Ok(Some(WsFrameEx::Text(txt))) => {
                 let Ok(val) = serde_json::from_str::<Value>(&txt) else {
                     continue;
                 };
@@ -721,6 +399,24 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                                 .unwrap_or(obj);
                             match state.send_desk_message(send_map) {
                                 Ok(res) => {
+                                    let targets: Vec<String> = res
+                                        .get("target_actor_ids")
+                                        .and_then(|a| a.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter_map(|x| x.as_str().map(String::from))
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    let speak_override =
+                                        send_map.get("speak").and_then(|b| b.as_bool());
+                                    if let Some(ev) = res.get("event") {
+                                        let _ = state.dispatch_coordinator_for_desk_event(
+                                            ev,
+                                            targets,
+                                            speak_override,
+                                        );
+                                    }
                                     let _ = send_ws_json(
                                         &mut stream,
                                         &json!({ "type": "desk:sent", "ok": true, "value": res }),

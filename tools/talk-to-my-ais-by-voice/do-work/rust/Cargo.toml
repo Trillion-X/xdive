@@ -3,7 +3,7 @@ name = "turn-router"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Unified sub-millisecond DATA-driven N x N voice turn router separating AckMode from DeliverySet"
+description = "Unified sub-millisecond DATA-driven N x N voice turn router, barge-in gate, hardware button router, talk mode FSM, Live Desk hot ring + nuance gate, 3-tier FTS5 memory store, known-click AX ref press, sub-1ms classifiers, and stack instructions loader"
 
 [lib]
 name = "turn_router"
@@ -15,7 +15,12 @@ name = "turn-router"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+libc = "0.2"
+memmap2 = "0.9"
 regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

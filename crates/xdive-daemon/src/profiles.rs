@@ -1950,30 +1950,94 @@ pub fn update_calibration_canonical(
             );
         }
         "face_gaze" => {
-            let Some(rows) = data_map.get("affine_matrix").and_then(|v| v.as_array()) else {
-                return Err("face_gaze affine_matrix must be a 2x3 or 3x3 numeric matrix".to_string());
-            };
-            if rows.len() != 2 && rows.len() != 3 {
-                return Err("face_gaze affine_matrix must be a 2x3 or 3x3 numeric matrix".to_string());
-            }
-            let mut matrix: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
-            for (r_idx, row) in rows.iter().enumerate() {
-                let Some(cols) = row.as_array() else {
-                    return Err(format!("face_gaze affine_matrix row {r_idx} must have exactly 3 finite numbers"));
-                };
-                if cols.len() != 3 {
-                    return Err(format!("face_gaze affine_matrix row {r_idx} must have exactly 3 finite numbers"));
+            let calibrator_kind = data_map
+                .get("calibrator_kind")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if data_map.contains_key("weights") {
+                    "ridge_poly2_headpose"
+                } else {
+                    "affine_9pt"
+                })
+                .to_string();
+
+            let mut validated_affine: Option<Vec<Vec<f64>>> = None;
+            let mut validated_ridge: Option<Value> = None;
+
+            if let Some(rows) = data_map.get("affine_matrix").and_then(|v| v.as_array()) {
+                if rows.len() != 2 && rows.len() != 3 {
+                    return Err("face_gaze affine_matrix must be a 2x3 or 3x3 numeric matrix".to_string());
                 }
-                let mut mrow = Vec::with_capacity(3);
-                for (c_idx, val) in cols.iter().enumerate() {
-                    let n = val.as_f64().unwrap_or(f64::NAN);
-                    if !n.is_finite() {
-                        return Err(format!("face_gaze affine_matrix[{r_idx}][{c_idx}] must be a finite number"));
+                let mut matrix: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
+                for (r_idx, row) in rows.iter().enumerate() {
+                    let Some(cols) = row.as_array() else {
+                        return Err(format!("face_gaze affine_matrix row {r_idx} must have exactly 3 finite numbers"));
+                    };
+                    if cols.len() != 3 {
+                        return Err(format!("face_gaze affine_matrix row {r_idx} must have exactly 3 finite numbers"));
                     }
-                    mrow.push(n);
+                    let mut mrow = Vec::with_capacity(3);
+                    for (c_idx, val) in cols.iter().enumerate() {
+                        let n = val.as_f64().unwrap_or(f64::NAN);
+                        if !n.is_finite() {
+                            return Err(format!("face_gaze affine_matrix[{r_idx}][{c_idx}] must be a finite number"));
+                        }
+                        mrow.push(n);
+                    }
+                    matrix.push(mrow);
                 }
-                matrix.push(mrow);
+                validated_affine = Some(matrix);
+            } else if data_map.contains_key("weights") || calibrator_kind == "ridge_poly2_headpose" {
+                // Validate JSON-only Ridge calibration arrays (columns, degree, mean, scale, weights, low, high)
+                let cols = data_map
+                    .get("columns")
+                    .and_then(|v| v.as_array())
+                    .filter(|a| a.len() >= 2 && a.len() <= 34)
+                    .ok_or_else(|| "face_gaze ridge calibration requires 2..=34 feature columns".to_string())?;
+                let degree = data_map
+                    .get("degree")
+                    .and_then(|v| v.as_i64())
+                    .filter(|&d| d == 1 || d == 2)
+                    .ok_or_else(|| "face_gaze ridge calibration degree must be 1 or 2".to_string())?;
+                let weights = data_map
+                    .get("weights")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| "face_gaze ridge calibration requires numeric weights matrix".to_string())?;
+                let expected_rows = 1 + cols.len() + if degree == 2 { 3 } else { 0 };
+                if weights.len() != expected_rows {
+                    return Err(format!(
+                        "face_gaze ridge weights must have {expected_rows} rows, got {}",
+                        weights.len()
+                    ));
+                }
+                for (r_idx, row) in weights.iter().enumerate() {
+                    let pair = row
+                        .as_array()
+                        .filter(|p| p.len() == 2)
+                        .ok_or_else(|| format!("face_gaze ridge weights[{r_idx}] must have 2 finite numbers"))?;
+                    for (c_idx, val) in pair.iter().enumerate() {
+                        let n = val.as_f64().unwrap_or(f64::NAN);
+                        if !n.is_finite() {
+                            return Err(format!("face_gaze ridge weights[{r_idx}][{c_idx}] must be a finite number"));
+                        }
+                    }
+                }
+                validated_ridge = Some(json!({
+                    "columns": cols,
+                    "degree": degree,
+                    "mean": data_map.get("mean").cloned().unwrap_or(Value::Null),
+                    "scale": data_map.get("scale").cloned().unwrap_or(Value::Null),
+                    "weights": weights,
+                    "low": data_map.get("low").cloned().unwrap_or(Value::Null),
+                    "high": data_map.get("high").cloned().unwrap_or(Value::Null),
+                }));
+            } else if data_map.contains_key("affine_matrix") {
+                return Err("face_gaze affine_matrix must be a 2x3 or 3x3 numeric matrix".to_string());
+            } else {
+                return Err("face_gaze requires affine_matrix (2x3 or 3x3) or JSON ridge_poly2_headpose weights".to_string());
             }
+
             let Some(receipt_val) = data_map.get("accuracy_receipt") else {
                 return Err("face_gaze requires an accuracy_receipt object".to_string());
             };
@@ -2025,16 +2089,21 @@ pub fn update_calibration_canonical(
             } else {
                 format!("{}deg", err_deg.unwrap_or(0.0))
             };
-            summary = format!("{}x3 affine ({sc} samples, err={metric})", matrix.len());
-            nxt.insert(
-                "face_gaze_calibration".to_string(),
-                json!({
-                    "calibrated": true,
-                    "affine_matrix": matrix,
-                    "accuracy_receipt": Value::Object(rec_out),
-                    "calibrated_at": now,
-                }),
-            );
+            let mut fg_out = Map::new();
+            fg_out.insert("calibrated".to_string(), Value::Bool(true));
+            fg_out.insert("calibrator_kind".to_string(), Value::String(calibrator_kind.clone()));
+            if let Some(matrix) = validated_affine {
+                summary = format!("{}x3 affine ({sc} samples, err={metric})", matrix.len());
+                fg_out.insert("affine_matrix".to_string(), json!(matrix));
+            } else if let Some(ridge) = validated_ridge {
+                summary = format!("{calibrator_kind} ({sc} samples, err={metric})");
+                fg_out.insert("ridge_model".to_string(), ridge);
+            } else {
+                summary = format!("{calibrator_kind} ({sc} samples, err={metric})");
+            }
+            fg_out.insert("accuracy_receipt".to_string(), Value::Object(rec_out));
+            fg_out.insert("calibrated_at".to_string(), Value::String(now.clone()));
+            nxt.insert("face_gaze_calibration".to_string(), Value::Object(fg_out));
         }
         "hand_gestures" => {
             let mut gestures = nxt
@@ -2323,5 +2392,59 @@ mod tests {
         assert_eq!(summary["setups"]["face_recognition"]["status"], "complete");
         assert_eq!(summary["signature"]["voice_bands"].as_array().unwrap().len(), 12);
         assert_eq!(summary["signature"]["face_vector"].as_array().unwrap().len(), 12);
+    }
+
+    #[test]
+    fn face_gaze_calibration_accepts_json_ridge_poly2_headpose_without_affine_lock() {
+        let profile = create_profile(
+            json!({ "display_name": "Gaze Tester", "actor_id": "human:gaze-tester" })
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        let ridge_payload = json!({
+            "calibrator_kind": "ridge_poly2_headpose",
+            "columns": [0, 1, 6, 7],
+            "degree": 2,
+            "mean": [0.0, 0.0, 0.0, 0.0],
+            "scale": [0.1, 0.1, 5.0, 5.0],
+            "weights": [
+                [0.5, 0.5],
+                [0.2, 0.0],
+                [0.0, 0.2],
+                [0.01, 0.0],
+                [0.0, 0.01],
+                [0.001, 0.0],
+                [0.0, 0.001],
+                [0.0, 0.0]
+            ],
+            "low": [-0.5, -0.5, -35.0, -28.0],
+            "high": [0.5, 0.5, 35.0, 28.0],
+            "accuracy_receipt": {
+                "sample_count": 12,
+                "mean_error_px": 41.2,
+                "mean_error_deg": 1.32,
+                "screen_size": "1728x1117"
+            }
+        });
+        let updated = update_calibration_canonical(
+            profile.as_object().unwrap(),
+            "face_gaze",
+            &ridge_payload,
+            None,
+        )
+        .expect("ridge_poly2_headpose calibration should pass strict validation");
+        assert_eq!(updated["face_gaze_calibration"]["calibrated"], true);
+        assert_eq!(
+            updated["face_gaze_calibration"]["calibrator_kind"],
+            "ridge_poly2_headpose"
+        );
+        assert!(updated["face_gaze_calibration"]["ridge_model"].is_object());
+        assert!(
+            updated["completed_calibrations"]["face_gaze"]["summary"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ridge_poly2_headpose")
+        );
     }
 }

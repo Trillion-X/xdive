@@ -893,8 +893,9 @@ import Testing
         #expect(mid.point.y < 500)
         #expect(abs(mid.scale - 1.12) < 0.01)
         #expect(abs(mid.tilt) <= Theme.Buddy.maxTilt)
-        #expect(!f.trail(at: f.duration / 2).isEmpty)
-        #expect(f.trail(at: f.duration + 0.1).isEmpty)
+        // Legacy red dot trail retired; crisp pointer press scale bounce replaces ripple.
+        #expect(Flight.clickPressScale(elapsed: 0.06, reduceMotion: false) < 1.0)
+        #expect(Flight.clickPressScale(elapsed: Flight.clickPressDuration + 0.05, reduceMotion: false) == 1.0)
         // also arcs up when flying right-to-left
         #expect(Flight.plan(from: t, to: s, at: 0).control.y < 500)
     }

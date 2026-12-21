@@ -1073,6 +1073,7 @@ public struct FocusedActorDetailStrip: View {
     public var installedHarnesses: [InstalledHarnessItem]
     public var loadingHarnesses: Bool
     public var inviteCopied: Bool
+    public var isMuted: Bool
     @Binding public var openInPresented: Bool
     @Binding public var messageExpanded: Bool
     public var showActorNameInRow: Bool
@@ -1082,6 +1083,7 @@ public struct FocusedActorDetailStrip: View {
     public var onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)?
     public var onSendMessage: ((ActorSeen, String) async -> Bool)?
     public var onDidSendMessage: (() -> Void)?
+    public var onToggleMute: ((ActorSeen) -> Void)?
     public var onInvite: ((ActorSeen) -> Void)?
     public var onLeave: ((ActorSeen) -> Void)?
     public var onRename: ((ActorSeen) -> Void)?
@@ -1092,6 +1094,7 @@ public struct FocusedActorDetailStrip: View {
     @ViewState private var sentNotice: Bool = false
     @ViewState private var openInHovered: Bool = false
     @ViewState private var msgHovered: Bool = false
+    @ViewState private var muteHovered: Bool = false
     @ViewState private var viewSurfaceHovered: Bool = false
     @ViewState private var callActionHovered: Bool = false
     @FocusState private var composerFocused: Bool
@@ -1104,6 +1107,7 @@ public struct FocusedActorDetailStrip: View {
         installedHarnesses: [InstalledHarnessItem] = [],
         loadingHarnesses: Bool = false,
         inviteCopied: Bool = false,
+        isMuted: Bool = false,
         openInPresented: Binding<Bool>,
         messageExpanded: Binding<Bool>,
         showActorNameInRow: Bool = true,
@@ -1113,6 +1117,7 @@ public struct FocusedActorDetailStrip: View {
         onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)? = nil,
         onSendMessage: ((ActorSeen, String) async -> Bool)? = nil,
         onDidSendMessage: (() -> Void)? = nil,
+        onToggleMute: ((ActorSeen) -> Void)? = nil,
         onInvite: ((ActorSeen) -> Void)? = nil,
         onLeave: ((ActorSeen) -> Void)? = nil,
         onRename: ((ActorSeen) -> Void)? = nil,
@@ -1123,6 +1128,7 @@ public struct FocusedActorDetailStrip: View {
         self.installedHarnesses = installedHarnesses
         self.loadingHarnesses = loadingHarnesses
         self.inviteCopied = inviteCopied
+        self.isMuted = isMuted
         self._openInPresented = openInPresented
         self._messageExpanded = messageExpanded
         self.showActorNameInRow = showActorNameInRow
@@ -1132,6 +1138,7 @@ public struct FocusedActorDetailStrip: View {
         self.onOpenIn = onOpenIn
         self.onSendMessage = onSendMessage
         self.onDidSendMessage = onDidSendMessage
+        self.onToggleMute = onToggleMute
         self.onInvite = onInvite
         self.onLeave = onLeave
         self.onRename = onRename
@@ -1290,6 +1297,23 @@ public struct FocusedActorDetailStrip: View {
                         .onHover { msgHovered = $0 }
                         .xdiveTooltip("Message \(shortName)")
                         .accessibilityLabel("Message \(shortName)")
+                    }
+
+                    if let onToggleMute {
+                        Button {
+                            onToggleMute(actor)
+                        } label: {
+                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(isMuted ? Theme.Palette.cutaway : (muteHovered ? Theme.Palette.ink : Theme.Palette.ink2))
+                                .frame(minWidth: 26, minHeight: 24)
+                                .frame(height: 24)
+                                .buttonFace(primary: false, pressed: isMuted, cornerRadius: Theme.Radius.chip)
+                        }
+                        .buttonStyle(TactilePressStyle())
+                        .onHover { muteHovered = $0 }
+                        .xdiveTooltip(isMuted ? "Unmute \(shortName)'s voice" : "Mute \(shortName)'s voice")
+                        .accessibilityLabel(isMuted ? "Unmute \(shortName)" : "Mute \(shortName)")
                     }
 
                     if onCall {

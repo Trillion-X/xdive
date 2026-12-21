@@ -6,9 +6,20 @@
 //! and keeping `AckMode` orthogonal to `DeliverySet` so fast-tier replies NEVER
 //! silently cancel waking/delivering to connected actors.
 
+pub mod barge_in_gate;
+pub mod error;
+pub mod hardware_button_router;
+pub mod known_click;
+pub mod live_desk;
+pub mod memory_store;
 pub mod placed_items;
 pub mod policy;
+pub mod realtime_visual;
 pub mod ring;
+pub mod stack_instructions;
+pub mod sub1ms_classifiers;
+pub mod talk_mode;
+pub mod voice_desk_ffi;
 
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -2091,7 +2102,8 @@ mod tests {
 
     #[test]
     fn explicit_single_and_multi_names_and_broadcast_resolve_exact_sets() {
-        let cfg = load_shipped_config();
+        let mut cfg = load_shipped_config();
+        cfg.fast_tier_policy = "silent_on_agent_delivery".to_string();
         let actors = vec![
             actor("a1", "Neon", true, "socket"),
             actor("a2", "Claude", true, "socket"),
@@ -2134,7 +2146,8 @@ mod tests {
 
     #[test]
     fn ui_selected_subset_and_empty_all_on_call_work_and_never_swallow_real_commands() {
-        let cfg = load_shipped_config();
+        let mut cfg = load_shipped_config();
+        cfg.fast_tier_policy = "silent_on_agent_delivery".to_string();
         let actors = vec![
             actor("a1", "Neon", true, "socket"),
             actor("a2", "Claude", true, "socket"),
@@ -2224,7 +2237,8 @@ mod tests {
 
     #[test]
     fn passive_anonymous_mcp_on_other_thread_is_not_fanned_out_alongside_named_agents_but_works_as_fallback() {
-        let cfg = load_shipped_config();
+        let mut cfg = load_shipped_config();
+        cfg.fast_tier_policy = "silent_on_agent_delivery".to_string();
         let mut neon = actor("present:t3-neon-5bab9ceb", "Neon", true, "socket");
         neon.session_key = Some("session:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d".to_string());
 

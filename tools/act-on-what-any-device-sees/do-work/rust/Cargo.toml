@@ -1,0 +1,26 @@
+[package]
+name = "device-vision-engine"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure-Rust 34-feature binocular gaze extractor, Cholesky/QR JSON-only Ridge LOGO-CV calibrator, OBS-safe SharedCameraBus, deliberate hand+eye gesture gate, look-and-say-that-one affine fusion, voice/head stream steering, CIE Lab perspective-warped teaching, and CLIP cosine-softmax scorer"
+
+[lib]
+name = "device_vision_engine"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "device-vision-engine"
+path = "src/main.rs"
+
+[dependencies]
+blake3 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

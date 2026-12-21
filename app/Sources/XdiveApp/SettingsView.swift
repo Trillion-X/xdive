@@ -1,6 +1,7 @@
 import XdiveClient
 import XdiveCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Centralized Grade-5 plain-English help popovers shared across all Settings panes.
 /// Explanations live here in `?` popovers rather than verbose multi-line paragraphs under rows.
@@ -74,6 +75,12 @@ enum SettingsHelpCatalog {
         id: "settings.pointer-speed",
         title: "Pointer speed",
         summary: "Sets how quickly the on-screen companion glides between targets when guiding or pointing."
+    )
+
+    static let pointerStyle = SettingHelpContent(
+        id: "settings.pointer-style",
+        title: "Pointer style",
+        summary: "Switch between the standard cursor and the elastic 3-part Stretchy Arm pointer that stretches from the screen edge and bounces on clicks — for both humans and AI teammates."
     )
 
     static let dailyUpdates = SettingHelpContent(
@@ -190,6 +197,12 @@ enum SettingsHelpCatalog {
         summary: "Answers are always written on screen. Turn this on to read replies out loud too."
     )
 
+    static let soundEffects = SettingHelpContent(
+        id: "settings.sound-effects",
+        title: "Sound effects",
+        summary: "Short audio cues when Coordinator replies, decisions arrive, teammates finish, or stickers drop. Pick a built-in pack, add your own audio files, and choose when cues play."
+    )
+
     static let voiceEngine = SettingHelpContent(
         id: "settings.voice-engine",
         title: "Voice engine",
@@ -233,7 +246,7 @@ enum SettingsHelpCatalog {
     )
 
     static let allGeneral: [SettingHelpContent] = [
-        screenLook, agentAvatars, inputMode, actionSpeed, showBuddy, followCursor, modelSeesDrawings,
+        screenLook, agentAvatars, inputMode, actionSpeed, showBuddy, followCursor, modelSeesDrawings, pointerStyle,
     ]
 }
 
@@ -249,6 +262,20 @@ enum SettingsMetrics {
     static let sidebarMinWidth: CGFloat = 212
     static let sidebarIdealWidth: CGFloat = 224
     static let sidebarMaxWidth: CGFloat = 244
+    /// Concentric sidebar row geometry:
+    /// `22pt` icon tile (`r = 6pt`) with equal `4pt` leading/vertical corner inset (`px == py == 4`)
+    /// inside a `10pt` row (`concentricOuter(inner: 6, inset: 4) == 10`), which itself sits `8pt`
+    /// inside macOS 26 Tahoe's `18pt` floating sidebar (`26 - 8 = 18`, `18 - 8 = 10`).
+    static let sidebarIconSize: CGFloat = 22
+    static let sidebarIconCornerRadius: CGFloat = SettingsSidebarIconTile.cornerRadius(for: sidebarIconSize)
+    static let sidebarRowCornerInset: CGFloat = 4
+    static let sidebarRowTrailingPadding: CGFloat = 8
+    static let sidebarRowCornerRadius: CGFloat = Theme.Radius.concentricOuter(
+        inner: sidebarIconCornerRadius,
+        inset: sidebarRowCornerInset
+    )
+    /// Equal leading & vertical inset around the sidebar profile orb slot (`px == py == 5`).
+    static let sidebarProfileRowCornerInset: CGFloat = 5
     static let windowWidth: CGFloat = 820
     static let windowHeight: CGFloat = 600
     static let heroCollapseScrollOffset: CGFloat = 76
@@ -366,7 +393,7 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "globs", "characters", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "tour"]
+                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "tour"]
             case .layers:
                 return ["layers", "space layers", "solo", "hide", "show", "canvas", "stack", "nest", "drawing toolbar"]
             case .sharing:
@@ -376,7 +403,7 @@ struct SettingsView: View {
             case .profiles:
                 return ["profiles", "profile", "nickname", "voice signature", "face", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
-                return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet"]
+                return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
             case .models:
                 return ["models", "model", "provider", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "mlx", "byo", "harness", "harnesses", "api key", "keychain", "chatgpt", "brain"]
             case .safety:
@@ -535,7 +562,7 @@ struct SettingsView: View {
                         } label: {
                             HStack(spacing: 10) {
                                 PersonalSignatureOrb(profile: sidebarProfileSummary, size: 30)
-                                    .padding(3)
+                                    .padding(2)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(sidebarProfileSummary.name)
                                         .font(.system(size: 12.5, weight: .semibold))
@@ -551,15 +578,16 @@ struct SettingsView: View {
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundStyle(P.ink3)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
+                            .padding(.leading, SettingsMetrics.sidebarProfileRowCornerInset)
+                            .padding(.vertical, SettingsMetrics.sidebarProfileRowCornerInset)
+                            .padding(.trailing, SettingsMetrics.sidebarRowTrailingPadding)
                             .background(
-                                RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                                RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous)
                                     .fill(activePane == .profiles
                                         ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
                                         : Color.clear)
                             )
-                            .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
@@ -591,7 +619,7 @@ struct SettingsView: View {
                                     SettingsSidebarIconTile(
                                         symbol: p.iconSymbol,
                                         selected: isSelected,
-                                        size: 22
+                                        size: SettingsMetrics.sidebarIconSize
                                     )
                                     Text(p.rawValue)
                                         .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
@@ -599,17 +627,18 @@ struct SettingsView: View {
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
+                                .padding(.leading, SettingsMetrics.sidebarRowCornerInset)
+                                .padding(.vertical, SettingsMetrics.sidebarRowCornerInset)
+                                .padding(.trailing, SettingsMetrics.sidebarRowTrailingPadding)
                                 .background(
-                                    RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                                    RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous)
                                         .fill(
                                             isSelected
                                                 ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
                                                 : (isHovered ? (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)) : Color.clear)
                                         )
                                 )
-                                .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous))
                             }
                             .buttonStyle(.plain)
                             .onHover { over in
@@ -994,35 +1023,98 @@ struct SettingsView: View {
             ScreenLookDropdownOption(value: Self.customModelTag, label: "Custom…", symbol: "slider.horizontal.3", isDividerBefore: true)
         ]
 
-        return SettingsSection(title: "Your AI") {
-            SettingsRow(title: "Provider") {
+        return SettingsSection(title: "Coordinator model") {
+            let six = state.sixSurfaceSnapshot
+            let modelSubtitle: String = {
+                if let activeModel = state.daemonCoordinatorModel, !activeModel.isEmpty {
+                    return "\(state.coordinatorDisplayName) · \(state.resolvedCoordinatorProvider ?? state.daemonCoordinatorProvider ?? "local") / \(activeModel)"
+                }
+                return "\(state.coordinatorDisplayName) · \(state.provider) / \(state.model)"
+            }()
+            SettingsRow(
+                title: "Active Coordinator",
+                subtitle: modelSubtitle
+            ) {
+                HStack(spacing: 8) {
+                    if six.speakerVerified, let speaker = six.speakerName, !speaker.isEmpty {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(P.landed)
+                                .frame(width: 5, height: 5)
+                            Text("Verified: \(speaker)")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(P.ink2)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                .fill(P.landedSoft)
+                        )
+                    } else if six.heardVoiceActive {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(P.canopy)
+                            Text("Heard")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(P.ink2)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                .fill(P.glassWell)
+                        )
+                    }
+
+                    HStack(spacing: 5) {
+                        statusDot
+                        Text(six.settingsStatusText)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(six.isWorking ? P.ink : P.ink2)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            SettingsRow(title: "Coordinator provider") {
                 HStack(spacing: 8) {
                     ProviderLogoView(provider: state.provider, size: 16)
                     ScreenLookDropdown(
                         selection: Binding(get: { state.provider }, set: { name in
                             editingCustomModel = false
                             state.provider = name
-                            state.model = ModelChoice.preselectedModel(provider: name)
+                            let nextModel = ModelChoice.preselectedModel(provider: name)
+                            state.model = nextModel
+                            state.syncCoordinatorSettings(provider: name, model: nextModel)
                             state.brainSettingsChanged()
                         }),
                         options: providerOptions,
                         placeholder: "Choose provider",
                         minWidth: 140,
                         maxWidth: 210,
-                        accessibilityLabel: "Provider"
+                        accessibilityLabel: "Coordinator provider"
                     )
                 }
             }
 
-            SettingsRow(title: "Model") {
+            SettingsRow(title: "Coordinator model") {
                 ScreenLookDropdown(
-                    selection: modelSelection,
+                    selection: Binding<String>(
+                        get: { modelSelection.wrappedValue },
+                        set: { picked in
+                            modelSelection.wrappedValue = picked
+                            if picked != Self.customModelTag {
+                                state.syncCoordinatorSettings(provider: state.provider, model: picked)
+                            }
+                        }
+                    ),
                     options: modelOptions,
                     placeholder: "Choose model",
                     minWidth: 170,
                     maxWidth: 240,
                     popoverMinWidth: 230,
-                    accessibilityLabel: "Model"
+                    accessibilityLabel: "Coordinator model"
                 )
             }
 
@@ -1059,11 +1151,60 @@ struct SettingsView: View {
         }
     }
 
+    var coordinatorInstructionsSection: some View {
+        SettingsSection(title: "Coordinator instructions") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Plain markdown read live on every voice and chat turn (~/.xdive/coordinator-instructions.md). Tell it how to talk, stay quiet, or handle tools.")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(Theme.Palette.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                TextEditor(text: Binding(
+                    get: { state.coordinatorInstructions },
+                    set: { state.saveCoordinatorInstructions($0) }
+                ))
+                .font(.system(size: 12.5, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .frame(minHeight: 84, maxHeight: 140)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                        .fill(Theme.Palette.glassWell)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                        .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75)
+                )
+
+                HStack(spacing: 6) {
+                    Button("Quiet (text only)") {
+                        state.saveCoordinatorInstructions("Reply in text only. Do not speak out loud unless I explicitly ask you to talk.")
+                    }
+                    .buttonStyle(SecondaryButton())
+                    Button("1-line replies") {
+                        state.saveCoordinatorInstructions("Keep every spoken reply to one crisp sentence. Never read file paths or long lists aloud.")
+                    }
+                    .buttonStyle(SecondaryButton())
+                    Spacer()
+                    if !state.coordinatorInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button("Clear") {
+                            state.saveCoordinatorInstructions("")
+                        }
+                        .buttonStyle(SecondaryButton())
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+        }
+    }
+
     private func applyCustomModelDraft() {
         let trimmed = customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         state.model = trimmed
         editingCustomModel = false
+        state.syncCoordinatorSettings(provider: state.provider, model: trimmed)
         state.brainSettingsChanged()
     }
 
@@ -1175,6 +1316,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            coordinatorInstructionsSection
             advancedBrainSection
         }
     }
@@ -1345,7 +1487,7 @@ struct SettingsView: View {
                 }
 
                 if state.companion.talk != .defaultTalk {
-                    SettingsRow(title: "Default talk shortcut") {
+                    SettingsRow(title: "Push-to-talk shortcut") {
                         Button("Restore ⌃⌥") { state.companion.talk = .defaultTalk }
                             .buttonStyle(SecondaryButton())
                     }
@@ -1373,7 +1515,7 @@ struct SettingsView: View {
 
         let voiceOptions: [ScreenLookDropdownOption<String>] = {
             var list: [ScreenLookDropdownOption<String>] = [
-                ScreenLookDropdownOption(value: "", label: "Default", symbol: "waveform")
+                ScreenLookDropdownOption(value: "", label: "Built-in voice", symbol: "waveform")
             ]
             if state.voiceEngine == .voiceServer {
                 list.append(contentsOf: serverVoices.map {
@@ -1424,23 +1566,26 @@ struct SettingsView: View {
 
             SpeechRecognitionSection(state: state)
 
-            SettingsSection(title: "Voice transport & nuance") {
+            SettingsSection(title: "Coordinator voice engine & nuance") {
                 SettingsRow(
-                    title: "Voice transport adapter",
+                    title: "Coordinator voice engine",
                     subtitle: capabilities.transportAdapters.first(where: { $0.id == capabilities.selectedTransportMode })?.description,
                     help: SettingsHelpCatalog.voiceTransport
                 ) {
                     ScreenLookDropdown(
                         selection: Binding(
                             get: { capabilities.selectedTransportMode },
-                            set: { capabilities.setTransportMode($0) }
+                            set: { mode in
+                                capabilities.setTransportMode(mode)
+                                state.syncCoordinatorSettings(voiceEngineId: mode)
+                            }
                         ),
                         options: transportOptions,
-                        placeholder: "Automatic",
+                        placeholder: "Automatic (on-device)",
                         minWidth: 172,
                         maxWidth: 236,
                         popoverMinWidth: 280,
-                        accessibilityLabel: "Voice transport adapter"
+                        accessibilityLabel: "Coordinator voice engine"
                     )
                 }
 
@@ -1466,66 +1611,86 @@ struct SettingsView: View {
                 }
             }
 
-            SettingsSection(title: "Spoken replies") {
+            SettingsSection(title: "Coordinator voice") {
                 SettingsToggleRow(
-                    title: "Speak replies",
+                    title: "Coordinator speaks replies",
                     help: SettingsHelpCatalog.speakReplies,
-                    isOn: $state.voiceOn
+                    isOn: Binding(
+                        get: { state.voiceOn },
+                        set: { enabled in
+                            state.voiceOn = enabled
+                            state.syncCoordinatorSettings(ttsEnabled: enabled)
+                        }
+                    )
                 )
 
-                SettingsRow(
-                    title: "Voice engine",
-                    help: SettingsHelpCatalog.voiceEngine
-                ) {
-                    SettingsSegmentedControl(
-                        selection: $state.voiceEngine,
-                        options: [
-                            (SpeechSettings.Engine.voiceServer, "This computer"),
-                            (SpeechSettings.Engine.openai, "OpenAI"),
-                        ],
-                        accessibilityLabel: "Voice engine"
-                    )
-                    .frame(width: 224)
-                    .disabled(!state.voiceOn)
-                    .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
-                }
-
-                SettingsRow(title: "Voice") {
+                SettingsRow(title: "Coordinator voice") {
                     ScreenLookDropdown(
-                        selection: $state.voiceName,
+                        selection: Binding(
+                            get: { state.voiceName },
+                            set: { picked in
+                                state.voiceName = picked
+                                state.syncCoordinatorSettings(ttsVoice: picked)
+                            }
+                        ),
                         options: voiceOptions,
-                        placeholder: "Default",
+                        placeholder: "Built-in voice",
                         minWidth: 160,
                         maxWidth: 224,
-                        accessibilityLabel: "Voice"
+                        accessibilityLabel: "Coordinator voice"
                     )
                     .disabled(!state.voiceOn)
                     .task { serverVoices = await VoiceServerSpeech.voices() }
                 }
 
                 ScreenLookSliderRow(
-                    title: "Speech rate",
-                    value: $state.voiceRate,
+                    title: "Coordinator speech rate",
+                    value: Binding(
+                        get: { state.voiceRate },
+                        set: { rate in
+                            state.voiceRate = rate
+                            // Map 0...1 UI slider to 0.75...1.35 Kokoro speed
+                            state.syncCoordinatorSettings(ttsRate: 0.75 + (rate * 0.60))
+                        }
+                    ),
                     range: 0...1,
                     minLabel: "Slow",
                     maxLabel: "Fast",
                     sliderWidth: 140,
-                    accessibilityLabel: "Speech rate"
+                    accessibilityLabel: "Coordinator speech rate"
                 )
                 .disabled(!state.voiceOn)
 
-                SettingsRow(title: "Test voice") {
+                SettingsRow(title: "Test Coordinator voice") {
                     ScreenLookTactileButton(
                         title: "Play sample",
                         symbol: "play.fill",
                         variant: .secondary,
-                        tooltip: "Speaks one sample line in the chosen voice. No microphone needed."
+                        tooltip: "Speaks one sample line in the Coordinator voice. No microphone needed."
                     ) {
                         state.playTestReply()
                     }
                     .disabled(!state.voiceOn)
                 }
             }
+
+            SettingsSection(title: "Sound effects & chimes") {
+                SettingsRow(
+                    title: "Sound packs, cues & quiet hours",
+                    subtitle: "Manage sound packs, per-event rules, chimes, and quiet hours under Profiles"
+                ) {
+                    ScreenLookTactileButton(
+                        title: "Configure…",
+                        symbol: "speaker.wave.2",
+                        variant: .secondary,
+                        tooltip: "Open the unified Sound Effects, Chimes & Schedules settings panel"
+                    ) {
+                        selectPane(.profiles)
+                    }
+                }
+            }
+
+            AgentSeatNamesSection()
         }
         .onAppear { microphoneList = state.microphones.inputDevices() }
     }
@@ -2064,8 +2229,9 @@ struct SettingsSegmentedControl<Selection: Hashable>: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
+        let trackInset: CGFloat = 2
         let trackShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-        let thumbRadius: CGFloat = Theme.Radius.button - 2
+        let thumbRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: trackInset)
 
         HStack(spacing: 2) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
@@ -2100,7 +2266,7 @@ struct SettingsSegmentedControl<Selection: Hashable>: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(2)
+        .padding(trackInset)
         .frame(height: TactileButtonStyle.height)
         .background(
             trackShape.fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
@@ -2198,7 +2364,6 @@ private struct HarnessesAndBYOModelsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
             harnessesSection
-            AgentSeatNamesSection()
             customModelsSection
         }
         .onAppear(perform: reloadAll)
@@ -2516,10 +2681,14 @@ struct SettingsSidebarIconTile: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
+    static func cornerRadius(for size: CGFloat) -> CGFloat {
+        max(5, round(size * 0.27))
+    }
+
     var body: some View {
         let isDark = colorScheme == .dark
         let isHero = size >= 40
-        let corner = max(5, round(size * 0.27))
+        let corner = Self.cornerRadius(for: size)
         let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
 
         let fill: Color = isDark
@@ -2633,6 +2802,7 @@ struct SettingsSidebarColumn: View {
     @Binding var searchText: String
     let profile: PersonProfileSummary
     var showTrafficLights: Bool = false
+    var cornerRadius: CGFloat = Theme.Radius.tahoeSidebar
 
     @ViewState private var hoveredPane: SettingsView.Pane?
     @ViewState private var profileHovered = false
@@ -2648,7 +2818,8 @@ struct SettingsSidebarColumn: View {
         let glassFill = isDark
             ? Color(.sRGB, red: 0.125, green: 0.13, blue: 0.145, opacity: 0.94)
             : Color(.sRGB, red: 0.975, green: 0.975, blue: 0.978, opacity: 0.96)
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let contentInset = Theme.Radius.tahoeSidebarInset
 
         VStack(alignment: .leading, spacing: 0) {
             if showTrafficLights {
@@ -2672,8 +2843,8 @@ struct SettingsSidebarColumn: View {
                     }
                 }
             )
-            .padding(.horizontal, 10)
-            .padding(.top, showTrafficLights ? 6 : 10)
+            .padding(.horizontal, contentInset)
+            .padding(.top, showTrafficLights ? 6 : contentInset)
             .padding(.bottom, 10)
 
             let profileSelected = (selectedPane ?? .general) == .profiles
@@ -2685,7 +2856,7 @@ struct SettingsSidebarColumn: View {
             } label: {
                 HStack(spacing: 9) {
                     PersonalSignatureOrb(profile: profile, size: 30)
-                        .padding(3)
+                        .padding(2)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(profile.name)
                             .font(.system(size: 12.5, weight: .semibold))
@@ -2701,21 +2872,22 @@ struct SettingsSidebarColumn: View {
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(P.ink3)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 7)
+                .padding(.leading, SettingsMetrics.sidebarProfileRowCornerInset)
+                .padding(.vertical, SettingsMetrics.sidebarProfileRowCornerInset)
+                .padding(.trailing, SettingsMetrics.sidebarRowTrailingPadding)
                 .background(
-                    RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                    RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous)
                         .fill(
                             profileSelected
                                 ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
                                 : (profileHovered ? (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)) : Color.clear)
                         )
                 )
-                .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous))
             }
             .buttonStyle(.plain)
             .onHover { profileHovered = $0 }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, contentInset)
             .padding(.bottom, 10)
             .accessibilityLabel("Active profile: \(profile.name). Open Profiles settings.")
 
@@ -2768,24 +2940,29 @@ struct SettingsSidebarColumn: View {
                         }
                     } label: {
                         HStack(spacing: 9) {
-                            SettingsSidebarIconTile(symbol: p.iconSymbol, selected: isSelected, size: 22)
+                            SettingsSidebarIconTile(
+                                symbol: p.iconSymbol,
+                                selected: isSelected,
+                                size: SettingsMetrics.sidebarIconSize
+                            )
                             Text(p.rawValue)
                                 .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? P.ink : P.ink2)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .padding(.leading, SettingsMetrics.sidebarRowCornerInset)
+                        .padding(.vertical, SettingsMetrics.sidebarRowCornerInset)
+                        .padding(.trailing, SettingsMetrics.sidebarRowTrailingPadding)
                         .background(
-                            RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                            RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous)
                                 .fill(
                                     isSelected
                                         ? (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
                                         : (isHovered ? (colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)) : Color.clear)
                                 )
                         )
-                        .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .onHover { hovering in
@@ -2793,8 +2970,8 @@ struct SettingsSidebarColumn: View {
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 12)
+            .padding(.horizontal, Theme.Radius.tahoeSidebarInset)
+            .padding(.bottom, Theme.Radius.tahoeSidebarInset)
         }
     }
 }
@@ -2858,8 +3035,12 @@ private struct ScreenLookOptionCard: View {
     var body: some View {
         let isDark = colorScheme == .dark
         let swatch = preset.swatch(isDark: isDark)
+        let cardInset: CGFloat = 6
+        let previewRadius = Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: cardInset)
+        let innerPreviewInset: CGFloat = 4
+        let innerBarRadius = Theme.Radius.concentricInner(outer: previewRadius, inset: innerPreviewInset)
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-        let previewShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+        let previewShape = RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
         let bg = swatchColor(swatch.background)
         let surface = swatchColor(swatch.surface)
         let accent = swatchColor(swatch.accent)
@@ -2879,10 +3060,10 @@ private struct ScreenLookOptionCard: View {
                             Circle().fill(ink.opacity(0.24)).frame(width: 5, height: 5)
                         }
 
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        RoundedRectangle(cornerRadius: innerBarRadius, style: .continuous)
                             .fill(surface)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                RoundedRectangle(cornerRadius: innerBarRadius, style: .continuous)
                                     .strokeBorder(ink.opacity(0.12), lineWidth: 0.5)
                             )
                             .overlay(alignment: .leading) {
@@ -2895,7 +3076,7 @@ private struct ScreenLookOptionCard: View {
                             }
                             .frame(height: 16)
                     }
-                    .padding(6)
+                    .padding(innerPreviewInset)
                 }
                 .frame(height: 40)
                 .overlay(
@@ -2918,9 +3099,11 @@ private struct ScreenLookOptionCard: View {
                             .accessibilityHidden(true)
                     }
                 }
+                .padding(.horizontal, 2)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 8)
+            .padding(.top, cardInset)
+            .padding(.horizontal, cardInset)
+            .padding(.bottom, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 if selected {
@@ -2941,11 +3124,12 @@ private struct ScreenLookOptionCard: View {
     }
 }
 
-// MARK: - Unified DATA-Driven Multi-Style Avatar Picker (Characters, Globs, Geometric, 3D VRM, + Custom Packs)
+// MARK: - Unified DATA-Driven Multi-Style Avatar Picker (Characters, Dimensional, Globs, Geometric, 3D VRM, + Custom Packs)
 
-/// Renders ALL styles loaded from `AvatarStyleRegistry` (`styles.json`) in a clean responsive
-/// 2-column grid of unified lifted-vs-flat `TactileButtonFace` cards (pure `#FFFFFF` white in
-/// light mode, neutral recessed unselected cards, zero card-in-card, zero yellow/beige tint).
+/// Renders ALL styles loaded from `AvatarStyleRegistry` (`styles.json` + `~/.xdive/avatar-styles/<slug>/`)
+/// plus the `"Create your own characters"` card in a clean responsive 2-column grid of unified
+/// lifted-vs-flat `TactileButtonFace` cards (pure `#FFFFFF` white in light mode, neutral recessed
+/// unselected cards, zero card-in-card, zero yellow/beige tint).
 struct AvatarStylePickerRow: View {
     @ObservedObject private var styleStore = AvatarStyleStore.shared
     var overrideSelection: AvatarStylePreference? = nil
@@ -2953,6 +3137,13 @@ struct AvatarStylePickerRow: View {
 
     private var activeStyle: AvatarStylePreference {
         overrideSelection ?? styleStore.style
+    }
+
+    private var displayedStyles: [AvatarStyleDefinition] {
+        if registry === styleStore.registry {
+            return styleStore.availableStyles
+        }
+        return registry.styles
     }
 
     private let gridColumns = [
@@ -2971,7 +3162,7 @@ struct AvatarStylePickerRow: View {
             .padding(.horizontal, Theme.Space.s4)
 
             LazyVGrid(columns: gridColumns, spacing: 10) {
-                ForEach(registry.styles) { definition in
+                ForEach(displayedStyles) { definition in
                     let isSelected = definition.matches(activeStyle)
                     AvatarStyleOptionCard(
                         definition: definition,
@@ -2982,6 +3173,134 @@ struct AvatarStylePickerRow: View {
                         }
                     }
                 }
+
+                CreateCustomAvatarsCard()
+            }
+        }
+        .onAppear {
+            if registry === styleStore.registry {
+                styleStore.refreshAvailableStyles()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if registry === styleStore.registry {
+                styleStore.refreshAvailableStyles()
+            }
+        }
+    }
+}
+
+/// Companion action card in `Settings > General > Agent avatars` that copies an L082 banana-explicit
+/// self-contained prompt instructing any AI to propose 3 personalized styles, generate 24+ portraits
+/// (with connected tools OR clean Gemini/ChatGPT manual fallback), and drop them into
+/// `~/.xdive/avatar-styles/<style-slug>/` for zero-recompile auto-discovery.
+struct CreateCustomAvatarsCard: View {
+    var copyHandler: ((String) -> Void)? = nil
+
+    @ViewState private var copied = false
+    @ViewState private var hovered = false
+    @ViewState private var resetTask: Task<Void, Never>?
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        let cardFill: Color = hovered
+            ? (isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.052))
+            : (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.032))
+        let cardStroke: Color = isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.09)
+        let pillFill: Color = copied
+            ? P.landed.opacity(isDark ? 0.18 : 0.12)
+            : (isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
+
+        VStack(spacing: Theme.Space.s8) {
+            HStack(spacing: -8) {
+                previewDot(color: isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), size: 28)
+                ZStack {
+                    Circle()
+                        .fill(P.canopy.opacity(isDark ? 0.22 : 0.14))
+                        .overlay(
+                            Circle()
+                                .strokeBorder(P.canopy.opacity(isDark ? 0.45 : 0.30), style: StrokeStyle(lineWidth: 1.25, dash: [3, 2.5]))
+                        )
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(P.canopy)
+                }
+                .frame(width: 38, height: 38)
+                .zIndex(1)
+                previewDot(color: isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), size: 28)
+            }
+            .frame(height: 48)
+            .frame(maxWidth: .infinity)
+
+            VStack(spacing: 4) {
+                Text(CustomAvatarPromptCatalog.cardTitle)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                    .lineLimit(1)
+
+                Button(action: copyPromptToClipboard) {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(copied ? CustomAvatarPromptCatalog.copiedButtonTitle : CustomAvatarPromptCatalog.buttonTitle)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.86)
+                    }
+                    .foregroundStyle(copied ? P.landed : P.ink2)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule(style: .continuous).fill(pillFill))
+                }
+                .buttonStyle(.plain)
+                .help("Copies a complete prompt for your AI to design and install a custom 24-character avatar pack into ~/.xdive/avatar-styles/")
+                .accessibilityLabel(copied ? CustomAvatarPromptCatalog.copiedButtonTitle : CustomAvatarPromptCatalog.buttonTitle)
+            }
+        }
+        .padding(.horizontal, Theme.Space.s12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            shape.fill(cardFill)
+                .overlay(
+                    shape.strokeBorder(cardStroke, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                )
+        }
+        .contentShape(shape)
+        .onHover { hovered = $0 }
+        .onDisappear { resetTask?.cancel() }
+    }
+
+    private func previewDot(color: Color, size: CGFloat) -> some View {
+        Circle()
+            .fill(color)
+            .overlay(
+                Circle()
+                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.75)
+            )
+            .frame(width: size, height: size)
+    }
+
+    func copyPromptToClipboard() {
+        let text = CustomAvatarPromptCatalog.prompt
+        if let copyHandler {
+            copyHandler(text)
+        } else {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+        }
+        withAnimation(Theme.Motion.snappy) {
+            copied = true
+        }
+        resetTask?.cancel()
+        resetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(Theme.Motion.snappy) {
+                copied = false
             }
         }
     }
@@ -3066,6 +3385,46 @@ private struct AvatarStyleOptionCard: View {
                     showCornerBadge: false,
                     lookOverride: CGPoint(x: -0.35, y: -0.05),
                     styleOverride: .illustratedCharacter
+                )
+            }
+        case .imagePack:
+            let stems = ImagePackAvatarRenderer.previewAvatars(
+                for: definition,
+                preferredStems: ["lisa", "coordinator", "alec"],
+                count: 3
+            )
+            let leftId = stems.indices.contains(0) ? stems[0] : "Ada"
+            let centerId = stems.indices.contains(1) ? stems[1] : leftId
+            let rightId = stems.indices.contains(2) ? stems[2] : leftId
+            HStack(alignment: .bottom, spacing: 8) {
+                LivingActorAvatar(
+                    actorId: leftId,
+                    size: 30,
+                    speaking: false,
+                    showCornerBadge: false,
+                    lookOverride: CGPoint(x: 0.25, y: -0.04),
+                    styleOverride: definition.preference,
+                    definitionOverride: definition
+                )
+                LivingActorAvatar(
+                    actorId: centerId,
+                    size: 40,
+                    speaking: true,
+                    speechLevel: 0.65,
+                    showCornerBadge: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.04),
+                    mouthOverride: 0.46,
+                    styleOverride: definition.preference,
+                    definitionOverride: definition
+                )
+                LivingActorAvatar(
+                    actorId: rightId,
+                    size: 30,
+                    speaking: false,
+                    showCornerBadge: false,
+                    lookOverride: CGPoint(x: -0.25, y: -0.04),
+                    styleOverride: definition.preference,
+                    definitionOverride: definition
                 )
             }
         case .globs:

@@ -260,12 +260,33 @@ export interface PlacedItemRecord {
   version_tree?: RecipeVersionTree;
 }
 
+export type PointerStyleMode = 'standard' | 'stretchy_arm';
+
+export interface StickerCatalogEntry {
+  id: string;
+  slug: string;
+  pack_id?: string;
+  label: string;
+  category: string;
+  tags?: string[];
+  media_kind?: string;
+  animated?: boolean;
+  file?: string;
+  asset_url?: string;
+  url?: string;
+  mime?: string;
+  transparent?: boolean;
+  default_size?: { width: number; height: number };
+  data_uri?: string;
+}
+
 export interface ActorCursorRecord {
   actor_id: string;
   x: number;
   y: number;
   updated_at?: number;
   label?: string;
+  poking?: boolean;
 }
 
 export interface ClutterBudgetPolicy {
@@ -340,6 +361,7 @@ export interface ScreenLayerState {
   singleFocus: SingleFocusState;
   lowVision: LowVisionState;
   readAloud: ReadAloudState;
+  pointerStyle: PointerStyleMode;
 }
 
 export interface BridgeEvent {
@@ -425,6 +447,21 @@ export interface XdiveLayerBridge {
   getCamera(): CanvasCamera;
   setFollowActor(actorId: string | null): void;
   pushCursor(cursor: ActorCursorRecord): void;
+  placeSticker(sticker: {
+    id?: string;
+    sticker_id?: string;
+    src?: string;
+    title?: string;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    rotation_deg?: number;
+    layer_path?: string;
+    made_by?: string;
+  }): PlacedItemRecord | null;
+  setPointerStyle(style: PointerStyleMode): void;
+  getPointerStyle(): PointerStyleMode;
   setTheme(theme: string | Record<string, unknown>): void;
   registerLook(id: string, theme: Record<string, unknown>): void;
   getTheme(): { id: string; scheme: 'dark' | 'light'; palette: Record<string, string> };

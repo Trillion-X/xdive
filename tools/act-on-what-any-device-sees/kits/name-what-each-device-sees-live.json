@@ -1,0 +1,29 @@
+{
+  "start_here": "Say to your AI: \"Watch my screen and my court recording for 25 seconds and tell me, every fifth of a second, which of these each one shows: an empty tennis court, a person swinging a tennis racket, a person walking on a tennis court, a computer screen full of text.\" It writes the request with your device rows and runs classify.py on your computer.",
+  "lists": [],
+  "no_lists_because": "It keeps no list: it reads device rows given in the request and prints one line per labelled frame and one answer line.",
+  "workflows": [],
+  "tools": ["tool:name-what-each-device-sees-live", "tool:look-at-a-device"],
+  "instructions": [
+    "1. Name each device as a row { id, kind, sense, ...facts }: kind and sense must be a row of tools/look-at-screen/read-data/device-senses.json (mac screen, mac or iphone camera through the app's camera relay, glasses, a recording at a Files stream address).",
+    "2. Write the labels in your own words, at least two.",
+    "3. The AI writes { devices, labels, seconds, every_seconds } to a file and runs `python3 -I tools/act-on-what-any-device-sees/do-work/classify.py REQUEST.json`; nothing opens on the screen.",
+    "4. Each line says which label won for which device and how long the frame took; the last line is the answer with frames a second, per-frame and model times and peak memory."
+  ],
+  "worked_examples": [
+    {
+      "title": "A screen and a recording labelled together",
+      "ask": "Label my screen and my forehand recording for 25 seconds with: an empty tennis court, a person swinging a tennis racket, a person walking on a tennis court, a computer screen full of text, a computer screen showing a video.",
+      "mcp": { "server": "{cli}", "tool": "do_one_thing_in_my_account", "input": { "method": "tools:list", "input": { "tool": "tool:name-what-each-device-sees-live" } } },
+      "given": "classify.py with devices [{ id: mac-screen, kind: mac, sense: screen }, { id: iphone-forehand-recording, kind: recording, sense: camera, address: <Files stream address>, at_seconds: 4 }] on an M5 Max, Dec 17 2026 7:45 AM CST.",
+      "hands_back": "{\"answer\": {\"frames\": 66, \"per_frame_ms\": {\"p50\": 603.5, \"p95\": 770}, \"model_ms\": {\"p50\": 83.9, \"p95\": 178.8}, \"mask_ms\": {\"p50\": 243.6, \"p95\": 281.5}, \"fps\": 2.63, \"rss_mb\": 1692.0, \"load_s\": 13.03, \"labels_seen\": {\"a person walking on a tennis court\": 29, \"a computer screen full of text\": 33, \"an empty tennis court\": 2, \"a person swinging a tennis racket\": 2}}}"
+    },
+    {
+      "title": "No devices",
+      "ask": "Label what I see.",
+      "mcp": { "server": "{cli}", "tool": "do_one_thing_in_my_account", "input": { "method": "tools:list", "input": { "tool": "tool:name-what-each-device-sees-live" } } },
+      "given": "classify.py with { labels: [a, b] } and no devices.",
+      "hands_back": "give the devices as rows: [{ id, kind, sense, ...facts }], each kind a row of tools/look-at-screen/read-data/device-senses.json"
+    }
+  ]
+}

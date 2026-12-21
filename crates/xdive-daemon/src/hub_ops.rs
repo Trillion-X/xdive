@@ -180,6 +180,211 @@ pub fn targeted_actors_payload(targeted: &[String]) -> Value {
     })
 }
 
+// ------------------------------------------------------------------ Kicked Actors Rejoin-Block
+
+pub const KICKED_REFUSAL_ERROR: &str =
+    "This participant was kicked from the call. Re-invite to rejoin.";
+pub const KICKED_ACTORS_FILENAME: &str = "kicked-actors.json";
+
+/// Expand a raw actor/client/thread identifier into canonical lowercase match keys.
+/// Strips optional `present:` prefix and adds the base id before `#` when present.
+pub fn normalize_kick_key(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut keys: Vec<String> = Vec::new();
+    let mut push_unique = |val: &str| {
+        if !val.is_empty() && !keys.iter().any(|k| k == val) {
+            keys.push(val.to_string());
+        }
+    };
+    push_unique(&trimmed);
+    if let Some(stripped) = trimmed.strip_prefix("present:") {
+        push_unique(stripped);
+        if let Some(base) = stripped.split('#').next() {
+            push_unique(base);
+        }
+    }
+    if let Some(base) = trimmed.split('#').next() {
+        push_unique(base);
+        if let Some(base_stripped) = base.strip_prefix("present:") {
+            push_unique(base_stripped);
+        }
+    }
+    keys
+}
+
+/// Extract canonical kick/unkick match keys from a request map and optional socket client id.
+pub fn kicked_req_keys(req: &Map<String, Value>, client: Option<&str>) -> Vec<String> {
+    let mut set: HashSet<String> = HashSet::new();
+    let mut add_raw = |raw: &str| {
+        for k in normalize_kick_key(raw) {
+            set.insert(k);
+        }
+    };
+    if let Some(c) = client {
+        add_raw(c);
+    }
+    for field in ["actor_id", "id", "client", "name", "thread_id", "session_id"] {
+        if let Some(s) = req.get(field).and_then(|v| v.as_str()) {
+            add_raw(s);
+        }
+    }
+    if let Some(w) = req.get("where").and_then(|v| v.as_object()) {
+        for field in ["thread_id", "session_id", "client", "id"] {
+            if let Some(s) = w.get(field).and_then(|v| v.as_str()) {
+                add_raw(s);
+            }
+        }
+    }
+    let mut out: Vec<String> = set.into_iter().collect();
+    out.sort();
+    out
+}
+
+/// Return true if a persisted kicked entry matches any key in `candidate_keys`.
+pub fn kicked_entry_matches_keys(entry: &Value, candidate_keys: &HashSet<String>) -> bool {
+    if candidate_keys.is_empty() {
+        return false;
+    }
+    if let Some(aid) = entry.get("actor_id").and_then(|v| v.as_str()) {
+        for k in normalize_kick_key(aid) {
+            if candidate_keys.contains(&k) {
+                return true;
+            }
+        }
+    }
+    if let Some(arr) = entry.get("keys").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                for k in normalize_kick_key(s) {
+                    if candidate_keys.contains(&k) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Return true if any entry in `entries` blocks any identifier in `candidate_keys`.
+pub fn is_kicked_by_keys(entries: &[Value], candidate_keys: &[String]) -> bool {
+    if entries.is_empty() || candidate_keys.is_empty() {
+        return false;
+    }
+    let mut expanded: HashSet<String> = HashSet::new();
+    for raw in candidate_keys {
+        for k in normalize_kick_key(raw) {
+            expanded.insert(k);
+        }
+    }
+    if expanded.is_empty() {
+        return false;
+    }
+    entries.iter().any(|e| kicked_entry_matches_keys(e, &expanded))
+}
+
+/// Load kicked-actor entries from disk (tolerates missing or malformed files).
+pub fn kicked_actors_load_file(path: &Path) -> Vec<Value> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let arr_opt = if let Some(arr) = parsed.as_array() {
+        Some(arr)
+    } else {
+        parsed.get("kicked").and_then(|v| v.as_array())
+    };
+    let Some(arr) = arr_opt else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            let keys = normalize_kick_key(s);
+            if !keys.is_empty() {
+                out.push(json!({
+                    "actor_id": s.trim(),
+                    "keys": keys,
+                }));
+            }
+        } else if let Some(obj) = item.as_object() {
+            let mut key_set: HashSet<String> = HashSet::new();
+            if let Some(aid) = obj.get("actor_id").and_then(|v| v.as_str()) {
+                for k in normalize_kick_key(aid) {
+                    key_set.insert(k);
+                }
+            }
+            if let Some(keys) = obj.get("keys").and_then(|v| v.as_array()) {
+                for kv in keys {
+                    if let Some(s) = kv.as_str() {
+                        for k in normalize_kick_key(s) {
+                            key_set.insert(k);
+                        }
+                    }
+                }
+            }
+            if !key_set.is_empty() {
+                let mut sorted_keys: Vec<String> = key_set.into_iter().collect();
+                sorted_keys.sort();
+                let actor_id = obj
+                    .get("actor_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&sorted_keys[0])
+                    .to_string();
+                let mut entry = json!({
+                    "actor_id": actor_id,
+                    "keys": sorted_keys,
+                });
+                if let Some(ts) = obj.get("kicked_at").cloned() {
+                    entry["kicked_at"] = ts;
+                }
+                out.push(entry);
+            }
+        }
+    }
+    out
+}
+
+/// Atomically persist kicked-actor entries to `path` with mode `0600` on Unix.
+pub fn kicked_actors_save_file(path: &Path, entries: &[Value]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(KICKED_ACTORS_FILENAME);
+    let tmp_path = path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()));
+    let payload = json!({
+        "schema_version": 1,
+        "kicked": entries,
+    });
+    let text = serde_json::to_string_pretty(&payload).map_err(|e| format!("serialize failed: {e}"))?;
+    if let Err(e) = fs::write(&tmp_path, text) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("write tmp failed: {e}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("atomic rename failed: {e}"));
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------ Drop-Send Normalization & Delivery
 
 pub fn drop_send_prepare(
@@ -1215,6 +1420,28 @@ pub fn dispatch_hub_op(op: &str, req: &Value) -> Option<Value> {
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
         }
+        "hub_normalize_kick_key" => {
+            let raw = req.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            Some(json!({ "ok": true, "keys": normalize_kick_key(raw) }))
+        }
+        "hub_kicked_load_file" => {
+            let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if path.is_empty() {
+                return Some(json!({ "ok": false, "error": "path is required" }));
+            }
+            Some(json!({ "ok": true, "kicked": kicked_actors_load_file(Path::new(path)) }))
+        }
+        "hub_kicked_save_file" => {
+            let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if path.is_empty() {
+                return Some(json!({ "ok": false, "error": "path is required" }));
+            }
+            let entries = req.get("kicked").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            match kicked_actors_save_file(Path::new(path), &entries) {
+                Ok(()) => Some(json!({ "ok": true })),
+                Err(e) => Some(json!({ "ok": false, "error": e })),
+            }
+        }
         "hub_drop_send_prepare" => {
             let inner = req.get("req").and_then(|v| v.as_object()).cloned().unwrap_or_default();
             let client = req.get("client").and_then(|v| v.as_str());
@@ -2021,6 +2248,49 @@ mod tests {
         fs::create_dir_all(&old_dir).unwrap();
         assert_eq!(migrate_folder(&old_dir, &new_dir, Some(0o700), "darwin").unwrap(), false);
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kick_blocklist_keys_match_and_persist_atomically() {
+        let keys = normalize_kick_key("present:Codex-1#Worker");
+        assert!(keys.contains(&"present:codex-1#worker".to_string()));
+        assert!(keys.contains(&"codex-1#worker".to_string()));
+        assert!(keys.contains(&"codex-1".to_string()));
+        assert!(keys.contains(&"present:codex-1".to_string()));
+
+        let req = json!({
+            "actor_id": "present:bot-42",
+            "name": "RogueBot",
+            "where": { "thread_id": "thr-999" }
+        });
+        let rkeys = kicked_req_keys(req.as_object().unwrap(), Some("sock-42"));
+        assert!(rkeys.contains(&"bot-42".to_string()));
+        assert!(rkeys.contains(&"roguebot".to_string()));
+        assert!(rkeys.contains(&"thr-999".to_string()));
+        assert!(rkeys.contains(&"sock-42".to_string()));
+
+        let entries = vec![json!({
+            "actor_id": "bot-42",
+            "keys": rkeys,
+            "kicked_at": "2026-12-21T00:00:00Z"
+        })];
+        assert!(is_kicked_by_keys(&entries, &["THR-999".to_string()]));
+        assert!(is_kicked_by_keys(&entries, &["roguebot".to_string()]));
+        assert!(is_kicked_by_keys(&entries, &["present:bot-42#alt".to_string()]));
+        assert!(!is_kicked_by_keys(&entries, &["innocent-bot".to_string()]));
+
+        let base = std::env::temp_dir().join(format!(
+            "xdive-kick-persist-{}",
+            crate::state::now_epoch_ms()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let path = base.join(KICKED_ACTORS_FILENAME);
+        kicked_actors_save_file(&path, &entries).unwrap();
+        let loaded = kicked_actors_load_file(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0]["actor_id"], "bot-42");
+        assert!(is_kicked_by_keys(&loaded, &["sock-42".to_string()]));
         let _ = fs::remove_dir_all(&base);
     }
 }

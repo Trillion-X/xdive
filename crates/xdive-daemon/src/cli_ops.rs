@@ -914,7 +914,16 @@ pub fn dispatch_cli_op(op: &str, req: &Value) -> Option<Value> {
             }))
         }
         "cli_build_share_bridge_argv" => {
-            let py_exe = req.get("py_exe").and_then(|v| v.as_str()).unwrap_or("python3");
+            let Some(py_exe) = req
+                .get("py_exe")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
+                return Some(json!({
+                    "ok": false,
+                    "error": "missing required py_exe (no default python3 fallback)",
+                }));
+            };
             let bridge_script = req.get("bridge_script").and_then(|v| v.as_str()).unwrap_or("");
             let boot = req.get("boot").unwrap_or(&Value::Null);
             let socket_path = req.get("socket").and_then(|v| v.as_str());

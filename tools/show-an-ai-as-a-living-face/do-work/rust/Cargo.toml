@@ -1,0 +1,27 @@
+[package]
+name = "living-face-catalog"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Open living-avatar driver catalog, BYO asset importer with path/size guards, creation recipe builder, and VRM/GLB binary & manifest intake gate"
+
+[lib]
+name = "living_face_catalog"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+blake3 = "1"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

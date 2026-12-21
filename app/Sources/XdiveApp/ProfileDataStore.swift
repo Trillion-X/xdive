@@ -1,10 +1,11 @@
 import Foundation
 import SwiftUI
+import XdiveClient
 
 // MARK: - Thin Open-DATA JSON Models (ZERO closed enums, ZERO business logic)
 
-/// One open Party presence mode option loaded from DATA (`tools/share-anything/read-data/party-policies.json`
-/// or backend `party_status`, falling back to open JSON defaults).
+/// One open Party presence mode option loaded from DATA (`party-policies.json`
+/// bundled resource or backend `party_status`, falling back to open JSON defaults).
 struct PartyModeDescriptor: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var label: String
@@ -464,7 +465,7 @@ final class PartyPresenceController: ObservableObject {
     }
 
     private static func loadModeDescriptors() -> [PartyModeDescriptor] {
-        guard let data = OpenToolDataLocator.discoverJSON(relativePath: "tools/share-anything/read-data/party-policies.json"),
+        guard let data = ThemeTokens.loadBundledJSON(named: "party-policies"),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return PartyModeDescriptor.defaultModes
         }

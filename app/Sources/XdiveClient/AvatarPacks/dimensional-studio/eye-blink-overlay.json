@@ -1,0 +1,819 @@
+{
+  "$schemaVersion": 1,
+  "coordinateSpace": "normalized_0_to_1_top_left_origin",
+  "description": "Normalized eye geometry and sampled matte-skin eyelid colors for layering natural code-driven eye blinks and subtle idle motion over static xdive dimensional avatars in SwiftUI and React.",
+  "blinkTiming": {
+    "intervalMinMs": 3000,
+    "intervalMaxMs": 6000,
+    "closeDurationMs": 55,
+    "closedHoldMs": 28,
+    "openDurationMs": 82,
+    "doubleBlinkProbability": 0.14,
+    "doubleBlinkGapMs": 140,
+    "closeEasing": "cubic-bezier(0.4, 0.0, 1.0, 1.0)",
+    "openEasing": "cubic-bezier(0.0, 0.0, 0.2, 1.0)",
+    "respectReducedMotion": true
+  },
+  "overlayRendering": {
+    "method": "top_down_eyelid_clip_plus_closed_lash_arc",
+    "lidPadScaleX": 1.18,
+    "lidPadScaleY": 1.12,
+    "closedArcStrokeRatio": 0.18,
+    "closedArcCurvature": 0.22,
+    "note": "Draw an eyelid capsule/rect in eyelidColor clipped to each eye's padded oval (expanded by lidPadScaleX/Y) animating top-down from 0% to 100% height during close; at progress >= 0.85 draw a subtle gentle curved crease line in creaseColor across cy + ry*0.15."
+  },
+  "avatars": {
+    "coordinator": {
+      "file": "coordinator.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#DEE7F0",
+      "accentHex": "#4F5BD5",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0161,
+        "ry": 0.0259,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0322,
+        "height": 0.0518,
+        "eyelidColor": "#E5C0A7",
+        "creaseColor": "#493D35"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.019,
+        "ry": 0.0269,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0381,
+        "height": 0.0537,
+        "eyelidColor": "#D1A98F",
+        "creaseColor": "#43362E"
+      }
+    },
+    "lisa": {
+      "file": "lisa.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#F7E6D6",
+      "accentHex": "#D2694E",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0161,
+        "ry": 0.0259,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0322,
+        "height": 0.0518,
+        "eyelidColor": "#E6BEA5",
+        "creaseColor": "#493D35"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.019,
+        "ry": 0.0269,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0381,
+        "height": 0.0537,
+        "eyelidColor": "#D3A88C",
+        "creaseColor": "#43362D"
+      }
+    },
+    "cassandra": {
+      "file": "cassandra.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#E3EEE6",
+      "accentHex": "#6B8E78",
+      "leftEye": {
+        "cx": 0.3667,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0259,
+        "x": 0.3516,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0518,
+        "eyelidColor": "#DBAE90",
+        "creaseColor": "#46382E"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.019,
+        "ry": 0.0269,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0381,
+        "height": 0.0537,
+        "eyelidColor": "#CA9A7B",
+        "creaseColor": "#413127"
+      }
+    },
+    "jennifer": {
+      "file": "jennifer.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#F5E5C4",
+      "accentHex": "#E89838",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4302,
+        "rx": 0.0161,
+        "ry": 0.0264,
+        "x": 0.3506,
+        "y": 0.4043,
+        "width": 0.0322,
+        "height": 0.0527,
+        "eyelidColor": "#C48B69",
+        "creaseColor": "#3F2C21"
+      },
+      "rightEye": {
+        "cx": 0.522,
+        "cy": 0.4312,
+        "rx": 0.0195,
+        "ry": 0.0273,
+        "x": 0.5029,
+        "y": 0.4043,
+        "width": 0.0391,
+        "height": 0.0547,
+        "eyelidColor": "#B37856",
+        "creaseColor": "#39261C"
+      }
+    },
+    "robbie": {
+      "file": "robbie.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#DEEBF2",
+      "accentHex": "#1F839B",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0161,
+        "ry": 0.0259,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0322,
+        "height": 0.0518,
+        "eyelidColor": "#E4BCA3",
+        "creaseColor": "#493C34"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.019,
+        "ry": 0.0269,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0381,
+        "height": 0.0537,
+        "eyelidColor": "#D2A58A",
+        "creaseColor": "#43352C"
+      }
+    },
+    "alec": {
+      "file": "alec.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#E6E4F1",
+      "accentHex": "#9B87D8",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4302,
+        "rx": 0.0161,
+        "ry": 0.0264,
+        "x": 0.3506,
+        "y": 0.4043,
+        "width": 0.0322,
+        "height": 0.0527,
+        "eyelidColor": "#A06D58",
+        "creaseColor": "#33231C"
+      },
+      "rightEye": {
+        "cx": 0.522,
+        "cy": 0.4312,
+        "rx": 0.0195,
+        "ry": 0.0273,
+        "x": 0.5029,
+        "y": 0.4043,
+        "width": 0.0391,
+        "height": 0.0547,
+        "eyelidColor": "#8A5A48",
+        "creaseColor": "#2C1D17"
+      }
+    },
+    "maya": {
+      "file": "maya.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#F3DEE3",
+      "accentHex": "#C77D8B",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#DBAE8C",
+        "creaseColor": "#46372C"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.0186,
+        "ry": 0.0264,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0371,
+        "height": 0.0527,
+        "eyelidColor": "#C79673",
+        "creaseColor": "#3F3024"
+      }
+    },
+    "marcus": {
+      "file": "marcus.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#DAE5DD",
+      "accentHex": "#3D7A57",
+      "leftEye": {
+        "cx": 0.369,
+        "cy": 0.431,
+        "rx": 0.0155,
+        "ry": 0.0255,
+        "x": 0.3535,
+        "y": 0.4055,
+        "width": 0.031,
+        "height": 0.051,
+        "eyelidColor": "#9C6B53",
+        "creaseColor": "#32211A"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4321,
+        "rx": 0.0186,
+        "ry": 0.0259,
+        "x": 0.5029,
+        "y": 0.4062,
+        "width": 0.0371,
+        "height": 0.0518,
+        "eyelidColor": "#92624C",
+        "creaseColor": "#2E1F18"
+      }
+    },
+    "priya": {
+      "file": "priya.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#DFE8F2",
+      "accentHex": "#4F6DA8",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4302,
+        "rx": 0.0156,
+        "ry": 0.0259,
+        "x": 0.3506,
+        "y": 0.4043,
+        "width": 0.0312,
+        "height": 0.0518,
+        "eyelidColor": "#C68C64",
+        "creaseColor": "#3F2C20"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.0186,
+        "ry": 0.0264,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0371,
+        "height": 0.0527,
+        "eyelidColor": "#B27551",
+        "creaseColor": "#382519"
+      }
+    },
+    "oliver": {
+      "file": "oliver.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#F6E7C9",
+      "accentHex": "#C89535",
+      "leftEye": {
+        "cx": 0.3789,
+        "cy": 0.4414,
+        "rx": 0.024,
+        "ry": 0.032,
+        "x": 0.3549,
+        "y": 0.4094,
+        "width": 0.048,
+        "height": 0.064,
+        "eyelidColor": "#C4957A",
+        "creaseColor": "#3E2F27"
+      },
+      "rightEye": {
+        "cx": 0.5347,
+        "cy": 0.4404,
+        "rx": 0.024,
+        "ry": 0.032,
+        "x": 0.5107,
+        "y": 0.4084,
+        "width": 0.048,
+        "height": 0.064,
+        "eyelidColor": "#B68264",
+        "creaseColor": "#3A2920"
+      }
+    },
+    "sofia": {
+      "file": "sofia.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#F6DFD1",
+      "accentHex": "#D95D52",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#CD8F65",
+        "creaseColor": "#412D20"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.0186,
+        "ry": 0.0264,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0371,
+        "height": 0.0527,
+        "eyelidColor": "#B87A55",
+        "creaseColor": "#3A271B"
+      }
+    },
+    "kenji": {
+      "file": "kenji.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#D8E5ED",
+      "accentHex": "#385282",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4312,
+        "rx": 0.0156,
+        "ry": 0.0259,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0518,
+        "eyelidColor": "#D3AE94",
+        "creaseColor": "#43372F"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4321,
+        "rx": 0.0186,
+        "ry": 0.0259,
+        "x": 0.5029,
+        "y": 0.4062,
+        "width": 0.0371,
+        "height": 0.0518,
+        "eyelidColor": "#C08F71",
+        "creaseColor": "#3D2D24"
+      }
+    },
+    "amara": {
+      "file": "amara.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#F5E5CB",
+      "accentHex": "#E3A72F",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4302,
+        "rx": 0.0156,
+        "ry": 0.0259,
+        "x": 0.3506,
+        "y": 0.4043,
+        "width": 0.0312,
+        "height": 0.0518,
+        "eyelidColor": "#965C40",
+        "creaseColor": "#301D14"
+      },
+      "rightEye": {
+        "cx": 0.522,
+        "cy": 0.4312,
+        "rx": 0.019,
+        "ry": 0.0269,
+        "x": 0.5029,
+        "y": 0.4043,
+        "width": 0.0381,
+        "height": 0.0537,
+        "eyelidColor": "#7F4833",
+        "creaseColor": "#281710"
+      }
+    },
+    "lucas": {
+      "file": "lucas.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#E0E6DA",
+      "accentHex": "#6E7F58",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#D29C78",
+        "creaseColor": "#433126"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.0186,
+        "ry": 0.0264,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0371,
+        "height": 0.0527,
+        "eyelidColor": "#BB8261",
+        "creaseColor": "#3B291F"
+      }
+    },
+    "hana": {
+      "file": "hana.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#E5E2ED",
+      "accentHex": "#9B86C9",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#DAAD8F",
+        "creaseColor": "#45372D"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4312,
+        "rx": 0.0186,
+        "ry": 0.0259,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0371,
+        "height": 0.0518,
+        "eyelidColor": "#C59373",
+        "creaseColor": "#3F2F24"
+      }
+    },
+    "tariq": {
+      "file": "tariq.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#F3E2D2",
+      "accentHex": "#B35A3C",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#CA936D",
+        "creaseColor": "#402F22"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4321,
+        "rx": 0.0186,
+        "ry": 0.0259,
+        "x": 0.5029,
+        "y": 0.4062,
+        "width": 0.0371,
+        "height": 0.0518,
+        "eyelidColor": "#B07754",
+        "creaseColor": "#38261A"
+      }
+    },
+    "chloe": {
+      "file": "chloe.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#DBE8F1",
+      "accentHex": "#6B9CC4",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#DCAD93",
+        "creaseColor": "#46372F"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4321,
+        "rx": 0.0186,
+        "ry": 0.0259,
+        "x": 0.5029,
+        "y": 0.4062,
+        "width": 0.0371,
+        "height": 0.0518,
+        "eyelidColor": "#C69679",
+        "creaseColor": "#3F3026"
+      }
+    },
+    "devon": {
+      "file": "devon.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#D8EBE9",
+      "accentHex": "#2A9D8F",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4312,
+        "rx": 0.0156,
+        "ry": 0.0259,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0518,
+        "eyelidColor": "#8D573F",
+        "creaseColor": "#2D1B14"
+      },
+      "rightEye": {
+        "cx": 0.522,
+        "cy": 0.4321,
+        "rx": 0.019,
+        "ry": 0.0269,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0381,
+        "height": 0.0537,
+        "eyelidColor": "#7E4C35",
+        "creaseColor": "#281810"
+      }
+    },
+    "elena": {
+      "file": "elena.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#E9DDE7",
+      "accentHex": "#7A3B5E",
+      "leftEye": {
+        "cx": 0.3652,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3496,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#CC967B",
+        "creaseColor": "#413027"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4321,
+        "rx": 0.0186,
+        "ry": 0.0259,
+        "x": 0.5029,
+        "y": 0.4062,
+        "width": 0.0371,
+        "height": 0.0518,
+        "eyelidColor": "#C28A6C",
+        "creaseColor": "#3E2C22"
+      }
+    },
+    "mateo": {
+      "file": "mateo.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#E0ECDB",
+      "accentHex": "#3A6B4C",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#D29870",
+        "creaseColor": "#433023"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.0186,
+        "ry": 0.0264,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0371,
+        "height": 0.0527,
+        "eyelidColor": "#B97C58",
+        "creaseColor": "#3B271C"
+      }
+    },
+    "zoe": {
+      "file": "zoe.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#F2DFD1",
+      "accentHex": "#C96B4B",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#BD9482",
+        "creaseColor": "#3C2F29"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.0186,
+        "ry": 0.0264,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0371,
+        "height": 0.0527,
+        "eyelidColor": "#98604A",
+        "creaseColor": "#301E17"
+      }
+    },
+    "arthur": {
+      "file": "arthur.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#DFE2E7",
+      "accentHex": "#5C6875",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4312,
+        "rx": 0.0156,
+        "ry": 0.0259,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0518,
+        "eyelidColor": "#D2A282",
+        "creaseColor": "#433329"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4321,
+        "rx": 0.0186,
+        "ry": 0.0259,
+        "x": 0.5029,
+        "y": 0.4062,
+        "width": 0.0371,
+        "height": 0.0518,
+        "eyelidColor": "#BD8B6C",
+        "creaseColor": "#3C2C22"
+      }
+    },
+    "nadia": {
+      "file": "nadia.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#E1EBE3",
+      "accentHex": "#6E927C",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#CF9A6F",
+        "creaseColor": "#423123"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.0186,
+        "ry": 0.0264,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0371,
+        "height": 0.0527,
+        "eyelidColor": "#B9825A",
+        "creaseColor": "#3B291C"
+      }
+    },
+    "kai": {
+      "file": "kai.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#F6E4D6",
+      "accentHex": "#D46B38",
+      "leftEye": {
+        "cx": 0.3662,
+        "cy": 0.4307,
+        "rx": 0.0156,
+        "ry": 0.0254,
+        "x": 0.3506,
+        "y": 0.4053,
+        "width": 0.0312,
+        "height": 0.0508,
+        "eyelidColor": "#D59C6E",
+        "creaseColor": "#443123"
+      },
+      "rightEye": {
+        "cx": 0.5215,
+        "cy": 0.4316,
+        "rx": 0.0186,
+        "ry": 0.0264,
+        "x": 0.5029,
+        "y": 0.4053,
+        "width": 0.0371,
+        "height": 0.0527,
+        "eyelidColor": "#C18458",
+        "creaseColor": "#3D2A1C"
+      }
+    }
+  }
+}

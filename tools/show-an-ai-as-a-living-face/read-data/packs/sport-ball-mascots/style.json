@@ -1,0 +1,41 @@
+{
+  "id": "sport-ball-mascots",
+  "name": "Sport Ball Mascots",
+  "description": "24 expressive 1930s rubber-hose cartoon sport-ball and gear mascots with transparent backgrounds and live eye-blink overlay",
+  "subtitle": "24 retro rubber-hose sport mascots",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/sport-ball-mascots",
+  "avatars": [
+    "avatars/tennis-ball.png",
+    "avatars/basketball.png",
+    "avatars/football.png",
+    "avatars/soccer-ball.png",
+    "avatars/baseball.png",
+    "avatars/golf-ball.png",
+    "avatars/bowling-ball.png",
+    "avatars/volleyball.png",
+    "avatars/hockey-puck.png",
+    "avatars/rugby-ball.png",
+    "avatars/ping-pong-ball.png",
+    "avatars/eight-ball.png",
+    "avatars/cricket-ball.png",
+    "avatars/shuttlecock.png",
+    "avatars/kettlebell.png",
+    "avatars/boxing-glove.png",
+    "avatars/skate-wheel.png",
+    "avatars/frisbee.png",
+    "avatars/lacrosse-ball.png",
+    "avatars/dodgeball.png",
+    "avatars/cue-ball.png",
+    "avatars/softball.png",
+    "avatars/curling-stone.png",
+    "avatars/trophy-cup.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Sport Ball Mascots 24-character pack, original work of Trillion-X"
+  }
+}

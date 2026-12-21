@@ -1,10 +1,48 @@
 import AppKit
+import CoreVideo
 import Foundation
+import SharedCameraBus
 import SwiftUI
 import Testing
 import XdiveClient
 import XdiveCore
 @testable import XdiveApp
+
+private final class MockFaceCameraBackend: CameraCaptureBackend {
+    var devices: [CameraDeviceDescriptor]
+    private(set) var isRunning: Bool = false
+    private(set) var activeDeviceUID: String?
+    private(set) var currentFPS: Double = 30.0
+    var activeSessionCount: Int { isRunning ? 1 : 0 }
+    var stopCount: Int = 0
+    private var frameHandler: (@Sendable (CVPixelBuffer, Double) -> Void)?
+
+    init(devices: [CameraDeviceDescriptor]) {
+        self.devices = devices
+    }
+
+    func availableDevices() -> [CameraDeviceDescriptor] { devices }
+
+    func start(
+        device: CameraDeviceDescriptor,
+        config: CameraBusConfig,
+        onFrame: @escaping @Sendable (CVPixelBuffer, Double) -> Void
+    ) throws {
+        isRunning = true
+        activeDeviceUID = device.uniqueID
+        currentFPS = config.fpsActive
+        frameHandler = onFrame
+    }
+
+    func setTargetFPS(_ fps: Double) { currentFPS = fps }
+
+    func stopAndRelease() {
+        isRunning = false
+        activeDeviceUID = nil
+        frameHandler = nil
+        stopCount += 1
+    }
+}
 
 private final class FakeEnrollmentMic: MicrophoneStreaming {
     var onChunk: ((Data) -> Void)?
@@ -527,6 +565,131 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
                     #expect((image?.height ?? 0) >= 180)
                 }
             }
+        }
+    }
+
+    @MainActor
+    @Test func faceCalibrationRequiresAllThreeRealPosesAndNeverFakesReady() async {
+        // 1. Only excluded streaming/studio cameras available -> MUST fail with clear error, NEVER fake Ready
+        let excludedOnlyBackend = MockFaceCameraBackend(devices: [
+            CameraDeviceDescriptor(uniqueID: "obs-virt", localizedName: "OBS Virtual Camera", isExternal: true),
+            CameraDeviceDescriptor(uniqueID: "sony-cam", localizedName: "Sony A7 IV", modelID: "Cam Link 4K", isExternal: true),
+        ])
+        let excludedBus = SharedCameraBus(config: .default, backend: excludedOnlyBackend)
+        let excludedSession = FaceCalibrationSession(
+            busFactory: { excludedBus },
+            permissionChecker: { true }
+        )
+        var excludedCommitCalled = false
+        await excludedSession.startCapture(startTimer: false) { _ in
+            excludedCommitCalled = true
+            return nil
+        }
+        #expect(excludedSession.phase == FaceCalibrationSession.phaseFailed)
+        #expect(excludedSession.errorMessage?.isEmpty == false)
+        #expect(excludedCommitCalled == false)
+        #expect(excludedOnlyBackend.isRunning == false)
+        #expect(!(excludedSession.errorMessage ?? "").localizedCaseInsensitiveContains("OBS"))
+        #expect(!(excludedSession.errorMessage ?? "").localizedCaseInsensitiveContains("Sony"))
+
+        // 2. Built-in camera available -> MUST require all 3 guided poses + real frames, never short-circuiting with 0 frames
+        let goodBackend = MockFaceCameraBackend(devices: [
+            CameraDeviceDescriptor(uniqueID: "obs-virt", localizedName: "OBS Virtual Camera", isExternal: true),
+            CameraDeviceDescriptor(uniqueID: "mac-cam", localizedName: "FaceTime HD Camera", isBuiltIn: true),
+        ])
+        let bus = SharedCameraBus(config: .default, backend: goodBackend)
+        let session = FaceCalibrationSession(
+            noFrameTimeoutSeconds: 3.0,
+            busFactory: { bus },
+            permissionChecker: { true }
+        )
+        var committedPayloads: [[String: Any]] = []
+        await session.startCapture(startTimer: false) { payload in
+            committedPayloads.append(payload)
+            return nil
+        }
+        #expect(session.phase == FaceCalibrationSession.phaseCapturing)
+        #expect(goodBackend.isRunning == true)
+        #expect(goodBackend.activeDeviceUID == "mac-cam")
+        #expect(session.poses.map(\.id) == ["look_center", "turn_left", "turn_right"])
+
+        // Attempting to commit early with 0 frames MUST fail cleanly (never fakes Ready)
+        #expect(session.hasVerifiedAllPoses == false)
+        session.advanceTick(dt: 1.6) // elapsed >= 1.5s, but 0 frames delivered -> MUST NOT advance pose 0!
+        #expect(session.currentPoseIndex == 0)
+        #expect(session.completedPoses.isEmpty)
+        #expect(session.poseProgress == 0.0)
+        #expect(committedPayloads.isEmpty)
+
+        // Restart fresh and feed real verified frames for each of the 3 poses
+        await session.startCapture(startTimer: false) { payload in
+            committedPayloads.append(payload)
+            return nil
+        }
+        for poseIdx in 0..<3 {
+            #expect(session.currentPoseIndex == poseIdx)
+            for frame in 0..<4 {
+                session.ingestVerifiedFrame(
+                    width: 640,
+                    height: 480,
+                    meanLuma: 0.45 + Double(poseIdx) * 0.05,
+                    lumaVariance: 0.04,
+                    featureBins: Array(repeating: 0.35 + Double(frame) * 0.05, count: 12)
+                )
+            }
+            // Before 1.5s elapses, pose MUST still be capturing
+            session.advanceTick(dt: 0.8)
+            #expect(session.currentPoseIndex == poseIdx)
+            #expect(session.completedPoses.count == poseIdx)
+
+            // Finish the 1.5s pose duration -> verifies pose and advances (or commits on pose 3)
+            session.advanceTick(dt: 0.75)
+        }
+
+        // Wait briefly for the final async commit Task spawned on pose 3 completion
+        for _ in 0..<20 where session.phase != FaceCalibrationSession.phaseCompleted {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(session.hasVerifiedAllPoses == true)
+        #expect(session.phase == FaceCalibrationSession.phaseCompleted)
+        #expect(session.completedPoses.count == 3)
+        #expect(session.totalCapturedFrames == 12)
+        #expect(committedPayloads.count == 1)
+        let savedPoses = committedPayloads.first?["poses_completed"] as? [String] ?? []
+        #expect(savedPoses == ["look_center", "turn_left", "turn_right"])
+        let accuracy = committedPayloads.first?["accuracy_receipt"] as? [String: Any]
+        #expect((accuracy?["sample_count"] as? Int) == 12)
+        #expect((accuracy?["pose_count"] as? Int) == 3)
+        // Camera bus MUST be released immediately once capture finishes
+        #expect(goodBackend.isRunning == false)
+        #expect(bus.snapshot().subscriberCount == 0)
+
+        // 3. Stalled camera (0 frames past timeout) fails cleanly instead of faking Ready
+        await session.startCapture(startTimer: false) { _ in nil }
+        session.advanceTick(dt: 3.1)
+        #expect(session.phase == FaceCalibrationSession.phaseFailed)
+        #expect(goodBackend.isRunning == false)
+    }
+
+    @MainActor
+    @Test func faceRecognitionSetupSheetRendersInLightAndDarkModes() {
+        _ = NSApplication.shared
+        let controller = ProfileSetupController.previewSample()
+        let backend = MockFaceCameraBackend(devices: [
+            CameraDeviceDescriptor(uniqueID: "mac-cam", localizedName: "FaceTime HD Camera", isBuiltIn: true),
+        ])
+        let bus = SharedCameraBus(config: .default, backend: backend)
+        let session = FaceCalibrationSession(busFactory: { bus }, permissionChecker: { true })
+
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let view = FaceRecognitionSetupSheet(controller: controller, session: session)
+                .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let image = renderer.cgImage
+            #expect(image != nil, "FaceRecognitionSetupSheet failed to render in \(scheme)")
+            #expect((image?.width ?? 0) >= 400)
         }
     }
 }

@@ -1,0 +1,1560 @@
+//! Native Rust sub-1ms Turn Pipeline:
+//! - `potion32m_pure_turn.onnx` (`ort` CPU EP) backed by zero-copy `memmap2` of
+//!   `minishlab/potion-retrieval-32M/model.safetensors` + pure-Rust WordPiece tokenizer
+//! - `libturn_router.dylib` (`DaemonState::route_turn`)
+//! - `turn-routing.json` (`default_profile: "snappy"`, `coalesce_grace_ms: 0`,
+//!   `fast_tier_policy: "ack_and_deliver"`, dual-clock `early_pause_ticks_ms: [200, 350, 500, 700]`
+//!   + patient `turn_release_silence_floor_ms: 600` / `turn_release_hangover_ms: 950`)
+
+use crate::state::DaemonState;
+use crate::voice::clause_fsm::{
+    contains_phrase, ClauseCompleteness, SideEffectClass, DEFAULT_CLAUSE_SMART_TURN_THRESHOLD,
+    DEFAULT_EARLY_PAUSE_TICKS_MS, DEFAULT_HANGOVER_MS, DEFAULT_SILENCE_FLOOR_MS,
+    DEFAULT_TURN_RELEASE_SMART_TURN_THRESHOLD,
+};
+use memmap2::Mmap;
+use ort::session::Session;
+use ort::value::Tensor;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
+
+/// Open-DATA self-correction & side-effect classification rules from `turn-routing.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeculativeCorrectionConfig {
+    #[serde(default = "default_correction_phrases")]
+    pub correction_phrases: Vec<String>,
+    #[serde(default = "default_target_override_phrases")]
+    pub target_override_phrases: Vec<String>,
+    #[serde(default = "default_min_actionable_words")]
+    pub min_actionable_words: usize,
+    #[serde(default = "default_irreversible_keywords")]
+    pub irreversible_keywords: Vec<String>,
+    #[serde(default = "default_confirm_held_keywords")]
+    pub confirm_held_keywords: Vec<String>,
+    #[serde(default = "default_reversible_keywords")]
+    pub reversible_keywords: Vec<String>,
+    #[serde(default = "default_readonly_keywords")]
+    pub readonly_keywords: Vec<String>,
+}
+
+fn default_correction_phrases() -> Vec<String> {
+    [
+        "wait", "no", "nope", "actually", "instead", "not that", "not the",
+        "scratch that", "cancel that", "oops", "i meant", "go back", "undo",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+fn default_target_override_phrases() -> Vec<String> {
+    ["second one", "third one", "fourth one", "other one", "different one"]
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+fn default_min_actionable_words() -> usize {
+    2
+}
+
+fn default_irreversible_keywords() -> Vec<String> {
+    [
+        "delete", "remove", "rm ", "send ", "email", "pay", "purchase", "buy",
+        "transfer", "git push", "force push", "drop table", "submit", "publish",
+        "format", "wipe", "destroy",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+fn default_confirm_held_keywords() -> Vec<String> {
+    ["click", "press", "open", "launch", "type ", "fill", "save", "write", "edit", "rename"]
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+fn default_reversible_keywords() -> Vec<String> {
+    ["highlight", "circle", "arrow", "box", "draw", "scroll", "focus", "zoom", "preview", "point"]
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+fn default_readonly_keywords() -> Vec<String> {
+    ["check", "search", "find", "read", "look", "show", "list", "status", "what", "where", "how"]
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+impl Default for SpeculativeCorrectionConfig {
+    fn default() -> Self {
+        Self {
+            correction_phrases: default_correction_phrases(),
+            target_override_phrases: default_target_override_phrases(),
+            min_actionable_words: default_min_actionable_words(),
+            irreversible_keywords: default_irreversible_keywords(),
+            confirm_held_keywords: default_confirm_held_keywords(),
+            reversible_keywords: default_reversible_keywords(),
+            readonly_keywords: default_readonly_keywords(),
+        }
+    }
+}
+
+impl SpeculativeCorrectionConfig {
+    pub fn all_correction_triggers(&self) -> Vec<String> {
+        let mut all = self.correction_phrases.clone();
+        all.extend(self.target_override_phrases.iter().cloned());
+        all
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnReleaseProfile {
+    pub profile_id: String,
+    pub coalesce_grace_ms: u64,
+    pub vad_min_hangover_ms: u64,
+    pub incomplete_hold_ms: u64,
+    pub hesitation_bonus_ms: u64,
+    pub pause_budget_ms: u64,
+    pub fast_tier_policy: String,
+    #[serde(default = "default_early_pause_ticks")]
+    pub early_pause_ticks_ms: Vec<u64>,
+    #[serde(default = "default_silence_floor")]
+    pub turn_release_silence_floor_ms: u64,
+    #[serde(default = "default_turn_hangover")]
+    pub turn_release_hangover_ms: u64,
+    #[serde(default = "default_clause_st_threshold")]
+    pub clause_smart_turn_threshold: f32,
+    #[serde(default = "default_release_st_threshold")]
+    pub turn_release_smart_turn_threshold: f32,
+    #[serde(default)]
+    pub speculative_correction: SpeculativeCorrectionConfig,
+    #[serde(default)]
+    pub hesitation_words: Vec<String>,
+    #[serde(default)]
+    pub incomplete_trailing_words: Vec<String>,
+    #[serde(default)]
+    pub mid_clause_trailing_chars: Vec<String>,
+}
+
+fn default_early_pause_ticks() -> Vec<u64> {
+    DEFAULT_EARLY_PAUSE_TICKS_MS.to_vec()
+}
+fn default_silence_floor() -> u64 {
+    DEFAULT_SILENCE_FLOOR_MS
+}
+fn default_turn_hangover() -> u64 {
+    DEFAULT_HANGOVER_MS
+}
+fn default_clause_st_threshold() -> f32 {
+    DEFAULT_CLAUSE_SMART_TURN_THRESHOLD
+}
+fn default_release_st_threshold() -> f32 {
+    DEFAULT_TURN_RELEASE_SMART_TURN_THRESHOLD
+}
+
+impl Default for TurnReleaseProfile {
+    fn default() -> Self {
+        Self {
+            profile_id: "snappy".to_string(),
+            coalesce_grace_ms: 0,
+            vad_min_hangover_ms: DEFAULT_HANGOVER_MS,
+            incomplete_hold_ms: 1600,
+            hesitation_bonus_ms: 600,
+            pause_budget_ms: 950,
+            fast_tier_policy: "ack_and_deliver".to_string(),
+            early_pause_ticks_ms: default_early_pause_ticks(),
+            turn_release_silence_floor_ms: default_silence_floor(),
+            turn_release_hangover_ms: default_turn_hangover(),
+            clause_smart_turn_threshold: default_clause_st_threshold(),
+            turn_release_smart_turn_threshold: default_release_st_threshold(),
+            speculative_correction: SpeculativeCorrectionConfig::default(),
+            hesitation_words: vec![
+                "um", "uh", "uhh", "umm", "er", "erm", "hmm", "hm", "ah", "eh",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            incomplete_trailing_words: vec![
+                "actually", "to", "and", "but", "or", "so", "because", "like", "that", "with",
+                "for", "if", "when", "just", "gonna", "want", "wanna", "trying", "about",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            mid_clause_trailing_chars: vec![",", ";", ":", "-", "\u{2014}", "\u{2013}", "\u{2026}"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        }
+    }
+}
+
+impl TurnReleaseProfile {
+    /// Returns extra continuation hold milliseconds when the utterance ends mid-thought
+    /// (trailing hesitation, trailing incomplete conjunction/preposition, or comma/dash),
+    /// matching `turn-routing.json` `continuation` rules (B-29).
+    pub fn continuation_hold_ms(&self, text: &str) -> u64 {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return 0;
+        }
+        for ch in &self.mid_clause_trailing_chars {
+            if trimmed.ends_with(ch.as_str()) {
+                return self.incomplete_hold_ms.min(1800);
+            }
+        }
+        let last_word = trimmed
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+            .to_lowercase();
+        if last_word.is_empty() {
+            return 0;
+        }
+        if self.hesitation_words.iter().any(|w| w == &last_word) {
+            return (self.incomplete_hold_ms / 2 + self.hesitation_bonus_ms).min(1800);
+        }
+        if self.incomplete_trailing_words.iter().any(|w| w == &last_word) {
+            return (self.incomplete_hold_ms / 2).max(650).min(1500);
+        }
+        0
+    }
+
+    /// Classify an early-pause clause candidate for the dual-clock `ClauseBoundaryFsm`.
+    /// Never dispatches incomplete fragments, hesitations, or mid-clause trailing chars.
+    pub fn evaluate_clause_completeness(&self, text: &str) -> ClauseCompleteness {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return ClauseCompleteness::IncompleteHold {
+                reason: "empty_clause".to_string(),
+            };
+        }
+        let lower = trimmed.to_lowercase();
+
+        for phrase in self.speculative_correction.all_correction_triggers() {
+            if contains_phrase(&lower, &phrase) {
+                return ClauseCompleteness::SelfCorrection {
+                    matched_phrase: phrase,
+                };
+            }
+        }
+
+        for ch in &self.mid_clause_trailing_chars {
+            if trimmed.ends_with(ch.as_str()) {
+                return ClauseCompleteness::IncompleteHold {
+                    reason: format!("mid_clause_trailing_char:{ch}"),
+                };
+            }
+        }
+
+        let words: Vec<String> = trimmed
+            .split_whitespace()
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+                    .to_lowercase()
+            })
+            .filter(|w| !w.is_empty())
+            .collect();
+
+        if let Some(last) = words.last() {
+            if self.hesitation_words.iter().any(|w| w == last) {
+                return ClauseCompleteness::IncompleteHold {
+                    reason: format!("trailing_hesitation:{last}"),
+                };
+            }
+            if self.incomplete_trailing_words.iter().any(|w| w == last) {
+                return ClauseCompleteness::IncompleteHold {
+                    reason: format!("trailing_incomplete_word:{last}"),
+                };
+            }
+        }
+
+        let padded = format!(" {lower} ");
+        let matches_any = |kws: &[String]| -> bool {
+            kws.iter().any(|k| {
+                let kl = k.to_lowercase();
+                if kl.contains(' ') {
+                    padded.contains(&kl)
+                } else {
+                    words.iter().any(|w| w == &kl)
+                }
+            })
+        };
+
+        if words.len() < self.speculative_correction.min_actionable_words {
+            return ClauseCompleteness::PrefetchOnly {
+                reason: "below_min_actionable_words".to_string(),
+            };
+        }
+
+        if matches_any(&self.speculative_correction.irreversible_keywords) {
+            return ClauseCompleteness::ActionableClause {
+                side_effect_class: SideEffectClass::IrreversibleMutation,
+            };
+        }
+        if matches_any(&self.speculative_correction.confirm_held_keywords) {
+            return ClauseCompleteness::ActionableClause {
+                side_effect_class: SideEffectClass::ConfirmHeldMutation,
+            };
+        }
+        if matches_any(&self.speculative_correction.reversible_keywords) {
+            return ClauseCompleteness::ActionableClause {
+                side_effect_class: SideEffectClass::ReversibleUiDraft,
+            };
+        }
+        if matches_any(&self.speculative_correction.readonly_keywords) {
+            return ClauseCompleteness::ActionableClause {
+                side_effect_class: SideEffectClass::ReadonlyPrefetch,
+            };
+        }
+        ClauseCompleteness::PrefetchOnly {
+            reason: "no_action_keyword_matched".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PotionClassification {
+    pub label: String,
+    pub confidence: f32,
+    pub margin: f32,
+    pub probs: HashMap<String, f32>,
+    pub latency_us: u64,
+    pub model_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnDecision {
+    pub text: String,
+    pub action: String, // answer_now | ack_and_deliver | real_work | interrupt_stop | mute_mic | stay_quiet
+    pub ack_mode: String,
+    pub fast_spoke: bool,
+    pub wake_actors: bool,
+    pub cancel_speech: bool,
+    pub coalesce_grace_ms: u64,
+    pub profile: String,
+    pub potion: Option<PotionClassification>,
+    pub router_result: Option<Value>,
+    pub router_us: u64,
+    pub target_actors: Vec<String>,
+}
+
+impl TurnDecision {
+    /// Structured read-receipt reason emitted on `coordinator:silent_ack` when `action == "stay_quiet"`.
+    pub fn silent_ack_reason(&self) -> String {
+        if let Some(ref p) = self.potion {
+            if !p.label.trim().is_empty() {
+                return p.label.clone();
+            }
+        }
+        let trimmed = self.text.trim();
+        if trimmed.is_empty() {
+            return "empty_utterance".to_string();
+        }
+        let f = extract_turn_features(trimmed);
+        if f[4] >= 1.0 {
+            "livestream_audience".to_string()
+        } else if f[5] >= 1.0 {
+            "camera_monologue".to_string()
+        } else {
+            "not_addressed".to_string()
+        }
+    }
+}
+
+struct SafetensorsEmbeddings {
+    _mmap: Mmap,
+    data_offset: usize,
+    is_f16: bool,
+    rows: usize,
+    dim: usize,
+    vocab: HashMap<String, usize>,
+    unk_id: usize,
+}
+
+impl SafetensorsEmbeddings {
+    fn load(snapshot_dir: &Path) -> Result<Self, String> {
+        let tok_path = snapshot_dir.join("tokenizer.json");
+        let tok_raw = fs::read_to_string(&tok_path)
+            .map_err(|e| format!("read potion tokenizer {}: {e}", tok_path.display()))?;
+        let tok_val: Value =
+            serde_json::from_str(&tok_raw).map_err(|e| format!("parse potion tokenizer: {e}"))?;
+        let vocab_obj = tok_val
+            .get("model")
+            .and_then(|m| m.get("vocab"))
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| "potion tokenizer.json missing model.vocab".to_string())?;
+        let mut vocab = HashMap::with_capacity(vocab_obj.len());
+        for (k, v) in vocab_obj {
+            if let Some(id) = v.as_u64() {
+                vocab.insert(k.clone(), id as usize);
+            }
+        }
+        let unk_id = *vocab.get("[UNK]").unwrap_or(&100);
+
+        let st_path = snapshot_dir.join("model.safetensors");
+        let file = File::open(&st_path)
+            .map_err(|e| format!("open potion safetensors {}: {e}", st_path.display()))?;
+        let mmap = unsafe { Mmap::map(&file) }
+            .map_err(|e| format!("mmap potion safetensors: {e}"))?;
+        if mmap.len() < 8 {
+            return Err("potion safetensors truncated".to_string());
+        }
+        let hdr_len = u64::from_le_bytes(mmap[0..8].try_into().unwrap()) as usize;
+        if 8 + hdr_len > mmap.len() {
+            return Err("potion safetensors header exceeds file length".to_string());
+        }
+        let hdr_str = std::str::from_utf8(&mmap[8..8 + hdr_len])
+            .map_err(|e| format!("potion safetensors header utf8: {e}"))?;
+        let hdr: Value =
+            serde_json::from_str(hdr_str).map_err(|e| format!("potion safetensors header json: {e}"))?;
+        let emb = hdr
+            .get("embeddings")
+            .ok_or_else(|| "potion safetensors missing embeddings tensor".to_string())?;
+        let dtype = emb.get("dtype").and_then(|v| v.as_str()).unwrap_or("F32");
+        let is_f16 = dtype.eq_ignore_ascii_case("F16");
+        let shape = emb
+            .get("shape")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "potion safetensors missing shape".to_string())?;
+        if shape.len() != 2 {
+            return Err(format!("unexpected potion embeddings shape: {shape:?}"));
+        }
+        let rows = shape[0].as_u64().unwrap_or(0) as usize;
+        let dim = shape[1].as_u64().unwrap_or(0) as usize;
+        let offsets = emb
+            .get("data_offsets")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "potion safetensors missing data_offsets".to_string())?;
+        let start = offsets.first().and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let data_offset = 8 + hdr_len + start;
+
+        Ok(Self {
+            _mmap: mmap,
+            data_offset,
+            is_f16,
+            rows,
+            dim,
+            vocab,
+            unk_id,
+        })
+    }
+
+    fn tokenize(&self, text: &str) -> Vec<usize> {
+        let lower = text.to_lowercase();
+        let mut basic_tokens = Vec::new();
+        let mut cur = String::new();
+        for ch in lower.chars() {
+            if ch.is_ascii_alphanumeric() {
+                cur.push(ch);
+            } else {
+                if !cur.is_empty() {
+                    basic_tokens.push(std::mem::take(&mut cur));
+                }
+                if !ch.is_whitespace() && !ch.is_alphanumeric() && ch != '_' {
+                    basic_tokens.push(ch.to_string());
+                }
+            }
+        }
+        if !cur.is_empty() {
+            basic_tokens.push(cur);
+        }
+
+        let mut ids = Vec::with_capacity(basic_tokens.len() * 2);
+        let mut sub_buf = String::new();
+        for tok in basic_tokens {
+            if let Some(&id) = self.vocab.get(&tok) {
+                ids.push(id);
+                continue;
+            }
+            let bytes = tok.as_bytes();
+            let mut start = 0usize;
+            let mut sub_ids = Vec::new();
+            let mut bad = false;
+            while start < bytes.len() {
+                let mut end = bytes.len();
+                let mut found = None;
+                while start < end {
+                    if let Ok(slice) = std::str::from_utf8(&bytes[start..end]) {
+                        let lookup = if start == 0 {
+                            slice
+                        } else {
+                            sub_buf.clear();
+                            sub_buf.push_str("##");
+                            sub_buf.push_str(slice);
+                            sub_buf.as_str()
+                        };
+                        if let Some(&vid) = self.vocab.get(lookup) {
+                            found = Some(vid);
+                            break;
+                        }
+                    }
+                    end -= 1;
+                }
+                match found {
+                    Some(vid) => {
+                        sub_ids.push(vid);
+                        start = end;
+                    }
+                    None => {
+                        bad = true;
+                        break;
+                    }
+                }
+            }
+            if bad {
+                ids.push(self.unk_id);
+            } else {
+                ids.extend(sub_ids);
+            }
+        }
+        ids
+    }
+
+    fn row_into(&self, row_id: usize, dst: &mut [f32]) {
+        if row_id >= self.rows {
+            dst.fill(0.0);
+            return;
+        }
+        let elem_bytes = if self.is_f16 { 2 } else { 4 };
+        let byte_start = self.data_offset + row_id * self.dim * elem_bytes;
+        let byte_end = byte_start + self.dim * elem_bytes;
+        if byte_end > self._mmap.len() {
+            dst.fill(0.0);
+            return;
+        }
+        let slice = &self._mmap[byte_start..byte_end];
+        if self.is_f16 {
+            for i in 0..self.dim {
+                let bits = u16::from_le_bytes([slice[2 * i], slice[2 * i + 1]]);
+                dst[i] = f16_to_f32(bits);
+            }
+        } else {
+            for i in 0..self.dim {
+                dst[i] = f32::from_le_bytes([
+                    slice[4 * i],
+                    slice[4 * i + 1],
+                    slice[4 * i + 2],
+                    slice[4 * i + 3],
+                ]);
+            }
+        }
+    }
+
+    /// Encode text into `[mean_l2(dim), prefix6_l2(dim)]` matching `_ZeroDepPotion32M.encode_mean_prefix`.
+    fn encode_mean_prefix(&self, text: &str) -> Vec<f32> {
+        let ids = self.tokenize(text);
+        let mut out = vec![0.0_f32; self.dim * 2];
+        if ids.is_empty() {
+            return out;
+        }
+        let mut row = vec![0.0_f32; self.dim];
+        let mut mean = vec![0.0_f32; self.dim];
+        let mut pref = vec![0.0_f32; self.dim];
+        let pref_n = ids.len().min(6);
+
+        for (idx, &id) in ids.iter().enumerate() {
+            self.row_into(id, &mut row);
+            for j in 0..self.dim {
+                mean[j] += row[j];
+                if idx < pref_n {
+                    pref[j] += row[j];
+                }
+            }
+        }
+
+        let inv_n = 1.0 / (ids.len() as f32);
+        let inv_p = 1.0 / (pref_n as f32);
+        for j in 0..self.dim {
+            mean[j] *= inv_n;
+            pref[j] *= inv_p;
+        }
+
+        l2_normalize_in_place(&mut mean);
+        l2_normalize_in_place(&mut pref);
+        out[..self.dim].copy_from_slice(&mean);
+        out[self.dim..].copy_from_slice(&pref);
+        out
+    }
+}
+
+#[inline]
+fn l2_normalize_in_place(v: &mut [f32]) {
+    let norm = v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt() as f32;
+    if norm > 1e-8 {
+        let inv = 1.0 / norm;
+        for x in v.iter_mut() {
+            *x *= inv;
+        }
+    }
+}
+
+/// IEEE 754 binary16 -> binary32 conversion (zero extra crate dependency).
+#[inline]
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = ((bits & 0x8000) as u32) << 16;
+    let exp = ((bits >> 10) & 0x1F) as u32;
+    let frac = (bits & 0x03FF) as u32;
+    if exp == 0 {
+        if frac == 0 {
+            return f32::from_bits(sign);
+        }
+        let mut e = -14i32;
+        let mut f = frac;
+        while (f & 0x0400) == 0 {
+            f <<= 1;
+            e -= 1;
+        }
+        f &= 0x03FF;
+        let out_exp = ((e + 127) as u32) << 23;
+        return f32::from_bits(sign | out_exp | (f << 13));
+    }
+    if exp == 31 {
+        return f32::from_bits(sign | 0x7F80_0000 | (frac << 13));
+    }
+    let out_exp = (exp + (127 - 15)) << 23;
+    f32::from_bits(sign | out_exp | (frac << 13))
+}
+
+#[derive(Debug, Deserialize)]
+struct PotionMeta {
+    classes: Vec<String>,
+    scaler_mean: Vec<f32>,
+    scaler_scale: Vec<f32>,
+}
+
+pub struct PotionTurnClassifier {
+    session: Mutex<Session>,
+    meta: PotionMeta,
+    embeddings: SafetensorsEmbeddings,
+    pub onnx_path: PathBuf,
+}
+
+impl PotionTurnClassifier {
+    pub fn discover_and_load(discovery_roots: &[PathBuf]) -> Option<Self> {
+        let (onnx_path, meta_path) = find_potion_onnx_files(discovery_roots)?;
+        let snapshot_dir = find_potion_snapshot()?;
+        let meta_raw = fs::read_to_string(&meta_path).ok()?;
+        let meta: PotionMeta = serde_json::from_str(&meta_raw).ok()?;
+        let embeddings = SafetensorsEmbeddings::load(&snapshot_dir).ok()?;
+        let session = Session::builder()
+            .ok()?
+            .with_intra_threads(1)
+            .ok()?
+            .commit_from_file(&onnx_path)
+            .ok()?;
+        Some(Self {
+            session: Mutex::new(session),
+            meta,
+            embeddings,
+            onnx_path,
+        })
+    }
+
+    pub fn classify(&self, text: &str) -> Result<PotionClassification, String> {
+        let t0 = Instant::now();
+        let emb = self.embeddings.encode_mean_prefix(text);
+        let raw_struct = extract_turn_features(text);
+        let mut feats = Vec::with_capacity(emb.len() + raw_struct.len());
+        feats.extend_from_slice(&emb);
+        for i in 0..raw_struct.len() {
+            let mean = self.meta.scaler_mean.get(i).copied().unwrap_or(0.0);
+            let scale = self.meta.scaler_scale.get(i).copied().unwrap_or(1.0);
+            let denom = if scale == 0.0 { 1.0 } else { scale };
+            feats.push((raw_struct[i] - mean) / denom);
+        }
+        let dim = feats.len();
+        let tensor = Tensor::<f32>::from_array(([1usize, dim], feats))
+            .map_err(|e| format!("potion tensor: {e}"))?;
+
+        let logits: Vec<f32> = {
+            let mut sess = self
+                .session
+                .lock()
+                .map_err(|_| "potion session lock poisoned".to_string())?;
+            let in_name = sess
+                .inputs
+                .first()
+                .map(|i| i.name.clone())
+                .unwrap_or_else(|| "features".to_string());
+            let outputs = sess
+                .run(ort::inputs! { in_name.as_str() => tensor })
+                .map_err(|e| format!("potion run: {e}"))?;
+            let (_, slice) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| format!("potion output extract: {e}"))?;
+            slice.to_vec()
+        };
+
+        if logits.is_empty() {
+            return Err("potion returned empty logits".to_string());
+        }
+        let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let exps: Vec<f32> = logits.iter().map(|&l| (l - max_l).exp()).collect();
+        let sum_e: f32 = exps.iter().sum::<f32>().max(1e-12);
+        let probs_vec: Vec<f32> = exps.iter().map(|&e| e / sum_e).collect();
+
+        let mut order: Vec<usize> = (0..probs_vec.len()).collect();
+        order.sort_by(|&a, &b| probs_vec[b].partial_cmp(&probs_vec[a]).unwrap_or(std::cmp::Ordering::Equal));
+        let top1 = order[0];
+        let top2 = *order.get(1).unwrap_or(&top1);
+
+        let mut probs = HashMap::new();
+        for (i, cls) in self.meta.classes.iter().enumerate() {
+            if let Some(&p) = probs_vec.get(i) {
+                probs.insert(cls.clone(), p);
+            }
+        }
+        let label = self
+            .meta
+            .classes
+            .get(top1)
+            .cloned()
+            .unwrap_or_else(|| "addressed_to_agent".to_string());
+
+        Ok(PotionClassification {
+            label,
+            confidence: probs_vec[top1],
+            margin: probs_vec[top1] - probs_vec[top2],
+            probs,
+            latency_us: t0.elapsed().as_micros() as u64,
+            model_ref: "onnx:potion32m_pure_turn".to_string(),
+        })
+    }
+}
+
+/// Exact 16 structural features matching `sub1ms_classifiers.py::extract_turn_features`.
+pub fn extract_turn_features(text: &str) -> [f32; 16] {
+    let t = text.trim();
+    let lower = t.to_lowercase();
+    let words: Vec<String> = split_words(&lower);
+    let n_words = words.len().max(1) as f32;
+
+    let wake_start = if starts_with_wake(&lower) { 1.0 } else { 0.0 };
+    let wake_any = if contains_word(&words, "xdive") || contains_word(&words, "assistant") {
+        1.0
+    } else {
+        0.0
+    };
+    let wake_mid = if wake_any > 0.5 && wake_start < 0.5 { 1.0 } else { 0.0 };
+    let imp_start = if starts_with_imperative(&lower) { 1.0 } else { 0.0 };
+    let aud_cnt = count_phrase_matches(&lower, &words, AUDIENCE_WORDS, AUDIENCE_PHRASES);
+    let mono_cnt = count_phrase_matches(&lower, &words, MONOLOGUE_WORDS, MONOLOGUE_PHRASES);
+    let int_hard = count_phrase_matches(&lower, &words, INTERRUPT_WORDS, INTERRUPT_PHRASES);
+    let stop_imp = if is_stop_imperative(&lower) { 1.0 } else { 0.0 };
+    let excl = t.chars().filter(|&c| c == '!').count() as f32;
+    let qmark = t.chars().filter(|&c| c == '?').count() as f32;
+    let ellipsis = if t.contains("...") { 1.0 } else { 0.0 };
+    let has_you = words.iter().filter(|w| *w == "you" || *w == "your").count() as f32 / n_words;
+    let has_i_me = words
+        .iter()
+        .filter(|w| matches!(w.as_str(), "i" | "i'm" | "my" | "myself"))
+        .count() as f32
+        / n_words;
+    let has_can_you = if lower.contains("can you") || lower.contains("could you") {
+        1.0
+    } else {
+        0.0
+    };
+    let narrative_stop = if lower.contains("to stop")
+        || lower.contains("said stop")
+        || contains_word(&words, "stopped")
+        || contains_word(&words, "stopping")
+    {
+        1.0
+    } else {
+        0.0
+    };
+    let log_words = (n_words + 1.0).ln();
+
+    [
+        wake_start,
+        wake_any,
+        wake_mid,
+        imp_start,
+        aud_cnt,
+        mono_cnt,
+        int_hard,
+        stop_imp,
+        excl,
+        qmark,
+        ellipsis,
+        has_you,
+        has_i_me,
+        has_can_you,
+        narrative_stop,
+        log_words,
+    ]
+}
+
+const AUDIENCE_WORDS: &[&str] = &[
+    "chat", "guys", "everybody", "everyone", "viewers", "folks", "stream", "livestream",
+    "comments", "subscribe", "superchat", "twitch", "youtube", "watching", "shoutout",
+    "audience", "replay",
+];
+const AUDIENCE_PHRASES: &[&str] = &[
+    "like button", "watch closely", "drop a", "welcome back", "welcome in", "pinned link",
+];
+const MONOLOGUE_WORDS: &[&str] = &["hmm", "uh", "rehearse", "honestly"];
+const MONOLOGUE_PHRASES: &[&str] = &[
+    "take one", "take two", "take three", "let me think", "to myself", "rolling camera",
+    "b-roll", "broll", "a-roll", "aroll", "i wonder", "i thought", "i used to",
+    "man i", "good grief", "my coffee", "my notebook", "redo that", "one more time",
+    "talking straight to camera", "wait a second", "wait a minute",
+];
+const INTERRUPT_WORDS: &[&str] = &["abort", "halt", "freeze"];
+const INTERRUPT_PHRASES: &[&str] = &[
+    "barge in", "shut it down", "shut up", "kill that", "kill the", "cut it off", "back off",
+    "don't click", "do not click", "don't send", "do not send", "don't run", "do not run",
+    "don't touch", "don't push", "don't submit", "do not submit", "don't confirm",
+    "don't overwrite", "don't publish", "don't archive", "don't close",
+];
+const IMPERATIVE_VERBS: &[&str] = &[
+    "open", "close", "scroll", "click", "switch", "pull up", "check", "search", "find",
+    "type", "paste", "copy", "run", "mute", "zoom", "minimize", "maximize", "move",
+    "navigate", "read", "summarize", "grab", "set", "draft", "go back", "look at",
+    "pause", "play", "take a screenshot",
+    "draw", "circle", "arrow", "box", "highlight", "drag", "clear", "erase", "sketch", "point",
+];
+
+fn split_words(lower: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in lower.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '\'' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn contains_word(words: &[String], target: &str) -> bool {
+    words.iter().any(|w| w == target)
+}
+
+fn starts_with_wake(lower: &str) -> bool {
+    let stripped = lower
+        .trim_start()
+        .strip_prefix("hey ")
+        .or_else(|| lower.trim_start().strip_prefix("yo "))
+        .or_else(|| lower.trim_start().strip_prefix("okay "))
+        .or_else(|| lower.trim_start().strip_prefix("ok "))
+        .unwrap_or(lower.trim_start())
+        .trim_start();
+    stripped.starts_with("xdive") || stripped.starts_with("assistant")
+}
+
+fn starts_with_imperative(lower: &str) -> bool {
+    let mut s = lower.trim_start();
+    for prefix in ["hey xdive", "xdive", "can you", "could you", "please"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+            break;
+        }
+    }
+    IMPERATIVE_VERBS.iter().any(|v| {
+        s.starts_with(v)
+            && s[v.len()..]
+                .chars()
+                .next()
+                .map(|c| !c.is_ascii_alphanumeric())
+                .unwrap_or(true)
+    })
+}
+
+fn is_stop_imperative(lower: &str) -> bool {
+    let mut s = lower.trim_start();
+    for prefix in ["whoa", "wait", "hold on", "no", "hey", "xdive"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        }
+    }
+    for lead in ["stop", "cancel", "abort", "freeze", "halt", "quit", "hold it", "hold everything"] {
+        if s.starts_with(lead)
+            && s[lead.len()..]
+                .chars()
+                .next()
+                .map(|c| !c.is_ascii_alphanumeric())
+                .unwrap_or(true)
+        {
+            return true;
+        }
+    }
+    for phrase in [
+        "cancel that",
+        "cancel everything",
+        "cancel the",
+        "stop talking",
+        "stop right now",
+        "stop right there",
+        "stop everything",
+        "stop executing",
+        "stop running",
+        "stop clicking",
+        "right now!",
+        "immediately!",
+    ] {
+        if lower.contains(phrase) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Deterministic spoken/typed mic-mute command detector (`"mute your mic"`, `"mute my mic"`,
+/// `"stop listening"`, `"pause mic"`, etc.) so muting executes immediately at the session layer
+/// without ever calling an LLM or hanging in `"Thinking..."`.
+pub fn is_mic_mute_command(text: &str) -> bool {
+    let normalized: String = text
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '\'' || c.is_whitespace() { c } else { ' ' })
+        .collect();
+    let collapsed = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return false;
+    }
+    // Never hijack questions or narrative mentions about muting.
+    for narrative in [
+        "why did", "did you", "how do", "is my mic", "is the mic", "was muted",
+        "said mute", "told me to mute", "if you mute", "when you mute",
+    ] {
+        if collapsed.contains(narrative) {
+            return false;
+        }
+    }
+    let mut s = collapsed.as_str();
+    loop {
+        let before = s;
+        for prefix in [
+            "hey xdive ", "ok xdive ", "okay xdive ", "yo xdive ",
+            "hey assistant ", "hey coordinator ", "hey ", "okay ", "ok ",
+            "xdive ", "assistant ", "coordinator ",
+            "please ", "can you ", "could you ", "would you ", "go ahead and ", "just ",
+        ] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                s = rest.trim_start();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    loop {
+        let before = s;
+        for suffix in [
+            " please",
+            " for now",
+            " for a second",
+            " for a moment",
+            " right now",
+            " now",
+        ] {
+            if let Some(rest) = s.strip_suffix(suffix) {
+                s = rest.trim_end();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    matches!(
+        s,
+        "mute"
+            | "mute mic"
+            | "mute the mic"
+            | "mute my mic"
+            | "mute your mic"
+            | "mute yourself"
+            | "mute microphone"
+            | "mute the microphone"
+            | "mute my microphone"
+            | "mute your microphone"
+            | "turn off mic"
+            | "turn off the mic"
+            | "turn off my mic"
+            | "turn off your mic"
+            | "turn off microphone"
+            | "turn off the microphone"
+            | "turn off listening"
+            | "pause mic"
+            | "pause the mic"
+            | "pause my mic"
+            | "pause your mic"
+            | "pause listening"
+            | "stop listening"
+            | "stop listening to me"
+            | "go deaf"
+            | "ears off"
+    )
+}
+
+fn count_phrase_matches(lower: &str, words: &[String], single: &[&str], phrases: &[&str]) -> f32 {
+    let mut count = 0usize;
+    for w in words {
+        if single.iter().any(|s| w == s) {
+            count += 1;
+        }
+    }
+    for p in phrases {
+        if lower.contains(p) {
+            count += 1;
+        }
+    }
+    count as f32
+}
+
+/// Load the live voice TurnReleaseProfile honoring DATA values directly (no hardcoded `v.max(850)` clamp!).
+pub fn load_turn_release_profile(discovery_roots: &[PathBuf], requested_profile: Option<&str>) -> TurnReleaseProfile {
+    let mut profile = TurnReleaseProfile::default();
+    let Some(path) = find_turn_routing_json(discovery_roots) else {
+        return profile;
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return profile;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return profile;
+    };
+    if let Some(ftp) = val.get("fast_tier_policy").and_then(|v| v.as_str()) {
+        profile.fast_tier_policy = ftp.to_string();
+    }
+    let tr = val.get("turn_release");
+    let chosen = requested_profile
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| tr.and_then(|t| t.get("default_profile")).and_then(|v| v.as_str()))
+        .unwrap_or("snappy");
+    profile.profile_id = chosen.to_string();
+    if let Some(p) = tr.and_then(|t| t.get("profiles")).and_then(|m| m.get(chosen)) {
+        if let Some(v) = p.get("coalesce_grace_ms").and_then(|x| x.as_u64()) {
+            profile.coalesce_grace_ms = v;
+        }
+        if let Some(v) = p.get("incomplete_hold_ms").and_then(|x| x.as_u64()) {
+            profile.incomplete_hold_ms = v;
+        }
+        if let Some(v) = p.get("hesitation_bonus_ms").and_then(|x| x.as_u64()) {
+            profile.hesitation_bonus_ms = v;
+        }
+        if let Some(v) = p.get("pause_budget_ms").and_then(|x| x.as_u64()) {
+            profile.pause_budget_ms = v;
+        }
+        if let Some(v) = p.get("vad_min_hangover_ms").and_then(|x| x.as_u64()) {
+            profile.vad_min_hangover_ms = v;
+        }
+        if let Some(arr) = p.get("early_pause_ticks_ms").and_then(|x| x.as_array()) {
+            let ticks: Vec<u64> = arr.iter().filter_map(|x| x.as_u64()).collect();
+            if !ticks.is_empty() {
+                profile.early_pause_ticks_ms = ticks;
+            }
+        }
+        if let Some(v) = p.get("turn_release_silence_floor_ms").and_then(|x| x.as_u64()) {
+            profile.turn_release_silence_floor_ms = v;
+        }
+        if let Some(v) = p.get("turn_release_hangover_ms").and_then(|x| x.as_u64()) {
+            profile.turn_release_hangover_ms = v;
+        } else {
+            profile.turn_release_hangover_ms = profile.vad_min_hangover_ms;
+        }
+        if let Some(v) = p.get("clause_smart_turn_threshold").and_then(|x| x.as_f64()) {
+            profile.clause_smart_turn_threshold = v as f32;
+        }
+        if let Some(v) = p.get("turn_release_smart_turn_threshold").and_then(|x| x.as_f64()) {
+            profile.turn_release_smart_turn_threshold = v as f32;
+        }
+    }
+    if let Some(sc) = val.get("speculative_correction") {
+        let parse_str_list = |key: &str| -> Option<Vec<String>> {
+            sc.get(key).and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_lowercase()))
+                    .collect()
+            })
+        };
+        if let Some(list) = parse_str_list("correction_phrases") {
+            if !list.is_empty() {
+                profile.speculative_correction.correction_phrases = list;
+            }
+        }
+        if let Some(list) = parse_str_list("target_override_phrases") {
+            if !list.is_empty() {
+                profile.speculative_correction.target_override_phrases = list;
+            }
+        }
+        if let Some(min_w) = sc.get("min_actionable_words").and_then(|x| x.as_u64()) {
+            profile.speculative_correction.min_actionable_words = min_w as usize;
+        }
+        if let Some(kw) = sc.get("clause_side_effect_keywords") {
+            let parse_kw = |k: &str| -> Option<Vec<String>> {
+                kw.get(k).and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_lowercase()))
+                        .collect()
+                })
+            };
+            if let Some(v) = parse_kw("irreversible_mutation") {
+                if !v.is_empty() {
+                    profile.speculative_correction.irreversible_keywords = v;
+                }
+            }
+            if let Some(v) = parse_kw("confirm_held_mutation") {
+                if !v.is_empty() {
+                    profile.speculative_correction.confirm_held_keywords = v;
+                }
+            }
+            if let Some(v) = parse_kw("reversible_ui_draft") {
+                if !v.is_empty() {
+                    profile.speculative_correction.reversible_keywords = v;
+                }
+            }
+            if let Some(v) = parse_kw("readonly_prefetch") {
+                if !v.is_empty() {
+                    profile.speculative_correction.readonly_keywords = v;
+                }
+            }
+        }
+    }
+    if let Some(cont) = val.get("continuation") {
+        let parse_list = |key: &str| -> Option<Vec<String>> {
+            cont.get(key)
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_lowercase()))
+                        .collect()
+                })
+        };
+        if let Some(list) = parse_list("hesitation_words") {
+            if !list.is_empty() {
+                profile.hesitation_words = list;
+            }
+        }
+        if let Some(list) = parse_list("incomplete_trailing_words") {
+            if !list.is_empty() {
+                profile.incomplete_trailing_words = list;
+            }
+        }
+        if let Some(list) = parse_list("mid_clause_trailing_chars") {
+            if !list.is_empty() {
+                profile.mid_clause_trailing_chars = list;
+            }
+        }
+    }
+    profile
+}
+
+/// Evaluate a spoken or typed turn through `potion32m_pure_turn.onnx` + `libturn_router.dylib`
+/// under the active `snappy` (`coalesce_grace_ms: 0`, `ack_and_deliver`) profile.
+pub fn route_voice_turn(
+    state: &DaemonState,
+    potion: Option<&PotionTurnClassifier>,
+    profile: &TurnReleaseProfile,
+    text: &str,
+) -> TurnDecision {
+    let t0 = Instant::now();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return TurnDecision {
+            text: String::new(),
+            action: "stay_quiet".to_string(),
+            ack_mode: "silent_ack".to_string(),
+            fast_spoke: false,
+            wake_actors: false,
+            cancel_speech: false,
+            coalesce_grace_ms: profile.coalesce_grace_ms,
+            profile: profile.profile_id.clone(),
+            potion: None,
+            router_result: None,
+            router_us: t0.elapsed().as_micros() as u64,
+            target_actors: Vec::new(),
+        };
+    }
+
+    let potion_res = potion.and_then(|p| p.classify(trimmed).ok());
+
+    // Build active actors list for libturn_router.dylib addressing
+    let actors_val = state.list_actors(None);
+    let listeners = actors_val
+        .get("actors")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+
+    let router_req = json!({
+        "text": trimmed,
+        "surface": "live_call",
+        "profile": profile.profile_id,
+        "coalesce_grace_ms": profile.coalesce_grace_ms,
+        "fast_tier_policy": profile.fast_tier_policy,
+        "listeners": listeners,
+    });
+    let router_res = state.route_turn(&router_req).ok();
+
+    let target_actors: Vec<String> = router_res
+        .as_ref()
+        .and_then(|r| {
+            r.get("targets")
+                .or_else(|| r.get("addressed"))
+                .and_then(|v| v.as_array())
+        })
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .map(String::from)
+                        .or_else(|| v.get("id").and_then(|x| x.as_str()).map(String::from))
+                        .or_else(|| v.get("name").and_then(|x| x.as_str()).map(String::from))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Determine final action combining mic-mute intent + Potion ONNX classifier + libturn_router + fast_tier_policy
+    let lower = trimmed.to_lowercase();
+    let is_mic_mute = is_mic_mute_command(&lower);
+    let is_interrupt = !is_mic_mute
+        && (potion_res
+            .as_ref()
+            .map(|p| p.label == "interrupt_stop" && p.confidence >= 0.55)
+            .unwrap_or(false)
+            || is_stop_imperative(&lower));
+
+    let looks_like_direct_question = trimmed.contains('?')
+        || [
+            "is there", "what ", "what's", "whats ", "why ", "how ", "can you",
+            "could you", "will you", "tell me", "check ", "show ", "open ",
+            "fix ", "run ", "hey ", "coordinator", "status", "update",
+        ]
+        .iter()
+        .any(|kw| lower.starts_with(kw) || lower.contains(kw));
+
+    let (action, ack_mode, fast_spoke, wake_actors, cancel_speech) = if is_mic_mute {
+        (
+            "mute_mic".to_string(),
+            "mic_muted".to_string(),
+            false,
+            false,
+            false,
+        )
+    } else if is_interrupt {
+        (
+            "interrupt_stop".to_string(),
+            "silent_ack".to_string(),
+            false,
+            false,
+            true,
+        )
+    } else if let Some(ref p) = potion_res {
+        if matches!(p.label.as_str(), "livestream_audience" | "camera_monologue")
+            && p.confidence >= 0.90
+            && !looks_like_direct_question
+        {
+            (
+                "stay_quiet".to_string(),
+                "silent_ack".to_string(),
+                false,
+                false,
+                false,
+            )
+        } else {
+            classify_addressed_turn(&profile.fast_tier_policy, &router_res, trimmed, !target_actors.is_empty())
+        }
+    } else {
+        // Structural fallback when Potion ONNX is unavailable: stay quiet on unambiguous
+        // livestream audience address or camera monologue when not directly addressing the agent.
+        let feats = extract_turn_features(trimmed);
+        let has_wake = feats[1] > 0.5;
+        let has_imp = feats[3] > 0.5;
+        let aud_cnt = feats[4];
+        let mono_cnt = feats[5];
+        if !has_wake
+            && !has_imp
+            && !looks_like_direct_question
+            && target_actors.is_empty()
+            && (aud_cnt >= 2.0 || mono_cnt >= 1.0)
+        {
+            (
+                "stay_quiet".to_string(),
+                "silent_ack".to_string(),
+                false,
+                false,
+                false,
+            )
+        } else {
+            classify_addressed_turn(&profile.fast_tier_policy, &router_res, trimmed, !target_actors.is_empty())
+        }
+    };
+
+    TurnDecision {
+        text: trimmed.to_string(),
+        action,
+        ack_mode,
+        fast_spoke,
+        wake_actors,
+        cancel_speech,
+        coalesce_grace_ms: profile.coalesce_grace_ms,
+        profile: profile.profile_id.clone(),
+        potion: potion_res,
+        router_result: router_res,
+        router_us: t0.elapsed().as_micros() as u64,
+        target_actors,
+    }
+}
+
+fn classify_addressed_turn(
+    fast_tier_policy: &str,
+    router_res: &Option<Value>,
+    text: &str,
+    has_targets: bool,
+) -> (String, String, bool, bool, bool) {
+    let kind = router_res
+        .as_ref()
+        .and_then(|r| {
+            r.get("kind")
+                .or_else(|| r.get("intent"))
+                .or_else(|| r.get("route"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("");
+    let is_work = has_targets
+        || matches!(kind, "real_work" | "work" | "delegate" | "command" | "act")
+        || looks_like_work_request(text);
+
+    if fast_tier_policy == "silent_ack" {
+        return (
+            if is_work { "real_work" } else { "answer_now" }.to_string(),
+            "silent_ack".to_string(),
+            false,
+            is_work,
+            false,
+        );
+    }
+
+    if is_work {
+        (
+            "ack_and_deliver".to_string(),
+            "ack_and_deliver".to_string(),
+            true,
+            true,
+            false,
+        )
+    } else {
+        (
+            "answer_now".to_string(),
+            "answer_now".to_string(),
+            true,
+            false,
+            false,
+        )
+    }
+}
+
+fn looks_like_work_request(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let work_verbs = [
+        "build ", "fix ", "refactor ", "deploy ", "create ", "write ", "implement ",
+        "commit ", "push ", "search ", "run ", "open ", "click ", "scroll ", "test ",
+        "check the ", "check my ", "debug ", "audit ",
+    ];
+    work_verbs.iter().any(|v| lower.contains(v))
+}
+
+fn find_turn_routing_json(roots: &[PathBuf]) -> Option<PathBuf> {
+    if let Ok(env_p) = std::env::var("XDIVE_TURN_ROUTING_JSON") {
+        let p = PathBuf::from(env_p.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for root in roots {
+        for rel in [
+            "tools/talk-to-my-ais-by-voice/read-data/turn-routing.json",
+            "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/turn-routing.json",
+        ] {
+            let p = root.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn find_potion_onnx_files(roots: &[PathBuf]) -> Option<(PathBuf, PathBuf)> {
+    if let Ok(env_p) = std::env::var("XDIVE_POTION_TURN_ONNX") {
+        let onnx = PathBuf::from(env_p.trim());
+        let meta = onnx.with_extension("meta.json");
+        if onnx.is_file() && meta.is_file() {
+            return Some((onnx, meta));
+        }
+    }
+    for root in roots {
+        for rel in [
+            "tools/talk-to-my-ais-by-voice/read-data/models",
+            "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/models",
+        ] {
+            let dir = root.join(rel);
+            let onnx = dir.join("potion32m_pure_turn.onnx");
+            let meta = dir.join("potion32m_pure_turn.meta.json");
+            if onnx.is_file() && meta.is_file() {
+                return Some((onnx, meta));
+            }
+        }
+    }
+    None
+}
+
+fn find_potion_snapshot() -> Option<PathBuf> {
+    if let Ok(env_d) = std::env::var("XDIVE_POTION_SNAPSHOT_DIR") {
+        let p = PathBuf::from(env_d.trim());
+        if p.join("model.safetensors").is_file() && p.join("tokenizer.json").is_file() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let snaps = home
+        .join(".cache")
+        .join("huggingface")
+        .join("hub")
+        .join("models--minishlab--potion-retrieval-32M")
+        .join("snapshots");
+    let rd = fs::read_dir(snaps).ok()?;
+    let mut dirs: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("model.safetensors").is_file() && p.join("tokenizer.json").is_file())
+        .collect();
+    dirs.sort();
+    dirs.pop()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_features_detect_wake_stop_and_audience() {
+        let f_wake = extract_turn_features("Hey xdive open Safari please?");
+        assert_eq!(f_wake[0], 1.0); // wake_start
+        assert_eq!(f_wake[3], 1.0); // imp_start
+        assert_eq!(f_wake[9], 1.0); // qmark
+
+        let f_stop = extract_turn_features("Stop right now! Don't click that!");
+        assert!(f_stop[6] >= 1.0); // int_hard
+        assert_eq!(f_stop[7], 1.0); // stop_imp
+
+        let f_aud = extract_turn_features("Welcome back chat, drop a like everybody!");
+        assert!(f_aud[4] >= 2.0); // aud_cnt
+    }
+
+    #[test]
+    fn f16_decode_exact_common_values() {
+        assert_eq!(f16_to_f32(0x3C00), 1.0);
+        assert_eq!(f16_to_f32(0xBC00), -1.0);
+        assert_eq!(f16_to_f32(0x0000), 0.0);
+        assert_eq!(f16_to_f32(0x4000), 2.0);
+    }
+
+    #[test]
+    fn mic_mute_command_matches_spoken_variants_and_rejects_narratives() {
+        for cmd in [
+            "Mute your mic",
+            "mute my mic.",
+            "Hey xdive, mute your mic please!",
+            "Can you stop listening for now?",
+            "pause listening",
+            "turn off the mic",
+        ] {
+            assert!(is_mic_mute_command(cmd), "expected mute command match for {cmd:?}");
+        }
+        for non_cmd in [
+            "Why did you mute my mic?",
+            "He told me to mute the mic yesterday",
+            "Is my mic muted right now?",
+            "Open Safari and check the build",
+        ] {
+            assert!(!is_mic_mute_command(non_cmd), "expected non-match for {non_cmd:?}");
+        }
+    }
+
+    #[test]
+    fn load_turn_release_profile_respects_data_without_850ms_clamp_and_classifies_clauses() {
+        let tmp_dir = std::env::temp_dir().join(format!("xdive_turn_prof_test_{}", std::process::id()));
+        let read_data = tmp_dir.join("tools/talk-to-my-ais-by-voice/read-data");
+        let _ = fs::create_dir_all(&read_data);
+        let cfg = r#"{
+          "fast_tier_policy": "ack_and_deliver",
+          "turn_release": {
+            "default_profile": "snappy",
+            "profiles": {
+              "snappy": {
+                "coalesce_grace_ms": 0,
+                "vad_min_hangover_ms": 280,
+                "early_pause_ticks_ms": [200, 350, 500, 700],
+                "turn_release_silence_floor_ms": 600,
+                "turn_release_hangover_ms": 950,
+                "clause_smart_turn_threshold": 0.50,
+                "turn_release_smart_turn_threshold": 0.72
+              }
+            }
+          }
+        }"#;
+        fs::write(read_data.join("turn-routing.json"), cfg).unwrap();
+
+        let prof = load_turn_release_profile(&[tmp_dir.clone()], Some("snappy"));
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        // Hardcoded v.max(850) clamp MUST be gone!
+        assert_eq!(prof.vad_min_hangover_ms, 280);
+        assert_eq!(prof.early_pause_ticks_ms, vec![200, 350, 500, 700]);
+        assert_eq!(prof.turn_release_silence_floor_ms, 600);
+        assert_eq!(prof.turn_release_hangover_ms, 950);
+
+        // Clause completeness classification
+        assert!(matches!(
+            prof.evaluate_clause_completeness("open Safari and"),
+            ClauseCompleteness::IncompleteHold { .. }
+        ));
+        assert!(matches!(
+            prof.evaluate_clause_completeness("highlight the button,"),
+            ClauseCompleteness::IncompleteHold { .. }
+        ));
+        assert!(matches!(
+            prof.evaluate_clause_completeness("wait no click the second one"),
+            ClauseCompleteness::SelfCorrection { .. }
+        ));
+        assert!(matches!(
+            prof.evaluate_clause_completeness("delete the project folder"),
+            ClauseCompleteness::ActionableClause { side_effect_class: SideEffectClass::IrreversibleMutation }
+        ));
+        assert!(matches!(
+            prof.evaluate_clause_completeness("open Safari"),
+            ClauseCompleteness::ActionableClause { side_effect_class: SideEffectClass::ConfirmHeldMutation }
+        ));
+        assert!(matches!(
+            prof.evaluate_clause_completeness("highlight the first button"),
+            ClauseCompleteness::ActionableClause { side_effect_class: SideEffectClass::ReversibleUiDraft }
+        ));
+        assert!(matches!(
+            prof.evaluate_clause_completeness("check the localhost tab"),
+            ClauseCompleteness::ActionableClause { side_effect_class: SideEffectClass::ReadonlyPrefetch }
+        ));
+    }
+}

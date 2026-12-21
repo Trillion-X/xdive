@@ -1,6 +1,0 @@
-{
-  "_what": "Where the grants screen's approval check reads the person's approval setting (door-grant-approval.ts). The place is the role `role` of the owner-places record (owner-place.ts): {credential_name, table, decision_table, approver}, the pursuit database that holds approval_setting and approval_decision, their two tables, and the approver the check reads. Every statement is a tool run (`tool`) with statement_timeout_ms. A place that is missing or not usable asks the person.",
-  "tool": "tool:run-sql-in-my-database",
-  "statement_timeout_ms": 5000,
-  "role": "approvals"
-}

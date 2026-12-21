@@ -218,6 +218,12 @@ pub struct CommandInput {
     pub element: Option<ElementInfo>,
     #[serde(default)]
     pub has_element: bool,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+    #[serde(default)]
+    pub n: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -269,6 +275,15 @@ pub struct GateRequest {
     pub policy: Option<GatePolicy>,
     #[serde(default)]
     pub tool_policy_request: Option<ToolPolicyRequest>,
+    /// Optional VeriSafe-method observed accessibility element table (JSON).
+    #[serde(default)]
+    pub element_table: Option<serde_json::Value>,
+    /// Optional VeriSafe-method stated constraints (string, list of strings, or ActionConstraints JSON).
+    #[serde(default)]
+    pub constraints: Option<serde_json::Value>,
+    /// Enable deterministic pre-action check (default true).
+    #[serde(default = "default_true")]
+    pub pre_action_enabled: bool,
 }
 
 fn default_platform() -> String {
@@ -333,6 +348,8 @@ pub struct GateEvalResponse {
     pub confirmation_tier: String, // "standard" | "touch_id"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_policy: Option<ToolPolicyResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_action_verdict: Option<crate::pre_action::PreActionVerdict>,
     pub elapsed_us: u64,
 }
 

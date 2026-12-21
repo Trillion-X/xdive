@@ -1,0 +1,708 @@
+{
+  "schema_version": 3,
+  "registry_id": "voice-engines",
+  "about": "Open BUDAG DATA registry of selectable Coordinator Voice Engines and Local STT Engines (cascaded local, native full-duplex local, custom fine-tunes, cloud realtime, and Tier-1 commercial-clean STT models). Zero closed enums in Rust/Swift/TS/Python.",
+  "settings_ui": {
+    "section_id": "coordinator_voice_engine",
+    "section_label": "Coordinator Voice Engine",
+    "section_description": "Choose how your live Coordinator listens, interrupts, and speaks. Separate from individual AI actor voices.",
+    "actor_voices_section_id": "actor_voices",
+    "actor_voices_section_label": "AI Actor Voices",
+    "stt_section_id": "local_stt_engine",
+    "stt_section_label": "Speech-to-Text Engine",
+    "stt_section_description": "Choose your commercial-clean local STT engine per role (live coordinator, clean dictation, or word-timed captions).",
+    "allow_custom_engine_registration": true
+  },
+  "default_selection_policy": {
+    "desktop_macos_arm64": "cascaded_local_splash_kokoro",
+    "desktop_linux_windows": "cascaded_local_neuralsplice",
+    "mobile_ios": "xdive_duplex_2b_iphone",
+    "fallback_engine_id": "cascaded_local_splash_kokoro",
+    "never_auto_select_paid": true
+  },
+  "stt_license_policy": {
+    "tier1_commercial_clean_spdx": [
+      "Apache-2.0",
+      "MIT",
+      "BSD-2-Clause",
+      "BSD-3-Clause",
+      "CC-BY-4.0"
+    ],
+    "blocked_spdx_tokens": [
+      "NC",
+      "GPL",
+      "AGPL",
+      "LGPL",
+      "SSPL",
+      "BSL",
+      "FSL",
+      "ALL-RIGHTS-RESERVED"
+    ],
+    "blocked_repo_patterns": [
+      "Fritter-ASR/Fritter",
+      "Infatoshi/phonon",
+      "kareem-g/swooplet",
+      "screenpipe/screenpipe"
+    ],
+    "enforcement": "fail_closed_tier1_only",
+    "allowed_spdx": [
+      "Apache-2.0",
+      "MIT",
+      "BSD-2-Clause",
+      "BSD-3-Clause",
+      "CC-BY-4.0"
+    ]
+  },
+  "stt_selection_policy": {
+    "role_defaults": {
+      "coordinator_fast_verbatim": [
+        "parakeet-ultra",
+        "parakeet-tdt-0.6b-v3",
+        "cohere-transcribe-2.0-nano"
+      ],
+      "human_dictation_clean": [
+        "cohere-transcribe-2.0-nano",
+        "cohere-transcribe-2.0",
+        "parakeet-ultra",
+        "parakeet-tdt-0.6b-v3"
+      ],
+      "caption_word_timestamps": [
+        "cohere-transcribe-2.0",
+        "cohere-transcribe-2.0-nano",
+        "parakeet-ultra"
+      ]
+    },
+    "fallback_stt_engine_id": "parakeet-tdt-0.6b-v3",
+    "allow_custom_stt_engine_registration": true,
+    "never_auto_select_paid": true
+  },
+  "stt_engines": [
+    {
+      "id": "parakeet-tdt-0.6b-v3",
+      "display_name": "Parakeet TDT 0.6B v3 (NVIDIA CC-BY-4.0 ONNX Baseline)",
+      "family": "local_stt_tdt",
+      "hf_repo_id": "nvidia/parakeet-tdt-0.6b-v3",
+      "spdx_license": "CC-BY-4.0",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "params_billions": 0.6,
+      "languages_count": 25,
+      "modes": [
+        "verbatim"
+      ],
+      "supports_word_timestamps": true,
+      "supports_hot_vocab_bias": false,
+      "latency_tier": "ultra_low_sub_150ms",
+      "role_hints": [
+        "coordinator_fast_verbatim"
+      ],
+      "hardware_targets": [
+        "macos_arm64_cpu",
+        "linux_x86_64_cpu",
+        "linux_arm64_cpu",
+        "windows_x86_64_cpu"
+      ],
+      "min_ram_gb": 2,
+      "runtime_variants": [
+        {
+          "variant_id": "onnx_int8",
+          "backend": "onnx_asr",
+          "repo_id": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+          "spdx_license": "CC-BY-4.0",
+          "quantization": "int8",
+          "hardware_targets": [
+            "macos_arm64_cpu",
+            "linux_x86_64_cpu",
+            "windows_x86_64_cpu"
+          ],
+          "local_cache_hints": [
+            "~/Library/Application Support/xdive/models/parakeet-tdt-0.6b-v3-int8"
+          ]
+        },
+        {
+          "variant_id": "onnx_fp32",
+          "backend": "onnx_asr",
+          "repo_id": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+          "spdx_license": "CC-BY-4.0",
+          "quantization": "fp32",
+          "hardware_targets": [
+            "macos_arm64_cpu",
+            "linux_x86_64_cpu"
+          ],
+          "local_cache_hints": [
+            "~/.cache/huggingface/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx"
+          ]
+        }
+      ],
+      "status": "installed_ready",
+      "enabled": true,
+      "preferred_rank": 20,
+      "prefer_quantization": "int8",
+      "sha256_manifest": "pin_on_install",
+      "local_cache_hint": "~/Library/Application Support/xdive/models/parakeet-tdt-0.6b-v3-int8",
+      "streaming_capability": {
+        "mode": "early_pause_windowed",
+        "chunk_ms": 160,
+        "min_audio_ms": 320,
+        "max_window_ms": 12000,
+        "static_shape_buckets_ms": [
+          2000,
+          4000,
+          8000,
+          12000
+        ],
+        "emits_native_eou": false,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "cpu"
+      }
+    },
+    {
+      "id": "parakeet-ultra",
+      "display_name": "Parakeet Ultra (Moondream CC-BY-4.0 Apple Neural Engine / MLX)",
+      "family": "local_stt_tdt",
+      "hf_repo_id": "moondream/parakeet-ultra",
+      "spdx_license": "CC-BY-4.0",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "params_billions": 0.6,
+      "languages_count": 25,
+      "modes": [
+        "verbatim"
+      ],
+      "supports_word_timestamps": true,
+      "supports_hot_vocab_bias": false,
+      "latency_tier": "ultra_low_sub_120ms",
+      "role_hints": [
+        "coordinator_fast_verbatim",
+        "human_dictation_clean"
+      ],
+      "hardware_targets": [
+        "macos_arm64_ane",
+        "macos_arm64_metal",
+        "ios_arm64_ane"
+      ],
+      "min_ram_gb": 2,
+      "runtime_variants": [
+        {
+          "variant_id": "coreml_ane_fluidaudio",
+          "backend": "fluidaudio_coreml",
+          "repo_id": "moondream/parakeet-ultra",
+          "spdx_license": "CC-BY-4.0",
+          "quantization": "fp16_ane",
+          "hardware_targets": [
+            "macos_arm64_ane",
+            "ios_arm64_ane"
+          ],
+          "local_cache_hints": [
+            "~/Library/Application Support/FluidAudio/Models/parakeet-ultra"
+          ]
+        },
+        {
+          "variant_id": "mlx",
+          "backend": "mlx_audio",
+          "repo_id": "moondream/parakeet-ultra",
+          "spdx_license": "CC-BY-4.0",
+          "quantization": "fp16",
+          "hardware_targets": [
+            "macos_arm64_metal"
+          ],
+          "local_cache_hints": [
+            "~/.cache/huggingface/hub/models--moondream--parakeet-ultra"
+          ]
+        }
+      ],
+      "status": "installed_ready",
+      "enabled": true,
+      "preferred_rank": 10,
+      "sha256_manifest": "pin_on_install",
+      "local_cache_hint": "~/Library/Application Support/FluidAudio/Models/parakeet-ultra",
+      "streaming_capability": {
+        "mode": "early_pause_windowed",
+        "chunk_ms": 160,
+        "min_audio_ms": 320,
+        "max_window_ms": 12000,
+        "static_shape_buckets_ms": [
+          2000,
+          4000,
+          8000,
+          12000
+        ],
+        "emits_native_eou": false,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "cpu_and_neural_engine"
+      }
+    },
+    {
+      "id": "cohere-transcribe-2.0-nano",
+      "display_name": "Cohere Transcribe 2.0 Nano (Apache-2.0 CoreML / MLX / GGUF)",
+      "family": "local_stt_conformer_seq2seq",
+      "hf_repo_id": "CohereLabs/cohere-transcribe-2.0-nano",
+      "spdx_license": "Apache-2.0",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "params_billions": 0.4,
+      "languages_count": 14,
+      "modes": [
+        "clean",
+        "verbatim"
+      ],
+      "supports_word_timestamps": true,
+      "supports_hot_vocab_bias": true,
+      "latency_tier": "low_sub_200ms",
+      "role_hints": [
+        "coordinator_fast_verbatim",
+        "human_dictation_clean"
+      ],
+      "hardware_targets": [
+        "macos_arm64_ane",
+        "macos_arm64_metal",
+        "ios_arm64_ane",
+        "linux_x86_64_cpu",
+        "windows_x86_64_cpu"
+      ],
+      "min_ram_gb": 2,
+      "endpoint_env": "XDIVE_COHERE_TRANSCRIBE_NANO_URL",
+      "runtime_variants": [
+        {
+          "variant_id": "coreml_ane",
+          "backend": "coreml",
+          "repo_id": "whispernotes/cohere-transcribe-2-nano-coreml",
+          "spdx_license": "Apache-2.0",
+          "quantization": "fp16_ane",
+          "hardware_targets": [
+            "macos_arm64_ane",
+            "ios_arm64_ane"
+          ],
+          "local_cache_hints": [
+            "~/.cache/huggingface/hub/models--whispernotes--cohere-transcribe-2-nano-coreml"
+          ]
+        },
+        {
+          "variant_id": "gguf",
+          "backend": "llama_gguf_audio",
+          "repo_id": "ggml-org/cohere-transcribe-2.0-nano-GGUF",
+          "spdx_license": "Apache-2.0",
+          "quantization": "q8_0",
+          "hardware_targets": [
+            "macos_arm64_metal",
+            "linux_x86_64_cpu",
+            "windows_x86_64_cpu"
+          ],
+          "local_cache_hints": [
+            "~/.cache/huggingface/hub/models--ggml-org--cohere-transcribe-2.0-nano-GGUF"
+          ]
+        },
+        {
+          "variant_id": "mlx",
+          "backend": "mlx_audio",
+          "repo_id": "CohereLabs/cohere-transcribe-2.0-nano",
+          "spdx_license": "Apache-2.0",
+          "quantization": "bf16_or_4bit",
+          "hardware_targets": [
+            "macos_arm64_metal"
+          ],
+          "local_cache_hints": [
+            "~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0-nano"
+          ]
+        }
+      ],
+      "status": "available_downloadable",
+      "enabled": true,
+      "preferred_rank": 30,
+      "sha256_manifest": "pin_on_install",
+      "streaming_capability": {
+        "mode": "early_pause_windowed",
+        "chunk_ms": 200,
+        "min_audio_ms": 320,
+        "max_window_ms": 15000,
+        "static_shape_buckets_ms": [
+          2000,
+          5000,
+          10000,
+          15000
+        ],
+        "emits_native_eou": false,
+        "emits_word_confidence": true,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "cpu_and_neural_engine"
+      }
+    },
+    {
+      "id": "cohere-transcribe-2.0",
+      "display_name": "Cohere Transcribe 2.0 (2B Apache-2.0 — 14 Languages, Clean/Verbatim + Word Timestamps)",
+      "family": "local_stt_conformer_seq2seq",
+      "hf_repo_id": "CohereLabs/cohere-transcribe-2.0",
+      "spdx_license": "Apache-2.0",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "params_billions": 2.0,
+      "languages_count": 14,
+      "modes": [
+        "clean",
+        "verbatim"
+      ],
+      "supports_word_timestamps": true,
+      "supports_hot_vocab_bias": true,
+      "latency_tier": "balanced_sub_500ms",
+      "role_hints": [
+        "human_dictation_clean",
+        "caption_word_timestamps"
+      ],
+      "hardware_targets": [
+        "macos_arm64_metal",
+        "linux_x86_64_cuda",
+        "windows_x86_64_cuda"
+      ],
+      "min_ram_gb": 6,
+      "endpoint_env": "XDIVE_COHERE_TRANSCRIBE_URL",
+      "runtime_variants": [
+        {
+          "variant_id": "mlx",
+          "backend": "mlx_audio",
+          "repo_id": "CohereLabs/cohere-transcribe-2.0",
+          "spdx_license": "Apache-2.0",
+          "quantization": "bf16_or_4bit",
+          "hardware_targets": [
+            "macos_arm64_metal"
+          ],
+          "local_cache_hints": [
+            "~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0"
+          ]
+        },
+        {
+          "variant_id": "transformers_cuda",
+          "backend": "transformers",
+          "repo_id": "CohereLabs/cohere-transcribe-2.0",
+          "spdx_license": "Apache-2.0",
+          "quantization": "bf16",
+          "hardware_targets": [
+            "linux_x86_64_cuda",
+            "windows_x86_64_cuda"
+          ],
+          "local_cache_hints": [
+            "~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0"
+          ]
+        }
+      ],
+      "status": "available_downloadable",
+      "enabled": true
+    },
+    {
+      "id": "phonon-2-tdt-int8",
+      "display_name": "Phonon-2 TDT INT8 (CC-BY-4.0 Main Weights Only)",
+      "family": "local_stt_tdt",
+      "hf_repo_id": "fermionresearch/phonon",
+      "spdx_license": "CC-BY-4.0",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "backend": "onnx_asr",
+      "preferred_rank": 25,
+      "sha256_manifest": "pin_on_install",
+      "notes": "Main Phonon-2 CC-BY-4.0 weights ONLY; do NOT use Fermion Community License nano-weights.",
+      "streaming_capability": {
+        "mode": "early_pause_windowed",
+        "chunk_ms": 160,
+        "min_audio_ms": 320,
+        "max_window_ms": 12000,
+        "static_shape_buckets_ms": [
+          2000,
+          4000,
+          8000,
+          12000
+        ],
+        "emits_native_eou": false,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "cpu"
+      },
+      "status": "available_downloadable",
+      "enabled": true
+    },
+    {
+      "id": "moonshine-streaming-small",
+      "display_name": "Moonshine Streaming Small (MIT CoreML Native Chunk Streaming)",
+      "family": "local_stt_streaming",
+      "hf_repo_id": "moonshine-ai/moonshine-streaming-small",
+      "spdx_license": "MIT",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "backend": "coreml",
+      "preferred_rank": 15,
+      "sha256_manifest": "pin_on_install",
+      "streaming_capability": {
+        "mode": "native_chunk_streaming",
+        "chunk_ms": 100,
+        "min_audio_ms": 160,
+        "max_window_ms": 15000,
+        "static_shape_buckets_ms": [
+          2000,
+          5000,
+          10000,
+          15000
+        ],
+        "emits_native_eou": false,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "cpu_and_neural_engine"
+      },
+      "status": "available_downloadable",
+      "enabled": true
+    },
+    {
+      "id": "moonshine-streaming-tiny",
+      "display_name": "Moonshine Streaming Tiny (MIT ONNX Native Chunk Streaming)",
+      "family": "local_stt_streaming",
+      "hf_repo_id": "moonshine-ai/moonshine-streaming-tiny",
+      "spdx_license": "MIT",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "backend": "onnx_asr",
+      "preferred_rank": 40,
+      "sha256_manifest": "pin_on_install",
+      "streaming_capability": {
+        "mode": "native_chunk_streaming",
+        "chunk_ms": 100,
+        "min_audio_ms": 160,
+        "max_window_ms": 10000,
+        "static_shape_buckets_ms": [
+          2000,
+          5000,
+          10000
+        ],
+        "emits_native_eou": false,
+        "authoritative_for_commit": false,
+        "preferred_compute_unit": "cpu"
+      },
+      "status": "available_downloadable",
+      "enabled": true
+    }
+  ],
+  "engines": [
+    {
+      "id": "cascaded_local_splash_kokoro",
+      "display_name": "Cascaded Local (Parakeet + Splash Qwen4 + Kokoro)",
+      "family": "cascaded_duplex",
+      "transport_adapter_id": "cascaded_duplex",
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "duplex_mode": "vad_barge_in_cascade",
+      "tool_orchestration_mode": "native",
+      "platforms": [
+        "macos_arm64"
+      ],
+      "min_ram_gb": 32,
+      "license": "Apache-2.0 / MIT",
+      "commercial_safe": true,
+      "status": "installed_ready",
+      "enabled": true
+    },
+    {
+      "id": "cascaded_local_neuralsplice",
+      "display_name": "Cascaded Local via NeuralSplice (:18092 Cross-OS)",
+      "family": "cascaded_duplex",
+      "transport_adapter_id": "cascaded_duplex",
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "duplex_mode": "vad_barge_in_cascade",
+      "tool_orchestration_mode": "native",
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64",
+        "linux_arm64",
+        "windows_x86_64"
+      ],
+      "min_ram_gb": 16,
+      "license": "Apache-2.0",
+      "commercial_safe": true,
+      "status": "available_experimental",
+      "enabled": true
+    },
+    {
+      "id": "xdive_duplex_2b_local",
+      "display_name": "xdive Duplex 2B (Own Fine-Tune: LFM3-Audio-2B + Caramel-2 + Brain Handoff)",
+      "family": "custom_local_finetune",
+      "transport_adapter_id": "external_duplex",
+      "endpoint_env": "XDIVE_DUPLEX_2B_URL",
+      "default_endpoint": "ws://127.0.0.1:8790/duplex",
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "duplex_mode": "native_frame_synchronous_80ms",
+      "tool_orchestration_mode": "hybrid_reflex_plus_brain",
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64"
+      ],
+      "min_ram_gb": 8,
+      "license": "LFM-1.0 (<$10M ARR) + Apache-2.0",
+      "commercial_safe": true,
+      "status": "planned_train_on_m5_max",
+      "enabled": true
+    },
+    {
+      "id": "minicpm_o_4_5_duplex",
+      "display_name": "MiniCPM-o 4.5 (9B Apache-2.0 Full-Duplex Vision + Audio)",
+      "family": "native_omni_duplex",
+      "transport_adapter_id": "external_duplex",
+      "endpoint_env": "XDIVE_MINICPM_O_URL",
+      "default_endpoint": "ws://127.0.0.1:8791/duplex",
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "duplex_mode": "native_tdm_proactive_1hz",
+      "tool_orchestration_mode": "hybrid_reflex_plus_brain",
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64",
+        "windows_x86_64"
+      ],
+      "min_ram_gb": 16,
+      "license": "Apache-2.0",
+      "commercial_safe": true,
+      "status": "available_downloadable",
+      "enabled": true
+    },
+    {
+      "id": "qwen3_omni_30b_a3b",
+      "display_name": "Qwen3-Omni-30B-A3B (Apache-2.0 MoE Omni Brain+Audio)",
+      "family": "native_omni_turn_streaming",
+      "transport_adapter_id": "external_duplex",
+      "endpoint_env": "XDIVE_QWEN3_OMNI_URL",
+      "default_endpoint": "ws://127.0.0.1:8792/duplex",
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "duplex_mode": "turn_streaming_vad_barge_in",
+      "tool_orchestration_mode": "native",
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64"
+      ],
+      "min_ram_gb": 32,
+      "license": "Apache-2.0",
+      "commercial_safe": true,
+      "status": "available_downloadable",
+      "enabled": true
+    },
+    {
+      "id": "gemini_live_duplex",
+      "display_name": "Gemini Live Duplex 1 (Cloud Paid — Explicit Pick Required)",
+      "family": "cloud_realtime",
+      "transport_adapter_id": "gemini_live_duplex",
+      "billing_tier": "paid",
+      "requires_explicit_user_pick": true,
+      "duplex_mode": "cloud_native_full_duplex",
+      "tool_orchestration_mode": "native",
+      "platforms": [
+        "macos_arm64",
+        "ios_arm64",
+        "watchos",
+        "linux_x86_64",
+        "windows_x86_64",
+        "web"
+      ],
+      "min_ram_gb": 1,
+      "license": "Google Cloud / Gemini API Terms",
+      "commercial_safe": true,
+      "status": "available_cloud",
+      "enabled": true
+    },
+    {
+      "id": "openai_realtime_gpt_live",
+      "display_name": "OpenAI Realtime / GPT Live (Cloud Paid — Explicit Pick Required)",
+      "family": "cloud_realtime",
+      "transport_adapter_id": "gpt_live",
+      "billing_tier": "paid",
+      "requires_explicit_user_pick": true,
+      "duplex_mode": "cloud_native_full_duplex",
+      "tool_orchestration_mode": "native",
+      "platforms": [
+        "macos_arm64",
+        "ios_arm64",
+        "watchos",
+        "linux_x86_64",
+        "windows_x86_64",
+        "web"
+      ],
+      "min_ram_gb": 1,
+      "license": "OpenAI API Terms",
+      "commercial_safe": true,
+      "status": "available_cloud",
+      "enabled": true
+    }
+  ],
+  "aec": {
+    "default_backend": "sonora_aec3",
+    "license": "BSD-3-Clause",
+    "sample_rate": 16000,
+    "delay_tracked_far_ring": true
+  },
+  "early_pause_defaults": {
+    "enabled_for_local": true,
+    "enabled_for_paid_cloud": false,
+    "ring_buffer_seconds": 16.384,
+    "window_ms": 30,
+    "margin_db": 12.0,
+    "after_margin_db": 6.0,
+    "pause_ask_ticks_ms": [
+      200,
+      350,
+      500,
+      700
+    ],
+    "clause_smart_turn_threshold": 0.5,
+    "turn_release_smart_turn_threshold": 0.72,
+    "turn_release_silence_floor_ms": 600,
+    "turn_release_fallback_hangover_ms": 950,
+    "min_owner_verify_ms": 180,
+    "min_owner_score": 0.32,
+    "sticky_owner_cache_score": 0.45,
+    "require_echo_clear": true,
+    "rollback_budget_ms": 32,
+    "turn_detector_ref": "smart-turn-v3.2",
+    "predictive_sidecar_ref": "earlybird-29m",
+    "correction_triggers_ref": "turn-routing.json#speculative_correction",
+    "speculative_taint_tag": "speculative_early_clause",
+    "speculative_side_effect_policy": {
+      "kv_prewarm": "allow_at_early_pause",
+      "readonly_prefetch": "allow_at_early_pause",
+      "reversible_ui_draft": "allow_with_rollback_handle",
+      "confirm_held_mutation": "stage_and_commit_on_final",
+      "irreversible_mutation": "block_until_final_and_policy_ok"
+    }
+  },
+  "turn_detectors": [
+    {
+      "id": "smart-turn-v3.2",
+      "hf_repo_id": "pipecat-ai/smart-turn-v3",
+      "file": "smart-turn-v3.2-cpu.onnx",
+      "spdx_license": "BSD-2-Clause",
+      "commercial_safe": true,
+      "backend": "onnx_cpu",
+      "intra_threads": 1,
+      "window_seconds": 8.0,
+      "rate": 16000,
+      "finished_above": 0.5,
+      "silence_floor_ms": 600,
+      "coreml_mirror": "aufklarer/Smart-Turn-v3.2-CoreML"
+    }
+  ],
+  "predictive_sidecars": [
+    {
+      "id": "earlybird-29m",
+      "hf_repo_id": "sahilmahendrakar/Earlybird-29M",
+      "file": "earlybird.safetensors",
+      "spdx_license": "MIT",
+      "commercial_safe": true,
+      "backend": "earlybird_predictive",
+      "chunk_ms": 80,
+      "lead_ms": 90,
+      "stable_steps_to_commit": 2,
+      "commit_confidence_threshold": 0.78,
+      "authoritative_for_commit": false,
+      "notes": "Trigger/pre-warm sidecar ONLY (32% WER @ 10 dB chatter). Requires one-time 4-bit export to FP16/ONNX or Rust decoder."
+    }
+  ]
+}

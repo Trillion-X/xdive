@@ -1,0 +1,25 @@
+[package]
+name = "silent-speech-engine"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure-Rust AirPods/headphone CoreMotion IMU silent-speech feature extractor, open N-word x K-sample prototype & Sakoe-Chiba DTW-kNN classifiers, calibrated readback evaluator, and mixed aloud-then-silent session state machine"
+
+[lib]
+name = "silent_speech_engine"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "silent-speech-engine"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

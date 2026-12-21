@@ -1288,7 +1288,10 @@ struct ActorSurfaceTileView: View {
     var body: some View {
         let isDark = colorScheme == .dark
         let cardShape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-        let previewShape = RoundedRectangle(cornerRadius: Theme.Radius.card - 4, style: .continuous)
+        let previewShape = RoundedRectangle(
+            cornerRadius: Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: 4),
+            style: .continuous
+        )
 
         VStack(alignment: .leading, spacing: 0) {
             // Surface preview area: full aspect-fit frame (ZERO cropping, ZERO forced scrolling)

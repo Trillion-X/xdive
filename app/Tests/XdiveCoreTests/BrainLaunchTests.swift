@@ -121,49 +121,68 @@ import Testing
 
     let app = "/src/freefall/app/build/xdive.app"
 
-    func command(_ install: BrainLaunch.Install?, files: Set<String>) throws -> BrainLaunch.Command {
+    func command(_ install: BrainLaunch.Install?, files: Set<String>,
+                 environment: [String: String] = [:]) throws -> BrainLaunch.Command {
         try BrainLaunch.command(install: install, bundlePath: app, uvCandidates: ["/u/.local/bin/uv", "/opt/homebrew/bin/uv"],
-                                host: "127.0.0.1", port: 8765, providerSpec: "fake:demo", exists: { files.contains($0) })
+                                host: "127.0.0.1", port: 8765, providerSpec: "fake:demo",
+                                environment: environment, exists: { files.contains($0) })
     }
 
-    @Test func prefersRecordedVenvThenVenvNextToTheApp() throws {
+    @Test func prefersBundledRustDaemonThenRepoThenRecordedRoot() throws {
         #expect(BrainLaunch.rootNextTo(bundlePath: app) == "/src/freefall")
-        let recorded = try command(.init(python: "/x/.venv/bin/python", root: "/x"), files: ["/x/.venv/bin/python", "/x/pyproject.toml"])
-        #expect(recorded.executable == "/x/.venv/bin/python")
-        #expect(recorded.arguments == ["-m", "xdive.cli", "serve", "--host", "127.0.0.1", "--port", "8765", "--app-provider", "fake:demo"])
-        let near = try command(nil, files: ["/src/freefall/pyproject.toml", "/src/freefall/.venv/bin/python"])
-        #expect(near.executable == "/src/freefall/.venv/bin/python")
+        let bundled = BrainLaunch.bundledRustDaemon(bundlePath: app)
+        let resDaemon = app + "/" + BrainLaunch.bundledBrainDir + "/xdive-daemon"
+        let nearDaemon = "/src/freefall/crates/xdive-daemon/target/release/xdive-daemon"
+        let recordedDaemon = "/x/crates/xdive-daemon/target/release/xdive-daemon"
+
+        let cmd = try command(.init(python: "/x/.venv/bin/python", root: "/x"),
+                              files: [bundled, resDaemon, nearDaemon, recordedDaemon, "/x/.venv/bin/python", "/x/pyproject.toml"])
+        #expect(cmd.executable == bundled && cmd.bundled && cmd.isRustDaemon)
+        #expect(cmd.arguments == ["serve", "--host", "127.0.0.1", "--port", "8765", "--app-provider", "fake:demo"])
+
+        let res = try command(.init(root: "/x"), files: [resDaemon, nearDaemon, recordedDaemon])
+        #expect(res.executable == resDaemon && res.bundled && res.isRustDaemon)
+
+        let near = try command(.init(root: "/x"), files: [nearDaemon, recordedDaemon])
+        #expect(near.executable == nearDaemon && !near.bundled && near.isRustDaemon)
+
+        let recorded = try command(.init(root: "/x"), files: [recordedDaemon])
+        #expect(recorded.executable == recordedDaemon && !recorded.bundled && recorded.isRustDaemon)
     }
 
-    @Test func prefersTheBrainBundledInTheApp() throws {
-        let bundled = BrainLaunch.bundledPython(bundlePath: app)
-        #expect(bundled == "/src/freefall/app/build/xdive.app/Contents/Resources/brain/python/bin/python3")
-        // Even with a recorded venv and a repo next to the app, the DMG build uses its own brain.
-        let cmd = try command(.init(python: "/x/.venv/bin/python", root: "/x"),
-                              files: [bundled, "/x/.venv/bin/python", "/x/pyproject.toml", "/src/freefall/pyproject.toml"])
-        #expect(cmd.executable == bundled && cmd.bundled)
-        #expect(cmd.arguments == ["-I", "-B", "-u", "-m", "xdive.cli", "serve", "--host", "127.0.0.1",
-                                  "--port", "8765", "--app-provider", "fake:demo"])
-        // Without it, the source-build order is unchanged and not marked bundled.
-        let venv = try command(.init(python: "/x/.venv/bin/python", root: "/x"), files: ["/x/.venv/bin/python", "/x/pyproject.toml"])
-        #expect(venv.executable == "/x/.venv/bin/python" && !venv.bundled && venv.arguments.first == "-m")
+    @Test func ignoresPythonEngineOverrideAndNeverFallsBackToPythonOrUv() throws {
+        let bundled = BrainLaunch.bundledRustDaemon(bundlePath: app)
+        let cmd = try command(nil, files: [bundled], environment: ["XDIVE_ENGINE": "python"])
+        #expect(cmd.executable == bundled && cmd.isRustDaemon)
+
+        let legacyPy = app + "/Contents/Resources/brain/python/bin/python3"
+        #expect(throws: BrainLaunch.LaunchError.notInstalled) {
+            try command(.init(python: "/x/.venv/bin/python", root: "/x"),
+                        files: [legacyPy, "/x/.venv/bin/python", "/x/pyproject.toml", "/src/freefall/pyproject.toml",
+                                "/src/freefall/.venv/bin/python", "/opt/homebrew/bin/uv"])
+        }
+        #expect(throws: BrainLaunch.LaunchError.notInstalled) {
+            try command(nil, files: ["/src/freefall/pyproject.toml", "/opt/homebrew/bin/uv"])
+        }
+        #expect(throws: BrainLaunch.LaunchError.notInstalled) {
+            try command(.init(python: "/gone/python"), files: [])
+        }
     }
 
     @Test func aDamagedBundledBrainAsksForAFreshDownload() {
-        let tail = "ModuleNotFoundError: No module named 'websockets'"
-        #expect(BrainLaunch.explain(logTail: tail, port: 8765, bundled: true).contains("Download xdive again"))
-        #expect(BrainLaunch.explain(logTail: "dyld: Library not loaded: @executable_path/../lib/libpython3.13.dylib",
+        #expect(BrainLaunch.explain(logTail: "dyld: Library not loaded: @rpath/libaction_gate.dylib",
                                     port: 8765, bundled: true).contains("Download xdive again"))
-        #expect(BrainLaunch.explain(logTail: tail, port: 8765).contains("make app"))  // source builds keep their fix
+        #expect(BrainLaunch.explain(logTail: "code signature invalid",
+                                    port: 8765, bundled: true).contains("Download xdive again"))
         #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765, bundled: true).hasPrefix("Port 8765"))
     }
 
     @Test func theBundledBrainGetsTheVoiceArgumentsToo() throws {
-        let bundled = BrainLaunch.bundledPython(bundlePath: app)
+        let bundled = BrainLaunch.bundledRustDaemon(bundlePath: app)
         let cmd = try BrainLaunch.command(
             install: nil, bundlePath: app, uvCandidates: [], host: "127.0.0.1", port: 8765, providerSpec: "fake:demo",
             extraArguments: BrainLaunch.Voice(local: true, language: "es").serveArguments, exists: { $0 == bundled })
-        #expect(cmd.bundled && Array(cmd.arguments.prefix(3)) == ["-I", "-B", "-u"])
+        #expect(cmd.bundled && cmd.isRustDaemon && cmd.arguments.first == "serve")
         #expect(Array(cmd.arguments.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"])
     }
 
@@ -198,11 +217,13 @@ import Testing
     @Test func voiceLanguagesStillReachTheCommand() throws {
         let codes = BrainLaunch.Voice.languages.map(\.code)
         for c in ["es", "fr", "de", "pt", "ar", "hi", "zh", "ja", "ko", "ru"] { #expect(codes.contains(c)) }
+        let daemon = "/x/crates/xdive-daemon/target/release/xdive-daemon"
         let cmd = try BrainLaunch.command(
-            install: .init(python: "/x/.venv/bin/python", root: "/x"), bundlePath: app, uvCandidates: [],
+            install: .init(root: "/x"), bundlePath: app, uvCandidates: [],
             host: "127.0.0.1", port: 8765, providerSpec: "fake:demo",
             extraArguments: BrainLaunch.Voice(local: true, language: "fr").serveArguments,
-            exists: { ["/x/.venv/bin/python", "/x/pyproject.toml"].contains($0) })
+            exists: { $0 == daemon })
+        #expect(cmd.isRustDaemon)
         #expect(Array(cmd.arguments.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "fr"])
     }
 
@@ -220,23 +241,17 @@ import Testing
     }
 
     @Test func passesTheSpeechToTextChoice() throws {
-        let c = try BrainLaunch.command(install: .init(python: "/x/py", root: "/x"), bundlePath: app, uvCandidates: [],
+        let daemon = "/x/crates/xdive-daemon/target/release/xdive-daemon"
+        let c = try BrainLaunch.command(install: .init(root: "/x"), bundlePath: app, uvCandidates: [],
                                         host: "127.0.0.1", port: 1, providerSpec: "fake:demo",
                                         extraArguments: BrainLaunch.Voice(local: true, model: LocalSpeechModel.all[0].id).serveArguments,
-                                        exists: { $0 == "/x/py" })
+                                        exists: { $0 == daemon })
+        #expect(c.isRustDaemon)
         #expect(Array(c.arguments.suffix(4)) == ["--app-provider", "fake:demo", "--stt", "parakeet:v3"])
     }
 
-    @Test func fallsBackToUvThenExplains() throws {
-        let uv = try command(nil, files: ["/src/freefall/pyproject.toml", "/opt/homebrew/bin/uv"])
-        #expect(uv.executable == "/opt/homebrew/bin/uv")
-        #expect(Array(uv.arguments.prefix(5)) == ["run", "--quiet", "--project", "/src/freefall", "python"])
-        #expect(throws: BrainLaunch.LaunchError.notInstalled) { try command(nil, files: ["/opt/homebrew/bin/uv"]) }
-        #expect(throws: BrainLaunch.LaunchError.notInstalled) { try command(.init(python: "/gone/python"), files: []) }
-    }
-
     @Test func explainsCommonFailuresInPlainWords() {
-        #expect(BrainLaunch.explain(logTail: "ModuleNotFoundError: No module named 'websockets'", port: 8765).contains("make app"))
+        #expect(BrainLaunch.notInstalledMessage.contains("xdive-daemon"))
         #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765).hasPrefix("Port 8765 is taken"))
         #expect(BrainLaunch.explain(logTail: "PermissionError: ~/.xdive must be private (0700)", port: 1).contains("chmod 700"))
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")

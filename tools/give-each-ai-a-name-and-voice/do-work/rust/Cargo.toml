@@ -3,7 +3,7 @@ name = "seat-assigner"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Deterministic seat assignment, collision-free pronounceable call-name synthesis, session/client key reconciliation, 16-hex BLAKE2b avatar seeds, and atomic JSON persistence"
+description = "Deterministic seat assignment, collision-free pronounceable call-name synthesis, session/client key reconciliation, 16-hex BLAKE3 avatar seeds, and atomic JSON persistence"
 
 [lib]
 name = "seat_assigner"
@@ -15,7 +15,7 @@ name = "seat-assigner"
 path = "src/main.rs"
 
 [dependencies]
-blake2 = "0.10"
+blake3 = "1"
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }

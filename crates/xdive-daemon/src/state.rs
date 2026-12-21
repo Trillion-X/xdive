@@ -17,8 +17,8 @@ use std::ffi::{CStr, CString};
 use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const DAEMON_NAME: &str = "xdive-daemon";
@@ -32,6 +32,7 @@ const MAX_NAME_CHARS: usize = 64;
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_ITEM_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_WS_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_PRESENT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 
 // ------------------------------------------------------------------ POSIX dynamic library loader
 
@@ -209,6 +210,15 @@ impl WakeHearingDylib {
     }
 }
 
+fn wake_mailbox_call(wake: &Option<Arc<WakeHearingDylib>>, req: &Value) -> Value {
+    if let Some(w) = wake {
+        if let Ok(resp) = w.mailbox_op(req) {
+            return resp;
+        }
+    }
+    json!({ "ok": true, "action": "dispatch" })
+}
+
 struct TurnRouterDylib {
     handle: *mut c_void,
     path: PathBuf,
@@ -315,6 +325,8 @@ struct ActionGateDylib {
     handle: *mut c_void,
     path: PathBuf,
     auto_approve_op_json: JsonFfiFn,
+    action_gate_eval_json: Option<JsonFfiFn>,
+    evaluate_tool_policy_json: Option<JsonFfiFn>,
     free_string: FreeStringFn,
 }
 
@@ -359,6 +371,8 @@ impl ActionGateDylib {
                         dlsym(handle, c"policy_op_json".as_ptr())
                     }
                 };
+                let s_eval = dlsym(handle, c"action_gate_eval_json".as_ptr());
+                let s_tool_policy = dlsym(handle, c"evaluate_tool_policy_json".as_ptr());
                 let s_free = dlsym(handle, c"action_gate_free_string".as_ptr());
                 if s_op.is_null() || s_free.is_null() {
                     dlclose(handle);
@@ -368,6 +382,16 @@ impl ActionGateDylib {
                     handle,
                     path: path.clone(),
                     auto_approve_op_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_op),
+                    action_gate_eval_json: if s_eval.is_null() {
+                        None
+                    } else {
+                        Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_eval))
+                    },
+                    evaluate_tool_policy_json: if s_tool_policy.is_null() {
+                        None
+                    } else {
+                        Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_tool_policy))
+                    },
                     free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
                 });
             }
@@ -386,6 +410,44 @@ impl ActionGateDylib {
             let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
             (self.free_string)(out_ptr);
             serde_json::from_str::<Value>(&raw).map_err(|e| format!("parse policy resp: {e}"))
+        }
+    }
+
+    fn eval_gate(&self, req: &Value) -> Result<Value, String> {
+        let func = self
+            .action_gate_eval_json
+            .ok_or_else(|| "action_gate_eval_json symbol unavailable".to_string())?;
+        let payload =
+            serde_json::to_string(req).map_err(|e| format!("serialize gate req: {e}"))?;
+        let c_in = CString::new(payload).map_err(|e| format!("nul byte in gate req: {e}"))?;
+        unsafe {
+            let out_ptr = func(c_in.as_ptr());
+            if out_ptr.is_null() {
+                return Err("action_gate_eval_json returned null pointer".to_string());
+            }
+            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
+            (self.free_string)(out_ptr);
+            serde_json::from_str::<Value>(&raw).map_err(|e| format!("parse gate resp: {e}"))
+        }
+    }
+
+    fn eval_tool_policy(&self, req: &Value) -> Result<Value, String> {
+        let func = self
+            .evaluate_tool_policy_json
+            .ok_or_else(|| "evaluate_tool_policy_json symbol unavailable".to_string())?;
+        let payload =
+            serde_json::to_string(req).map_err(|e| format!("serialize tool_policy req: {e}"))?;
+        let c_in =
+            CString::new(payload).map_err(|e| format!("nul byte in tool_policy req: {e}"))?;
+        unsafe {
+            let out_ptr = func(c_in.as_ptr());
+            if out_ptr.is_null() {
+                return Err("evaluate_tool_policy_json returned null pointer".to_string());
+            }
+            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
+            (self.free_string)(out_ptr);
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|e| format!("parse tool_policy resp: {e}"))
         }
     }
 }
@@ -501,19 +563,494 @@ impl SpaceLayerDylib {
     }
 }
 
+struct MarksDylib {
+    handle: *mut c_void,
+    path: PathBuf,
+    parse_json: JsonFfiFn,
+    to_frame_json: JsonFfiFn,
+    format_line_json: JsonFfiFn,
+    normalize_op_json: JsonFfiFn,
+    attention_region_json: JsonFfiFn,
+    free_string: FreeStringFn,
+}
+
+// SAFETY: MarksDylib C-ABI functions are stateless pure JSON transforms.
+unsafe impl Send for MarksDylib {}
+unsafe impl Sync for MarksDylib {}
+
+impl Drop for MarksDylib {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                dlclose(self.handle);
+            }
+        }
+    }
+}
+
+impl MarksDylib {
+    fn try_load(candidates: &[PathBuf]) -> Option<Self> {
+        for path in candidates {
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+                continue;
+            };
+            unsafe {
+                let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+                if handle.is_null() {
+                    eprintln!(
+                        "xdive-daemon: dlopen failed for {}: {}",
+                        path.display(),
+                        last_dlerror()
+                    );
+                    continue;
+                }
+                let s_parse = dlsym(handle, c"marks_parse_json".as_ptr());
+                let s_to_frame = dlsym(handle, c"marks_to_frame_json".as_ptr());
+                let s_format = dlsym(handle, c"marks_format_line_json".as_ptr());
+                let s_norm = dlsym(handle, c"marks_normalize_op_json".as_ptr());
+                let s_attn = dlsym(handle, c"marks_attention_region_json".as_ptr());
+                let s_free = dlsym(handle, c"marks_free_string".as_ptr());
+                if s_parse.is_null()
+                    || s_to_frame.is_null()
+                    || s_format.is_null()
+                    || s_norm.is_null()
+                    || s_attn.is_null()
+                    || s_free.is_null()
+                {
+                    dlclose(handle);
+                    continue;
+                }
+                return Some(Self {
+                    handle,
+                    path: path.clone(),
+                    parse_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_parse),
+                    to_frame_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_to_frame),
+                    format_line_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_format),
+                    normalize_op_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_norm),
+                    attention_region_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_attn),
+                    free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
+                });
+            }
+        }
+        None
+    }
+
+    fn call_json(&self, func: JsonFfiFn, req: &Value) -> Result<Value, String> {
+        let payload =
+            serde_json::to_string(req).map_err(|e| format!("serialize marks_engine req: {e}"))?;
+        let c_in =
+            CString::new(payload).map_err(|e| format!("nul byte in marks_engine req: {e}"))?;
+        unsafe {
+            let out_ptr = func(c_in.as_ptr());
+            if out_ptr.is_null() {
+                return Err("marks_engine returned null pointer".to_string());
+            }
+            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
+            (self.free_string)(out_ptr);
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|e| format!("parse marks_engine resp: {e}"))
+        }
+    }
+
+    fn parse(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.parse_json, req)
+    }
+
+    fn to_frame(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.to_frame_json, req)
+    }
+
+    fn format_line(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.format_line_json, req)
+    }
+
+    fn normalize_op(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.normalize_op_json, req)
+    }
+
+    fn attention_region(&self, req: &Value) -> Result<Value, String> {
+        self.call_json(self.attention_region_json, req)
+    }
+}
+
+type ResamplePcm16Fn = unsafe extern "C" fn(*const i16, usize, u32, u32, *mut i16, usize) -> usize;
+type PreconditionF32Fn =
+    unsafe extern "C" fn(*const f32, usize, u32, f32, f32, f32, f32, f32, *mut f32) -> usize;
+
+struct LiveAudioDspDylib {
+    handle: *mut c_void,
+    path: PathBuf,
+    resample_pcm16: ResamplePcm16Fn,
+    precondition_f32: PreconditionF32Fn,
+}
+
+// SAFETY: LiveAudioDspDylib C-ABI functions are stateless pure DSP transforms.
+unsafe impl Send for LiveAudioDspDylib {}
+unsafe impl Sync for LiveAudioDspDylib {}
+
+impl Drop for LiveAudioDspDylib {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                dlclose(self.handle);
+            }
+        }
+    }
+}
+
+impl LiveAudioDspDylib {
+    fn try_load(candidates: &[PathBuf]) -> Option<Self> {
+        for path in candidates {
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+                continue;
+            };
+            unsafe {
+                let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+                if handle.is_null() {
+                    continue;
+                }
+                let s_resample = dlsym(handle, c"live_audio_resample_pcm16".as_ptr());
+                let s_precond = dlsym(handle, c"live_audio_precondition_f32".as_ptr());
+                if s_resample.is_null() || s_precond.is_null() {
+                    dlclose(handle);
+                    continue;
+                }
+                return Some(Self {
+                    handle,
+                    path: path.clone(),
+                    resample_pcm16: std::mem::transmute::<*mut c_void, ResamplePcm16Fn>(s_resample),
+                    precondition_f32: std::mem::transmute::<*mut c_void, PreconditionF32Fn>(
+                        s_precond,
+                    ),
+                });
+            }
+        }
+        None
+    }
+
+    fn resample(&self, samples: &[i16], src_rate: u32, dst_rate: u32) -> Vec<i16> {
+        if samples.is_empty() || src_rate == 0 || dst_rate == 0 {
+            return Vec::new();
+        }
+        unsafe {
+            let needed =
+                (self.resample_pcm16)(samples.as_ptr(), samples.len(), src_rate, dst_rate, std::ptr::null_mut(), 0);
+            if needed == 0 {
+                return Vec::new();
+            }
+            let mut out = vec![0_i16; needed];
+            let written = (self.resample_pcm16)(
+                samples.as_ptr(),
+                samples.len(),
+                src_rate,
+                dst_rate,
+                out.as_mut_ptr(),
+                out.len(),
+            );
+            out.truncate(written);
+            out
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn precondition(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        highpass_hz: f32,
+        target_dbfs: f32,
+        min_active_rms: f32,
+        min_gain: f32,
+        max_gain: f32,
+    ) -> Vec<f32> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        let mut out = vec![0.0_f32; samples.len()];
+        unsafe {
+            let written = (self.precondition_f32)(
+                samples.as_ptr(),
+                samples.len(),
+                sample_rate,
+                highpass_hz,
+                target_dbfs,
+                min_active_rms,
+                min_gain,
+                max_gain,
+                out.as_mut_ptr(),
+            );
+            out.truncate(written);
+        }
+        out
+    }
+}
+
+struct SpeakerAttributionDylib {
+    handle: *mut c_void,
+    path: PathBuf,
+    attribute_json: JsonFfiFn,
+    free_string: FreeStringFn,
+}
+
+// SAFETY: SpeakerAttributionDylib C-ABI functions are stateless pure JSON transforms.
+unsafe impl Send for SpeakerAttributionDylib {}
+unsafe impl Sync for SpeakerAttributionDylib {}
+
+impl Drop for SpeakerAttributionDylib {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                dlclose(self.handle);
+            }
+        }
+    }
+}
+
+impl SpeakerAttributionDylib {
+    fn try_load(candidates: &[PathBuf]) -> Option<Self> {
+        for path in candidates {
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+                continue;
+            };
+            unsafe {
+                let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+                if handle.is_null() {
+                    continue;
+                }
+                let s_attr = dlsym(handle, c"speaker_attribution_attribute_json".as_ptr());
+                let s_free = dlsym(handle, c"speaker_attribution_free_string".as_ptr());
+                if s_attr.is_null() || s_free.is_null() {
+                    dlclose(handle);
+                    continue;
+                }
+                return Some(Self {
+                    handle,
+                    path: path.clone(),
+                    attribute_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_attr),
+                    free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
+                });
+            }
+        }
+        None
+    }
+
+    fn attribute(&self, req: &Value) -> Result<Value, String> {
+        let payload =
+            serde_json::to_string(req).map_err(|e| format!("serialize speaker_attr req: {e}"))?;
+        let c_in =
+            CString::new(payload).map_err(|e| format!("nul byte in speaker_attr req: {e}"))?;
+        unsafe {
+            let out_ptr = (self.attribute_json)(c_in.as_ptr());
+            if out_ptr.is_null() {
+                return Err("speaker_attribution returned null pointer".to_string());
+            }
+            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
+            (self.free_string)(out_ptr);
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|e| format!("parse speaker_attr resp: {e}"))
+        }
+    }
+}
+
+struct SeatAssignerDylib {
+    handle: *mut c_void,
+    path: PathBuf,
+    assign_json: JsonFfiFn,
+    free_string: FreeStringFn,
+}
+
+unsafe impl Send for SeatAssignerDylib {}
+unsafe impl Sync for SeatAssignerDylib {}
+
+impl Drop for SeatAssignerDylib {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                dlclose(self.handle);
+            }
+        }
+    }
+}
+
+impl SeatAssignerDylib {
+    fn try_load(candidates: &[PathBuf]) -> Option<Self> {
+        for path in candidates {
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+                continue;
+            };
+            unsafe {
+                let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+                if handle.is_null() {
+                    continue;
+                }
+                let s_assign = dlsym(handle, c"seat_assigner_assign_json".as_ptr());
+                let s_free = dlsym(handle, c"seat_assigner_free_string".as_ptr());
+                if s_assign.is_null() || s_free.is_null() {
+                    dlclose(handle);
+                    continue;
+                }
+                return Some(Self {
+                    handle,
+                    path: path.clone(),
+                    assign_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_assign),
+                    free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
+                });
+            }
+        }
+        None
+    }
+
+    fn assign(&self, req: &Value) -> Result<Value, String> {
+        let payload =
+            serde_json::to_string(req).map_err(|e| format!("serialize seat_assigner req: {e}"))?;
+        let c_in =
+            CString::new(payload).map_err(|e| format!("nul byte in seat_assigner req: {e}"))?;
+        unsafe {
+            let out_ptr = (self.assign_json)(c_in.as_ptr());
+            if out_ptr.is_null() {
+                return Err("seat_assigner returned null pointer".to_string());
+            }
+            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
+            (self.free_string)(out_ptr);
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|e| format!("parse seat_assigner resp: {e}"))
+        }
+    }
+}
+
+struct ActorDiscoveryDylib {
+    handle: *mut c_void,
+    path: PathBuf,
+    filter_processes_json: JsonFfiFn,
+    discover_antigravity_json: Option<JsonFfiFn>,
+    free_string: FreeStringFn,
+}
+
+unsafe impl Send for ActorDiscoveryDylib {}
+unsafe impl Sync for ActorDiscoveryDylib {}
+
+impl Drop for ActorDiscoveryDylib {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                dlclose(self.handle);
+            }
+        }
+    }
+}
+
+impl ActorDiscoveryDylib {
+    fn try_load(candidates: &[PathBuf]) -> Option<Self> {
+        for path in candidates {
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+                continue;
+            };
+            unsafe {
+                let handle = dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+                if handle.is_null() {
+                    continue;
+                }
+                let s_filter = dlsym(handle, c"actor_discovery_filter_processes_json".as_ptr());
+                let s_agy = dlsym(handle, c"actor_discovery_discover_antigravity_json".as_ptr());
+                let s_free = dlsym(handle, c"actor_discovery_free_string".as_ptr());
+                if s_filter.is_null() || s_free.is_null() {
+                    dlclose(handle);
+                    continue;
+                }
+                let discover_antigravity_json = if s_agy.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_agy))
+                };
+                return Some(Self {
+                    handle,
+                    path: path.clone(),
+                    filter_processes_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_filter),
+                    discover_antigravity_json,
+                    free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
+                });
+            }
+        }
+        None
+    }
+
+    fn filter_processes(&self, req: &Value) -> Result<Value, String> {
+        let payload = serde_json::to_string(req)
+            .map_err(|e| format!("serialize actor_discovery req: {e}"))?;
+        let c_in =
+            CString::new(payload).map_err(|e| format!("nul byte in actor_discovery req: {e}"))?;
+        unsafe {
+            let out_ptr = (self.filter_processes_json)(c_in.as_ptr());
+            if out_ptr.is_null() {
+                return Err("actor_discovery returned null pointer".to_string());
+            }
+            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
+            (self.free_string)(out_ptr);
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|e| format!("parse actor_discovery resp: {e}"))
+        }
+    }
+
+    fn discover_antigravity(&self, req: &Value) -> Result<Value, String> {
+        let Some(f) = self.discover_antigravity_json else {
+            return Err("actor_discovery_discover_antigravity_json symbol not found".to_string());
+        };
+        let payload = serde_json::to_string(req)
+            .map_err(|e| format!("serialize discover_antigravity req: {e}"))?;
+        let c_in = CString::new(payload)
+            .map_err(|e| format!("nul byte in discover_antigravity req: {e}"))?;
+        unsafe {
+            let out_ptr = f(c_in.as_ptr());
+            if out_ptr.is_null() {
+                return Err("discover_antigravity returned null pointer".to_string());
+            }
+            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
+            (self.free_string)(out_ptr);
+            serde_json::from_str::<Value>(&raw)
+                .map_err(|e| format!("parse discover_antigravity resp: {e}"))
+        }
+    }
+}
+
 pub struct NativeEngines {
-    wake_hearing: Option<WakeHearingDylib>,
+    wake_hearing: Option<Arc<WakeHearingDylib>>,
     turn_router: Option<TurnRouterDylib>,
     action_gate: Option<ActionGateDylib>,
     space_layer: Option<SpaceLayerDylib>,
+    marks: Option<MarksDylib>,
+    live_audio_dsp: Option<LiveAudioDspDylib>,
+    speaker_attribution: Option<SpeakerAttributionDylib>,
+    seat_assigner: Option<SeatAssignerDylib>,
+    actor_discovery: Option<ActorDiscoveryDylib>,
 }
 
 impl NativeEngines {
+    #[allow(clippy::too_many_arguments)]
     pub fn discover(
         wake_override: Option<&Path>,
         turn_router_override: Option<&Path>,
         action_gate_override: Option<&Path>,
         space_layer_override: Option<&Path>,
+        marks_override: Option<&Path>,
+        live_audio_dsp_override: Option<&Path>,
+        speaker_attribution_override: Option<&Path>,
+        seat_assigner_override: Option<&Path>,
+        actor_discovery_override: Option<&Path>,
         enable_native: bool,
     ) -> Self {
         if !enable_native {
@@ -522,6 +1059,11 @@ impl NativeEngines {
                 turn_router: None,
                 action_gate: None,
                 space_layer: None,
+                marks: None,
+                live_audio_dsp: None,
+                speaker_attribution: None,
+                seat_assigner: None,
+                actor_discovery: None,
             };
         }
         let mut wake_candidates = Vec::new();
@@ -584,11 +1126,91 @@ impl NativeEngines {
             "share-cursors-between-people-and-computers",
         );
 
+        let mut marks_candidates = Vec::new();
+        if let Some(p) = marks_override {
+            marks_candidates.push(p.to_path_buf());
+        }
+        if let Ok(env_p) = std::env::var("XDIVE_MARKS_ENGINE_DYLIB") {
+            if !env_p.trim().is_empty() {
+                marks_candidates.push(PathBuf::from(env_p));
+            }
+        }
+        push_dylib_candidates(
+            &mut marks_candidates,
+            "libmarks_engine.dylib",
+            "addressed-marks",
+        );
+
+        let mut dsp_candidates = Vec::new();
+        if let Some(p) = live_audio_dsp_override {
+            dsp_candidates.push(p.to_path_buf());
+        }
+        if let Ok(env_p) = std::env::var("XDIVE_LIVE_AUDIO_DSP_DYLIB") {
+            if !env_p.trim().is_empty() {
+                dsp_candidates.push(PathBuf::from(env_p));
+            }
+        }
+        push_dylib_candidates(
+            &mut dsp_candidates,
+            "liblive_audio_dsp.dylib",
+            "capture-and-play-live-audio",
+        );
+
+        let mut speaker_candidates = Vec::new();
+        if let Some(p) = speaker_attribution_override {
+            speaker_candidates.push(p.to_path_buf());
+        }
+        if let Ok(env_p) = std::env::var("XDIVE_SPEAKER_ATTRIBUTION_DYLIB") {
+            if !env_p.trim().is_empty() {
+                speaker_candidates.push(PathBuf::from(env_p));
+            }
+        }
+        push_dylib_candidates(
+            &mut speaker_candidates,
+            "libspeaker_attribution.dylib",
+            "know-who-is-in-this",
+        );
+
+        let mut seat_candidates = Vec::new();
+        if let Some(p) = seat_assigner_override {
+            seat_candidates.push(p.to_path_buf());
+        }
+        if let Ok(env_p) = std::env::var("XDIVE_SEAT_ASSIGNER_DYLIB") {
+            if !env_p.trim().is_empty() {
+                seat_candidates.push(PathBuf::from(env_p));
+            }
+        }
+        push_dylib_candidates(
+            &mut seat_candidates,
+            "libseat_assigner.dylib",
+            "give-each-ai-a-name-and-voice",
+        );
+
+        let mut discovery_candidates = Vec::new();
+        if let Some(p) = actor_discovery_override {
+            discovery_candidates.push(p.to_path_buf());
+        }
+        if let Ok(env_p) = std::env::var("XDIVE_ACTOR_DISCOVERY_DYLIB") {
+            if !env_p.trim().is_empty() {
+                discovery_candidates.push(PathBuf::from(env_p));
+            }
+        }
+        push_dylib_candidates(
+            &mut discovery_candidates,
+            "libactor_discovery.dylib",
+            "actor-rows-from-ai-sessions",
+        );
+
         Self {
-            wake_hearing: WakeHearingDylib::try_load(&wake_candidates),
+            wake_hearing: WakeHearingDylib::try_load(&wake_candidates).map(Arc::new),
             turn_router: TurnRouterDylib::try_load(&router_candidates),
             action_gate: ActionGateDylib::try_load(&gate_candidates),
             space_layer: SpaceLayerDylib::try_load(&space_candidates),
+            marks: MarksDylib::try_load(&marks_candidates),
+            live_audio_dsp: LiveAudioDspDylib::try_load(&dsp_candidates),
+            speaker_attribution: SpeakerAttributionDylib::try_load(&speaker_candidates),
+            seat_assigner: SeatAssignerDylib::try_load(&seat_candidates),
+            actor_discovery: ActorDiscoveryDylib::try_load(&discovery_candidates),
         }
     }
 
@@ -603,6 +1225,16 @@ impl NativeEngines {
             "space_layer_engine_path": self.space_layer.as_ref().map(|d| d.path.display().to_string()),
             "action_gate": self.action_gate.is_some(),
             "action_gate_path": self.action_gate.as_ref().map(|d| d.path.display().to_string()),
+            "marks_engine": self.marks.is_some(),
+            "marks_engine_path": self.marks.as_ref().map(|d| d.path.display().to_string()),
+            "live_audio_dsp": self.live_audio_dsp.is_some(),
+            "live_audio_dsp_path": self.live_audio_dsp.as_ref().map(|d| d.path.display().to_string()),
+            "speaker_attribution": self.speaker_attribution.is_some(),
+            "speaker_attribution_path": self.speaker_attribution.as_ref().map(|d| d.path.display().to_string()),
+            "seat_assigner": self.seat_assigner.is_some(),
+            "seat_assigner_path": self.seat_assigner.as_ref().map(|d| d.path.display().to_string()),
+            "actor_discovery": self.actor_discovery.is_some(),
+            "actor_discovery_path": self.actor_discovery.as_ref().map(|d| d.path.display().to_string()),
         })
     }
 }
@@ -749,6 +1381,7 @@ pub enum DaemonError {
     BadRequest(String),
     NotFound(String),
     Unauthorized(String),
+    Forbidden(String),
     Internal(String),
 }
 
@@ -758,6 +1391,7 @@ impl DaemonError {
             Self::BadRequest(s)
             | Self::NotFound(s)
             | Self::Unauthorized(s)
+            | Self::Forbidden(s)
             | Self::Internal(s) => s,
         }
     }
@@ -767,6 +1401,7 @@ impl DaemonError {
             Self::BadRequest(_) => 400,
             Self::NotFound(_) => 404,
             Self::Unauthorized(_) => 401,
+            Self::Forbidden(_) => 403,
             Self::Internal(_) => 500,
         }
     }
@@ -827,6 +1462,7 @@ impl Listener {
             "provider": self.provider.as_deref().or(self.kind.as_deref()).unwrap_or("mcp"),
             "ephemeral": self.ephemeral,
             "working_on": self.working_on,
+            "speaking": false,
             "present": self.present,
             "held": held,
             "on_call": on_call,
@@ -1136,14 +1772,15 @@ pub struct DaemonConfig {
     pub turn_router_dylib: Option<PathBuf>,
     pub action_gate_dylib: Option<PathBuf>,
     pub space_layer_dylib: Option<PathBuf>,
+    pub marks_engine_dylib: Option<PathBuf>,
+    pub live_audio_dsp_dylib: Option<PathBuf>,
+    pub speaker_attribution_dylib: Option<PathBuf>,
+    pub seat_assigner_dylib: Option<PathBuf>,
+    pub actor_discovery_dylib: Option<PathBuf>,
     pub token: Option<String>,
     pub owner_token: Option<String>,
     pub app_provider: Option<String>,
     pub screen_layer_dir: Option<PathBuf>,
-    pub upstream_http: Option<String>,
-    pub upstream_socket: Option<PathBuf>,
-    pub upstream_screen_layer_http: Option<String>,
-    pub upstream_cmd_json: Option<String>,
     pub screen_layer_url_file: Option<PathBuf>,
     pub enable_native_engines: bool,
     pub listener_ttl_s: f64,
@@ -1164,19 +1801,29 @@ impl Default for DaemonConfig {
             turn_router_dylib: None,
             action_gate_dylib: None,
             space_layer_dylib: None,
+            marks_engine_dylib: None,
+            live_audio_dsp_dylib: None,
+            speaker_attribution_dylib: None,
+            seat_assigner_dylib: None,
+            actor_discovery_dylib: None,
             token: None,
             owner_token: None,
             app_provider: None,
             screen_layer_dir: None,
-            upstream_http: None,
-            upstream_socket: None,
-            upstream_screen_layer_http: None,
-            upstream_cmd_json: None,
             screen_layer_url_file: None,
             enable_native_engines: true,
             listener_ttl_s: DEFAULT_LISTENER_TTL_S,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedSpeakerIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_id: Option<String>,
+    pub display_name: String,
+    pub verified_voice_signature: bool,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1190,6 +1837,12 @@ pub struct DeskEvent {
     pub modality: String,
     pub text: String,
     pub partial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_verified: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1202,8 +1855,18 @@ pub struct DeskEvent {
     pub mentions: Vec<Value>,
 }
 
+struct ActivePresentHandle {
+    id: u64,
+    keys: HashSet<String>,
+    kicked: Arc<AtomicBool>,
+    #[cfg(unix)]
+    stream: Option<std::os::unix::net::UnixStream>,
+}
+
 struct InnerState {
     listeners: BTreeMap<String, Listener>,
+    kicked_actors: Vec<Value>,
+    active_presents: Vec<ActivePresentHandle>,
     placed_items: Vec<Value>,
     decisions: BTreeMap<String, Decision>,
     desk_events: VecDeque<DeskEvent>,
@@ -1235,8 +1898,21 @@ pub struct DaemonState {
     actual_http_port: RwLock<u16>,
     engines: NativeEngines,
     inner: RwLock<InnerState>,
+    coordinator: Arc<crate::coordinator::CoordinatorRuntime>,
+    tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
+    voice_runtime: Arc<crate::voice::VoiceRuntime>,
+    computer_rpc: Arc<crate::computer_rpc::ComputerRpcHub>,
+    surfaces_party: Arc<crate::surfaces_party::SurfacesPartyStore>,
+    sound_gestures: Arc<crate::sound_gestures::SoundGestureManager>,
+    device_sync: Arc<crate::device_sync::DeviceSyncStore>,
     rules_io_lock: Mutex<()>,
     ws_subscribers: Mutex<Vec<(u64, mpsc::Sender<String>)>>,
+    screen_items: RwLock<crate::screen_items_ops::ItemsMarksStore>,
+    screen_drafts: RwLock<crate::screen_drafts::DraftsPatchesStore>,
+    screen_safety: RwLock<crate::screen_safety_a11y::SafetyA11yStore>,
+    screen_audio: RwLock<crate::screen_audio_share::AudioShareStore>,
+    flow_engine: RwLock<crate::flow_engine::FlowEngineStore>,
+    discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
 }
 
 impl Drop for DaemonState {
@@ -1263,11 +1939,16 @@ impl DaemonState {
             config.turn_router_dylib.as_deref(),
             config.action_gate_dylib.as_deref(),
             config.space_layer_dylib.as_deref(),
+            config.marks_engine_dylib.as_deref(),
+            config.live_audio_dsp_dylib.as_deref(),
+            config.speaker_attribution_dylib.as_deref(),
+            config.seat_assigner_dylib.as_deref(),
+            config.actor_discovery_dylib.as_deref(),
             config.enable_native_engines,
         );
         let initial_port = config.http_port;
-        let clutter_budget =
-            crate::screen_layer::load_clutter_budget_from_roots(&discovery_roots());
+        let roots = discovery_roots();
+        let clutter_budget = crate::screen_layer::load_clutter_budget_from_roots(&roots);
         let data_dir = config
             .auto_approve_rules_path
             .parent()
@@ -1301,6 +1982,22 @@ impl DaemonState {
             .as_deref()
             .and_then(|d| crate::hub_ops::byo_models_load_file(&d.join("byo-models.json")).ok())
             .unwrap_or_else(|| json!({ "schema_version": 1, "models": [] }));
+        let resolved_data_dir = data_dir.clone().unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join(".xdive")
+        });
+        let init_kicked_actors = crate::hub_ops::kicked_actors_load_file(
+            &resolved_data_dir.join(crate::hub_ops::KICKED_ACTORS_FILENAME),
+        );
+        let surfaces_party = Arc::new(crate::surfaces_party::SurfacesPartyStore::new(
+            &resolved_data_dir,
+            &roots,
+        ));
+        let sound_gestures = Arc::new(crate::sound_gestures::SoundGestureManager::new());
+        let device_sync = Arc::new(crate::device_sync::DeviceSyncStore::new(data_dir.as_deref()));
+        let tts_echo = Arc::new(crate::voice::own_voice_echo::TtsEchoTracker::from_roots(&roots));
         let state = Self {
             instance_id,
             started_at: Instant::now(),
@@ -1309,6 +2006,8 @@ impl DaemonState {
             engines,
             inner: RwLock::new(InnerState {
                 listeners: BTreeMap::new(),
+                kicked_actors: init_kicked_actors,
+                active_presents: Vec::new(),
                 placed_items: Vec::new(),
                 decisions: BTreeMap::new(),
                 desk_events: VecDeque::with_capacity(DESK_EVENTS_MAX),
@@ -1341,14 +2040,278 @@ impl DaemonState {
                 byo_models_store: init_byo_store,
                 tour_state: None,
             }),
+            coordinator: Arc::new(crate::coordinator::CoordinatorRuntime::new(data_dir.as_deref())),
+            tts_echo: Arc::clone(&tts_echo),
+            voice_runtime: Arc::new(crate::voice::VoiceRuntime::new(roots, tts_echo)),
+            computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
+            surfaces_party,
+            sound_gestures,
+            device_sync,
             rules_io_lock: Mutex::new(()),
             ws_subscribers: Mutex::new(Vec::new()),
+            screen_items: RwLock::new(crate::screen_items_ops::ItemsMarksStore::default()),
+            screen_drafts: RwLock::new(crate::screen_drafts::DraftsPatchesStore::default()),
+            screen_safety: RwLock::new(crate::screen_safety_a11y::SafetyA11yStore::default()),
+            screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
+            flow_engine: RwLock::new(crate::flow_engine::FlowEngineStore::default()),
+            discovered_actors_cache: Mutex::new((None, Vec::new())),
         };
         let initial_rules = state.list_auto_approve_rules();
         if !initial_rules.is_empty() {
             state.recompile_auto_approve_policy(&initial_rules);
         }
         state
+    }
+
+    pub fn coordinator_runtime(&self) -> &Arc<crate::coordinator::CoordinatorRuntime> {
+        &self.coordinator
+    }
+
+    pub fn voice_runtime(&self) -> &Arc<crate::voice::VoiceRuntime> {
+        &self.voice_runtime
+    }
+
+    pub fn tts_echo(&self) -> &Arc<crate::voice::own_voice_echo::TtsEchoTracker> {
+        &self.tts_echo
+    }
+
+    pub fn computer_rpc(&self) -> &Arc<crate::computer_rpc::ComputerRpcHub> {
+        &self.computer_rpc
+    }
+
+    pub fn surfaces_party(&self) -> &Arc<crate::surfaces_party::SurfacesPartyStore> {
+        &self.surfaces_party
+    }
+
+    pub fn sound_gestures(&self) -> &Arc<crate::sound_gestures::SoundGestureManager> {
+        &self.sound_gestures
+    }
+
+    pub fn device_sync(&self) -> &Arc<crate::device_sync::DeviceSyncStore> {
+        &self.device_sync
+    }
+
+    /// Resample PCM16 mono audio using `liblive_audio_dsp.dylib` with pure-Rust linear fallback.
+    pub fn resample_pcm16(&self, samples: &[i16], src_rate: u32, dst_rate: u32) -> Vec<i16> {
+        if samples.is_empty() || src_rate == 0 || dst_rate == 0 {
+            return Vec::new();
+        }
+        if src_rate == dst_rate {
+            return samples.to_vec();
+        }
+        if let Some(ref dsp) = self.engines.live_audio_dsp {
+            return dsp.resample(samples, src_rate, dst_rate);
+        }
+        let out_len = ((samples.len() as u64) * (dst_rate as u64) / (src_rate as u64)) as usize;
+        if out_len == 0 {
+            return Vec::new();
+        }
+        let ratio = (samples.len() as f64) / (out_len as f64);
+        (0..out_len)
+            .map(|i| {
+                let pos = (i as f64) * ratio;
+                let idx = (pos as usize).min(samples.len() - 1);
+                let next = (idx + 1).min(samples.len() - 1);
+                let frac = pos - (idx as f64);
+                let v = (samples[idx] as f64) * (1.0 - frac) + (samples[next] as f64) * frac;
+                v.round().clamp(-32768.0, 32767.0) as i16
+            })
+            .collect()
+    }
+
+    /// Acoustic preconditioning using `liblive_audio_dsp.dylib` (DC removal + highpass + clamped RMS norm).
+    #[allow(clippy::too_many_arguments)]
+    pub fn precondition_audio_f32(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        highpass_hz: f32,
+        target_dbfs: f32,
+        min_active_rms: f32,
+        min_gain: f32,
+        max_gain: f32,
+    ) -> Vec<f32> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        if let Some(ref dsp) = self.engines.live_audio_dsp {
+            return dsp.precondition(
+                samples,
+                sample_rate,
+                highpass_hz,
+                target_dbfs,
+                min_active_rms,
+                min_gain,
+                max_gain,
+            );
+        }
+        let mean: f32 = samples.iter().copied().sum::<f32>() / (samples.len() as f32);
+        samples.iter().map(|&x| x - mean).collect()
+    }
+
+    /// Attribute a speaker embedding using `libspeaker_attribution.dylib` with pure-Rust cosine fallback.
+    pub fn attribute_speaker(&self, req: &Value) -> Result<Value, String> {
+        if let Some(ref sa) = self.engines.speaker_attribution {
+            let mut out = sa.attribute(req)?;
+            if let Some(obj) = out.as_object_mut() {
+                obj.entry("engine".to_string())
+                    .or_insert_with(|| Value::String("libspeaker_attribution".to_string()));
+            }
+            return Ok(out);
+        }
+        // Pure-Rust fallback cosine similarity against prints when dylib is disabled
+        let vec_arr = req
+            .get("vector")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<f64>>())
+            .unwrap_or_default();
+        let prints = req
+            .get("prints")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if vec_arr.is_empty() || prints.is_empty() {
+            return Ok(json!({
+                "decision": "admitted",
+                "admitted": true,
+                "is_me": true,
+                "reason": "no_prints_open",
+                "engine": "rust_fallback",
+            }));
+        }
+        let mut best_score = -1.0_f64;
+        let mut best_me = false;
+        let mut best_id = String::new();
+        let mut best_name = String::new();
+        for p in &prints {
+            let is_me = p.get("me").and_then(|v| v.as_bool()).unwrap_or(false);
+            let pid = p.get("person").and_then(|v| v.as_str()).unwrap_or("");
+            let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or(pid);
+            if let Some(samples) = p.get("samples").and_then(|v| v.as_array()) {
+                for s in samples {
+                    if let Some(s_arr) = s.as_array() {
+                        let sv: Vec<f64> = s_arr.iter().filter_map(|x| x.as_f64()).collect();
+                        if sv.len() == vec_arr.len() {
+                            let dot: f64 = vec_arr.iter().zip(&sv).map(|(a, b)| a * b).sum();
+                            let na: f64 = vec_arr.iter().map(|a| a * a).sum::<f64>().sqrt();
+                            let nb: f64 = sv.iter().map(|b| b * b).sum::<f64>().sqrt();
+                            let cos = if na > 1e-12 && nb > 1e-12 {
+                                dot / (na * nb)
+                            } else {
+                                0.0
+                            };
+                            if cos > best_score {
+                                best_score = cos;
+                                best_me = is_me;
+                                best_id = pid.to_string();
+                                best_name = pname.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let admitted = best_me && best_score >= 0.54;
+        Ok(json!({
+            "decision": if admitted { "me" } else { "other" },
+            "admitted": admitted,
+            "speaker_id": best_id,
+            "speaker_name": best_name,
+            "is_me": best_me,
+            "score": best_score,
+            "reason": if admitted { "matched_me" } else { "below_threshold_or_other" },
+            "engine": "rust_fallback",
+        }))
+    }
+
+    pub fn assign_seat_dylib(&self, req: &Value) -> Result<Value, String> {
+        let Some(ref sa) = self.engines.seat_assigner else {
+            return Err("libseat_assigner.dylib not loaded".to_string());
+        };
+        sa.assign(req)
+    }
+
+    pub fn filter_actor_processes_dylib(&self, req: &Value) -> Result<Value, String> {
+        let Some(ref ad) = self.engines.actor_discovery else {
+            return Err("libactor_discovery.dylib not loaded".to_string());
+        };
+        ad.filter_processes(req)
+    }
+
+    pub fn coordinator_status(&self) -> Value {
+        self.coordinator.resolve_identity(self)
+    }
+
+    pub fn update_coordinator(&self, patch: &Map<String, Value>) -> Value {
+        let _ = self.coordinator.update_settings(patch);
+        let status = self.coordinator.resolve_identity(self);
+        self.broadcast_ws(&json!({
+            "type": "coordinator:updated",
+            "coordinator": status,
+            "state": self.http_state_snapshot(),
+        }));
+        status
+    }
+
+    pub fn dispatch_coordinator_for_desk_event(
+        self: &Arc<Self>,
+        stored_event: &Value,
+        target_actor_ids: Vec<String>,
+        speak_override: Option<bool>,
+    ) -> bool {
+        let mine = stored_event
+            .get("mine")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let partial = stored_event
+            .get("partial")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !mine || partial {
+            return false;
+        }
+        let text = stored_event
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return false;
+        }
+        // If explicitly targeted at a specific non-coordinator worker, steer that worker
+        // instead of double-answering unless the target is the coordinator itself.
+        if !target_actor_ids.is_empty() {
+            let identity = self.coordinator.resolve_identity(self);
+            let coord_id = identity
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("coordinator:local");
+            let targets_coordinator = target_actor_ids
+                .iter()
+                .any(|t| t == "coordinator" || t == coord_id);
+            if !targets_coordinator {
+                return false;
+            }
+        }
+        let event_id = stored_event
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let modality = stored_event
+            .get("modality")
+            .and_then(|v| v.as_str())
+            .unwrap_or("typed")
+            .to_string();
+        self.coordinator.spawn_turn(
+            Arc::clone(self),
+            event_id,
+            text,
+            modality,
+            target_actor_ids,
+            speak_override,
+        )
     }
 
     pub fn set_actual_http_port(&self, port: u16) {
@@ -1487,20 +2450,19 @@ impl DaemonState {
             "version": DAEMON_VERSION,
             "pid": std::process::id(),
             "uptime_ms": self.uptime_ms(),
-            "sessions": 0,
+            "sessions": self.voice_runtime.active_session_count(),
             "actors": actors_count,
             "present_connections": present_connections,
             "placed_items": placed_count,
             "decisions": decisions_count,
-            "voice_gate_enabled": false,
+            "voice_gate_enabled": self.inner.read().map(|g| g.voice_gate_enabled).unwrap_or(true),
             "screen_layer_url": self.http_url(),
             "screen_layer_ws_url": self.ws_url(),
             "http_url": self.http_url(),
             "http_port": self.http_port(),
             "socket_path": self.config.socket_path.display().to_string(),
-            "upstream_http": self.config.upstream_http,
-            "upstream_socket": self.config.upstream_socket.as_ref().map(|p| p.display().to_string()),
             "native_engines": self.engines.summary(),
+            "voice_runtime": self.voice_runtime.readiness_summary(),
         })
     }
 
@@ -1508,6 +2470,8 @@ impl DaemonState {
         json!({
             "ok": true,
             "status": "healthy",
+            "engine": "rust",
+            "upstream_python": false,
             "daemon": DAEMON_NAME,
             "version": DAEMON_VERSION,
             "pid": std::process::id(),
@@ -1515,10 +2479,170 @@ impl DaemonState {
             "socket_path": self.config.socket_path.display().to_string(),
             "http_port": self.http_port(),
             "native_engines": self.engines.summary(),
+            "voice_runtime": self.voice_runtime.readiness_summary(),
         })
     }
 
     // ---------------------------------------------------------------- hearing / presence / actors
+
+    fn listener_kick_keys(l: &Listener) -> Vec<String> {
+        let mut set: HashSet<String> = HashSet::new();
+        let mut add = |raw: &str| {
+            for k in crate::hub_ops::normalize_kick_key(raw) {
+                set.insert(k);
+            }
+        };
+        add(&l.client);
+        add(l.base_client());
+        if let Some(ref c) = l.chosen {
+            add(c);
+        }
+        if let Some(ref g) = l.given {
+            add(g);
+        }
+        for field in ["thread_id", "session_id", "client", "id"] {
+            if let Some(s) = l.where_map.get(field).and_then(|v| v.as_str()) {
+                add(s);
+            }
+        }
+        let mut out: Vec<String> = set.into_iter().collect();
+        out.sort();
+        out
+    }
+
+    fn row_kick_keys(row: &Value) -> Vec<String> {
+        let mut set: HashSet<String> = HashSet::new();
+        let mut add = |raw: &str| {
+            for k in crate::hub_ops::normalize_kick_key(raw) {
+                set.insert(k);
+            }
+        };
+        for field in ["id", "client", "name", "thread_id", "session_id"] {
+            if let Some(s) = row.get(field).and_then(|v| v.as_str()) {
+                add(s);
+            }
+        }
+        if let Some(w) = row.get("where").and_then(|v| v.as_object()) {
+            for field in ["thread_id", "session_id", "client", "id"] {
+                if let Some(s) = w.get(field).and_then(|v| v.as_str()) {
+                    add(s);
+                }
+            }
+        }
+        let mut out: Vec<String> = set.into_iter().collect();
+        out.sort();
+        out
+    }
+
+    fn kicked_actors_path(&self) -> PathBuf {
+        self.data_dir_resolved()
+            .join(crate::hub_ops::KICKED_ACTORS_FILENAME)
+    }
+
+    pub fn is_kicked_request(&self, client: Option<&str>, req: &Map<String, Value>) -> bool {
+        let keys = crate::hub_ops::kicked_req_keys(req, client);
+        if keys.is_empty() {
+            return false;
+        }
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &keys)
+    }
+
+    pub fn is_actor_kicked(&self, actor_id: &str) -> bool {
+        let keys = crate::hub_ops::normalize_kick_key(actor_id);
+        if keys.is_empty() {
+            return false;
+        }
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &keys)
+    }
+
+    pub fn filter_kicked_targets(&self, targets: &[String]) -> (Vec<String>, Vec<String>) {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let mut allowed = Vec::new();
+        let mut skipped = Vec::new();
+        for t in targets {
+            let keys = crate::hub_ops::normalize_kick_key(t);
+            if !keys.is_empty() && crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &keys) {
+                skipped.push(t.clone());
+            } else {
+                allowed.push(t.clone());
+            }
+        }
+        (allowed, skipped)
+    }
+
+    pub fn filter_kicked_sessions(&self, sessions: &[Value]) -> Vec<Value> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        if guard.kicked_actors.is_empty() {
+            return sessions.to_vec();
+        }
+        sessions
+            .iter()
+            .filter(|row| {
+                let keys = Self::row_kick_keys(row);
+                !crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &keys)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn list_kicked_actors(&self) -> Value {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "ok": true,
+            "kicked": guard.kicked_actors.clone(),
+            "count": guard.kicked_actors.len(),
+        })
+    }
+
+    pub fn register_present_handle(
+        &self,
+        client: &str,
+        req: &Map<String, Value>,
+        #[cfg(unix)] stream: Option<std::os::unix::net::UnixStream>,
+    ) -> (u64, Arc<AtomicBool>) {
+        let id = NEXT_PRESENT_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
+        let kicked = Arc::new(AtomicBool::new(false));
+        let keys_vec = crate::hub_ops::kicked_req_keys(req, Some(client));
+        let mut keys: HashSet<String> = keys_vec.into_iter().collect();
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        // Include keys from matching listener (e.g., chosen/given/where thread_id)
+        let base_norm = crate::hub_ops::normalize_kick_key(client);
+        let base_set: HashSet<String> = base_norm.into_iter().collect();
+        for l in guard.listeners.values() {
+            let lkeys = Self::listener_kick_keys(l);
+            if lkeys.iter().any(|k| base_set.contains(k) || keys.contains(k)) {
+                keys.extend(lkeys);
+            }
+        }
+        if !guard.kicked_actors.is_empty()
+            && guard
+                .kicked_actors
+                .iter()
+                .any(|e| crate::hub_ops::kicked_entry_matches_keys(e, &keys))
+        {
+            kicked.store(true, Ordering::Release);
+            #[cfg(unix)]
+            if let Some(s) = stream {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            return (id, kicked);
+        }
+        guard.active_presents.push(ActivePresentHandle {
+            id,
+            keys,
+            kicked: Arc::clone(&kicked),
+            #[cfg(unix)]
+            stream,
+        });
+        (id, kicked)
+    }
+
+    pub fn unregister_present_handle(&self, handle_id: u64) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.active_presents.retain(|h| h.id != handle_id);
+    }
 
     pub fn touch_client(
         &self,
@@ -1527,7 +2651,18 @@ impl DaemonState {
         where_map: Option<&Map<String, Value>>,
     ) {
         let now_s = self.monotonic_s();
+        let mut candidate_keys: Vec<String> = crate::hub_ops::normalize_kick_key(client);
+        if let Some(w) = where_map {
+            for field in ["thread_id", "session_id", "client", "id"] {
+                if let Some(s) = w.get(field).and_then(|v| v.as_str()) {
+                    candidate_keys.extend(crate::hub_ops::normalize_kick_key(s));
+                }
+            }
+        }
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &candidate_keys) {
+            return;
+        }
         let entry = guard
             .listeners
             .entry(client.to_string())
@@ -1569,7 +2704,13 @@ impl DaemonState {
     ) -> Result<(), DaemonError> {
         let now_s = self.monotonic_s();
         let chosen_name = clean_name(req.get("name"))?;
+        let candidate_keys = crate::hub_ops::kicked_req_keys(req, Some(client));
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &candidate_keys) {
+            return Err(DaemonError::Forbidden(
+                crate::hub_ops::KICKED_REFUSAL_ERROR.to_string(),
+            ));
+        }
         let conn = guard
             .listeners
             .entry(client.to_string())
@@ -1587,6 +2728,24 @@ impl DaemonState {
                 waiting: 0,
             });
 
+        if let Some(k) = req.get("kind").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            conn.kind = Some(k.to_string());
+            if conn.provider.is_none() {
+                conn.provider = Some(k.to_string());
+            }
+        }
+        if let Some(w) = req.get("where").and_then(|v| v.as_object()) {
+            for (k, v) in w {
+                if v.is_string() || v.is_number() || v.is_boolean() {
+                    conn.where_map.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        if let Some(tid) = req.get("thread_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            conn.where_map
+                .entry("thread_id".to_string())
+                .or_insert_with(|| Value::String(tid.to_string()));
+        }
         if let Some(ago) = req.get("ago_s").and_then(|v| v.as_f64()) {
             if ago.is_finite() && (0.0..=(30.0 * 86_400.0)).contains(&ago) {
                 conn.active_s = now_s - ago;
@@ -1617,6 +2776,9 @@ impl DaemonState {
                 });
             named.chosen = Some(name.clone());
             named.active_s = conn_active;
+            for (k, v) in &conn_where {
+                named.where_map.insert(k.clone(), v.clone());
+            }
             lid
         } else {
             client.to_string()
@@ -1733,10 +2895,17 @@ impl DaemonState {
         let mut providers = BTreeSet::new();
         let mut on_call_count = 0usize;
 
+        let mut seen_ids: HashSet<String> = HashSet::new();
         for cid in alive_ids {
             let Some(l) = guard.listeners.get(&cid) else {
                 continue;
             };
+            if !guard.kicked_actors.is_empty() {
+                let lkeys = Self::listener_kick_keys(l);
+                if crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &lkeys) {
+                    continue;
+                }
+            }
             let held = guard
                 .listeners
                 .get(l.base_client())
@@ -1748,6 +2917,18 @@ impl DaemonState {
                 .or(l.kind.as_deref())
                 .unwrap_or("mcp")
                 .to_string();
+            let idle_s = (now_s - l.active_s).max(0.0);
+            // Hide anonymous unnamed `mcp_<hex>` internal bridge listeners (never show blank chips).
+            let has_name = l
+                .chosen
+                .as_deref()
+                .or(l.given.as_deref())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if !has_name && prov == "mcp" && cid.starts_with("mcp_") {
+                continue;
+            }
+            let _ = idle_s;
             if let Some(ref pf) = provider_filter {
                 if prov.to_lowercase() != *pf {
                     continue;
@@ -1762,7 +2943,51 @@ impl DaemonState {
             if l.present > 0 || held || l.waiting > 0 {
                 on_call_count += 1;
             }
+            seen_ids.insert(cid.clone());
             actors.push(l.to_actor_row(held, now_s));
+        }
+        drop(guard);
+
+        // Merge live Antigravity parent/subagent & local harness sessions via libactor_discovery.dylib
+        let kicked_snapshot = self
+            .inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .kicked_actors
+            .clone();
+        for row in self.discover_local_actors_cached() {
+            let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if id.is_empty() || seen_ids.contains(&id) {
+                continue;
+            }
+            if !kicked_snapshot.is_empty() {
+                let rkeys = Self::row_kick_keys(&row);
+                if crate::hub_ops::is_kicked_by_keys(&kicked_snapshot, &rkeys) {
+                    continue;
+                }
+            }
+            let prov = row
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or("antigravity")
+                .to_string();
+            let ephemeral = row.get("ephemeral").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(ref pf) = provider_filter {
+                if prov.to_lowercase() != *pf {
+                    continue;
+                }
+            }
+            if let Some(ef) = ephemeral_filter {
+                if ephemeral != ef {
+                    continue;
+                }
+            }
+            providers.insert(prov);
+            if row.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false) {
+                on_call_count += 1;
+            }
+            seen_ids.insert(id);
+            actors.push(row);
         }
 
         let count = actors.len();
@@ -1774,6 +2999,762 @@ impl DaemonState {
             "providers": providers.into_iter().collect::<Vec<_>>(),
         })
     }
+
+    pub fn invalidate_discovered_actors_cache(&self) {
+        if let Ok(mut cache) = self.discovered_actors_cache.lock() {
+            *cache = (None, Vec::new());
+        }
+    }
+
+    pub fn set_actor_muted(&self, actor_id: &str, muted: bool) -> Value {
+        let trimmed = actor_id.trim();
+        if trimmed.is_empty() {
+            return json!({ "ok": false, "error": "actor_id is required" });
+        }
+        let path = self.data_dir_resolved().join("muted-actors.json");
+        let mut set: Vec<String> = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("muted").and_then(|m| m.as_array()).cloned())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if muted {
+            if !set.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                set.push(trimmed.to_string());
+            }
+        } else {
+            set.retain(|x| !x.eq_ignore_ascii_case(trimmed));
+        }
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let doc = json!({ "muted": set });
+        if let Ok(text) = serde_json::to_string_pretty(&doc) {
+            let _ = fs::write(&path, text);
+        }
+        json!({ "ok": true, "actor_id": trimmed, "muted": muted, "all_muted": set })
+    }
+
+    pub fn is_actor_muted(&self, actor_id: Option<&str>) -> bool {
+        let Some(target) = actor_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let path = self.data_dir_resolved().join("muted-actors.json");
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("muted").and_then(|m| m.as_array()).cloned())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .any(|m| m.eq_ignore_ascii_case(target))
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn kick_actor(&self, req: &Map<String, Value>) -> Value {
+        let req_keys = crate::hub_ops::kicked_req_keys(req, None);
+        if req_keys.is_empty() {
+            return json!({
+                "ok": false,
+                "error": "kick requires actor_id, client, name, or thread_id",
+            });
+        }
+        let primary_id = ["actor_id", "id", "client", "name", "thread_id", "session_id"]
+            .iter()
+            .find_map(|field| {
+                req.get(*field)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(&req_keys[0])
+            .to_string();
+
+        let mut all_keys: HashSet<String> = req_keys.into_iter().collect();
+        let mut evicted_listeners: Vec<String> = Vec::new();
+        let mut evicted_handles: Vec<ActivePresentHandle> = Vec::new();
+        let mut removed = false;
+        let (sorted_keys, persisted_snapshot) = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            // Expand match set across all live listeners matching any target key.
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for (lid, l) in &guard.listeners {
+                    if evicted_listeners.contains(lid) {
+                        continue;
+                    }
+                    let lkeys = Self::listener_kick_keys(l);
+                    if lkeys.iter().any(|k| all_keys.contains(k)) {
+                        evicted_listeners.push(lid.clone());
+                        for k in lkeys {
+                            if all_keys.insert(k) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for lid in &evicted_listeners {
+                if guard.listeners.remove(lid).is_some() {
+                    removed = true;
+                }
+            }
+
+            let before_targets = guard.targeted_actor_ids.len();
+            guard.targeted_actor_ids.retain(|id| {
+                !crate::hub_ops::normalize_kick_key(id)
+                    .iter()
+                    .any(|k| all_keys.contains(k))
+            });
+            if guard.targeted_actor_ids.len() != before_targets {
+                removed = true;
+            }
+
+            // Collect and mark active present socket handles for immediate disconnect.
+            let mut remaining_handles = Vec::with_capacity(guard.active_presents.len());
+            for handle in guard.active_presents.drain(..) {
+                if handle.keys.iter().any(|k| all_keys.contains(k)) {
+                    handle.kicked.store(true, Ordering::Release);
+                    for k in &handle.keys {
+                        all_keys.insert(k.clone());
+                    }
+                    evicted_handles.push(handle);
+                } else {
+                    remaining_handles.push(handle);
+                }
+            }
+            guard.active_presents = remaining_handles;
+
+            // Merge with any overlapping existing kicked entries so records stay deduplicated.
+            let mut retained_entries = Vec::with_capacity(guard.kicked_actors.len());
+            for existing in guard.kicked_actors.drain(..) {
+                if crate::hub_ops::kicked_entry_matches_keys(&existing, &all_keys) {
+                    if let Some(arr) = existing.get("keys").and_then(|v| v.as_array()) {
+                        for kv in arr {
+                            if let Some(s) = kv.as_str() {
+                                for k in crate::hub_ops::normalize_kick_key(s) {
+                                    all_keys.insert(k);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    retained_entries.push(existing);
+                }
+            }
+            let mut sorted_keys: Vec<String> = all_keys.into_iter().collect();
+            sorted_keys.sort();
+            retained_entries.push(json!({
+                "actor_id": primary_id,
+                "keys": sorted_keys,
+                "kicked_at": now_iso_utc(),
+            }));
+            guard.kicked_actors = retained_entries;
+            (sorted_keys, guard.kicked_actors.clone())
+        };
+
+        let disconnected_sockets = evicted_handles.len();
+        #[cfg(unix)]
+        for handle in evicted_handles {
+            if let Some(stream) = handle.stream {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        #[cfg(not(unix))]
+        drop(evicted_handles);
+
+        if let Ok(_io) = self.rules_io_lock.lock() {
+            let _ = crate::hub_ops::kicked_actors_save_file(
+                &self.kicked_actors_path(),
+                &persisted_snapshot,
+            );
+        }
+        self.invalidate_discovered_actors_cache();
+        self.broadcast_ws(&json!({
+            "type": "actor:kicked",
+            "actor_id": primary_id,
+            "keys": sorted_keys,
+            "disconnected_sockets": disconnected_sockets,
+        }));
+
+        json!({
+            "ok": true,
+            "actor_id": primary_id,
+            "kicked": true,
+            "left": true,
+            "removed": removed || disconnected_sockets > 0,
+            "disconnected_sockets": disconnected_sockets,
+            "blocked_keys": sorted_keys,
+        })
+    }
+
+    pub fn unkick_actor(&self, req: &Map<String, Value>) -> Value {
+        let req_keys = crate::hub_ops::kicked_req_keys(req, None);
+        if req_keys.is_empty() {
+            return json!({
+                "ok": false,
+                "error": "unkick/reinvite requires actor_id, client, name, or thread_id",
+            });
+        }
+        let primary_id = ["actor_id", "id", "client", "name", "thread_id", "session_id"]
+            .iter()
+            .find_map(|field| {
+                req.get(*field)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(&req_keys[0])
+            .to_string();
+        let key_set: HashSet<String> = req_keys.into_iter().collect();
+
+        let (removed_count, persisted_snapshot) = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let before = guard.kicked_actors.len();
+            guard
+                .kicked_actors
+                .retain(|entry| !crate::hub_ops::kicked_entry_matches_keys(entry, &key_set));
+            let removed = before.saturating_sub(guard.kicked_actors.len());
+            (removed, guard.kicked_actors.clone())
+        };
+
+        if removed_count > 0 {
+            if let Ok(_io) = self.rules_io_lock.lock() {
+                let _ = crate::hub_ops::kicked_actors_save_file(
+                    &self.kicked_actors_path(),
+                    &persisted_snapshot,
+                );
+            }
+            self.invalidate_discovered_actors_cache();
+            self.broadcast_ws(&json!({
+                "type": "actor:unkicked",
+                "actor_id": primary_id,
+                "removed": removed_count,
+            }));
+        }
+
+        json!({
+            "ok": true,
+            "actor_id": primary_id,
+            "kicked": false,
+            "unkicked": true,
+            "removed": removed_count > 0,
+            "removed_count": removed_count,
+        })
+    }
+
+    pub fn actor_leave(&self, actor_id: &str) -> Value {
+        let trimmed = actor_id.trim();
+        if trimmed.is_empty() {
+            return json!({ "ok": false, "error": "actor_leave requires actor_id" });
+        }
+        let mut req = Map::new();
+        req.insert("actor_id".to_string(), Value::String(trimmed.to_string()));
+        self.kick_actor(&req)
+    }
+
+    pub fn resolve_voice_for_client(&self, client: Option<&str>) -> Option<String> {
+        let data_dir = self.data_dir_resolved();
+        let target = client.map(str::trim).filter(|s| !s.is_empty())?;
+        // 1. Check ~/.xdive/voices.json (agents map or top-level)
+        if let Ok(raw) = fs::read_to_string(data_dir.join("voices.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(voice) = v
+                    .get("agents")
+                    .and_then(|a| a.get(target))
+                    .or_else(|| v.get(target))
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    return Some(voice.to_string());
+                }
+            }
+        }
+        // 2. Check ~/.xdive/seats.json by key or name
+        if let Ok(raw) = fs::read_to_string(data_dir.join("seats.json")) {
+            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+                for (k, row) in &map {
+                    let name_match = row
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|n| n.eq_ignore_ascii_case(target))
+                        .unwrap_or(false);
+                    if k.eq_ignore_ascii_case(target)
+                        || k.ends_with(target)
+                        || name_match
+                    {
+                        if let Some(v) = row
+                            .get("voice")
+                            .and_then(|x| x.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            return Some(v.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn save_capabilities_preferences(&self, req: &Map<String, Value>) -> Value {
+        let path = self.data_dir_resolved().join("capabilities-settings.json");
+        let mut doc: Map<String, Value> = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        for key in [
+            "voice_transport_mode",
+            "livestream_camera_quiet_mode",
+            "enabled_nuance_scorers",
+            "long_horizon_fts5_enabled",
+            "remember_quiet_turns",
+            "coordinator_voice_engine_id",
+        ] {
+            if let Some(v) = req.get(key) {
+                doc.insert(key.to_string(), v.clone());
+            }
+        }
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&Value::Object(doc.clone())) {
+            let _ = fs::write(&path, text);
+        }
+        if let Some(ve) = req
+            .get("coordinator_voice_engine_id")
+            .or_else(|| req.get("voice_transport_mode"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            let mut patch = Map::new();
+            patch.insert("voice_engine_id".to_string(), Value::String(ve.to_string()));
+            let _ = self.update_coordinator(&patch);
+        }
+        json!({ "ok": true, "preferences": Value::Object(doc) })
+    }
+
+    pub fn save_profile_field(&self, field: &str, req: &Map<String, Value>) -> Value {
+        let dir = self.data_dir_resolved();
+        let path = dir.join(format!("profile-{field}.json"));
+        let _ = fs::create_dir_all(&dir);
+        let payload = Value::Object(req.clone());
+        if let Ok(text) = serde_json::to_string_pretty(&payload) {
+            let _ = fs::write(&path, text);
+        }
+        json!({ "ok": true, "field": field, "saved": true })
+    }
+
+    pub fn space_layer_control_op(&self, op: &str, req: &Map<String, Value>) -> Value {
+        let dir = self.data_dir_resolved();
+        let _ = fs::create_dir_all(&dir);
+        match op {
+            "space_layer_publish" => {
+                if let Some(item) = req.get("item").and_then(|v| v.as_object()) {
+                    let item_id = item
+                        .get("item_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("layer-item")
+                        .to_string();
+                    let layer_id = item
+                        .get("layer_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("default")
+                        .to_string();
+                    let path = dir.join("space-layers.json");
+                    let mut store: Map<String, Value> = fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        .and_then(|v| v.as_object().cloned())
+                        .unwrap_or_default();
+                    store.insert(item_id.clone(), Value::Object(item.clone()));
+                    if let Ok(text) = serde_json::to_string_pretty(&Value::Object(store)) {
+                        let _ = fs::write(&path, text);
+                    }
+                    return json!({
+                        "ok": true,
+                        "published": true,
+                        "item_id": item_id,
+                        "layer_id": layer_id,
+                    });
+                }
+                json!({ "ok": true, "published": false })
+            }
+            "space_layer_grant" | "space_layer_revoke" => {
+                let path = dir.join("space-layer-grants.json");
+                let mut grants: Map<String, Value> = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                let actor = req
+                    .get("actor_id")
+                    .or_else(|| req.get("grantee_actor_id"))
+                    .or_else(|| req.get("requester_actor_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("actor:local")
+                    .to_string();
+                let space_id = req
+                    .get("space_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default")
+                    .to_string();
+                let key = format!("{space_id}:{actor}");
+                if op == "space_layer_grant" {
+                    grants.insert(key, Value::Object(req.clone()));
+                } else {
+                    grants.remove(&key);
+                }
+                if let Ok(text) = serde_json::to_string_pretty(&Value::Object(grants)) {
+                    let _ = fs::write(&path, text);
+                }
+                json!({ "ok": true, "op": op, "space_id": space_id, "actor_id": actor })
+            }
+            "space_layer_sync" => {
+                let path = dir.join("space-layers.json");
+                let store: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .unwrap_or_else(|| json!({}));
+                json!({ "ok": true, "items": store })
+            }
+            _ => json!({ "ok": true, "op": op }),
+        }
+    }
+
+    fn discover_local_actors_cached(&self) -> Vec<Value> {
+        if cfg!(test)
+            || std::env::var("XDIVE_DISABLE_HOST_DISCOVERY").as_deref() == Ok("1")
+        {
+            return Vec::new();
+        }
+        let Some(ref ad) = self.engines.actor_discovery else {
+            return Vec::new();
+        };
+        if let Ok(cache) = self.discovered_actors_cache.lock() {
+            if let Some(ts) = cache.0 {
+                if ts.elapsed() < std::time::Duration::from_millis(2000) {
+                    return cache.1.clone();
+                }
+            }
+        }
+
+        let mut roots: Vec<String> = Vec::new();
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let agy_base = home
+                .join(".t3")
+                .join("userdata")
+                .join("providers")
+                .join("antigravity");
+            if let Ok(rd) = fs::read_dir(&agy_base) {
+                for entry in rd.flatten() {
+                    let brain = entry.path().join("antigravity-acp").join("brain");
+                    if brain.is_dir() {
+                        roots.push(brain.display().to_string());
+                    }
+                }
+            }
+            let gemini_brain = home.join(".gemini").join("antigravity").join("brain");
+            if gemini_brain.is_dir() {
+                roots.push(gemini_brain.display().to_string());
+            }
+        }
+        roots.sort();
+        roots.dedup();
+
+        let wall_now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let mono_now = self.monotonic_s();
+
+        // Collect raw discovered rows from BOTH Antigravity brain dirs AND live host CLI/IDE processes
+        // (Claude Code, Codex, Cursor, OpenCode, Windsurf, T3 Code, Aider, Gemini) via State-2 libactor_discovery.dylib!
+        let mut raw_rows: Vec<Value> = Vec::new();
+        if !roots.is_empty() {
+            let req = json!({
+                "roots": roots,
+                "wall_now": wall_now,
+                "mono_now": mono_now,
+                "active_window_s": 1800.0,
+                "working_window_s": 180.0,
+                "parent_tail_bytes": 1_048_576,
+            });
+            if let Ok(resp) = ad.discover_antigravity(&req) {
+                if let Some(arr) = resp.get("actors").and_then(|v| v.as_array()) {
+                    raw_rows.extend(arr.iter().cloned());
+                }
+            }
+        }
+
+        // State-2 B-37: Invoke libactor_discovery.dylib `filter_processes` across live `ps` output!
+        if let Ok(ps_out) = std::process::Command::new("ps")
+            .args(["-axo", "pid=,stat=,pcpu=,command="])
+            .output()
+        {
+            if ps_out.status.success() {
+                let text = String::from_utf8_lossy(&ps_out.stdout);
+                let mut procs: Vec<Value> = Vec::new();
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let mut parts = trimmed.splitn(4, char::is_whitespace);
+                    let pid = parts.next().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
+                    let rest = trimmed.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
+                    let mut sp = rest.splitn(3, char::is_whitespace);
+                    let stat = sp.next().unwrap_or("").trim();
+                    let rest2 = rest.strip_prefix(stat).unwrap_or("").trim_start();
+                    let mut sp2 = rest2.splitn(2, char::is_whitespace);
+                    let pcpu = sp2.next().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0);
+                    let cmd = sp2.next().unwrap_or("").trim();
+                    if pid > 0 && !cmd.is_empty() {
+                        procs.push(json!({
+                            "pid": pid,
+                            "stat": stat,
+                            "cpu_pct": pcpu,
+                            "command": cmd,
+                        }));
+                    }
+                }
+                // Load ALL harnesses dynamically from the open DATA registry (`harnesses.json` via `byo_list_harnesses`)
+                // — ZERO hardcoded closed harness lists!
+                let harness_catalog: Value = crate::byo::dispatch_byo_op("byo_list_harnesses", &json!({}))
+                    .and_then(|resp| {
+                        resp.get("result")
+                            .and_then(|r| r.get("harnesses"))
+                            .or_else(|| resp.get("harnesses"))
+                            .and_then(|h| h.as_array())
+                            .map(|arr| {
+                                let mapped: Vec<Value> = arr
+                                    .iter()
+                                    .filter_map(|h| {
+                                        let id = h.get("id").and_then(|v| v.as_str())?;
+                                        let binaries = h
+                                            .get("binaries")
+                                            .and_then(|v| v.as_array())
+                                            .cloned()
+                                            .or_else(|| {
+                                                h.get("binary")
+                                                    .and_then(|v| v.as_str())
+                                                    .map(|b| vec![Value::String(b.to_string())])
+                                            })
+                                            .unwrap_or_default();
+                                        if binaries.is_empty() {
+                                            return None;
+                                        }
+                                        Some(json!({
+                                            "id": id,
+                                            "name": h.get("name").and_then(|v| v.as_str()).unwrap_or(id),
+                                            "provider": h.get("provider").and_then(|v| v.as_str()).unwrap_or(id),
+                                            "binaries": binaries,
+                                            "ephemeral_flags": h.get("ephemeral_flags").cloned().unwrap_or_else(|| json!([])),
+                                            "session_flags": h.get("session_flags").cloned().unwrap_or_else(|| json!([])),
+                                            "cwd_flags": h.get("cwd_flags").cloned().unwrap_or_else(|| json!([])),
+                                        }))
+                                    })
+                                    .collect();
+                                Value::Array(mapped)
+                            })
+                    })
+                    .unwrap_or_else(|| Value::Array(Vec::new()));
+                let proc_req = json!({
+                    "processes": procs,
+                    "harness_catalog": harness_catalog,
+                    "own_pid": std::process::id() as i64,
+                    "mono_now": mono_now,
+                    "working_window_s": 180.0,
+                });
+                if let Ok(proc_resp) = ad.filter_processes(&proc_req) {
+                    if let Some(arr) = proc_resp.get("actors").and_then(|v| v.as_array()) {
+                        raw_rows.extend(arr.iter().cloned());
+                    }
+                }
+            }
+        }
+
+        // State-2 B-38: Assign permanent human names, BLAKE3 avatar_seeds & distinct voices
+        // using canonical `~/.xdive/seat-names.json` + `~/.xdive/seats.json` via `libseat_assigner.dylib`
+        // with live voices fetched dynamically from local voice server (ZERO hardcoded voice list)!
+        let data_dir = self.data_dir_resolved();
+        let seats_path = data_dir.join("seats.json");
+        let names_path = data_dir.join("seat-names.json");
+        let mut seats_map: Map<String, Value> = fs::read_to_string(&seats_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let seat_names_list: Vec<Value> = fs::read_to_string(&names_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("names").and_then(|n| n.as_array()).cloned())
+            .unwrap_or_default();
+        let voice_specs: Vec<Value> = self
+            .voice_runtime()
+            .fast_reply()
+            .fetch_voices()
+            .into_iter()
+            .filter_map(|v| {
+                let id = v.get("id").and_then(|x| x.as_str())?;
+                let lower = id.to_lowercase();
+                let sex = if lower.contains("af_") || lower.contains("bf_") || lower.contains("female") {
+                    "female"
+                } else if lower.contains("am_") || lower.contains("bm_") || lower.contains("male") {
+                    "male"
+                } else {
+                    ""
+                };
+                Some(json!({ "id": id, "sex": sex }))
+            })
+            .collect();
+
+        let live_keys: Vec<String> = raw_rows
+            .iter()
+            .filter_map(|r| {
+                r.get("session_id")
+                    .and_then(|v| v.as_str())
+                    .map(|sid| format!("session:{sid}"))
+                    .or_else(|| r.get("id").and_then(|v| v.as_str()).map(String::from))
+            })
+            .collect();
+
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut discovered: Vec<Value> = Vec::new();
+        for row in &raw_rows {
+            let Some(obj) = row.as_object() else { continue };
+            let id = obj.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if id.is_empty() || !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            let session_id_str = obj
+                .get("session_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty());
+            let seat_key = session_id_str
+                .map(|sid| format!("session:{sid}"))
+                .unwrap_or_else(|| format!("client:{id}"));
+            let provider = obj
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or("antigravity")
+                .to_string();
+            let raw_name = obj
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&provider)
+                .to_string();
+            let working_on_str = obj
+                .get("working_on")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            let (seat_name, seat_voice, avatar_seed) = if let Some(ref sa) = self.engines.seat_assigner {
+                let sa_req = json!({
+                    "key": seat_key,
+                    "seats": Value::Object(seats_map.clone()),
+                    "names": seat_names_list,
+                    "voices": voice_specs,
+                    "live": live_keys,
+                    "provider": provider,
+                    "hint": raw_name,
+                    "working_on": working_on_str,
+                    "store_path": seats_path.display().to_string(),
+                });
+                match sa.assign(&sa_req) {
+                    Ok(resp) => {
+                        let ck = resp
+                            .get("canonical_key")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&seat_key)
+                            .to_string();
+                        if let Some(seat_obj) = resp.get("seat").and_then(|v| v.as_object()) {
+                            seats_map.insert(ck, Value::Object(seat_obj.clone()));
+                            let n = seat_obj
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(&raw_name)
+                                .to_string();
+                            let v = seat_obj
+                                .get("voice")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .map(String::from);
+                            let av = seat_obj
+                                .get("avatar_seed")
+                                .and_then(|v| v.as_str())
+                                .map(String::from);
+                            (n, v, av)
+                        } else {
+                            (raw_name.clone(), None, None)
+                        }
+                    }
+                    Err(_) => (raw_name.clone(), None, None),
+                }
+            } else {
+                (raw_name.clone(), None, None)
+            };
+
+            let status = obj
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("idle")
+                .to_string();
+            let ephemeral = obj.get("ephemeral").and_then(|v| v.as_bool()).unwrap_or(false);
+            let working_on = obj.get("working_on").cloned().unwrap_or(Value::Null);
+            let where_map = obj.get("where_map").cloned().unwrap_or_else(|| json!({}));
+            let session_id = obj.get("session_id").cloned().unwrap_or(Value::Null);
+            let source = obj
+                .get("source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("antigravity")
+                .to_string();
+            let is_working = status == "working";
+            let on_call = obj
+                .get("on_call")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(is_working);
+            discovered.push(json!({
+                "id": id,
+                "client": id,
+                "seat_key": seat_key,
+                "name": seat_name,
+                "chosen": seat_name,
+                "given": seat_name,
+                "voice": seat_voice,
+                "avatar_seed": avatar_seed,
+                "kind": provider,
+                "provider": provider,
+                "status": status,
+                "ephemeral": ephemeral,
+                "on_call": on_call,
+                "speaking": false,
+                "present": if is_working { 1 } else { 0 },
+                "held": is_working,
+                "working_on": working_on,
+                "where": where_map,
+                "session_id": session_id,
+                "source": source,
+            }));
+        }
+
+        if let Ok(mut cache) = self.discovered_actors_cache.lock() {
+            *cache = (Some(Instant::now()), discovered.clone());
+        }
+        discovered
+    }
+}
+
+impl DaemonState {
 
     fn pure_active_listener_ids(&self, listeners: &BTreeMap<String, Listener>, now_s: f64) -> Vec<String> {
         let mut out = Vec::new();
@@ -1942,9 +3923,358 @@ impl DaemonState {
         json!({
             "ok": true,
             "mailbox": self.mailbox_state(chat),
-            "active_spawns": [],
+            "active_spawns": crate::wake::list_active_spawns(false),
             "open_sessions": open_sessions,
         })
+    }
+
+    /// Direct raw wrapper for `libwake_hearing_engine.dylib` `wake_mailbox_op_json` (with fallback).
+    pub fn wake_mailbox_raw(&self, req: &Value) -> Value {
+        wake_mailbox_call(&self.engines.wake_hearing, req)
+    }
+
+    /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map)` across
+    /// connected MCP listeners AND discovered local CLI/IDE actors.
+    pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>) {
+        let wanted = target.trim();
+        let wanted_lc = wanted.to_ascii_lowercase();
+        let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+        let actors_val = self.list_actors(None);
+        if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
+            for row in arr {
+                let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let name = row.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                let client = row.get("client").and_then(|v| v.as_str()).unwrap_or("");
+                if id == wanted
+                    || client == wanted
+                    || id.eq_ignore_ascii_case(&wanted_lc)
+                    || name.eq_ignore_ascii_case(&wanted_lc)
+                {
+                    let where_map = crate::wake::where_for_actor(
+                        row.get("where"),
+                        row.get("session_id").and_then(|v| v.as_str()),
+                        row.get("harness_id")
+                            .or_else(|| row.get("kind"))
+                            .and_then(|v| v.as_str()),
+                        row.get("provider").and_then(|v| v.as_str()),
+                        &rules,
+                        &catalog,
+                    );
+                    return (id.to_string(), name.to_string(), where_map);
+                }
+            }
+        }
+        (wanted.to_string(), wanted.to_string(), Map::new())
+    }
+
+    /// B-39: Wake or steer one or more target actors by spawning their DATA-resolved CLI command
+    /// (`claude --resume`, `codex exec resume`, `agy --conversation`, `t3 thread send`, etc.)
+    /// asynchronously on background threads backed by `WorkerMailbox` coalescing.
+    pub fn dispatch_wake_or_steer(
+        &self,
+        targets: &[String],
+        text: &str,
+        modality: &str,
+    ) -> Vec<Value> {
+        let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+        let run_limit_s = rules
+            .get("run_limit_s")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(600)
+            .clamp(5, 1800);
+        let sp = crate::wake::search_path(None, &rules);
+        let mut receipts: Vec<Value> = Vec::new();
+
+        for raw_target in targets {
+            if self.is_actor_kicked(raw_target) {
+                receipts.push(json!({
+                    "actor_id": raw_target,
+                    "mode": "skipped_kicked",
+                    "kicked": true,
+                    "reason": "kicked",
+                }));
+                continue;
+            }
+            let (actor_id, display_name, where_map) = self.resolve_actor_where(raw_target);
+            let mut post_keys = vec![actor_id.clone(), display_name.clone()];
+            for field in ["thread_id", "session_id", "client", "id"] {
+                if let Some(s) = where_map.get(field).and_then(|v| v.as_str()) {
+                    post_keys.push(s.to_string());
+                }
+            }
+            if {
+                let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+                crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &post_keys)
+            } {
+                receipts.push(json!({
+                    "actor_id": actor_id,
+                    "mode": "skipped_kicked",
+                    "kicked": true,
+                    "reason": "kicked",
+                }));
+                continue;
+            }
+            if where_map.is_empty() {
+                receipts.push(json!({
+                    "actor_id": actor_id,
+                    "mode": "inbox_only",
+                    "reason": "no_where_route",
+                }));
+                continue;
+            }
+            let route = crate::wake::route_for(&where_map, &rules, &catalog, true, None, None);
+            let argv_opt = crate::wake::resolve_command(&where_map, &rules, &catalog, true, None, None);
+            let steer_opt = crate::wake::resolve_steer_command(&where_map, &rules, &catalog, None, None);
+
+            let Some(argv) = argv_opt else {
+                receipts.push(json!({
+                    "actor_id": actor_id,
+                    "mode": "inbox_only",
+                    "reason": "binary_not_found",
+                }));
+                continue;
+            };
+
+            let heard = json!({
+                "text": text,
+                "modality": modality,
+                "heard_at": format!("{}", now_epoch_ms()),
+            });
+            let words = crate::wake::format_wake_message(
+                &heard,
+                &display_name,
+                Some(false),
+                None,
+                None,
+                None,
+                &rules,
+                None,
+            )
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or(text)
+            .to_string();
+
+            let ok_codes: Vec<i32> = route
+                .as_ref()
+                .and_then(|r| r.get("ok_exit_codes"))
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_i64().map(|n| n as i32)).collect())
+                .filter(|v: &Vec<i32>| !v.is_empty())
+                .unwrap_or_else(|| vec![0]);
+            let blocks_until_complete = route
+                .as_ref()
+                .and_then(|r| r.get("blocks_until_turn_complete"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+
+            let scoped = self.scoped_chat(&actor_id);
+            {
+                let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+                guard.known_chats.insert(actor_id.clone());
+            }
+            let mb = self.wake_mailbox_raw(&json!({
+                "op": "enqueue_or_dispatch",
+                "chat": scoped,
+                "words": words,
+                "argv": argv,
+                "now_ms": now_epoch_ms(),
+                "has_steer": steer_opt.is_some(),
+                "max_chars": 8000,
+                "include_monotonic_offsets": true,
+            }));
+            let action = mb
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("dispatch")
+                .to_string();
+
+            if action == "coalesced" {
+                receipts.push(json!({
+                    "actor_id": actor_id,
+                    "mode": "coalesced",
+                }));
+                continue;
+            }
+
+            let launch_argv = if action == "steer" {
+                steer_opt.clone().unwrap_or_else(|| argv.clone())
+            } else {
+                mb.get("argv")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_else(|| argv.clone())
+            };
+            let launch_words = mb
+                .get("words")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&words)
+                .to_string();
+
+            let wake_bg = self.engines.wake_hearing.clone();
+            let scoped_bg = scoped.clone();
+            let sp_bg = sp.clone();
+            let is_steer = action == "steer";
+            let argv_snap = launch_argv.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("xdive-wake-{}", actor_id.chars().take(16).collect::<String>()))
+                .spawn(move || {
+                    let mut todo_argv = launch_argv;
+                    let mut todo_words = Some(launch_words);
+                    while let Some(w) = todo_words.take() {
+                        let res = crate::wake::run_subprocess_once(
+                            &todo_argv,
+                            Some(&w),
+                            std::time::Duration::from_secs(run_limit_s),
+                            Some(&sp_bg),
+                        );
+                        let failed: Option<String> = if let Some(se) = res.spawn_error {
+                            Some(se)
+                        } else if res.timed_out {
+                            Some(format!("wake timed out after {run_limit_s}s"))
+                        } else if !res.exit_code.map(|c| ok_codes.contains(&c)).unwrap_or(false) {
+                            Some(crate::wake::format_short_error(
+                                &format!("exit {}", res.exit_code.unwrap_or(-1)),
+                                Some(&res.stderr),
+                                Some(&res.stdout),
+                            ))
+                        } else {
+                            None
+                        };
+                        if is_steer {
+                            break;
+                        }
+                        let step = wake_mailbox_call(
+                            &wake_bg,
+                            &json!({
+                                "op": "finish_dispatch_and_next",
+                                "chat": scoped_bg,
+                                "now_ms": now_epoch_ms(),
+                                "failed": failed,
+                                "blocks_until_turn_complete": blocks_until_complete,
+                                "include_monotonic_offsets": true,
+                            }),
+                        );
+                        if step.get("action").and_then(|v| v.as_str()) == Some("dispatch_next") {
+                            if let Some(next_w) = step.get("words").and_then(|v| v.as_str()) {
+                                todo_words = Some(next_w.to_string());
+                            }
+                            if let Some(next_a) = step.get("argv").and_then(|v| v.as_array()) {
+                                let parsed: Vec<String> = next_a
+                                    .iter()
+                                    .filter_map(|x| x.as_str().map(String::from))
+                                    .collect();
+                                if !parsed.is_empty() {
+                                    todo_argv = parsed;
+                                }
+                            }
+                        }
+                    }
+                });
+
+            receipts.push(json!({
+                "actor_id": actor_id,
+                "mode": if is_steer { "steer" } else { "wake" },
+                "argv": argv_snap,
+            }));
+        }
+        receipts
+    }
+
+    /// B-39/B-40: Spawn a new headless parallel worker subprocess (`claude --print`, `codex exec`, `t3 thread start`, etc.).
+    pub fn spawn_parallel_worker(
+        &self,
+        project: Option<&str>,
+        title: Option<&str>,
+        harness: Option<&str>,
+        words: &str,
+        actor: &str,
+        wait: bool,
+    ) -> Result<Value, DaemonError> {
+        let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+        let argv = crate::wake::resolve_spawn_command(
+            &rules, &catalog, project, title, harness, None, None, None, None, None,
+        )
+        .ok_or_else(|| {
+            DaemonError::BadRequest(
+                "no spawn command configured in wake.json or agent-harnesses.json".to_string(),
+            )
+        })?;
+        let sp = crate::wake::search_path(None, &rules);
+        let spawn_id = crate::wake::next_spawn_id();
+        let started_ms = now_epoch_ms();
+        let _ = crate::wake::spawn_register(
+            spawn_id.clone(),
+            actor.to_string(),
+            harness.map(String::from),
+            started_ms,
+        );
+        let run_limit_s = rules
+            .get("run_limit_s")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(600)
+            .clamp(5, 1800);
+
+        if wait {
+            let res = crate::wake::run_subprocess_once(
+                &argv,
+                Some(words),
+                std::time::Duration::from_secs(run_limit_s.min(60)),
+                Some(&sp),
+            );
+            let fin_ms = now_epoch_ms();
+            if res.spawn_error.is_none() && !res.timed_out && res.exit_code == Some(0) {
+                let tid = crate::wake::parse_spawn_output(&res.stdout).unwrap_or_else(|| spawn_id.clone());
+                let snap = crate::wake::spawn_update(&spawn_id, None, Some("completed"), Some(&tid), None, Some(fin_ms));
+                return Ok(snap.unwrap_or_else(|| json!({ "spawn_id": spawn_id, "thread_id": tid, "status": "completed" })));
+            }
+            let err = res
+                .spawn_error
+                .unwrap_or_else(|| crate::wake::format_short_error("spawn_failed", Some(&res.stderr), Some(&res.stdout)));
+            let _ = crate::wake::spawn_update(&spawn_id, None, Some("failed"), None, Some(&err), Some(fin_ms));
+            return Err(DaemonError::Internal(format!("spawn failed: {err}")));
+        }
+
+        let sid_bg = spawn_id.clone();
+        let words_bg = words.to_string();
+        let argv_bg = argv.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("xdive-spawn-{}", actor.chars().take(16).collect::<String>()))
+            .spawn(move || {
+                let _ = crate::wake::spawn_update(&sid_bg, None, Some("running"), None, None, None);
+                let res = crate::wake::run_subprocess_once(
+                    &argv_bg,
+                    Some(&words_bg),
+                    std::time::Duration::from_secs(run_limit_s),
+                    Some(&sp),
+                );
+                let fin_ms = now_epoch_ms();
+                if res.spawn_error.is_none() && !res.timed_out && res.exit_code == Some(0) {
+                    let tid = crate::wake::parse_spawn_output(&res.stdout);
+                    let _ = crate::wake::spawn_update(
+                        &sid_bg,
+                        None,
+                        Some("completed"),
+                        tid.as_deref(),
+                        None,
+                        Some(fin_ms),
+                    );
+                } else {
+                    let st = if res.timed_out { "timed_out" } else { "failed" };
+                    let err = res.spawn_error.unwrap_or_else(|| {
+                        crate::wake::format_short_error(st, Some(&res.stderr), Some(&res.stdout))
+                    });
+                    let _ = crate::wake::spawn_update(&sid_bg, None, Some(st), None, Some(&err), Some(fin_ms));
+                }
+            });
+
+        Ok(json!({
+            "spawn_id": spawn_id,
+            "thread_id": spawn_id,
+            "status": "starting",
+            "actor": actor,
+            "argv": argv,
+        }))
     }
 
     // ---------------------------------------------------------------- Placed Items (Canonical `libturn_router.dylib` `placed_items_op_json`)
@@ -2276,6 +4606,384 @@ impl DaemonState {
         })
     }
 
+    pub fn sticker_catalog(&self) -> Value {
+        crate::stickers_media::load_sticker_catalog(self)
+    }
+
+    /// Converts a canonical `placed_items_engine` record into the board-item shape expected
+    /// by `screen-layer-host` WebSocket `item:put` events.
+    pub fn placed_item_to_board_event(placed: &Value) -> Value {
+        let id = placed
+            .get("item_id")
+            .or_else(|| placed.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let kind = placed
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("card");
+        let layer_path = placed
+            .get("layer")
+            .or_else(|| placed.get("layer_path"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("overlay");
+        let made_by = placed
+            .get("made_by")
+            .and_then(|v| v.as_str())
+            .unwrap_or("person");
+        let payload = placed
+            .get("payload")
+            .or_else(|| placed.get("data"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let x = placed
+            .get("at")
+            .and_then(|a| a.get("x"))
+            .or_else(|| placed.get("x"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(140.0);
+        let y = placed
+            .get("at")
+            .and_then(|a| a.get("y"))
+            .or_else(|| placed.get("y"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(140.0);
+        let width = payload
+            .get("width")
+            .or_else(|| placed.get("width"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(160.0);
+        let height = payload
+            .get("height")
+            .or_else(|| placed.get("height"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(160.0);
+        let rotation_deg = payload
+            .get("rotation_deg")
+            .or_else(|| placed.get("rotation_deg"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let title = payload
+            .get("title")
+            .or_else(|| placed.get("title"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Sticker");
+        json!({
+            "id": id,
+            "item_id": id,
+            "kind": kind,
+            "layer_path": layer_path,
+            "made_by": made_by,
+            "title": title,
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+            "rotation_deg": rotation_deg,
+            "data": payload,
+        })
+    }
+
+    /// Places a transparent sticker into the canonical `placed_items_engine` store and broadcasts
+    /// live `item:put` sync over WebSocket so every peer in the room sees it immediately.
+    pub fn place_sticker(
+        &self,
+        req: &Map<String, Value>,
+        fallback_actor: &str,
+    ) -> Result<Value, DaemonError> {
+        let incoming_payload = req
+            .get("payload")
+            .or_else(|| req.get("data"))
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+
+        let sticker_id = req
+            .get("sticker_id")
+            .or_else(|| incoming_payload.get("sticker_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        let mut src = req
+            .get("src")
+            .or_else(|| req.get("data_uri"))
+            .or_else(|| req.get("url"))
+            .or_else(|| incoming_payload.get("src"))
+            .or_else(|| incoming_payload.get("data_uri"))
+            .or_else(|| incoming_payload.get("url"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+
+        let mut title = req
+            .get("title")
+            .or_else(|| incoming_payload.get("title"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        let mut width = req
+            .get("width")
+            .or_else(|| incoming_payload.get("width"))
+            .and_then(|v| v.as_f64());
+        let mut height = req
+            .get("height")
+            .or_else(|| incoming_payload.get("height"))
+            .and_then(|v| v.as_f64());
+
+        let mut local_cache_path: Option<String> = None;
+        let mut original_url: Option<String> = None;
+        let mut detected_mime: Option<String> = None;
+        let mut detected_animated: Option<bool> = None;
+
+        // Resolve starter/viral sticker catalog defaults if `sticker_id` was supplied.
+        if src.is_empty() {
+            if let Some(ref sid) = sticker_id {
+                let catalog = self.sticker_catalog();
+                if let Some(list) = catalog.get("stickers").and_then(|v| v.as_array()) {
+                    if let Some(entry) = list.iter().find(|row| {
+                        row.get("id").and_then(|v| v.as_str()) == Some(sid.as_str())
+                            || row.get("slug").and_then(|v| v.as_str()) == Some(sid.as_str())
+                    }) {
+                        if let Some(full) = entry
+                            .get("url")
+                            .or_else(|| entry.get("asset_url"))
+                            .or_else(|| entry.get("data_uri"))
+                            .and_then(|v| v.as_str())
+                        {
+                            src = full.to_string();
+                        }
+                        if let Some(rel_file) = entry.get("file").and_then(|v| v.as_str()) {
+                            if let Some(disk_path) = crate::stickers_media::resolve_catalog_file_on_disk(
+                                &self.discovery_roots_list(),
+                                rel_file,
+                            ) {
+                                local_cache_path = Some(disk_path.to_string_lossy().into_owned());
+                            }
+                        }
+                        if title.is_none() {
+                            title = entry.get("label").and_then(|v| v.as_str()).map(String::from);
+                        }
+                        if width.is_none() {
+                            width = entry
+                                .get("default_size")
+                                .and_then(|s| s.get("width"))
+                                .and_then(|v| v.as_f64());
+                        }
+                        if height.is_none() {
+                            height = entry
+                                .get("default_size")
+                                .and_then(|s| s.get("height"))
+                                .and_then(|v| v.as_f64());
+                        }
+                        if let Some(m) = entry.get("mime").and_then(|v| v.as_str()) {
+                            detected_mime = Some(m.to_string());
+                        }
+                        if let Some(a) = entry.get("animated").and_then(|v| v.as_bool()) {
+                            detected_animated = Some(a);
+                        }
+                    }
+                }
+            }
+        }
+
+        let src_lower = src.to_ascii_lowercase();
+        let src_ok = src_lower.starts_with("data:image/")
+            || src_lower.starts_with("https://")
+            || src_lower.starts_with("http://")
+            || src.starts_with('/')
+            || src_lower.starts_with("blob:");
+        if !src_ok {
+            return Err(DaemonError::BadRequest(
+                "sticker requires a valid image src (data:image/*, http(s)://, or catalog sticker_id).".to_string(),
+            ));
+        }
+
+        // Automatically download & BLAKE3-cache remote http(s) GIF/meme/sticker URLs locally
+        // so desktop & WebView playback has zero CORS or network flakiness.
+        if crate::stickers_media::is_remote_http_url(&src) {
+            let cached = crate::stickers_media::cache_remote_media_url(self, &src)?;
+            original_url = Some(cached.original_url);
+            local_cache_path = Some(cached.local_path.to_string_lossy().into_owned());
+            src = cached.asset_url;
+            detected_mime = Some(cached.mime);
+            detected_animated = Some(cached.animated);
+            if width.is_none() || height.is_none() {
+                if let (Some(nw), Some(nh)) = (cached.width, cached.height) {
+                    if nw > 0 && nh > 0 {
+                        let max_edge = 220.0_f64;
+                        let scale = (max_edge / (nw.max(nh) as f64)).min(1.0);
+                        let fw = ((nw as f64) * scale).clamp(72.0, 260.0);
+                        let fh = ((nh as f64) * scale).clamp(72.0, 260.0);
+                        if width.is_none() {
+                            width = Some(fw.round());
+                        }
+                        if height.is_none() {
+                            height = Some(fh.round());
+                        }
+                    }
+                }
+            }
+        }
+
+        let x = req
+            .get("at")
+            .and_then(|a| a.get("x"))
+            .or_else(|| req.get("x"))
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .unwrap_or(180.0);
+        let y = req
+            .get("at")
+            .and_then(|a| a.get("y"))
+            .or_else(|| req.get("y"))
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .unwrap_or(180.0);
+        let clamped_w = width.filter(|v| v.is_finite()).unwrap_or(168.0).clamp(36.0, 960.0);
+        let clamped_h = height.filter(|v| v.is_finite()).unwrap_or(168.0).clamp(36.0, 960.0);
+        let rotation_deg = req
+            .get("rotation_deg")
+            .or_else(|| incoming_payload.get("rotation_deg"))
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let mime = detected_mime
+            .or_else(|| {
+                req.get("mime")
+                    .or_else(|| incoming_payload.get("mime"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| {
+                let sl = src.to_ascii_lowercase();
+                if sl.starts_with("data:image/gif") || sl.ends_with(".gif") {
+                    "image/gif".to_string()
+                } else if sl.starts_with("data:image/webp") || sl.ends_with(".webp") {
+                    "image/webp".to_string()
+                } else if sl.ends_with(".jpg") || sl.ends_with(".jpeg") {
+                    "image/jpeg".to_string()
+                } else {
+                    "image/png".to_string()
+                }
+            });
+        let animated = detected_animated
+            .or_else(|| {
+                req.get("animated")
+                    .or_else(|| incoming_payload.get("animated"))
+                    .and_then(|v| v.as_bool())
+            })
+            .unwrap_or_else(|| mime.eq_ignore_ascii_case("image/gif"));
+        let media_kind = req
+            .get("media_kind")
+            .or_else(|| incoming_payload.get("media_kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| if animated { "gif" } else { "sticker" })
+            .to_string();
+
+        let mut payload = incoming_payload;
+        payload.insert("src".to_string(), Value::String(src));
+        if let Some(lp) = local_cache_path {
+            payload.insert("local_cache_path".to_string(), Value::String(lp));
+        }
+        if let Some(orig) = original_url {
+            payload.insert("original_url".to_string(), Value::String(orig));
+        }
+        payload.insert(
+            "title".to_string(),
+            Value::String(title.unwrap_or_else(|| "Sticker".to_string())),
+        );
+        payload.insert("width".to_string(), json!(clamped_w));
+        payload.insert("height".to_string(), json!(clamped_h));
+        payload.insert("rotation_deg".to_string(), json!(rotation_deg));
+        payload.insert("transparent".to_string(), Value::Bool(true));
+        payload.insert("animated".to_string(), Value::Bool(animated));
+        payload.insert("media_kind".to_string(), Value::String(media_kind));
+        payload.insert("mime".to_string(), Value::String(mime));
+        for caption_key in ["meme_top", "meme_bottom"] {
+            if let Some(txt) = req.get(caption_key).and_then(|v| v.as_str()) {
+                if !txt.trim().is_empty() {
+                    payload.insert(caption_key.to_string(), Value::String(txt.trim().to_string()));
+                }
+            }
+        }
+        if let Some(sid) = sticker_id {
+            payload.insert("sticker_id".to_string(), Value::String(sid));
+        }
+
+        let space = req
+            .get("space")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("screen");
+        let layer = req
+            .get("layer")
+            .or_else(|| req.get("layer_path"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("overlay");
+        let persistence = req
+            .get("persistence")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("persistent");
+
+        let mut put_req = Map::new();
+        if let Some(id) = req
+            .get("item_id")
+            .or_else(|| req.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            put_req.insert("item_id".to_string(), Value::String(id.to_string()));
+        }
+        put_req.insert("space".to_string(), Value::String(space.to_string()));
+        put_req.insert("item_kind".to_string(), Value::String("sticker".to_string()));
+        put_req.insert("kind".to_string(), Value::String("sticker".to_string()));
+        put_req.insert("layer".to_string(), Value::String(layer.to_string()));
+        put_req.insert("persistence".to_string(), Value::String(persistence.to_string()));
+        if let Some(made_by) = req
+            .get("made_by")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            put_req.insert("made_by".to_string(), Value::String(made_by.to_string()));
+        }
+        put_req.insert("at".to_string(), json!({ "x": x, "y": y }));
+        put_req.insert("payload".to_string(), Value::Object(payload));
+
+        let res = self.put_placed_item(&put_req, fallback_actor)?;
+        if let Some(placed) = res.get("placed") {
+            let board_item = Self::placed_item_to_board_event(placed);
+            self.broadcast_ws(&json!({ "type": "item:put", "item": board_item }));
+        }
+        Ok(res)
+    }
+
+    pub fn delete_sticker(&self, item_id: &str) -> Result<Value, DaemonError> {
+        let iid = item_id.trim();
+        if iid.is_empty() {
+            return Err(DaemonError::BadRequest("item_id is required".to_string()));
+        }
+        let mut filt = Map::new();
+        filt.insert("item_id".to_string(), Value::String(iid.to_string()));
+        let res = self.clear_placed_items(&filt);
+        let removed = res.get("removed").and_then(|v| v.as_u64()).unwrap_or(0);
+        if removed > 0 {
+            self.broadcast_ws(&json!({ "type": "item:remove", "id": iid }));
+        }
+        Ok(res)
+    }
+
     // ---------------------------------------------------------------- Decisions & Auto-Approve Rules
 
     pub fn list_auto_approve_rules(&self) -> Vec<AutoApproveRule> {
@@ -2519,6 +5227,83 @@ impl DaemonState {
         }))
     }
 
+    /// Deterministic computer-use safety gate via `libaction_gate.dylib` (`action_gate_eval_json`).
+    /// Fail-closed: if the dylib is absent, returns `confirm` so mutating actions never bypass review.
+    pub fn evaluate_action_gate(&self, gate_req: &Value) -> Result<Value, DaemonError> {
+        if let Some(gate) = &self.engines.action_gate {
+            return gate
+                .eval_gate(gate_req)
+                .map_err(|e| DaemonError::Internal(format!("action_gate_eval ffi error: {e}")));
+        }
+        Ok(json!({
+            "verdict": {
+                "action": "confirm",
+                "reason": "action_gate_dylib_unavailable",
+                "risk": 1.0,
+                "backend": "fallback_fail_closed",
+                "fast": false,
+            },
+            "confirmation_tier": "standard",
+            "closes_reason": Value::Null,
+        }))
+    }
+
+    /// Zero-bypass 3-state (`auto | ask | off`) tool policy evaluator via `libaction_gate.dylib`
+    /// (`evaluate_tool_policy_json`). Fail-closed when dylib is absent: read-only tools allow,
+    /// mutating tools require confirmation (`ask`), and tainted unverified mutating tools deny (`off`).
+    pub fn evaluate_tool_policy(&self, policy_req: &Value) -> Result<Value, DaemonError> {
+        if let Some(gate) = &self.engines.action_gate {
+            if gate.evaluate_tool_policy_json.is_some() {
+                return gate.eval_tool_policy(policy_req).map_err(|e| {
+                    DaemonError::Internal(format!("evaluate_tool_policy ffi error: {e}"))
+                });
+            }
+        }
+        let mutating = policy_req
+            .get("mutating")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| {
+                policy_req
+                    .get("verb")
+                    .and_then(|v| v.as_str())
+                    .map(|v| !v.eq_ignore_ascii_case("read_only"))
+                    .unwrap_or(true)
+            });
+        let has_taint = policy_req
+            .get("taint_sources")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        let speaker_verified = policy_req
+            .get("speaker_verified")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let avail = policy_req
+            .get("availability_state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("open")
+            .to_ascii_lowercase();
+        let (decision, reason) = if mutating && (avail == "dnd" || avail == "lock") {
+            ("off", format!("blocked while availability_state={avail}"))
+        } else if mutating && has_taint && !speaker_verified {
+            (
+                "off",
+                "mutating tool denied under untrusted taint without verified owner speaker".to_string(),
+            )
+        } else if mutating {
+            ("ask", "action_gate_dylib_unavailable_fail_closed".to_string())
+        } else {
+            ("auto", "read_only_allowed".to_string())
+        };
+        Ok(json!({
+            "decision": decision,
+            "matched_rule_id": Value::Null,
+            "budget_remaining": {},
+            "reason": reason,
+            "elapsed_us": 1,
+        }))
+    }
+
     /// Direct Decide-Once policy op pass-through (`compile` | `evaluate` | `drop` | `list`)
     /// to canonical `libaction_gate.dylib` (`auto_approve_op_json`).
     pub fn policy_op(&self, req: &Value) -> Result<Value, DaemonError> {
@@ -2532,6 +5317,7 @@ impl DaemonState {
     }
 
     pub fn put_decision(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        self.coordinator.note_workspace_activity();
         let dec_id = req
             .get("decision_id")
             .and_then(|v| v.as_str())
@@ -2687,7 +5473,14 @@ impl DaemonState {
             guard
                 .decisions
                 .values()
-                .filter(|d| status_filter.map_or(true, |s| d.status == s))
+                .filter(|d| match status_filter {
+                    None => true,
+                    Some("pending") => {
+                        d.chosen_id.is_none()
+                            && matches!(d.status.as_str(), "pending" | "open" | "")
+                    }
+                    Some(s) => d.status == s,
+                })
                 .cloned()
                 .collect()
         };
@@ -2696,6 +5489,77 @@ impl DaemonState {
             "ok": true,
             "decisions": decisions,
             "auto_approve_rules": rules,
+        })
+    }
+
+    pub fn delete_decision(&self, decision_id: &str) -> Result<Value, DaemonError> {
+        let needle = decision_id.trim();
+        if needle.is_empty() {
+            return Err(DaemonError::BadRequest("decision_id required".to_string()));
+        }
+        let removed = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(d) = guard.decisions.remove(needle) {
+                Some(d)
+            } else if let Some(key) = guard
+                .decisions
+                .values()
+                .find(|d| d.item_id == needle)
+                .map(|d| d.decision_id.clone())
+            {
+                guard.decisions.remove(&key)
+            } else {
+                None
+            }
+        };
+        let Some(removed_dec) = removed else {
+            return Err(DaemonError::NotFound(format!("unknown decision: {needle}")));
+        };
+        self.broadcast_ws(&json!({
+            "type": "decision:deleted",
+            "decision_id": removed_dec.decision_id,
+            "state": self.http_state_snapshot(),
+        }));
+        Ok(json!({
+            "ok": true,
+            "deleted": true,
+            "decision_id": removed_dec.decision_id,
+        }))
+    }
+
+    pub fn clear_decisions(&self) -> Value {
+        let removed_count = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let n = guard.decisions.len();
+            guard.decisions.clear();
+            n
+        };
+        self.broadcast_ws(&json!({
+            "type": "decisions:cleared",
+            "removed": removed_count,
+            "state": self.http_state_snapshot(),
+        }));
+        json!({
+            "ok": true,
+            "removed": removed_count,
+        })
+    }
+
+    pub fn clear_desk_events(&self) -> Value {
+        let removed_count = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let n = guard.desk_events.len();
+            guard.desk_events.clear();
+            n
+        };
+        self.broadcast_ws(&json!({
+            "type": "desk:cleared",
+            "removed": removed_count,
+            "state": self.http_state_snapshot(),
+        }));
+        json!({
+            "ok": true,
+            "removed": removed_count,
         })
     }
 
@@ -2879,6 +5743,14 @@ impl DaemonState {
             None
         };
 
+        let execution = crate::coordinator::execute_decision_action(
+            self,
+            &decision_snapshot,
+            &choice,
+            &choice_kind,
+            &norm_actor,
+        );
+
         let result = json!({
             "ok": true,
             "decision_id": resolved_id,
@@ -2891,6 +5763,7 @@ impl DaemonState {
             "decision": decision_snapshot,
             "auto_rule": auto_rule,
             "worker_jump": worker_jump,
+            "execution": execution,
         });
         self.broadcast_ws(&json!({
             "type": "decision:resolved",
@@ -2898,6 +5771,7 @@ impl DaemonState {
             "choice_id": result["choice_id"],
             "choice_kind": result["choice_kind"],
             "decision": result["decision"],
+            "execution": result["execution"],
             "state": self.http_state_snapshot(),
         }));
         Ok(result)
@@ -2957,6 +5831,7 @@ impl DaemonState {
     }
 
     pub fn append_or_update_desk_event(&self, raw: &Map<String, Value>) -> Result<Value, DaemonError> {
+        self.coordinator.note_workspace_activity();
         let text = raw
             .get("text")
             .and_then(|v| v.as_str())
@@ -3033,6 +5908,34 @@ impl DaemonState {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "typed".to_string());
+        let mut speaker_id = raw
+            .get("speaker_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let mut speaker_name = raw
+            .get("speaker_name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !Self::is_generic_speaker_label(s));
+        let mut speaker_verified = raw.get("speaker_verified").and_then(|v| v.as_bool());
+        if mine && (speaker_name.is_none() || speaker_id.is_none()) {
+            if let Some(resolved) = self.resolve_turn_speaker_identity(
+                speaker_id.as_deref(),
+                speaker_name.as_deref(),
+                speaker_verified,
+            ) {
+                if speaker_id.is_none() {
+                    speaker_id = resolved.speaker_id;
+                }
+                if speaker_name.is_none() {
+                    speaker_name = Some(resolved.display_name);
+                }
+                if speaker_verified.is_none() && modality == "voice" && resolved.verified_voice_signature {
+                    speaker_verified = Some(true);
+                }
+            }
+        }
         let partial = raw.get("partial").and_then(|v| v.as_bool()).unwrap_or(false);
         let ts_iso = raw
             .get("ts_iso")
@@ -3074,6 +5977,15 @@ impl DaemonState {
                 ev.modality = modality;
                 ev.text = text;
                 ev.partial = partial;
+                if speaker_id.is_some() {
+                    ev.speaker_id = speaker_id;
+                }
+                if speaker_name.is_some() {
+                    ev.speaker_name = speaker_name;
+                }
+                if speaker_verified.is_some() {
+                    ev.speaker_verified = speaker_verified;
+                }
                 if worker_id.is_some() {
                     ev.worker_id = worker_id;
                 }
@@ -3104,6 +6016,9 @@ impl DaemonState {
                     modality,
                     text,
                     partial,
+                    speaker_id,
+                    speaker_name,
+                    speaker_verified,
                     worker_id,
                     decision_id,
                     reply_to,
@@ -3149,7 +6064,7 @@ impl DaemonState {
                     .collect()
             })
             .unwrap_or_default();
-        let target_actor_ids: Vec<String> = raw
+        let raw_target_actor_ids: Vec<String> = raw
             .get("target_actor_ids")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -3160,6 +6075,8 @@ impl DaemonState {
                     .collect()
             })
             .unwrap_or_default();
+        let had_explicit_targets = !raw_target_actor_ids.is_empty();
+        let (target_actor_ids, skipped_kicked) = self.filter_kicked_targets(&raw_target_actor_ids);
 
         if text.is_empty() && links.is_empty() {
             return Err(DaemonError::BadRequest(
@@ -3216,42 +6133,24 @@ impl DaemonState {
             .get("forward_upstream")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let mut forwarded = false;
-        if should_forward {
-            if let Some(upstream_sock) = self.config.upstream_socket.clone() {
-                let op_payload = if !target_actor_ids.is_empty() {
-                    json!({
-                        "op": "actor_steer",
-                        "targeted_actor_ids": target_actor_ids,
-                        "text": text,
-                        "modality": "text",
-                    })
-                } else {
-                    json!({
-                        "op": "ask",
-                        "text": text,
-                        "modality": "text",
-                    })
-                };
-                if let Ok(line) = serde_json::to_string(&op_payload) {
-                    forwarded = true;
-                    let _ = std::thread::Builder::new()
-                        .name("xdive-desk-forward".to_string())
-                        .spawn(move || {
-                            let _ = crate::socket::forward_socket_line(&upstream_sock, &line);
-                        });
-                }
-            }
+        let all_targets_kicked = had_explicit_targets && target_actor_ids.is_empty();
+        if should_forward && !all_targets_kicked {
+            self.voice_runtime
+                .enqueue_heard_line(&text, &target_actor_ids);
         }
 
-        Ok(json!({
+        let mut resp = json!({
             "ok": true,
             "event": stored["event"],
             "updated": stored["updated"],
             "target_actor_ids": target_actor_ids,
             "routed": routed,
-            "forwarded_upstream": forwarded,
-        }))
+            "forwarded_upstream": false,
+        });
+        if !skipped_kicked.is_empty() {
+            resp["skipped_kicked"] = json!(skipped_kicked);
+        }
+        Ok(resp)
     }
 
     // ---------------------------------------------------------------- Turn Router (Native FFI)
@@ -3320,6 +6219,193 @@ impl DaemonState {
             .map_err(|e| DaemonError::Internal(format!("space_layer_engine ffi error: {e}")))
     }
 
+    // ---------------------------------------------------------------- Marks Engine (libmarks_engine.dylib)
+
+    pub fn marks_engine_loaded(&self) -> bool {
+        self.engines.marks.is_some()
+    }
+
+    pub fn marks_parse(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(mk) = &self.engines.marks else {
+            return Err(DaemonError::Internal(
+                "libmarks_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        mk.parse(req)
+            .map_err(|e| DaemonError::Internal(format!("marks_engine ffi error: {e}")))
+    }
+
+    pub fn marks_to_frame(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(mk) = &self.engines.marks else {
+            return Err(DaemonError::Internal(
+                "libmarks_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        mk.to_frame(req)
+            .map_err(|e| DaemonError::Internal(format!("marks_engine ffi error: {e}")))
+    }
+
+    pub fn marks_format_line(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(mk) = &self.engines.marks else {
+            return Err(DaemonError::Internal(
+                "libmarks_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        mk.format_line(req)
+            .map_err(|e| DaemonError::Internal(format!("marks_engine ffi error: {e}")))
+    }
+
+    pub fn marks_normalize_op(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(mk) = &self.engines.marks else {
+            return Err(DaemonError::Internal(
+                "libmarks_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        mk.normalize_op(req)
+            .map_err(|e| DaemonError::Internal(format!("marks_engine ffi error: {e}")))
+    }
+
+    pub fn marks_attention_region(&self, req: &Value) -> Result<Value, DaemonError> {
+        let Some(mk) = &self.engines.marks else {
+            return Err(DaemonError::Internal(
+                "libmarks_engine.dylib is not loaded".to_string(),
+            ));
+        };
+        mk.attention_region(req)
+            .map_err(|e| DaemonError::Internal(format!("marks_engine ffi error: {e}")))
+    }
+
+    // ---------------------------------------------------------------- Screen-Layer Subsystem Accessors
+
+    pub fn discovery_roots_list(&self) -> Vec<PathBuf> {
+        discovery_roots()
+    }
+
+    pub fn data_dir_resolved(&self) -> PathBuf {
+        self.data_dir_path().unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join(".xdive")
+        })
+    }
+
+    pub fn screen_items_store(&self) -> &RwLock<crate::screen_items_ops::ItemsMarksStore> {
+        &self.screen_items
+    }
+
+    pub fn screen_drafts_store(&self) -> &RwLock<crate::screen_drafts::DraftsPatchesStore> {
+        &self.screen_drafts
+    }
+
+    pub fn screen_safety_store(&self) -> &RwLock<crate::screen_safety_a11y::SafetyA11yStore> {
+        &self.screen_safety
+    }
+
+    pub fn screen_audio_store(&self) -> &RwLock<crate::screen_audio_share::AudioShareStore> {
+        &self.screen_audio
+    }
+
+    pub fn flow_engine_store(&self) -> &RwLock<crate::flow_engine::FlowEngineStore> {
+        &self.flow_engine
+    }
+
+    pub fn active_layer_path(&self) -> String {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_layer_path
+            .clone()
+    }
+
+    pub fn list_layers_raw(&self) -> Vec<Value> {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .layers
+            .clone()
+    }
+
+    pub fn ensure_layer_exists(&self, layer_path: &str, made_by: &str, name: Option<&str>) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        crate::screen_layer::ensure_layer_in(&mut guard.layers, layer_path, made_by, name);
+    }
+
+    pub fn list_comments_for_item(&self, item_id: &str) -> Vec<crate::screen_layer::BoardComment> {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .comments_by_item
+            .get(item_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn snapshot_placed_items(&self) -> Vec<Value> {
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .placed_items
+            .clone()
+    }
+
+    pub fn get_placed_item(&self, item_id: &str) -> Option<Value> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard
+            .placed_items
+            .iter()
+            .find(|it| {
+                it.get("id").and_then(|v| v.as_str()) == Some(item_id)
+                    || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id)
+            })
+            .cloned()
+    }
+
+    pub fn upsert_board_item(&self, item: Value) -> Value {
+        let id = item
+            .get("id")
+            .or_else(|| item.get("item_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if !id.is_empty() {
+            guard.placed_items.retain(|it| {
+                it.get("id").and_then(|v| v.as_str()) != Some(id.as_str())
+                    && it.get("item_id").and_then(|v| v.as_str()) != Some(id.as_str())
+            });
+        }
+        guard.placed_items.push(item.clone());
+        item
+    }
+
+    pub fn mutate_board_item<F>(&self, item_id: &str, f: F) -> Option<Value>
+    where
+        F: FnOnce(&mut Map<String, Value>),
+    {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        for it in &mut guard.placed_items {
+            let matches = it.get("id").and_then(|v| v.as_str()) == Some(item_id)
+                || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id);
+            if matches {
+                if let Some(obj) = it.as_object_mut() {
+                    f(obj);
+                    return Some(it.clone());
+                }
+            }
+        }
+        None
+    }
+
+    pub fn remove_board_item(&self, item_id: &str) -> Option<Value> {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let pos = guard.placed_items.iter().position(|it| {
+            it.get("id").and_then(|v| v.as_str()) == Some(item_id)
+                || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id)
+        })?;
+        Some(guard.placed_items.remove(pos))
+    }
+
     pub fn get_lead_mode(&self) -> Value {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         json!({
@@ -3337,9 +6423,10 @@ impl DaemonState {
         let raw = req.get("targeted_actor_ids").or_else(|| req.get("actor_ids"));
         let cleaned = crate::hub_ops::normalize_targeted_actor_ids(raw)
             .map_err(DaemonError::BadRequest)?;
+        let (allowed, _skipped) = self.filter_kicked_targets(&cleaned);
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        guard.targeted_actor_ids = cleaned.clone();
-        Ok(crate::hub_ops::targeted_actors_payload(&cleaned))
+        guard.targeted_actor_ids = allowed.clone();
+        Ok(crate::hub_ops::targeted_actors_payload(&allowed))
     }
 
     pub fn get_actor_filter(&self) -> Value {
@@ -3814,29 +6901,373 @@ impl DaemonState {
         let actors_val = self.list_actors(None);
         let mailbox = self.mailbox_state(None);
         let rules = self.list_auto_approve_rules();
+        let (marks, reasons_by_item, seen_by_item, reactions_by_item) = self
+            .screen_items
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot_fields();
+        let (screen_recipes, drafts) = {
+            let d = self.screen_drafts.read().unwrap_or_else(|e| e.into_inner());
+            (d.recipe_trees.clone(), d.drafts.clone())
+        };
+        let (
+            styles,
+            tools,
+            spotlight,
+            window_anchors,
+            kill_switch,
+            spend,
+            touched_files,
+            privacy_mask,
+            single_focus,
+            low_vision,
+            deaf_captions,
+            read_aloud,
+            layer_memory,
+            sessions,
+        ) = {
+            let s = self.screen_safety.read().unwrap_or_else(|e| e.into_inner());
+            (
+                s.styles.clone(),
+                s.tools.clone(),
+                s.spotlight.clone(),
+                s.window_anchors.clone(),
+                s.kill_switch.clone(),
+                s.spend_ledger.clone(),
+                s.touched_files.clone(),
+                s.privacy_mask.clone(),
+                s.single_focus.clone(),
+                s.low_vision.clone(),
+                s.deaf_captions.clone(),
+                s.read_aloud.clone(),
+                s.layer_memory.clone(),
+                s.sessions.clone(),
+            )
+        };
+        let (silenced_layers, sound_effects, work_moods, share_links) = {
+            let a = self.screen_audio.read().unwrap_or_else(|e| e.into_inner());
+            (
+                a.silenced_layers.clone(),
+                a.sound_effects.clone(),
+                a.work_moods.clone(),
+                a.share_links.values().filter(|g| !g.revoked).cloned().collect::<Vec<_>>(),
+            )
+        };
+        let flows = self
+            .flow_engine
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot();
 
-        json!({
-            "ok": true,
-            "daemon": DAEMON_NAME,
-            "version": DAEMON_VERSION,
-            "uptime_ms": self.uptime_ms(),
-            "items": placed_items,
-            "placed_items": placed_items,
-            "links": links,
-            "comments_by_item": comments_by_item,
-            "desk_events": desk_events,
-            "actors": actors_val.get("actors").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
-            "decisions": decisions_val.get("decisions").cloned().unwrap_or_else(|| Value::Array(Vec::new())),
-            "auto_approve_rules": rules,
-            "mailbox": mailbox,
-            "layers": layers,
-            "activeLayerPath": active_layer_path,
-            "active_layer": active_layer_path,
-            "clutter_budget": clutter_budget,
-            "speech_focus": speech_focus,
-            "lead_mode": lead_mode,
-            "native_engines": self.engines.summary(),
+        let mut snap = Map::new();
+        snap.insert("ok".to_string(), Value::Bool(true));
+        snap.insert("daemon".to_string(), Value::String(DAEMON_NAME.to_string()));
+        snap.insert("version".to_string(), Value::String(DAEMON_VERSION.to_string()));
+        snap.insert("uptime_ms".to_string(), json!(self.uptime_ms()));
+        snap.insert("operations".to_string(), json!(marks));
+        snap.insert("marks".to_string(), json!(marks));
+        snap.insert("styles".to_string(), json!(styles));
+        snap.insert("tools".to_string(), json!(tools));
+        snap.insert("items".to_string(), json!(placed_items));
+        snap.insert("placed_items".to_string(), json!(placed_items));
+        snap.insert("links".to_string(), json!(links));
+        snap.insert("comments_by_item".to_string(), json!(comments_by_item));
+        snap.insert("reactions_by_item".to_string(), json!(reactions_by_item));
+        snap.insert("reasons_by_item".to_string(), json!(reasons_by_item));
+        snap.insert("seen_by_item".to_string(), json!(seen_by_item));
+        snap.insert("screen_recipes".to_string(), json!(screen_recipes));
+        snap.insert("drafts".to_string(), json!(drafts));
+        snap.insert("desk_events".to_string(), json!(desk_events));
+        snap.insert(
+            "actors".to_string(),
+            actors_val
+                .get("actors")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new())),
+        );
+        snap.insert(
+            "decisions".to_string(),
+            decisions_val
+                .get("decisions")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new())),
+        );
+        snap.insert("auto_approve_rules".to_string(), json!(rules));
+        snap.insert("mailbox".to_string(), mailbox);
+        snap.insert("layers".to_string(), json!(layers));
+        snap.insert("activeLayerPath".to_string(), Value::String(active_layer_path.clone()));
+        snap.insert("active_layer".to_string(), Value::String(active_layer_path));
+        snap.insert("clutter_budget".to_string(), clutter_budget);
+        snap.insert("speech_focus".to_string(), speech_focus);
+        snap.insert("spotlight".to_string(), spotlight);
+        snap.insert("window_anchors".to_string(), json!(window_anchors));
+        snap.insert("silenced_layers".to_string(), json!(silenced_layers));
+        snap.insert("sound_effects".to_string(), json!(sound_effects));
+        snap.insert("work_moods".to_string(), json!(work_moods));
+        snap.insert("share_links".to_string(), json!(share_links));
+        snap.insert("kill_switch".to_string(), kill_switch);
+        snap.insert("spend".to_string(), spend);
+        snap.insert("touched_files".to_string(), json!(touched_files));
+        snap.insert("privacy_mask".to_string(), privacy_mask);
+        snap.insert("single_focus".to_string(), single_focus);
+        snap.insert("low_vision".to_string(), low_vision);
+        snap.insert("deaf_captions".to_string(), deaf_captions);
+        snap.insert("read_aloud".to_string(), read_aloud);
+        snap.insert("layer_memory".to_string(), layer_memory);
+        snap.insert("sessions".to_string(), json!(sessions));
+        snap.insert("flows".to_string(), flows);
+        snap.insert("lead_mode".to_string(), lead_mode);
+        snap.insert("coordinator".to_string(), self.coordinator_status());
+        if let Some(active_speaker) = self.resolve_owner_voice_profile() {
+            snap.insert("active_speaker".to_string(), json!(active_speaker));
+        }
+        snap.insert("native_engines".to_string(), self.engines.summary());
+        Value::Object(snap)
+    }
+
+    // ------------------------------------------------------------------ Verified Speaker & Owner Profile Resolution
+
+    fn is_generic_speaker_label(raw: &str) -> bool {
+        let lower = raw.trim().to_ascii_lowercase();
+        lower.is_empty()
+            || matches!(
+                lower.as_str(),
+                "you" | "user" | "me" | "owner" | "actor:person" | "actor:unknown" | "unknown" | "speaker"
+            )
+    }
+
+    fn voice_prints_file_path() -> Option<PathBuf> {
+        if let Ok(explicit) = std::env::var("XDIVE_VOICE_PRINTS_PATH") {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            let trimmed = xdg.trim();
+            if !trimmed.is_empty() {
+                return Some(
+                    PathBuf::from(trimmed)
+                        .join("people-prints")
+                        .join("voice-print.json"),
+                );
+            }
+        }
+        std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("people-prints")
+                .join("voice-print.json")
         })
+    }
+
+    fn read_voice_prints_map() -> Option<Map<String, Value>> {
+        let path = Self::voice_prints_file_path()?;
+        let raw = fs::read_to_string(&path).ok()?;
+        serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+    }
+
+    fn voice_print_has_samples(rec: &Map<String, Value>) -> bool {
+        let count = rec
+            .get("enrolled_samples_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if count > 0 {
+            return true;
+        }
+        rec.get("samples")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Resolves the active owner/speaker identity strictly from enrolled voice-print DATA
+    /// (`~/.local/share/people-prints/voice-print.json` where `me: true`) and/or the active
+    /// human person profile (`actor-profiles.json`). Zero hardcoded names.
+    pub fn resolve_owner_voice_profile(&self) -> Option<ResolvedSpeakerIdentity> {
+        let voice_prints = Self::read_voice_prints_map();
+        if let Some(ref vp) = voice_prints {
+            for (slug, val) in vp {
+                let Some(rec) = val.as_object() else {
+                    continue;
+                };
+                if rec.get("me").and_then(|v| v.as_bool()) != Some(true) {
+                    continue;
+                }
+                let display = rec
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !Self::is_generic_speaker_label(s));
+                if let Some(name) = display {
+                    let person_id = rec
+                        .get("person")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(slug.as_str())
+                        .to_string();
+                    return Some(ResolvedSpeakerIdentity {
+                        speaker_id: Some(person_id),
+                        display_name: name.to_string(),
+                        verified_voice_signature: Self::voice_print_has_samples(rec),
+                        source: "voice-print".to_string(),
+                    });
+                }
+            }
+        }
+
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let active_profile = guard
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| guard.profiles.get(id))
+            .and_then(|v| v.as_object())
+            .or_else(|| {
+                guard.profiles.values().find_map(|v| {
+                    let obj = v.as_object()?;
+                    let kind = obj.get("actor_kind").and_then(|k| k.as_str()).unwrap_or("");
+                    if kind == "human" {
+                        Some(obj)
+                    } else {
+                        None
+                    }
+                })
+            });
+
+        if let Some(profile) = active_profile {
+            let name = profile
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !Self::is_generic_speaker_label(s))?;
+            let pid = profile
+                .get("actor_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let calibrated = profile
+                .get("voice_signature")
+                .and_then(|v| v.get("calibrated"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            return Some(ResolvedSpeakerIdentity {
+                speaker_id: pid,
+                display_name: name.to_string(),
+                verified_voice_signature: calibrated,
+                source: "person-profile".to_string(),
+            });
+        }
+        None
+    }
+
+    pub fn resolve_turn_speaker_identity(
+        &self,
+        explicit_id: Option<&str>,
+        explicit_name: Option<&str>,
+        explicit_verified: Option<bool>,
+    ) -> Option<ResolvedSpeakerIdentity> {
+        let clean_name = explicit_name
+            .map(str::trim)
+            .filter(|s| !Self::is_generic_speaker_label(s));
+        let clean_id = explicit_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !Self::is_generic_speaker_label(s));
+
+        if let Some(name) = clean_name {
+            let owner = self.resolve_owner_voice_profile();
+            let matches_owner_voice = owner.as_ref().is_some_and(|o| {
+                o.verified_voice_signature
+                    && (o.display_name.eq_ignore_ascii_case(name)
+                        || (clean_id.is_some() && o.speaker_id.as_deref() == clean_id))
+            });
+            return Some(ResolvedSpeakerIdentity {
+                speaker_id: clean_id
+                    .map(String::from)
+                    .or_else(|| owner.and_then(|o| o.speaker_id)),
+                display_name: name.to_string(),
+                verified_voice_signature: explicit_verified.unwrap_or(matches_owner_voice),
+                source: "turn-speaker".to_string(),
+            });
+        }
+
+        if let Some(sid) = clean_id {
+            if let Some(vp) = Self::read_voice_prints_map() {
+                for (slug, val) in &vp {
+                    let Some(rec) = val.as_object() else {
+                        continue;
+                    };
+                    let person = rec.get("person").and_then(|v| v.as_str()).unwrap_or(slug);
+                    if slug.eq_ignore_ascii_case(sid) || person.eq_ignore_ascii_case(sid) {
+                        if let Some(name) = rec
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !Self::is_generic_speaker_label(s))
+                        {
+                            return Some(ResolvedSpeakerIdentity {
+                                speaker_id: Some(person.to_string()),
+                                display_name: name.to_string(),
+                                verified_voice_signature: explicit_verified
+                                    .unwrap_or_else(|| Self::voice_print_has_samples(rec)),
+                                source: "voice-print".to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(profile) = guard.profiles.get(sid).and_then(|v| v.as_object()) {
+                if let Some(name) = profile
+                    .get("display_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !Self::is_generic_speaker_label(s))
+                {
+                    let calibrated = profile
+                        .get("voice_signature")
+                        .and_then(|v| v.get("calibrated"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    return Some(ResolvedSpeakerIdentity {
+                        speaker_id: Some(sid.to_string()),
+                        display_name: name.to_string(),
+                        verified_voice_signature: explicit_verified.unwrap_or(calibrated),
+                        source: "person-profile".to_string(),
+                    });
+                }
+            }
+        }
+
+        self.resolve_owner_voice_profile()
+    }
+
+    pub fn resolve_speaker_for_desk_event(&self, event_id: &str) -> Option<ResolvedSpeakerIdentity> {
+        let (explicit_id, explicit_name, explicit_verified) = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            guard
+                .desk_events
+                .iter()
+                .rev()
+                .find(|ev| ev.id == event_id)
+                .map(|ev| {
+                    (
+                        ev.speaker_id.clone(),
+                        ev.speaker_name.clone(),
+                        ev.speaker_verified,
+                    )
+                })
+                .unwrap_or((None, None, None))
+        };
+        self.resolve_turn_speaker_identity(
+            explicit_id.as_deref(),
+            explicit_name.as_deref(),
+            explicit_verified,
+        )
     }
 
     // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, BYO, Dynamic Tours, Tour Session)
@@ -4150,5 +7581,86 @@ mod unit_tests {
             attrs.get("taint_sources").and_then(|v| v.as_array()).map(|a| a.len()),
             Some(1)
         );
+    }
+
+    #[test]
+    fn sticker_catalog_loads_open_data_starter_pack() {
+        let state = DaemonState::new(DaemonConfig::default());
+        let cat = state.sticker_catalog();
+        assert_eq!(cat["ok"], Value::Bool(true));
+        let stickers = cat["stickers"].as_array().expect("stickers array");
+        assert!(stickers.len() >= 48, "expected 48 viral stickers across 2 packs");
+        assert!(stickers.iter().any(|s| s["id"] == "y2k-chrome-3d:y2k-soap-bubble"));
+        assert!(stickers.iter().any(|s| s["id"] == "unhinged-meme-stickers:meme-let-him-cook"));
+        assert!(!stickers.iter().any(|s| s["id"] == "sticker:ship-it"));
+    }
+
+    #[test]
+    fn place_and_delete_sticker_reuses_placed_items_engine_and_broadcasts_ws() {
+        let state = DaemonState::new(DaemonConfig::default());
+        let (sub_id, rx) = state.subscribe_ws();
+
+        let req = json!({
+            "item_id": "sticker:test-1",
+            "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+            "title": "Ship It",
+            "x": 240.0,
+            "y": 180.0,
+            "width": 168.0,
+            "height": 112.0,
+            "layer": "layer:demo",
+            "made_by": "actor:brian"
+        });
+        let placed = state
+            .place_sticker(req.as_object().unwrap(), "person")
+            .expect("place_sticker succeeds");
+        assert_eq!(placed["count"], json!(1));
+        assert_eq!(placed["placed"]["kind"], json!("sticker"));
+        assert_eq!(placed["placed"]["payload"]["transparent"], Value::Bool(true));
+
+        let listed = state.list_placed_items(&Map::new());
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+
+        let ev_put_raw = rx.try_recv().expect("ws broadcast item:put");
+        let ev_put: Value = serde_json::from_str(&ev_put_raw).expect("valid ws json");
+        assert_eq!(ev_put["type"], json!("item:put"));
+        assert_eq!(ev_put["item"]["id"], json!("sticker:test-1"));
+        assert_eq!(ev_put["item"]["kind"], json!("sticker"));
+
+        let del = state.delete_sticker("sticker:test-1").expect("delete_sticker succeeds");
+        assert_eq!(del["removed"], json!(1));
+        assert_eq!(del["count"], json!(0));
+
+        let ev_rem_raw = rx.try_recv().expect("ws broadcast item:remove");
+        let ev_rem: Value = serde_json::from_str(&ev_rem_raw).expect("valid ws json");
+        assert_eq!(ev_rem["type"], json!("item:remove"));
+        assert_eq!(ev_rem["id"], json!("sticker:test-1"));
+
+        state.unsubscribe_ws(sub_id);
+    }
+
+    #[test]
+    fn place_sticker_resolves_starter_sticker_id_and_rejects_unsafe_src() {
+        let state = DaemonState::new(DaemonConfig::default());
+        let ok_req = json!({
+            "sticker_id": "y2k-chrome-3d:y2k-soap-bubble",
+            "x": 320.0,
+            "y": 210.0,
+            "made_by": "actor:claude"
+        });
+        let res = state
+            .place_sticker(ok_req.as_object().unwrap(), "actor:claude")
+            .expect("viral sticker id resolves");
+        let src = res["placed"]["payload"]["src"].as_str().unwrap_or("");
+        assert!(src.contains("/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.png"));
+        assert!(res["placed"]["payload"]["local_cache_path"].as_str().is_some());
+        assert_eq!(res["placed"]["made_by"], json!("actor:claude"));
+
+        let bad_req = json!({
+            "src": "javascript:alert(1)",
+            "x": 100.0,
+            "y": 100.0
+        });
+        assert!(state.place_sticker(bad_req.as_object().unwrap(), "person").is_err());
     }
 }

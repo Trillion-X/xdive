@@ -1,0 +1,13 @@
+{
+  "name": "bootstrap-a-workspace-in-one-step",
+  "what": "Single-source-of-truth workspace bootstrapper (DATA manifest + pure-Rust transactional --plan/--apply/--verify/--rollback engine + translocation-safe Tahoe DMG helper): installs the ~/.local/bin/xdive CLI shim, wires native 34-tool pure-Rust xdive-daemon mcp across all detected local AI harnesses (including Claude Desktop, Antigravity multi-target, Gemini CLI, OpenCode, Codex, Claude Code, Cursor, Hermes, Pi), pointer-discovers existing user rules/skills read-only without copying, writes atomic bootstrap-receipt.json for 0-click in-app handoff, and supports full BLAKE3-verified rollback.",
+  "how_to_run": "cargo test --manifest-path do-work/rust/Cargo.toml ; cargo run --manifest-path do-work/rust/Cargo.toml -- --plan --json",
+  "storage": "read-data/bootstrap-manifest.json, read-data/ai-clients.json, read-data/dmg-window-layout.json (DATA); writes atomic {home}/.xdive/bootstrap-receipt.json and pre-state backups under {home}/.xdive/backups/bootstrap-<txn_id>/",
+  "license": "Apache-2.0",
+  "needs_tools": [
+    "route-model-calls",
+    "content-identity",
+    "keep-a-step-log"
+  ],
+  "owner_reason": "Unifies website setup (goxdive.com/setup.md), macOS 26 Tahoe 2-step DMG helper (Copy AI Setup Prompt.app + AI Setup Prompt.txt), and in-app Express Confirmation / 0-click handoff around one declarative DATA manifest and one transactional pure-Rust engine."
+}

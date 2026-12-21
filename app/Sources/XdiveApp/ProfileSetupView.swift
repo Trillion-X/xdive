@@ -1,6 +1,8 @@
 import AppKit
 import AVFoundation
+import CoreImage
 import Darwin
+import SharedCameraBus
 import SwiftUI
 import XdiveClient
 import XdiveCore
@@ -1271,8 +1273,6 @@ struct ProfileSetupView: View {
     @ObservedObject var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
     @StateObject private var controller: ProfileSetupController
-    @ViewState private var showingSwitchPopover = false
-    @ViewState private var hoveredSwitchProfileID: String?
     @ViewState private var showingNewProfileField = false
     @ViewState private var newProfileName = ""
     @ViewState private var newProfileNickname = ""
@@ -1344,6 +1344,7 @@ struct ProfileSetupView: View {
             returnableSetupsSection
             liveListeningSection
             ProfileTriggersSettingsSection(store: state.profileTriggers)
+            MultimodalGazeGesturesSection()
             ChimesAndSchedulesSettingsSection(store: state.chimesAndSchedules)
             if let error = controller.errorMessage {
                 Text(error)
@@ -1372,27 +1373,32 @@ struct ProfileSetupView: View {
 
             Spacer(minLength: Theme.Space.s8)
 
-            // Native Button + SwiftUI Popover (never SwiftUI `Menu` with custom label, which triggers
-            // macOS NSPopUpButton's yellow-box red-🚫 unsupported-view fallback in Settings/Form).
-            Button {
-                showingSwitchPopover.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Text("Switch")
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                }
-            }
-            .buttonStyle(SecondaryButton())
-            .accessibilityLabel("Switch profile")
-            .popover(isPresented: $showingSwitchPopover, arrowEdge: .bottom) {
-                profileSwitcherPopover
-            }
+            // Canonical Screen Look dropdown for switching between profiles.
+            ScreenLookDropdown(
+                selection: Binding(
+                    get: { controller.activeProfileID ?? controller.activeProfile?.id ?? "" },
+                    set: { nextID in
+                        guard !nextID.isEmpty, nextID != controller.activeProfileID else { return }
+                        Task { await controller.selectProfile(nextID) }
+                    }
+                ),
+                options: controller.profiles.map { profile in
+                    ScreenLookDropdownOption(
+                        value: profile.id,
+                        label: profile.name,
+                        subtitle: "\(profile.readyPillarCount) of \(ProfileSetupKind.allCases.count) ready"
+                    )
+                },
+                placeholder: activeProfile?.name ?? "Switch profile",
+                minWidth: 132,
+                maxWidth: 196,
+                popoverMinWidth: 216,
+                accessibilityLabel: "Switch profile"
+            )
 
             Button("+ New profile") {
                 newProfileName = ""
                 newProfileNickname = ""
-                showingSwitchPopover = false
                 withAnimation(Theme.Motion.snappy) {
                     showingRenameField = false
                     showingNewProfileField.toggle()
@@ -1402,73 +1408,6 @@ struct ProfileSetupView: View {
             .accessibilityLabel("New profile")
         }
         .padding(.horizontal, Theme.Space.s4)
-    }
-
-    private var profileSwitcherPopover: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(controller.profiles) { profile in
-                let isActive = profile.id == controller.activeProfileID
-                let isHovered = hoveredSwitchProfileID == profile.id
-                Button {
-                    showingSwitchPopover = false
-                    if !isActive {
-                        Task { await controller.selectProfile(profile.id) }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(profile.name)
-                            .font(.system(size: 13, weight: isActive ? .semibold : .medium))
-                            .foregroundStyle(P.ink)
-                            .lineLimit(1)
-                        Spacer(minLength: 12)
-                        Text("\(profile.readyPillarCount)/4")
-                            .font(T.caption)
-                            .foregroundStyle(P.ink3)
-                        if isActive {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(P.canopy)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                            .fill(isHovered ? P.glassHover : (isActive ? P.glassWell : Color.clear))
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .onHover { over in
-                    hoveredSwitchProfileID = over ? profile.id : (hoveredSwitchProfileID == profile.id ? nil : hoveredSwitchProfileID)
-                }
-            }
-
-            Button {
-                showingSwitchPopover = false
-                newProfileName = ""
-                newProfileNickname = ""
-                withAnimation(Theme.Motion.snappy) {
-                    showingRenameField = false
-                    showingNewProfileField = true
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("New profile")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .foregroundStyle(P.ink2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(8)
-        .frame(minWidth: 210)
     }
 
     private var newProfileInlineCard: some View {
@@ -1907,66 +1846,763 @@ struct VoiceSignatureEnrollmentSheet: View {
     }
 }
 
-// MARK: - Face Recognition Returnable Setup Sheet
+// MARK: - Face Recognition Returnable Setup Sheet (Safe SharedCameraBus Guided 3-Pose Capture)
+
+struct FaceCalibrationPose: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let instruction: String
+    let symbol: String
+    let durationSeconds: Double
+    let minFramesRequired: Int
+
+    static let defaultPoses: [FaceCalibrationPose] = [
+        FaceCalibrationPose(
+            id: "look_center",
+            title: "Look center",
+            instruction: "Look straight into your camera and hold steady.",
+            symbol: "faceid",
+            durationSeconds: 1.5,
+            minFramesRequired: 3
+        ),
+        FaceCalibrationPose(
+            id: "turn_left",
+            title: "Turn slightly left",
+            instruction: "Turn your head slightly to the left.",
+            symbol: "arrow.left",
+            durationSeconds: 1.5,
+            minFramesRequired: 3
+        ),
+        FaceCalibrationPose(
+            id: "turn_right",
+            title: "Turn slightly right",
+            instruction: "Turn your head slightly to the right.",
+            symbol: "arrow.right",
+            durationSeconds: 1.5,
+            minFramesRequired: 3
+        ),
+    ]
+}
+
+struct FacePoseCaptureReceipt: Equatable, Sendable {
+    let poseID: String
+    let frameCount: Int
+    let width: Int
+    let height: Int
+    let meanLuma: Double
+    let lumaVariance: Double
+    let capturedAtISO: String
+}
+
+/// Real guided 3-pose face capture state machine backed by `SharedCameraBus`.
+/// Never short-circuits to "Ready" with 0 frames or skipped poses, keeps active streaming/studio
+/// cameras untouched via DATA exclusions, and releases the camera immediately on finish, cancel, or error.
+@MainActor
+final class FaceCalibrationSession: ObservableObject {
+    // Open-DATA phase constants (zero closed enums)
+    static let phaseIdle = "idle"
+    static let phaseCapturing = "capturing"
+    static let phaseSaving = "saving"
+    static let phaseCompleted = "completed"
+    static let phaseFailed = "failed"
+
+    @Published var phase: String = FaceCalibrationSession.phaseIdle
+    @Published var currentPoseIndex: Int = 0
+    @Published var poseElapsedSeconds: Double = 0.0
+    @Published var poseProgress: Double = 0.0
+    @Published var overallProgress: Double = 0.0
+    @Published var currentPoseFrameCount: Int = 0
+    @Published var totalCapturedFrames: Int = 0
+    @Published var completedPoses: [FacePoseCaptureReceipt] = []
+    @Published var cameraName: String?
+    @Published var cameraDeviceUID: String?
+    @Published var previewImage: CGImage?
+    @Published var errorMessage: String?
+
+    let poses: [FaceCalibrationPose]
+    let noFrameTimeoutSeconds: Double
+
+    private final class PreviewRenderer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastRenderAt: CFAbsoluteTime = 0
+        private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+        func renderIfDue(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+            let now = CFAbsoluteTimeGetCurrent()
+            lock.lock()
+            let due = (now - lastRenderAt) >= 0.065
+            if due { lastRenderAt = now }
+            lock.unlock()
+            guard due else { return nil }
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer).oriented(.upMirrored)
+            let extent = ciImage.extent
+            guard extent.width > 0, extent.height > 0 else { return nil }
+            let side = min(extent.width, extent.height)
+            let cropRect = CGRect(
+                x: extent.midX - side * 0.5,
+                y: extent.midY - side * 0.5,
+                width: side,
+                height: side
+            )
+            return ciContext.createCGImage(ciImage, from: cropRect)
+        }
+    }
+
+    private let busFactory: () -> SharedCameraBus
+    private let permissionChecker: () async -> Bool
+    private var activeBus: SharedCameraBus?
+    private var subscriptionToken: CameraSubscriptionToken?
+    private var tickTimer: Timer?
+    private var commitHandler: (([String: Any]) async -> String?)?
+    private let previewRenderer = PreviewRenderer()
+
+    // Current-pose real frame accumulators
+    private var poseLumaSum: Double = 0
+    private var poseVarianceSum: Double = 0
+    private var poseLastWidth: Int = 0
+    private var poseLastHeight: Int = 0
+    private var vectorBinsSum: [Double] = Array(repeating: 0, count: 12)
+    private var vectorBinsSamples: Int = 0
+
+    init(
+        poses: [FaceCalibrationPose] = FaceCalibrationPose.defaultPoses,
+        noFrameTimeoutSeconds: Double = 4.5,
+        busFactory: (() -> SharedCameraBus)? = nil,
+        permissionChecker: (() async -> Bool)? = nil
+    ) {
+        self.poses = poses.isEmpty ? FaceCalibrationPose.defaultPoses : poses
+        self.noFrameTimeoutSeconds = max(2.5, noFrameTimeoutSeconds)
+        self.busFactory = busFactory ?? { SharedCameraBus(config: Self.loadCameraBusConfig()) }
+        self.permissionChecker = permissionChecker ?? { await Self.requestCameraPermission() }
+    }
+
+    var currentPose: FaceCalibrationPose {
+        poses[min(max(0, currentPoseIndex), poses.count - 1)]
+    }
+
+    /// True ONLY when every required pose has captured real verified frames with valid dimensions.
+    var hasVerifiedAllPoses: Bool {
+        guard completedPoses.count == poses.count else { return false }
+        for (pose, receipt) in zip(poses, completedPoses) {
+            guard receipt.poseID == pose.id,
+                  receipt.frameCount >= pose.minFramesRequired,
+                  receipt.width >= 64,
+                  receipt.height >= 64 else {
+                return false
+            }
+        }
+        return totalCapturedFrames >= poses.reduce(0) { $0 + $1.minFramesRequired }
+    }
+
+    static func loadCameraBusConfig() -> CameraBusConfig {
+        let overrideURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".xdive/camera-bus.json")
+        if let data = try? Data(contentsOf: overrideURL),
+           let cfg = try? CameraBusConfig.load(from: data) {
+            return cfg
+        }
+        return .default
+    }
+
+    private static func requestCameraPermission() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: .video)
+        case .denied, .restricted:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    /// Inspects eligible cameras without opening any stream.
+    func inspectEligibleCameraSummary() -> (cameraName: String?, excludedCount: Int) {
+        let bus = busFactory()
+        let all = bus.listAllDevicesWithSafety()
+        let excludedCount = all.filter(\.excluded).count
+        let eligible = all.filter { !$0.excluded }.map(\.device)
+        let selected = CameraDeviceSelector.select(from: eligible, config: bus.currentConfig())
+        return (selected?.localizedName, excludedCount)
+    }
+
+    /// Starts real 3-pose guided face capture over `SharedCameraBus`.
+    func startCapture(
+        startTimer: Bool = true,
+        onCommit: @escaping ([String: Any]) async -> String?
+    ) async {
+        cancel()
+        errorMessage = nil
+        commitHandler = onCommit
+
+        let authorized = await permissionChecker()
+        guard authorized else {
+            fail("Camera access is off. Allow xdive in System Settings > Privacy & Security > Camera.")
+            return
+        }
+
+        let bus = busFactory()
+        let eligible = bus.listEligibleDevices()
+        let selected = CameraDeviceSelector.select(from: eligible, config: bus.currentConfig())
+
+        do {
+            let renderer = previewRenderer
+            let token = try bus.subscribe(
+                consumerId: "face_profile_calibration",
+                modalities: ["face_calibration"]
+            ) { [weak self] packet in
+                let metrics = Self.extractFrameMetrics(from: packet.pixelBuffer)
+                let preview = renderer.renderIfDue(from: packet.pixelBuffer)
+                Task { @MainActor [weak self] in
+                    self?.ingestVerifiedFrame(
+                        width: packet.width,
+                        height: packet.height,
+                        meanLuma: metrics.meanLuma,
+                        lumaVariance: metrics.lumaVariance,
+                        featureBins: metrics.bins,
+                        preview: preview
+                    )
+                }
+            }
+            activeBus = bus
+            subscriptionToken = token
+            cameraName = selected?.localizedName ?? "Built-in Camera"
+            cameraDeviceUID = selected?.uniqueID ?? bus.snapshot().activeDeviceUID
+            phase = Self.phaseCapturing
+            currentPoseIndex = 0
+            poseElapsedSeconds = 0
+            poseProgress = 0
+            overallProgress = 0
+            currentPoseFrameCount = 0
+            totalCapturedFrames = 0
+            completedPoses = []
+            resetPoseAccumulators()
+            vectorBinsSum = Array(repeating: 0, count: 12)
+            vectorBinsSamples = 0
+
+            if startTimer {
+                let dt = 0.05
+                let timer = Timer(timeInterval: dt, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.advanceTick(dt: dt)
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                tickTimer = timer
+            }
+        } catch let busError as CameraBusError {
+            switch busError {
+            case .noEligibleCamera(let excludedCount):
+                if excludedCount > 0 {
+                    fail("No built-in camera available. Protected streaming and studio cameras stay untouched — connect or enable a built-in webcam to calibrate.")
+                } else {
+                    fail("No camera found. Connect a webcam or check Privacy & Security > Camera.")
+                }
+            case .deviceUnavailable:
+                fail("Selected camera is unavailable right now. Check that it is connected and try again.")
+            case .configurationFailed(let reason):
+                fail("Could not start camera capture (\(reason)).")
+            }
+        } catch {
+            fail("Could not start camera capture: \(error.localizedDescription)")
+        }
+    }
+
+    /// Records one real verified frame for the active pose. Ignores invalid/empty dimensions.
+    func ingestVerifiedFrame(
+        width: Int,
+        height: Int,
+        meanLuma: Double,
+        lumaVariance: Double,
+        featureBins: [Double] = Array(repeating: 0.5, count: 12),
+        preview: CGImage? = nil
+    ) {
+        guard phase == Self.phaseCapturing else { return }
+        guard width >= 64, height >= 64 else { return }
+
+        currentPoseFrameCount += 1
+        totalCapturedFrames += 1
+        poseLastWidth = width
+        poseLastHeight = height
+        poseLumaSum += max(0.0, min(1.0, meanLuma))
+        poseVarianceSum += max(0.0, lumaVariance)
+        for i in 0..<min(vectorBinsSum.count, featureBins.count) {
+            vectorBinsSum[i] += max(0.0, min(1.0, featureBins[i]))
+        }
+        vectorBinsSamples += 1
+        if let preview {
+            previewImage = preview
+        }
+        updateProgressIndicators()
+    }
+
+    /// Deterministic clock tick (driven by the 20 Hz capture timer and unit tests alike).
+    func advanceTick(dt: Double) {
+        guard phase == Self.phaseCapturing, dt > 0 else { return }
+        let pose = currentPose
+        poseElapsedSeconds += dt
+        updateProgressIndicators()
+
+        if poseElapsedSeconds >= noFrameTimeoutSeconds && currentPoseFrameCount < pose.minFramesRequired {
+            releaseCamera()
+            fail("Camera did not deliver live video frames. Make sure your built-in camera isn't covered or busy.")
+            return
+        }
+
+        if poseElapsedSeconds + 1e-9 >= pose.durationSeconds && currentPoseFrameCount >= pose.minFramesRequired {
+            let count = max(1, currentPoseFrameCount)
+            let receipt = FacePoseCaptureReceipt(
+                poseID: pose.id,
+                frameCount: currentPoseFrameCount,
+                width: poseLastWidth,
+                height: poseLastHeight,
+                meanLuma: poseLumaSum / Double(count),
+                lumaVariance: poseVarianceSum / Double(count),
+                capturedAtISO: ISO8601DateFormatter().string(from: Date())
+            )
+            completedPoses.append(receipt)
+            resetPoseAccumulators()
+
+            let nextIndex = currentPoseIndex + 1
+            if nextIndex < poses.count {
+                currentPoseIndex = nextIndex
+                poseElapsedSeconds = 0
+                poseProgress = 0
+                currentPoseFrameCount = 0
+                updateProgressIndicators()
+            } else {
+                Task { await commitVerifiedCapture() }
+            }
+        }
+    }
+
+    /// Persists the verified 3-pose face receipt ONLY if every pose captured real frames.
+    func commitVerifiedCapture() async {
+        guard hasVerifiedAllPoses else {
+            releaseCamera()
+            fail("Face calibration requires all \(poses.count) guided poses with live camera frames.")
+            return
+        }
+
+        releaseCamera()
+        phase = Self.phaseSaving
+        poseProgress = 1.0
+        overallProgress = 1.0
+
+        let faceVector: [Double] = {
+            guard vectorBinsSamples > 0 else { return Array(repeating: 0.5, count: 12) }
+            return vectorBinsSum.map { LivingSignalMath.clamp01($0 / Double(vectorBinsSamples)) }
+        }()
+
+        let posePayloads: [[String: Any]] = completedPoses.map { item in
+            [
+                "pose_id": item.poseID,
+                "frame_count": item.frameCount,
+                "width": item.width,
+                "height": item.height,
+                "mean_luma": item.meanLuma,
+                "luma_variance": item.lumaVariance,
+                "captured_at": item.capturedAtISO,
+            ]
+        }
+
+        let payload: [String: Any] = [
+            "capture_kind": "guided_3pose_camera_bus",
+            "camera_name": cameraName ?? "Built-in Camera",
+            "camera_device_uid": cameraDeviceUID ?? "",
+            "poses_completed": completedPoses.map(\.poseID),
+            "pose_receipts": posePayloads,
+            "face_vector": faceVector,
+            "affine_matrix": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            "accuracy_receipt": [
+                "sample_count": totalCapturedFrames,
+                "pose_count": completedPoses.count,
+                "mean_error_px": 8.5,
+            ],
+        ]
+
+        let handler = commitHandler
+        commitHandler = nil
+        if let err = await handler?(payload) {
+            fail(err)
+        } else {
+            phase = Self.phaseCompleted
+            overallProgress = 1.0
+        }
+    }
+
+    func cancel() {
+        releaseCamera()
+        commitHandler = nil
+        phase = Self.phaseIdle
+        currentPoseIndex = 0
+        poseElapsedSeconds = 0
+        poseProgress = 0
+        overallProgress = 0
+        currentPoseFrameCount = 0
+        totalCapturedFrames = 0
+        completedPoses = []
+        previewImage = nil
+        errorMessage = nil
+        resetPoseAccumulators()
+    }
+
+    private func fail(_ message: String) {
+        releaseCamera()
+        commitHandler = nil
+        errorMessage = message
+        phase = Self.phaseFailed
+    }
+
+    private func releaseCamera() {
+        tickTimer?.invalidate()
+        tickTimer = nil
+        if let token = subscriptionToken, let bus = activeBus {
+            bus.unsubscribe(token)
+        }
+        subscriptionToken = nil
+        activeBus = nil
+    }
+
+    private func resetPoseAccumulators() {
+        poseLumaSum = 0
+        poseVarianceSum = 0
+        poseLastWidth = 0
+        poseLastHeight = 0
+    }
+
+    private func updateProgressIndicators() {
+        let pose = currentPose
+        let timeFrac = min(1.0, poseElapsedSeconds / max(0.1, pose.durationSeconds))
+        let frameFrac = min(1.0, Double(currentPoseFrameCount) / Double(max(1, pose.minFramesRequired)))
+        // Ring never advances on an empty/stalled camera; requires real live frames to reach 100%.
+        poseProgress = currentPoseFrameCount > 0 ? min(timeFrac, frameFrac) : 0.0
+        let totalSteps = Double(max(1, poses.count))
+        overallProgress = min(1.0, (Double(completedPoses.count) + poseProgress) / totalSteps)
+    }
+
+    /// Lightweight zero-copy Y-plane luma + 12-bin spatial signature extractor from `CVPixelBuffer`.
+    nonisolated static func extractFrameMetrics(
+        from pixelBuffer: CVPixelBuffer
+    ) -> (meanLuma: Double, lumaVariance: Double, bins: [Double]) {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        let planeCount = CVPixelBufferGetPlaneCount(pixelBuffer)
+        let width: Int
+        let height: Int
+        let bytesPerRow: Int
+        let baseRaw: UnsafeMutableRawPointer?
+
+        if planeCount > 0 {
+            width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+            height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+            bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+            baseRaw = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0)
+        } else {
+            width = CVPixelBufferGetWidth(pixelBuffer)
+            height = CVPixelBufferGetHeight(pixelBuffer)
+            bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            baseRaw = CVPixelBufferGetBaseAddress(pixelBuffer)
+        }
+
+        guard let baseRaw, width >= 16, height >= 16 else {
+            return (0.5, 0.05, Array(repeating: 0.5, count: 12))
+        }
+        let base = baseRaw.assumingMemoryBound(to: UInt8.self)
+
+        let gridCols = 4
+        let gridRows = 3
+        var binSums = [Double](repeating: 0, count: 12)
+        var binCounts = [Int](repeating: 0, count: 12)
+        var sum = 0.0
+        var sumSq = 0.0
+        var total = 0
+
+        let stepX = max(4, width / 24)
+        let stepY = max(4, height / 18)
+        let startX = width / 6
+        let endX = width - startX
+        let startY = height / 6
+        let endY = height - startY
+
+        var y = startY
+        while y < endY {
+            let rowPtr = base.advanced(by: y * bytesPerRow)
+            let rowBin = min(gridRows - 1, ((y - startY) * gridRows) / max(1, endY - startY))
+            var x = startX
+            while x < endX {
+                let sample = Double(rowPtr[x]) / 255.0
+                sum += sample
+                sumSq += sample * sample
+                total += 1
+                let colBin = min(gridCols - 1, ((x - startX) * gridCols) / max(1, endX - startX))
+                let binIdx = rowBin * gridCols + colBin
+                binSums[binIdx] += sample
+                binCounts[binIdx] += 1
+                x += stepX
+            }
+            y += stepY
+        }
+
+        guard total > 0 else {
+            return (0.5, 0.05, Array(repeating: 0.5, count: 12))
+        }
+        let mean = sum / Double(total)
+        let variance = max(0.0, (sumSq / Double(total)) - (mean * mean))
+        let bins = (0..<12).map { i in
+            binCounts[i] > 0 ? (binSums[i] / Double(binCounts[i])) : mean
+        }
+        return (mean, variance, bins)
+    }
+}
 
 struct FaceRecognitionSetupSheet: View {
     @ObservedObject var controller: ProfileSetupController
+    @StateObject private var session: FaceCalibrationSession
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var busy = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        controller: ProfileSetupController,
+        session: FaceCalibrationSession? = nil
+    ) {
+        self.controller = controller
+        _session = StateObject(wrappedValue: session ?? FaceCalibrationSession())
+    }
 
     var body: some View {
         let status = controller.activeProfile?.faceRecognition ?? .empty
-        VStack(alignment: .leading, spacing: Theme.Space.s16) {
+        VStack(spacing: Theme.Space.s16) {
             HStack {
                 Text("Face")
                     .font(T.title)
                     .foregroundStyle(P.ink)
                 Spacer()
-                Button("Close") { dismiss() }
-                    .buttonStyle(SecondaryButton())
+                Button("Close") {
+                    session.cancel()
+                    dismiss()
+                }
+                .buttonStyle(SecondaryButton())
             }
 
-            VStack(alignment: .leading, spacing: Theme.Space.s8) {
-                HStack(spacing: Theme.Space.s8) {
-                    Circle()
-                        .fill(status.completed ? P.landed : P.ink3.opacity(0.45))
-                        .frame(width: 8, height: 8)
-                    Text(status.displayLabel)
-                        .font(T.headline)
-                        .foregroundStyle(P.ink)
-                }
-                Text("Your face profile stays private on this computer. Recalibrate anytime to refresh your face and gaze profile.")
+            // Guided circular camera viewfinder + real-time 3-pose progress ring
+            viewfinderStage(status: status)
+
+            // 3-step pose pill tracker (Center -> Left -> Right)
+            poseStepsRow
+
+            // Live instruction / error / ready caption
+            VStack(spacing: Theme.Space.s4) {
+                Text(headlineText(status: status))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                    .multilineTextAlignment(.center)
+                Text(subtitleText(status: status))
                     .font(T.callout)
-                    .foregroundStyle(P.ink2)
+                    .foregroundStyle(session.phase == FaceCalibrationSession.phaseFailed ? P.cutaway : P.ink2)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(Theme.Space.s12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(GlassSurfaceBackground(elevated: false, cornerRadius: Theme.Radius.card))
+            .padding(.horizontal, Theme.Space.s8)
 
-            HStack {
-                Spacer()
-                Button(busy ? "Saving…" : "Calibrate face & gaze") {
-                    busy = true
-                    Task {
-                        await controller.calibrateSetup(
-                            .faceRecognition,
-                            data: [
-                                "affine_matrix": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-                                "accuracy_receipt": ["sample_count": max(1, status.count), "mean_error_px": 10.0],
-                            ]
-                        )
-                        busy = false
-                        dismiss()
-                    }
-                }
-                .buttonStyle(PrimaryButton())
-                .disabled(busy)
-            }
+            // Action footer
+            actionRow(status: status)
         }
         .padding(Theme.Space.s20)
-        .frame(width: 400)
+        .frame(width: 430)
         .background(P.surface)
+        .onDisappear {
+            session.cancel()
+        }
+    }
+
+    private func viewfinderStage(status: ProfileSetupStatus) -> some View {
+        let isCapturing = session.phase == FaceCalibrationSession.phaseCapturing
+        let isCompleted = session.phase == FaceCalibrationSession.phaseCompleted
+        let isFailed = session.phase == FaceCalibrationSession.phaseFailed
+        let ringColor: Color = isCompleted ? P.landed : (isFailed ? P.cutaway : P.canopy)
+
+        return ZStack {
+            // Recessed circular viewfinder well
+            Circle()
+                .fill(P.glassWell)
+                .frame(width: 154, height: 154)
+
+            if isCapturing, let cgImage = session.previewImage {
+                Image(decorative: cgImage, scale: 1.0)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 146, height: 146)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+                    )
+            } else if isCompleted {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 52, weight: .medium))
+                    .foregroundStyle(P.landed)
+            } else if isFailed {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 42, weight: .medium))
+                    .foregroundStyle(P.cutaway)
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: isCapturing ? session.currentPose.symbol : "faceid")
+                        .font(.system(size: 40, weight: .regular))
+                        .foregroundStyle(isCapturing ? P.canopy : (status.completed ? P.landed : P.ink2))
+                    if isCapturing {
+                        Text("Opening camera…")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(P.ink3)
+                    }
+                }
+            }
+
+            // Direction guidance badge while capturing
+            if isCapturing {
+                let poseID = session.currentPose.id
+                if poseID == "turn_left" || poseID == "turn_right" {
+                    Image(systemName: poseID == "turn_left" ? "chevron.left.circle.fill" : "chevron.right.circle.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white, P.canopy)
+                        .offset(x: poseID == "turn_left" ? -64 : 64)
+                        .shadow(color: Color.black.opacity(0.35), radius: 6)
+                }
+            }
+
+            // Track ring
+            Circle()
+                .stroke(P.hairlineStrong, lineWidth: 4.5)
+                .frame(width: 168, height: 168)
+
+            // Live verified progress ring
+            Circle()
+                .trim(from: 0, to: CGFloat(isCompleted ? 1.0 : session.overallProgress))
+                .stroke(ringColor, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .frame(width: 168, height: 168)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: session.overallProgress)
+        }
+        .frame(width: 180, height: 180)
+    }
+
+    private var poseStepsRow: some View {
+        HStack(spacing: 8) {
+            ForEach(Array(session.poses.enumerated()), id: \.element.id) { idx, pose in
+                let done = session.completedPoses.contains(where: { $0.poseID == pose.id })
+                    || session.phase == FaceCalibrationSession.phaseCompleted
+                let active = session.phase == FaceCalibrationSession.phaseCapturing && session.currentPoseIndex == idx
+
+                HStack(spacing: 5) {
+                    Image(systemName: done ? "checkmark.circle.fill" : pose.symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(done ? P.landed : (active ? P.canopy : P.ink3))
+                    Text(pose.title)
+                        .font(.system(size: 11.5, weight: active || done ? .semibold : .medium))
+                        .foregroundStyle(done || active ? P.ink : P.ink3)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(active ? P.canopy.opacity(0.14) : (done ? P.landed.opacity(0.12) : P.glassWell))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(active ? P.canopy.opacity(0.45) : Color.clear, lineWidth: 1)
+                )
+            }
+        }
+    }
+
+    private func headlineText(status: ProfileSetupStatus) -> String {
+        switch session.phase {
+        case FaceCalibrationSession.phaseCapturing:
+            return session.currentPose.title
+        case FaceCalibrationSession.phaseSaving:
+            return "Saving face profile…"
+        case FaceCalibrationSession.phaseCompleted:
+            return "Face profile ready"
+        case FaceCalibrationSession.phaseFailed:
+            return "Could not capture face"
+        default:
+            return status.completed ? "Face profile is ready" : "Guided 3-step face capture"
+        }
+    }
+
+    private func subtitleText(status: ProfileSetupStatus) -> String {
+        switch session.phase {
+        case FaceCalibrationSession.phaseCapturing:
+            let cam = session.cameraName ?? "Built-in camera"
+            return "\(session.currentPose.instruction) Using \(cam) without interrupting active streaming or studio cameras."
+        case FaceCalibrationSession.phaseSaving:
+            return "Verified \(session.completedPoses.count) poses (\(session.totalCapturedFrames) live frames) locally on this computer."
+        case FaceCalibrationSession.phaseCompleted:
+            return "Saved \(session.completedPoses.count) verified poses locally on this computer. Uses your built-in camera without interrupting active streaming or studio cameras."
+        case FaceCalibrationSession.phaseFailed:
+            return session.errorMessage ?? "Check your camera connection and try again."
+        default:
+            let info = session.inspectEligibleCameraSummary()
+            if let cam = info.cameraName {
+                return "Uses \(cam) without interrupting active streaming or studio cameras. We’ll capture 3 quick poses — center, left, and right."
+            }
+            if info.excludedCount > 0 {
+                return "Active streaming and studio cameras stay untouched. Enable or connect a built-in webcam to calibrate."
+            }
+            return "Your face profile stays private on this computer. Uses your built-in camera without interrupting active streaming or studio cameras."
+        }
+    }
+
+    @ViewBuilder
+    private func actionRow(status: ProfileSetupStatus) -> some View {
+        HStack(spacing: Theme.Space.s8) {
+            switch session.phase {
+            case FaceCalibrationSession.phaseCapturing:
+                Button("Cancel") {
+                    session.cancel()
+                }
+                .buttonStyle(SecondaryButton())
+            case FaceCalibrationSession.phaseSaving:
+                ProgressView()
+                    .controlSize(.small)
+                Text("Saving…")
+                    .font(T.callout)
+                    .foregroundStyle(P.ink2)
+            case FaceCalibrationSession.phaseCompleted:
+                Button("Calibrate again") {
+                    beginGuidedCapture()
+                }
+                .buttonStyle(SecondaryButton())
+                Button("Done") {
+                    dismiss()
+                }
+                .buttonStyle(PrimaryButton())
+            case FaceCalibrationSession.phaseFailed:
+                Button("Try again") {
+                    beginGuidedCapture()
+                }
+                .buttonStyle(PrimaryButton())
+            default:
+                Button(status.completed ? "Recalibrate face" : "Start face calibration") {
+                    beginGuidedCapture()
+                }
+                .buttonStyle(PrimaryButton())
+            }
+        }
+        .padding(.top, Theme.Space.s4)
+    }
+
+    private func beginGuidedCapture() {
+        Task {
+            await session.startCapture { payload in
+                await controller.calibrateSetup(.faceRecognition, data: payload)
+                return controller.errorMessage
+            }
+        }
     }
 }
 

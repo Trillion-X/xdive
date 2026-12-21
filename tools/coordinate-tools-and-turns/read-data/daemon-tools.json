@@ -1,0 +1,2215 @@
+{
+  "_what": "Single DATA source of truth for all 34 xdive-daemon MCP tool schemas + Tier-0 Coordinator core tools. Read by both mcp_stdio.rs and CoordinatorToolCatalog.",
+  "version": 1,
+  "tools": [
+    {
+      "id": "catalog__search",
+      "canonical_uri": "coordinator://catalog/search",
+      "source_kind": "coordinator_builtin",
+      "daemon_op": "catalog_search",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Search all available daemon, MCP, Trillion registry, and actor tools by keywords in <1 ms using BM25.",
+      "progress_label_template": "Searching tools…",
+      "tags": [
+        "search",
+        "discover",
+        "tools",
+        "catalog",
+        "bm25"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "catalog",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 2000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Keywords describing the needed capability."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max tools to return (default 8)."
+          }
+        }
+      }
+    },
+    {
+      "id": "catalog__hydrate",
+      "canonical_uri": "coordinator://catalog/hydrate",
+      "source_kind": "coordinator_builtin",
+      "daemon_op": "catalog_hydrate",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Load full JSON input schemas for 1 to 8 discovered tool IDs into the active turn so they can be called directly.",
+      "progress_label_template": "Loading tool schemas…",
+      "tags": [
+        "hydrate",
+        "load",
+        "schema",
+        "tools",
+        "catalog"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "catalog",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 2000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tool_ids"
+        ],
+        "properties": {
+          "tool_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tool IDs returned by catalog__search."
+          }
+        }
+      }
+    },
+    {
+      "id": "actor__list",
+      "canonical_uri": "xdive://daemon/actors",
+      "source_kind": "daemon",
+      "daemon_op": "actors",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Inspect live connected teammates and actors (human, AI, or script), their status, idle time, and current work.",
+      "progress_label_template": "Checking connected teammates…",
+      "tags": [
+        "actors",
+        "teammates",
+        "status",
+        "roster",
+        "active",
+        "idle"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "actors",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "id": "actor__delegate",
+      "canonical_uri": "xdive://daemon/actor_steer",
+      "source_kind": "daemon",
+      "daemon_op": "actor_steer",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Steer, message, or delegate work to one or more connected teammates by name or actor ID.",
+      "progress_label_template": "Messaging {target}…",
+      "tags": [
+        "steer",
+        "delegate",
+        "message",
+        "teammate",
+        "actor",
+        "wake"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "actors",
+        "verb": "steer",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "Teammate name or actor ID to message."
+          },
+          "targeted_actor_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "type": "string",
+            "description": "Clear instruction or message to deliver."
+          },
+          "modality": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "decision__list",
+      "canonical_uri": "xdive://daemon/decisions_list",
+      "source_kind": "daemon",
+      "daemon_op": "decisions_list",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "List open or resolved workspace decisions with their IDs, summaries, and choices.",
+      "progress_label_template": "Checking pending decisions…",
+      "tags": [
+        "decisions",
+        "approvals",
+        "pending",
+        "list"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "decisions",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Filter by status (e.g. pending, resolved)."
+          }
+        }
+      }
+    },
+    {
+      "id": "decision__respond",
+      "canonical_uri": "xdive://daemon/decision_respond",
+      "source_kind": "daemon",
+      "daemon_op": "decision_respond",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Resolve an open workspace decision by selecting a choice_id.",
+      "progress_label_template": "Resolving decision {decision_id}…",
+      "tags": [
+        "decisions",
+        "approve",
+        "reject",
+        "resolve"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "decisions",
+        "verb": "resolve",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 10000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "decision_id",
+          "choice_id"
+        ],
+        "properties": {
+          "decision_id": {
+            "type": "string"
+          },
+          "choice_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "safety__freedom_pause",
+      "canonical_uri": "xdive://daemon/freedom_pause",
+      "source_kind": "daemon",
+      "daemon_op": "freedom_pause",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Engage, disengage, or toggle Freedom Pause kill-switch to halt all autonomous screen/computer actions.",
+      "progress_label_template": "Updating Freedom Pause…",
+      "tags": [
+        "safety",
+        "pause",
+        "kill-switch",
+        "stop",
+        "freedom"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "safety",
+        "verb": "freedom_pause",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "safety_control",
+        "supports_parallel": false,
+        "default_timeout_ms": 2000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "engaged": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "screen__observe",
+      "canonical_uri": "xdive://daemon/observe",
+      "source_kind": "daemon",
+      "daemon_op": "observe",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Observe the live computer screen. Automatically attaches the live screenshot visually to the next step along with screen dimensions (width, height), frame sequence, active mode, and tasks.",
+      "progress_label_template": "Observing screen…",
+      "tags": [
+        "screen",
+        "observe",
+        "screenshot",
+        "vision",
+        "see"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "screen",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "screen_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "timeout_s": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    {
+      "id": "screen__elements",
+      "canonical_uri": "xdive://daemon/elements",
+      "source_kind": "daemon",
+      "daemon_op": "elements",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Query the live macOS Accessibility (AX) UI element tree for exact button, toggle, checkbox, and window coordinates (e.g. query='Enable sound effects' or role='AXCheckBox'). Use alongside screen__observe when clicking macOS UI controls.",
+      "progress_label_template": "Reading UI elements…",
+      "tags": [
+        "screen",
+        "elements",
+        "accessibility",
+        "ax",
+        "ui",
+        "toggle",
+        "button",
+        "settings",
+        "coordinates"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "screen",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "screen_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Substring filter matching element title, label, or value (e.g. 'Enable sound effects')."
+          },
+          "role": {
+            "type": "string",
+            "description": "Optional AX role filter (e.g. 'AXButton', 'AXCheckBox', 'AXTextField')."
+          },
+          "app": {
+            "type": "string",
+            "description": "Optional target app name."
+          }
+        }
+      }
+    },
+    {
+      "id": "screen__act",
+      "canonical_uri": "xdive://daemon/act",
+      "source_kind": "daemon",
+      "daemon_op": "act",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Run validated computer-use GUI actions or screen overlay draw commands in order. Supported GUI verbs: 'click x y', 'double x y', 'click x y right', 'drag x1 y1 x2 y2', 'scroll x y dx dy', 'press <key>' (arrow keys: 'press up', 'press down', 'press left', 'press right'; special keys: 'press return', 'press escape', 'press tab', 'press space', 'press delete'; shortcuts: 'press cmd+l', 'press cmd+c', 'press cmd+v', 'press cmd+t'), 'type \"literal text\"', 'open \"App or URL\"', 'wait <ms>'. Overlay draw verbs: 'circle x y r', 'arrow x1 y1 x2 y2', 'box x y w h', 'highlight x y w h', 'label x y \"text\"', 'clear'. IMPORTANT: Use 'press up' / 'press down' / 'press left' / 'press right' for arrow keys — NEVER 'type \"up\"' / 'type \"down\"' / 'type \"left\"' / 'type \"right\"'!",
+      "progress_label_template": "Acting on screen…",
+      "tags": [
+        "screen",
+        "act",
+        "draw",
+        "circle",
+        "arrow",
+        "click",
+        "type",
+        "press",
+        "keys",
+        "browser",
+        "gui",
+        "overlay"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "screen",
+        "verb": "act",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "computer_use",
+        "supports_parallel": false,
+        "default_timeout_ms": 10000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered GUI or overlay command lines. Examples: 'click 640 400', 'press up', 'press down', 'press left', 'press right', 'press return', 'press escape', 'press cmd+l', 'type \"2048\"', 'open \"https://play2048.co\"', 'wait 150', 'circle 640 400 120'. Use 'press up'/'press down'/'press left'/'press right' for arrow keys — NEVER 'type \"up\"'!"
+          },
+          "voice": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "coordinator__escalate",
+      "canonical_uri": "coordinator://escalate",
+      "source_kind": "coordinator_builtin",
+      "daemon_op": "coordinator_escalate",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Escalate a complex or long-running request to a configured remote frontier model or specialist teammate actor.",
+      "progress_label_template": "Escalating request…",
+      "tags": [
+        "escalate",
+        "slow-brain",
+        "delegate",
+        "deep",
+        "frontier"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "coordinator",
+        "verb": "escalate",
+        "mutating": true,
+        "estimated_cost_usd": 0.01,
+        "scope": "delegation",
+        "supports_parallel": false,
+        "default_timeout_ms": 15000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "target_actor_id": {
+            "type": "string"
+          },
+          "target_model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "context__search",
+      "canonical_uri": "coordinator://context/search",
+      "source_kind": "coordinator_builtin",
+      "daemon_op": "context_search",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Search pointer-mounted system context documents (AGENTS.md, CLAUDE.md, standing rules, skills, how-our-stack-works) by keywords using BM25 without inflating the static prefix.",
+      "progress_label_template": "Searching mounted context…",
+      "tags": [
+        "context",
+        "search",
+        "rules",
+        "skills",
+        "agents",
+        "instructions",
+        "bm25",
+        "pointer"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "context",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 2000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Keywords to search across mounted context files."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max snippets to return (default 6)."
+          }
+        }
+      }
+    },
+    {
+      "id": "context__read_span",
+      "canonical_uri": "coordinator://context/read_span",
+      "source_kind": "coordinator_builtin",
+      "daemon_op": "context_read_span",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Read a bounded, secret-redacted line range from any pointer-mounted context document by mount_id or path.",
+      "progress_label_template": "Reading mounted context…",
+      "tags": [
+        "context",
+        "read",
+        "span",
+        "lines",
+        "doc",
+        "skill",
+        "instructions",
+        "pointer"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "context",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 2000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "mount_id"
+        ],
+        "properties": {
+          "mount_id": {
+            "type": "string",
+            "description": "Mount ID, title, or path from context__list_mounts or context__search."
+          },
+          "start_line": {
+            "type": "integer",
+            "description": "1-based start line (default 1)."
+          },
+          "max_lines": {
+            "type": "integer",
+            "description": "Max lines to read (default 80)."
+          },
+          "max_bytes": {
+            "type": "integer",
+            "description": "Max UTF-8 bytes to return (default 6144)."
+          }
+        }
+      }
+    },
+    {
+      "id": "context__list_mounts",
+      "canonical_uri": "coordinator://context/list_mounts",
+      "source_kind": "coordinator_builtin",
+      "daemon_op": "context_list_mounts",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "List all currently pointer-mounted system context files, trust tiers, Multihashes, line counts, and headings.",
+      "progress_label_template": "Listing mounted context…",
+      "tags": [
+        "context",
+        "mounts",
+        "list",
+        "rules",
+        "skills",
+        "lineage",
+        "pointer"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "context",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 2000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "id": "context__recall",
+      "canonical_uri": "coordinator://context/recall",
+      "source_kind": "coordinator_builtin",
+      "daemon_op": "context_recall",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Search archived and spilled conversation turns across sessions using SQLite FTS5 / BM25 cold recall.",
+      "progress_label_template": "Recalling archived turns…",
+      "tags": [
+        "context",
+        "recall",
+        "memory",
+        "history",
+        "archive",
+        "fts5",
+        "bm25",
+        "search"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "context",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 2000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Keywords to recall from archived or spilled conversation turns."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Optional session filter."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max recall hits to return (default 6)."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_observe",
+      "canonical_uri": "xdive://mcp/xdive_observe",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "observe",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Return the latest screen JPEG, frame sequence, mode, label, and session tasks.",
+      "progress_label_template": "Observing screen…",
+      "tags": [
+        "observe",
+        "screen",
+        "jpeg",
+        "frame",
+        "tasks"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_observe",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "screen_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "timeout_s": {
+            "type": "number",
+            "description": "Optional wait timeout in seconds for a fresh frame."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_act",
+      "canonical_uri": "xdive://mcp/xdive_act",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "act",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Run validated computer-use GUI actions or overlay draw command lines in order through the active xdive session. Supported verbs: click x y, double x y, drag x1 y1 x2 y2, scroll x y dx dy, press up/down/left/right/return/escape/tab/space/cmd+l, type \"literal text\", open \"App or URL\", wait ms, circle/arrow/box/highlight/label/clear. Use 'press up'/'press down'/'press left'/'press right' for arrow keys — NEVER 'type \"up\"'!",
+      "progress_label_template": "Running screen actions…",
+      "tags": [
+        "act",
+        "draw",
+        "click",
+        "type",
+        "press",
+        "keys",
+        "overlay",
+        "computer-use"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_act",
+        "verb": "act",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "computer_use",
+        "supports_parallel": false,
+        "default_timeout_ms": 10000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered command lines (e.g. 'click 640 400', 'press up', 'press left', 'press return', 'press cmd+l', 'type \"hello\"', 'circle 640 400 120')."
+          },
+          "voice": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_elements",
+      "canonical_uri": "xdive://mcp/xdive_elements",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "elements",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Query live Accessibility UI elements from the connected xdive session.",
+      "progress_label_template": "Reading UI elements…",
+      "tags": [
+        "elements",
+        "accessibility",
+        "ax",
+        "ui",
+        "buttons"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_elements",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "screen_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "app": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_tasks",
+      "canonical_uri": "xdive://mcp/xdive_tasks",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "tasks",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "List active, queued, completed, and stopped session tasks.",
+      "progress_label_template": "Checking tasks…",
+      "tags": [
+        "tasks",
+        "list",
+        "queue",
+        "status"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_tasks",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "id": "xdive_mode",
+      "canonical_uri": "xdive://mcp/xdive_mode",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "mode",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Get or set the session operating mode (dry-run, background, drive, guide).",
+      "progress_label_template": "Updating session mode…",
+      "tags": [
+        "mode",
+        "drive",
+        "guide",
+        "background",
+        "dry-run"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_mode",
+        "verb": "set_mode",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "session_control",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "dry-run",
+              "background",
+              "drive",
+              "guide"
+            ]
+          },
+          "drive_consent": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_cancel",
+      "canonical_uri": "xdive://mcp/xdive_cancel",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "cancel",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Cancel active tasks and pending commands on the current session.",
+      "progress_label_template": "Cancelling active tasks…",
+      "tags": [
+        "cancel",
+        "stop",
+        "abort",
+        "tasks"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_cancel",
+        "verb": "cancel",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "safety_control",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_say",
+      "canonical_uri": "xdive://mcp/xdive_say",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "say",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Speak a short line out loud via the native Kokoro TTS engine.",
+      "progress_label_template": "Speaking…",
+      "tags": [
+        "say",
+        "speak",
+        "voice",
+        "tts",
+        "kokoro"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_say",
+        "verb": "speak",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "audio_output",
+        "supports_parallel": false,
+        "default_timeout_ms": 8000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "voice": {
+            "type": "string"
+          },
+          "synthesize_only": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_listen",
+      "canonical_uri": "xdive://mcp/xdive_listen",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "listen",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Wait up to timeout_s seconds for the next spoken line directed to this actor.",
+      "progress_label_template": "Listening…",
+      "tags": [
+        "listen",
+        "voice",
+        "heard",
+        "audio"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_listen",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "audio_input",
+        "supports_parallel": false,
+        "default_timeout_ms": 35000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "timeout_s": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "background": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_actors",
+      "canonical_uri": "xdive://mcp/xdive_actors",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "actors",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "List live actors visible on this computer (AI sessions, humans, and connected peers).",
+      "progress_label_template": "Listing live actors…",
+      "tags": [
+        "actors",
+        "teammates",
+        "sessions",
+        "peers"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_actors",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "id": "xdive_steer",
+      "canonical_uri": "xdive://mcp/xdive_steer",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "actor_steer",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Deliver a steering instruction to one or more target actors.",
+      "progress_label_template": "Steering actor…",
+      "tags": [
+        "steer",
+        "message",
+        "actors",
+        "teammates"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_steer",
+        "verb": "steer",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "targeted_actor_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "modality": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_decisions",
+      "canonical_uri": "xdive://mcp/xdive_decisions",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "decisions_list",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "List open/resolved decisions, create a new decision prompt, or respond to an open decision.",
+      "progress_label_template": "Updating decisions…",
+      "tags": [
+        "decisions",
+        "approve",
+        "prompt",
+        "list"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_decisions",
+        "verb": "decision",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 10000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "decision_id": {
+            "type": "string"
+          },
+          "choice_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_surface_share",
+      "canonical_uri": "xdive://mcp/xdive_surface_share",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "surface_share",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Start a shared surface room with fail-closed ACL invites and grants.",
+      "progress_label_template": "Sharing surface…",
+      "tags": [
+        "surface",
+        "share",
+        "room",
+        "acl"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_surface_share",
+        "verb": "share",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "sharing",
+        "supports_parallel": false,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "host_actor": {
+            "type": "string"
+          },
+          "peer_actor": {
+            "type": "string"
+          },
+          "peer_acl": {
+            "type": "string",
+            "enum": [
+              "view",
+              "draw",
+              "control"
+            ]
+          },
+          "surfaces": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_surface_list",
+      "canonical_uri": "xdive://mcp/xdive_surface_list",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "surface_list",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "List active shared surface room state, published surfaces, invites, and grants.",
+      "progress_label_template": "Listing shared surfaces…",
+      "tags": [
+        "surface",
+        "list",
+        "room",
+        "grants"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_surface_list",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "id": "xdive_surface_stop",
+      "canonical_uri": "xdive://mcp/xdive_surface_stop",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "surface_stop",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Stop the active shared surface room and revoke its room grant.",
+      "progress_label_template": "Stopping shared surface…",
+      "tags": [
+        "surface",
+        "stop",
+        "revoke"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_surface_stop",
+        "verb": "stop",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "sharing",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "id": "xdive_surface_publish",
+      "canonical_uri": "xdive://mcp/xdive_surface_publish",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "surface_publish",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Publish a display, window, virtual desktop, or camera surface into the active room.",
+      "progress_label_template": "Publishing surface…",
+      "tags": [
+        "surface",
+        "publish",
+        "display",
+        "window",
+        "camera"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_surface_publish",
+        "verb": "publish",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "sharing",
+        "supports_parallel": false,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "surface_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "surface_kind": {
+            "type": "string"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_surface_join",
+      "canonical_uri": "xdive://mcp/xdive_surface_join",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "surface_join",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Mint a scoped invite token and join link for a peer actor on the active shared surface room.",
+      "progress_label_template": "Creating surface invite…",
+      "tags": [
+        "surface",
+        "join",
+        "invite",
+        "peer"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_surface_join",
+        "verb": "invite",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "sharing",
+        "supports_parallel": false,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "actor_id"
+        ],
+        "properties": {
+          "actor_id": {
+            "type": "string"
+          },
+          "acl_mode": {
+            "type": "string",
+            "enum": [
+              "view",
+              "draw",
+              "control"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_surface_draw",
+      "canonical_uri": "xdive://mcp/xdive_surface_draw",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "surface_draw",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Project a pixel-locked overlay mark onto a shared surface respecting fail-closed ACLs.",
+      "progress_label_template": "Drawing on surface…",
+      "tags": [
+        "surface",
+        "draw",
+        "mark",
+        "overlay"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_surface_draw",
+        "verb": "draw",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "overlay_draw",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "surface_id": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "acl_mode": {
+            "type": "string"
+          },
+          "draw_kind": {
+            "type": "string"
+          },
+          "u": {
+            "type": "number"
+          },
+          "v": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_share_grant",
+      "canonical_uri": "xdive://mcp/xdive_share_grant",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "share_grant",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Grant actor/group sharing capabilities on any target scope.",
+      "progress_label_template": "Granting share access…",
+      "tags": [
+        "share",
+        "grant",
+        "permissions",
+        "acl"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_share_grant",
+        "verb": "grant",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "sharing",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target_type": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "actor_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "preset": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_share_revoke",
+      "canonical_uri": "xdive://mcp/xdive_share_revoke",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "share_revoke",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Revoke a share grant or remove a single actor from a grant.",
+      "progress_label_template": "Revoking share access…",
+      "tags": [
+        "share",
+        "revoke",
+        "permissions"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_share_revoke",
+        "verb": "revoke",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "sharing",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "grant": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_share_access",
+      "canonical_uri": "xdive://mcp/xdive_share_access",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "share_access",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Inspect active access state for a grant address.",
+      "progress_label_template": "Checking share access…",
+      "tags": [
+        "share",
+        "access",
+        "inspect",
+        "grant"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_share_access",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "grant"
+        ],
+        "properties": {
+          "grant": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_share_list",
+      "canonical_uri": "xdive://mcp/xdive_share_list",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "share_list",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "List all active share grants.",
+      "progress_label_template": "Listing share grants…",
+      "tags": [
+        "share",
+        "list",
+        "grants"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_share_list",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "id": "xdive_party_status",
+      "canonical_uri": "xdive://mcp/xdive_party_status",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "party_status",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Get PartyRoom posture, pending knocks, and roster summary.",
+      "progress_label_template": "Checking PartyRoom status…",
+      "tags": [
+        "party",
+        "room",
+        "status",
+        "posture",
+        "knocks"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_party_status",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_party_set_mode",
+      "canonical_uri": "xdive://mcp/xdive_party_set_mode",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "party_set_mode",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Set PartyRoom posture (open, knock, dnd, lock) for an actor.",
+      "progress_label_template": "Updating PartyRoom posture…",
+      "tags": [
+        "party",
+        "posture",
+        "dnd",
+        "lock",
+        "open"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_party_set_mode",
+        "verb": "set_mode",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "posture"
+        ],
+        "properties": {
+          "actor_id": {
+            "type": "string"
+          },
+          "posture": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_party_knock",
+      "canonical_uri": "xdive://mcp/xdive_party_knock",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "party_knock",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Knock on another actor's PartyRoom.",
+      "progress_label_template": "Knocking on PartyRoom…",
+      "tags": [
+        "party",
+        "knock",
+        "invite"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_party_knock",
+        "verb": "knock",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "to_actor_id"
+        ],
+        "properties": {
+          "from_actor_id": {
+            "type": "string"
+          },
+          "to_actor_id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_party_respond",
+      "canonical_uri": "xdive://mcp/xdive_party_respond",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "party_respond",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Accept or decline a pending PartyRoom knock.",
+      "progress_label_template": "Responding to knock…",
+      "tags": [
+        "party",
+        "respond",
+        "knock",
+        "accept"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_party_respond",
+        "verb": "respond",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "knock_id",
+          "accept"
+        ],
+        "properties": {
+          "knock_id": {
+            "type": "string"
+          },
+          "accept": {
+            "type": "boolean"
+          },
+          "grant_scope": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_drop_send",
+      "canonical_uri": "xdive://mcp/xdive_drop_send",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "drop_send",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Send a grant-verified, posture-routed DropEnvelope to another actor.",
+      "progress_label_template": "Sending drop…",
+      "tags": [
+        "drop",
+        "send",
+        "message",
+        "envelope"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_drop_send",
+        "verb": "send",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "to_actor_id",
+          "payload_kind"
+        ],
+        "properties": {
+          "from_actor_id": {
+            "type": "string"
+          },
+          "to_actor_id": {
+            "type": "string"
+          },
+          "payload_kind": {
+            "type": "string"
+          },
+          "payload": {},
+          "preferred_channel": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_drop_list",
+      "canonical_uri": "xdive://mcp/xdive_drop_list",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "drop_list",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "List DropEnvelopes for an actor.",
+      "progress_label_template": "Listing drops…",
+      "tags": [
+        "drop",
+        "list",
+        "inbox"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_drop_list",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "actor_id": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "unread_only": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_drop_ack",
+      "canonical_uri": "xdive://mcp/xdive_drop_ack",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "drop_ack",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Acknowledge a received DropEnvelope.",
+      "progress_label_template": "Acknowledging drop…",
+      "tags": [
+        "drop",
+        "ack",
+        "read"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_drop_ack",
+        "verb": "ack",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "drop_id"
+        ],
+        "properties": {
+          "drop_id": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_run_task",
+      "canonical_uri": "xdive://mcp/xdive_run_task",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "run_task",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Start a task in `mode`, or in the app's current mode (Background by default; dry-run without the app). Poll xdive_task_status with task_id. Drive needs explicit app consent.",
+      "progress_label_template": "Starting task…",
+      "tags": [
+        "task",
+        "run",
+        "automate",
+        "browser",
+        "computer-use"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_run_task",
+        "verb": "run_task",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "computer_use",
+        "supports_parallel": false,
+        "default_timeout_ms": 15000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Task goal or instruction to execute."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "dry-run",
+              "background",
+              "drive",
+              "guide"
+            ]
+          },
+          "provider": {
+            "type": "string"
+          },
+          "decider": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_task_status",
+      "canonical_uri": "xdive://mcp/xdive_task_status",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "task_status",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Look up one task by the numeric task_id xdive_run_task returned, as `id`: its state, notes, and outcome.",
+      "progress_label_template": "Checking task status…",
+      "tags": [
+        "task",
+        "status",
+        "poll"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_task_status",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Opaque numeric task_id returned by xdive_run_task."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_point",
+      "canonical_uri": "xdive://mcp/xdive_point",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "point",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Hand one short mouse step, e.g. 'Click the \"Apply\" button', to the pointer lane. Runs through safety in the current mode.",
+      "progress_label_template": "Clicking UI element…",
+      "tags": [
+        "point",
+        "click",
+        "mouse",
+        "gui"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_point",
+        "verb": "click",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "computer_use",
+        "supports_parallel": false,
+        "default_timeout_ms": 10000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "instruction"
+        ],
+        "properties": {
+          "instruction": {
+            "type": "string",
+            "description": "Short mouse instruction to execute."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_decide",
+      "canonical_uri": "xdive://mcp/xdive_decide",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "decide",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Ask predicate, choice (options), or score (levels) questions about the screen without acting.",
+      "progress_label_template": "Inspecting screen question…",
+      "tags": [
+        "decide",
+        "predicate",
+        "vision",
+        "screen"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_decide",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "screen_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 10000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "questions"
+        ],
+        "properties": {
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "kind",
+                "instructions"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "predicate",
+                    "choice",
+                    "score"
+                  ]
+                },
+                "instructions": {
+                  "type": "string"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "levels": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "maximum": 10
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_set_target",
+      "canonical_uri": "xdive://mcp/xdive_set_target",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "set_target",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Target a specific running app (e.g. 'OBS', 'Dia') for background window capture & input without stealing focus; pass app=null to return to full display.",
+      "progress_label_template": "Targeting app…",
+      "tags": [
+        "target",
+        "app",
+        "window",
+        "focus",
+        "browser"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_set_target",
+        "verb": "set_target",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "session_control",
+        "supports_parallel": false,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capture_mode": {
+            "type": "string",
+            "enum": [
+              "app",
+              "screen"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_virtual_display",
+      "canonical_uri": "xdive://mcp/xdive_virtual_display",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "virtual_display",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Manage an off-screen macOS CGVirtualDisplay for an actor ('attach', 'detach', 'place_window', 'status'). Optionally place an app window onto the virtual display without stealing focus.",
+      "progress_label_template": "Managing virtual display…",
+      "tags": [
+        "virtual",
+        "display",
+        "screen",
+        "window",
+        "offscreen"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_virtual_display",
+        "verb": "virtual_display",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "session_control",
+        "supports_parallel": false,
+        "default_timeout_ms": 8000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "attach",
+              "detach",
+              "place_window",
+              "status"
+            ],
+            "default": "attach"
+          },
+          "actor_id": {
+            "type": "string",
+            "default": "default"
+          },
+          "app": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "create_new_window": {
+            "type": "boolean",
+            "default": false
+          },
+          "width": {
+            "type": "integer",
+            "default": 1280
+          },
+          "height": {
+            "type": "integer",
+            "default": 800
+          }
+        }
+      }
+    },
+    {
+      "id": "screen__find",
+      "canonical_uri": "xdive://daemon/find",
+      "source_kind": "daemon",
+      "daemon_op": "find",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Semantically resolve a UI target (@\"target\", @tN, #N, #table:N) using the AX-first waterfall (ax_direct -> ax_fuzzy -> ax_choice_text -> vision_grounder) and return its exact preserved (table_id, element_n) handle and bounding box.",
+      "progress_label_template": "Finding {target}…",
+      "tags": [
+        "screen",
+        "find",
+        "resolve",
+        "target",
+        "ax",
+        "ground",
+        "element",
+        "selector"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "screen",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "screen_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 6000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "Semantic target description or handle (@\"Enable sound effects\", @t1, #42, #e3:12)."
+          },
+          "role": {
+            "type": "string",
+            "description": "Optional AX role hint (e.g. 'button', 'field', 'AXCheckBox')."
+          },
+          "app": {
+            "type": "string",
+            "description": "Optional app name or bundle ID."
+          },
+          "allow_vision": {
+            "type": "boolean",
+            "description": "Allow falling back to configured vision grounder if AX tiers miss (default true)."
+          }
+        }
+      }
+    },
+    {
+      "id": "screen__check",
+      "canonical_uri": "xdive://daemon/check",
+      "source_kind": "daemon",
+      "daemon_op": "check",
+      "mcp_exposed": false,
+      "tier": 0,
+      "description": "Verify a post-action state or screen question using the Pattern 113 4-tier ladder (ax_exact_delta -> roi_xxh3_diff -> ax_predicate_text -> vision_predicate). Safe on text-only endpoints; fails closed honestly as visual_verification_unavailable when blind.",
+      "progress_label_template": "Checking screen…",
+      "tags": [
+        "screen",
+        "check",
+        "verify",
+        "predicate",
+        "delta",
+        "landed",
+        "proof"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "screen",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "screen_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 5000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "Yes/no predicate or verification question (e.g. 'Is the dialog closed?')."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "predicate",
+              "choice",
+              "score"
+            ],
+            "default": "predicate"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expected_text": {
+            "type": "string",
+            "description": "Optional expected AX text or value change."
+          },
+          "roi": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "Optional [x, y, w, h] region of interest."
+          }
+        }
+      }
+    },
+    {
+      "id": "action__resolve_ladder",
+      "canonical_uri": "xdive://daemon/resolve_ladder",
+      "source_kind": "daemon",
+      "daemon_op": "resolve_ladder",
+      "mcp_exposed": false,
+      "tier": 1,
+      "description": "Resolve the canonical V68 Action Execution Ladder (cli -> mcp -> app_api -> os_ax -> screen_pixel) for an action description and optional target app, enforcing structured-first selection before screen pixels.",
+      "progress_label_template": "Resolving action ladder…",
+      "tags": [
+        "action",
+        "ladder",
+        "v68",
+        "route",
+        "structured",
+        "cli",
+        "mcp",
+        "ax"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "action",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 2000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Action description (e.g. 'rename 20 files in folder')."
+          },
+          "app": {
+            "type": "string",
+            "description": "Optional target app name or bundle ID."
+          },
+          "available_rungs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

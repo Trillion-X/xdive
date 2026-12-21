@@ -49,6 +49,15 @@ const ASYNC_HANDLER_OPS: &[&str] = &[
     "attach_all_harnesses",
     "invite_chat_line",
     "actor_leave",
+    "kick",
+    "actor_kick",
+    "unkick",
+    "actor_unkick",
+    "reinvite",
+    "actor_reinvite",
+    "invite",
+    "actor_invite",
+    "kicked_actors",
     "actors_live",
     "set_targeted_actors",
     "get_targeted_actors",
@@ -85,8 +94,10 @@ const SHARED_SURFACE_OPS: &[&str] = &[
     "surface_publish",
     "surface_join",
     "surface_list",
+    "surface_routes",
     "surface_draw",
     "surface_stop",
+    "surface_revoke",
     "share_grant",
     "share_revoke",
     "share_access",
@@ -1164,5 +1175,26 @@ mod tests {
         assert_eq!(parsed["token"], tok);
         let _ = fs::remove_file(&p);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn classify_control_op_routes_kick_unkick_reinvite_invite() {
+        for op in [
+            "kick",
+            "actor_kick",
+            "actor_leave",
+            "unkick",
+            "actor_unkick",
+            "reinvite",
+            "actor_reinvite",
+            "invite",
+            "actor_invite",
+            "kicked_actors",
+        ] {
+            let line = serde_json::to_string(&json!({ "op": op, "actor_id": "bot-1" })).unwrap();
+            let res = classify_control_op(&line, None, false, 0, &[], false).unwrap();
+            assert_eq!(res["route"], "async_handler", "op={op}");
+            assert_eq!(res["handler"], format!("handle_{op}"), "op={op}");
+        }
     }
 }

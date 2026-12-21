@@ -1,0 +1,22 @@
+{
+  "_what": "Open DATA 3-part elastic Stretchy Pointing Arm spring physics contract (pathetic.com-inspired). Uniform for human and AI actors alike.",
+  "schema": "trillion.stretchy-arm-physics.v1",
+  "pointer_styles": ["standard", "stretchy_arm"],
+  "parts": ["shoulder_cuff", "elastic_sleeve", "pointing_hand"],
+  "physics": {
+    "elbow_stiffness": 190,
+    "elbow_damping": 17,
+    "wrist_stiffness": 290,
+    "wrist_damping": 22,
+    "boundary_return_stiffness": 340,
+    "max_stretch_length": 1600,
+    "base_sleeve_width": 26,
+    "min_sleeve_width": 11,
+    "poke_stiffness": 380,
+    "poke_damping": 15,
+    "max_poke_offset": 24,
+    "elbow_sag_factor": 0.14,
+    "max_elbow_sag": 76,
+    "hand_length": 40
+  }
+}

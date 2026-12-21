@@ -1,0 +1,3443 @@
+//! Pure-Rust Phone / iPhone Mirroring / Apple Watch Continuity Engine (`device_sync.rs`).
+//!
+//! Zero Python runtime dependency and zero external QR crates. Consolidates:
+//! - **V21 (`remote_computer_router.py` port)**: Closed-app reachability, 102-byte Wake-on-LAN
+//!   magic packets via an awake LAN peer helper, FIFO wake queue, and fail-closed pinned routing.
+//! - **V22 (`reply_follow.py` port)**: Monotonic-sequence attention row (`device_attention_get/set`),
+//!   keyed mid-reply playback continuation, and once-only offline line outbox (`reply_follow_state`).
+//! - **`ledger:item:036` (`build_item_qr_svg`)**: Self-contained ISO/IEC 18004 QR Code (Byte mode,
+//!   EC Level M, Versions 1..=12, GF(256) Reed-Solomon, 8-mask penalty selection) rendered to crisp
+//!   SVG with `trillion-apps/ios/App/WorkspaceLink.swift`-compatible universal deep links.
+//! - **`ledger:item:072` (`canonical_layer_sync_snapshot` / `apply_device_layer_delta`)**:
+//!   Canonical Mac / Phone / Watch layer-row sync honoring `device-mirrors-and-sync.json`
+//!   (`surfaces: ["mac","phone","watch"]`, `watch_max_cards: 6`, `phone_layout: "responsive-touch-cards"`,
+//!   `pixel_stream_fallback: false`).
+//! - **`ledger:item:084` (`build_watch_haptic_payload`)**: 1:1 `watch_haptic_feel_moments` matcher
+//!   against `trillion-apps/ios/Watch/WatchFeel.swift` + `ios/Shared/FeelPlayer.swift` with
+//!   `repeat_gap_ms: 1500` per-feel debounce.
+//! - **iPhone Mirroring (`iphone_mirror_target_spec`)**: Zero-config macOS `"iPhone Mirroring"`
+//!   (`com.apple.ScreenContinuity`) window-targeting & scale/orientation spec without stealing
+//!   Display 1 focus.
+
+use crate::screen_pages::RawHttpResponse;
+use crate::state::{now_epoch_ms, now_iso_utc, sha256_hex, DaemonState};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
+
+pub const DEFAULT_PUBLIC_WORKSPACE_ORIGIN: &str = "https://app.trillionxpursuits.com";
+pub const IPHONE_MIRRORING_APP_NAME: &str = "iPhone Mirroring";
+pub const IPHONE_MIRRORING_BUNDLE_ID: &str = "com.apple.ScreenContinuity";
+
+// ============================================================================
+// 1. Open-DATA Policy Loading (Zero Hardcoded Closed Enums)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MacWindowMirrorPolicy {
+    pub min_scale: f64,
+    pub max_scale: f64,
+    pub default_scale: f64,
+    pub free_placement: bool,
+    pub capture_fps: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IphoneMirrorItemPolicy {
+    pub transport: String,
+    pub orientations: Vec<String>,
+    pub default_scale: f64,
+    pub global_input: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteLayerPlacementPolicy {
+    pub transport: String,
+    pub preserves_layer_rows: bool,
+    pub origin_audit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiDeviceLayerSyncPolicy {
+    pub surfaces: Vec<String>,
+    pub transport_mode: String,
+    pub pixel_stream_fallback: bool,
+    pub watch_max_cards: usize,
+    pub phone_layout: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchHapticEventSpec {
+    #[serde(rename = "type")]
+    pub haptic_type: String,
+    pub intensity: f64,
+    pub sharpness: f64,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchHapticEnvelope {
+    pub events: Vec<WatchHapticEventSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchHapticMatchOn {
+    pub event_kind: String,
+    #[serde(default)]
+    pub r#match: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub starts_with: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub typed: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchHapticMomentSpec {
+    pub id: String,
+    pub on: WatchHapticMatchOn,
+    pub feel: String,
+    pub haptic: WatchHapticEnvelope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchHapticFeelMomentsPolicy {
+    pub contract_source: String,
+    pub repeat_gap_ms: u64,
+    pub moments: Vec<WatchHapticMomentSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceMirrorsAndSyncPolicy {
+    pub mac_window_mirror_policy: MacWindowMirrorPolicy,
+    pub iphone_mirror_item_policy: IphoneMirrorItemPolicy,
+    pub remote_layer_placement_policy: RemoteLayerPlacementPolicy,
+    pub multi_device_layer_sync_policy: MultiDeviceLayerSyncPolicy,
+    pub watch_haptic_feel_moments: WatchHapticFeelMomentsPolicy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WolMagicPacketPolicy {
+    pub sync_bytes_hex: String,
+    pub mac_repetitions: usize,
+    pub expected_length_bytes: usize,
+    pub default_udp_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteComputerReachPolicy {
+    pub schema_version: u32,
+    pub allowed_actor_kinds: Vec<String>,
+    pub computer_states: Vec<String>,
+    pub allow_fallback_to_wrong_computer: bool,
+    pub wol_magic_packet: WolMagicPacketPolicy,
+    pub wake_timeout_ms: u64,
+    pub max_queued_lines_per_computer: usize,
+    pub reason_codes: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplyFollowPolicy {
+    pub schema_version: u32,
+    pub attention_ordering: String,
+    pub forbid_wall_clock_tiebreak: bool,
+    pub require_holder_match_for_play: bool,
+    pub allow_part_replay: bool,
+    pub allow_part_skip: bool,
+    pub speed_budget_ms: f64,
+    pub refusals: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceSyncPolicies {
+    pub mirrors_and_sync: DeviceMirrorsAndSyncPolicy,
+    pub remote_reach: RemoteComputerReachPolicy,
+    pub reply_follow: ReplyFollowPolicy,
+}
+
+impl Default for DeviceMirrorsAndSyncPolicy {
+    fn default() -> Self {
+        serde_json::from_str(include_str!(
+            "../../../tools/screens/read-data/device-mirrors-and-sync.json"
+        ))
+        .expect("embedded device-mirrors-and-sync.json must remain valid JSON")
+    }
+}
+
+impl Default for RemoteComputerReachPolicy {
+    fn default() -> Self {
+        serde_json::from_str(include_str!(
+            "../../../tools/say-which-device-has-attention/read-data/remote-computer-reach-policy.json"
+        ))
+        .expect("embedded remote-computer-reach-policy.json must remain valid JSON")
+    }
+}
+
+impl Default for ReplyFollowPolicy {
+    fn default() -> Self {
+        serde_json::from_str(include_str!(
+            "../../../tools/say-which-device-has-attention/read-data/reply-follow-policy.json"
+        ))
+        .expect("embedded reply-follow-policy.json must remain valid JSON")
+    }
+}
+
+impl Default for DeviceSyncPolicies {
+    fn default() -> Self {
+        Self::load_from_discovery_roots()
+    }
+}
+
+fn discovery_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(env_root) = std::env::var("XDIVE_ROOT") {
+        let trimmed = env_root.trim();
+        if !trimmed.is_empty() {
+            roots.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().take(7) {
+            let p = anc.to_path_buf();
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors().take(5) {
+            let p = anc.to_path_buf();
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    roots
+}
+
+fn load_json_from_roots<T: for<'de> Deserialize<'de>>(roots: &[PathBuf], rels: &[&str]) -> Option<T> {
+    for root in roots {
+        for rel in rels {
+            let p = root.join(rel);
+            if p.is_file() {
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    if let Ok(parsed) = serde_json::from_str::<T>(&raw) {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+impl DeviceSyncPolicies {
+    pub fn load_from_discovery_roots() -> Self {
+        let roots = discovery_roots();
+        let mirrors_and_sync = load_json_from_roots(
+            &roots,
+            &[
+                "tools/screens/read-data/device-mirrors-and-sync.json",
+                "Contents/Resources/brain/tools/screens/read-data/device-mirrors-and-sync.json",
+            ],
+        )
+        .unwrap_or_default();
+
+        let remote_reach = load_json_from_roots(
+            &roots,
+            &[
+                "tools/say-which-device-has-attention/read-data/remote-computer-reach-policy.json",
+                "Contents/Resources/brain/tools/say-which-device-has-attention/read-data/remote-computer-reach-policy.json",
+            ],
+        )
+        .unwrap_or_default();
+
+        let reply_follow = load_json_from_roots(
+            &roots,
+            &[
+                "tools/say-which-device-has-attention/read-data/reply-follow-policy.json",
+                "Contents/Resources/brain/tools/say-which-device-has-attention/read-data/reply-follow-policy.json",
+            ],
+        )
+        .unwrap_or_default();
+
+        Self {
+            mirrors_and_sync,
+            remote_reach,
+            reply_follow,
+        }
+    }
+}
+
+// ============================================================================
+// 2. Pure-Rust ISO/IEC 18004 QR Code Encoder -> SVG (ledger:item:036)
+//    Byte Mode, Error Correction Level M, Versions 1..=12 (up to 287 bytes)
+// ============================================================================
+
+struct QrVersionSpec {
+    version: u8,
+    total_codewords: usize,
+    ec_per_block: usize,
+    g1_blocks: usize,
+    g1_data: usize,
+    g2_blocks: usize,
+    g2_data: usize,
+    align_centers: &'static [usize],
+}
+
+// ISO/IEC 18004 Table 9 (Error Correction Level M) + Annex E (Alignment Patterns)
+const QR_SPECS_M: &[QrVersionSpec] = &[
+    QrVersionSpec { version: 1,  total_codewords: 26,  ec_per_block: 10, g1_blocks: 1, g1_data: 16, g2_blocks: 0, g2_data: 0,  align_centers: &[] },
+    QrVersionSpec { version: 2,  total_codewords: 44,  ec_per_block: 16, g1_blocks: 1, g1_data: 28, g2_blocks: 0, g2_data: 0,  align_centers: &[6, 18] },
+    QrVersionSpec { version: 3,  total_codewords: 70,  ec_per_block: 26, g1_blocks: 1, g1_data: 44, g2_blocks: 0, g2_data: 0,  align_centers: &[6, 22] },
+    QrVersionSpec { version: 4,  total_codewords: 100, ec_per_block: 18, g1_blocks: 2, g1_data: 32, g2_blocks: 0, g2_data: 0,  align_centers: &[6, 26] },
+    QrVersionSpec { version: 5,  total_codewords: 134, ec_per_block: 24, g1_blocks: 2, g1_data: 43, g2_blocks: 0, g2_data: 0,  align_centers: &[6, 30] },
+    QrVersionSpec { version: 6,  total_codewords: 172, ec_per_block: 16, g1_blocks: 4, g1_data: 27, g2_blocks: 0, g2_data: 0,  align_centers: &[6, 34] },
+    QrVersionSpec { version: 7,  total_codewords: 196, ec_per_block: 18, g1_blocks: 4, g1_data: 31, g2_blocks: 0, g2_data: 0,  align_centers: &[6, 22, 38] },
+    QrVersionSpec { version: 8,  total_codewords: 242, ec_per_block: 22, g1_blocks: 2, g1_data: 38, g2_blocks: 2, g2_data: 39, align_centers: &[6, 24, 42] },
+    QrVersionSpec { version: 9,  total_codewords: 292, ec_per_block: 22, g1_blocks: 3, g1_data: 36, g2_blocks: 2, g2_data: 37, align_centers: &[6, 26, 46] },
+    QrVersionSpec { version: 10, total_codewords: 346, ec_per_block: 26, g1_blocks: 4, g1_data: 43, g2_blocks: 1, g2_data: 44, align_centers: &[6, 28, 50] },
+    QrVersionSpec { version: 11, total_codewords: 404, ec_per_block: 30, g1_blocks: 1, g1_data: 50, g2_blocks: 4, g2_data: 51, align_centers: &[6, 30, 54] },
+    QrVersionSpec { version: 12, total_codewords: 466, ec_per_block: 22, g1_blocks: 6, g1_data: 36, g2_blocks: 2, g2_data: 37, align_centers: &[6, 32, 58] },
+];
+
+impl QrVersionSpec {
+    fn data_codewords(&self) -> usize {
+        self.g1_blocks * self.g1_data + self.g2_blocks * self.g2_data
+    }
+
+    fn size(&self) -> usize {
+        17 + 4 * (self.version as usize)
+    }
+
+    fn char_count_bits(&self) -> usize {
+        if self.version <= 9 { 8 } else { 16 }
+    }
+
+    fn max_byte_payload(&self) -> usize {
+        let total_bits = self.data_codewords() * 8;
+        let overhead = 4 + self.char_count_bits();
+        total_bits.saturating_sub(overhead) / 8
+    }
+}
+
+fn gf_mul(mut x: u8, mut y: u8) -> u8 {
+    let mut z: u8 = 0;
+    for _ in 0..8 {
+        if (y & 1) != 0 {
+            z ^= x;
+        }
+        let carry = (x & 0x80) != 0;
+        x <<= 1;
+        if carry {
+            x ^= 0x1d; // x^8 + x^4 + x^3 + x^2 + 1 (0x11d)
+        }
+        y >>= 1;
+    }
+    z
+}
+
+fn rs_generator_poly(degree: usize) -> Vec<u8> {
+    let mut poly = vec![1u8];
+    let mut root: u8 = 1;
+    for _ in 0..degree {
+        let mut next = vec![0u8; poly.len() + 1];
+        for (i, &c) in poly.iter().enumerate() {
+            next[i] ^= c;
+            next[i + 1] ^= gf_mul(c, root);
+        }
+        poly = next;
+        root = gf_mul(root, 2);
+    }
+    poly
+}
+
+fn rs_compute_remainder(data: &[u8], ec_len: usize) -> Vec<u8> {
+    let gen = rs_generator_poly(ec_len);
+    let mut rem = vec![0u8; ec_len];
+    for &b in data {
+        let factor = b ^ rem[0];
+        rem.copy_within(1..ec_len, 0);
+        rem[ec_len - 1] = 0;
+        for i in 0..ec_len {
+            rem[i] ^= gf_mul(gen[i + 1], factor);
+        }
+    }
+    rem
+}
+
+#[derive(Debug, Clone)]
+pub struct QrMatrix {
+    pub version: u8,
+    pub size: usize,
+    pub mask: u8,
+    pub modules: Vec<bool>, // row-major size * size
+}
+
+impl QrMatrix {
+    pub fn get(&self, row: usize, col: usize) -> bool {
+        self.modules[row * self.size + col]
+    }
+
+    pub fn encode_bytes(payload: &[u8]) -> Result<Self, String> {
+        let spec = QR_SPECS_M
+            .iter()
+            .find(|s| payload.len() <= s.max_byte_payload())
+            .ok_or_else(|| {
+                format!(
+                    "QR payload length {} exceeds pure-Rust v1..v12 EC-M capacity ({} bytes)",
+                    payload.len(),
+                    QR_SPECS_M.last().map(|s| s.max_byte_payload()).unwrap_or(0)
+                )
+            })?;
+
+        // 1. Build byte-mode data bitstream
+        let mut bits: Vec<bool> = Vec::with_capacity(spec.data_codewords() * 8);
+        let push_bits = |buf: &mut Vec<bool>, val: u32, count: usize| {
+            for i in (0..count).rev() {
+                buf.push(((val >> i) & 1) != 0);
+            }
+        };
+        // Byte mode indicator: 0100
+        push_bits(&mut bits, 0b0100, 4);
+        push_bits(&mut bits, payload.len() as u32, spec.char_count_bits());
+        for &b in payload {
+            push_bits(&mut bits, b as u32, 8);
+        }
+        // Terminator (up to 4 zero bits)
+        let data_cap_bits = spec.data_codewords() * 8;
+        let term = (data_cap_bits - bits.len()).min(4);
+        push_bits(&mut bits, 0, term);
+        // Align to byte boundary
+        while bits.len() % 8 != 0 {
+            bits.push(false);
+        }
+        // Pad codewords 0xEC, 0x11 alternating
+        let mut data_cw: Vec<u8> = Vec::with_capacity(spec.data_codewords());
+        for chunk in bits.chunks(8) {
+            let mut b = 0u8;
+            for &bit in chunk {
+                b = (b << 1) | u8::from(bit);
+            }
+            data_cw.push(b);
+        }
+        let pad_bytes = [0xECu8, 0x11u8];
+        let mut pad_idx = 0;
+        while data_cw.len() < spec.data_codewords() {
+            data_cw.push(pad_bytes[pad_idx % 2]);
+            pad_idx += 1;
+        }
+
+        // 2. Split into blocks, compute Reed-Solomon EC codewords, and interleave
+        let mut blocks: Vec<Vec<u8>> = Vec::with_capacity(spec.g1_blocks + spec.g2_blocks);
+        let mut ec_blocks: Vec<Vec<u8>> = Vec::with_capacity(spec.g1_blocks + spec.g2_blocks);
+        let mut cursor = 0usize;
+        for _ in 0..spec.g1_blocks {
+            let slice = data_cw[cursor..cursor + spec.g1_data].to_vec();
+            cursor += spec.g1_data;
+            ec_blocks.push(rs_compute_remainder(&slice, spec.ec_per_block));
+            blocks.push(slice);
+        }
+        for _ in 0..spec.g2_blocks {
+            let slice = data_cw[cursor..cursor + spec.g2_data].to_vec();
+            cursor += spec.g2_data;
+            ec_blocks.push(rs_compute_remainder(&slice, spec.ec_per_block));
+            blocks.push(slice);
+        }
+
+        let max_data_len = spec.g1_data.max(spec.g2_data);
+        let mut final_cw: Vec<u8> = Vec::with_capacity(spec.total_codewords);
+        for i in 0..max_data_len {
+            for blk in &blocks {
+                if i < blk.len() {
+                    final_cw.push(blk[i]);
+                }
+            }
+        }
+        for i in 0..spec.ec_per_block {
+            for ec in &ec_blocks {
+                final_cw.push(ec[i]);
+            }
+        }
+        debug_assert_eq!(final_cw.len(), spec.total_codewords);
+
+        // 3. Draw function patterns & reserve format/version areas
+        let size = spec.size();
+        let mut modules = vec![false; size * size];
+        let mut is_func = vec![false; size * size];
+
+        let set_func = |mods: &mut [bool], func: &mut [bool], r: usize, c: usize, dark: bool| {
+            let idx = r * size + c;
+            mods[idx] = dark;
+            func[idx] = true;
+        };
+
+        // Finder patterns (7x7) + 1-module white separator around them
+        let draw_finder = |mods: &mut [bool], func: &mut [bool], top: isize, left: isize| {
+            for dr in -1..=7isize {
+                for dc in -1..=7isize {
+                    let rr = top + dr;
+                    let cc = left + dc;
+                    if rr < 0 || cc < 0 || rr >= size as isize || cc >= size as isize {
+                        continue;
+                    }
+                    let dist = (dr - 3).abs().max((dc - 3).abs());
+                    let dark = dist != 2 && dist != 4;
+                    set_func(mods, func, rr as usize, cc as usize, dark);
+                }
+            }
+        };
+        draw_finder(&mut modules, &mut is_func, 0, 0);
+        draw_finder(&mut modules, &mut is_func, 0, (size - 7) as isize);
+        draw_finder(&mut modules, &mut is_func, (size - 7) as isize, 0);
+
+        // Timing patterns (row 6 and col 6)
+        for i in 8..(size - 8) {
+            let dark = i % 2 == 0;
+            if !is_func[6 * size + i] {
+                set_func(&mut modules, &mut is_func, 6, i, dark);
+            }
+            if !is_func[i * size + 6] {
+                set_func(&mut modules, &mut is_func, i, 6, dark);
+            }
+        }
+
+        // Alignment patterns (v >= 2)
+        for &ar in spec.align_centers {
+            for &ac in spec.align_centers {
+                // Skip the three corners overlapping finder patterns
+                let overlaps_tl = ar <= 8 && ac <= 8;
+                let overlaps_tr = ar <= 8 && ac >= size - 9;
+                let overlaps_bl = ar >= size - 9 && ac <= 8;
+                if overlaps_tl || overlaps_tr || overlaps_bl {
+                    continue;
+                }
+                for dr in -2..=2isize {
+                    for dc in -2..=2isize {
+                        let rr = (ar as isize + dr) as usize;
+                        let cc = (ac as isize + dc) as usize;
+                        let dist = dr.abs().max(dc.abs());
+                        let dark = dist != 1;
+                        set_func(&mut modules, &mut is_func, rr, cc, dark);
+                    }
+                }
+            }
+        }
+
+        // Dark module: (4*version + 9, 8) == (size - 8, 8)
+        set_func(&mut modules, &mut is_func, size - 8, 8, true);
+
+        // Reserve format info strips (written properly after mask selection)
+        for c in 0..=8 {
+            if c != 6 {
+                is_func[8 * size + c] = true;
+            }
+        }
+        for r in 0..=8 {
+            if r != 6 {
+                is_func[r * size + 8] = true;
+            }
+        }
+        for c in (size - 8)..size {
+            is_func[8 * size + c] = true;
+        }
+        for r in (size - 7)..size {
+            is_func[r * size + 8] = true;
+        }
+
+        // Version info blocks (v >= 7)
+        if spec.version >= 7 {
+            let vbits = qr_version_bits(spec.version);
+            for i in 0..18 {
+                let dark = ((vbits >> i) & 1) != 0;
+                let a = size - 11 + (i % 3);
+                let b = i / 3;
+                set_func(&mut modules, &mut is_func, a, b, dark);
+                set_func(&mut modules, &mut is_func, b, a, dark);
+            }
+        }
+
+        // 4. Zig-zag place codewords
+        let mut bit_idx = 0usize;
+        let total_bits = final_cw.len() * 8;
+        let mut right = (size as isize) - 1;
+        let mut upward = true;
+        while right >= 1 {
+            if right == 6 {
+                right -= 1; // Skip vertical timing column
+            }
+            for step in 0..size {
+                let r = if upward { size - 1 - step } else { step };
+                for dc in 0..2isize {
+                    let c = (right - dc) as usize;
+                    let idx = r * size + c;
+                    if !is_func[idx] {
+                        let dark = if bit_idx < total_bits {
+                            let byte = final_cw[bit_idx / 8];
+                            ((byte >> (7 - (bit_idx % 8))) & 1) != 0
+                        } else {
+                            false // Remainder bits are 0
+                        };
+                        modules[idx] = dark;
+                        bit_idx += 1;
+                    }
+                }
+            }
+            upward = !upward;
+            right -= 2;
+        }
+
+        // 5. Evaluate all 8 masks per ISO/IEC 18004 Section 7.8.3 and pick lowest penalty
+        let mut best_mask = 0u8;
+        let mut best_penalty = u32::MAX;
+        let mut best_modules = modules.clone();
+
+        for mask in 0..8u8 {
+            let mut candidate = modules.clone();
+            for r in 0..size {
+                for c in 0..size {
+                    let idx = r * size + c;
+                    if !is_func[idx] && qr_mask_invert(mask, r, c) {
+                        candidate[idx] = !candidate[idx];
+                    }
+                }
+            }
+            qr_write_format_bits(&mut candidate, size, mask);
+            let penalty = qr_penalty_score(&candidate, size);
+            if penalty < best_penalty {
+                best_penalty = penalty;
+                best_mask = mask;
+                best_modules = candidate;
+            }
+        }
+
+        Ok(Self {
+            version: spec.version,
+            size,
+            mask: best_mask,
+            modules: best_modules,
+        })
+    }
+
+    pub fn to_svg(&self, quiet_zone: usize) -> String {
+        let total = self.size + quiet_zone * 2;
+        let mut path = String::with_capacity(self.size * self.size * 4);
+        for r in 0..self.size {
+            let mut c = 0usize;
+            while c < self.size {
+                if self.get(r, c) {
+                    let start = c;
+                    while c < self.size && self.get(r, c) {
+                        c += 1;
+                    }
+                    let run = c - start;
+                    let x = start + quiet_zone;
+                    let y = r + quiet_zone;
+                    path.push_str(&format!("M{x} {y}h{run}v1h-{run}z"));
+                } else {
+                    c += 1;
+                }
+            }
+        }
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {total} {total}\" width=\"{px}\" height=\"{px}\" shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"Trillion QR code\"><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/><path d=\"{path}\" fill=\"#000000\"/></svg>",
+            px = total * 6
+        )
+    }
+}
+
+fn qr_mask_invert(mask: u8, r: usize, c: usize) -> bool {
+    match mask {
+        0 => (r + c) % 2 == 0,
+        1 => r % 2 == 0,
+        2 => c % 3 == 0,
+        3 => (r + c) % 3 == 0,
+        4 => ((r / 2) + (c / 3)) % 2 == 0,
+        5 => ((r * c) % 2) + ((r * c) % 3) == 0,
+        6 => (((r * c) % 2) + ((r * c) % 3)) % 2 == 0,
+        7 => (((r + c) % 2) + ((r * c) % 3)) % 2 == 0,
+        _ => false,
+    }
+}
+
+fn qr_format_bits_ec_m(mask: u8) -> u16 {
+    // EC Level M indicator = 0b00; 5-bit data = (0b00 << 3) | (mask & 0x7)
+    let data: u16 = u16::from(mask & 0x07);
+    let mut rem: u16 = data << 10;
+    for bit in (0..5).rev() {
+        if (rem & (1 << (bit + 10))) != 0 {
+            rem ^= 0x537 << bit;
+        }
+    }
+    ((data << 10) | rem) ^ 0x5412
+}
+
+fn qr_version_bits(version: u8) -> u32 {
+    let data = u32::from(version);
+    let mut rem = data << 12;
+    for bit in (0..6).rev() {
+        if (rem & (1 << (bit + 12))) != 0 {
+            rem ^= 0x1f25 << bit;
+        }
+    }
+    (data << 12) | rem
+}
+
+fn qr_write_format_bits(modules: &mut [bool], size: usize, mask: u8) {
+    let fmt = qr_format_bits_ec_m(mask);
+    let bit = |i: u8| -> bool { ((fmt >> i) & 1) != 0 };
+
+    // Copy 1: around top-left finder
+    let tl_cols = [0, 1, 2, 3, 4, 5, 7, 8];
+    for (idx, &c) in tl_cols.iter().enumerate() {
+        modules[8 * size + c] = bit(14 - idx as u8);
+    }
+    let tl_rows = [7, 5, 4, 3, 2, 1, 0];
+    for (idx, &r) in tl_rows.iter().enumerate() {
+        modules[r * size + 8] = bit(6 - idx as u8);
+    }
+
+    // Copy 2: bottom-left vertical (bits 14..=8) + top-right horizontal (bits 7..=0)
+    for i in 0..7 {
+        modules[(size - 1 - i) * size + 8] = bit(14 - i as u8);
+    }
+    for i in 0..8 {
+        modules[8 * size + (size - 8 + i)] = bit(7 - i as u8);
+    }
+}
+
+fn qr_penalty_score(modules: &[bool], size: usize) -> u32 {
+    let mut penalty = 0u32;
+
+    // Rule 1: 5+ consecutive same-color modules in rows & columns
+    for r in 0..size {
+        let mut run_len = 1u32;
+        for c in 1..size {
+            if modules[r * size + c] == modules[r * size + c - 1] {
+                run_len += 1;
+            } else {
+                if run_len >= 5 {
+                    penalty += 3 + (run_len - 5);
+                }
+                run_len = 1;
+            }
+        }
+        if run_len >= 5 {
+            penalty += 3 + (run_len - 5);
+        }
+    }
+    for c in 0..size {
+        let mut run_len = 1u32;
+        for r in 1..size {
+            if modules[r * size + c] == modules[(r - 1) * size + c] {
+                run_len += 1;
+            } else {
+                if run_len >= 5 {
+                    penalty += 3 + (run_len - 5);
+                }
+                run_len = 1;
+            }
+        }
+        if run_len >= 5 {
+            penalty += 3 + (run_len - 5);
+        }
+    }
+
+    // Rule 2: 2x2 blocks of same color
+    for r in 0..(size - 1) {
+        for c in 0..(size - 1) {
+            let v = modules[r * size + c];
+            if v == modules[r * size + c + 1]
+                && v == modules[(r + 1) * size + c]
+                && v == modules[(r + 1) * size + c + 1]
+            {
+                penalty += 3;
+            }
+        }
+    }
+
+    // Rule 3: Finder-like 1:1:3:1:1 with 4 light modules on either side
+    const P1: [bool; 11] = [true, false, true, true, true, false, true, false, false, false, false];
+    const P2: [bool; 11] = [false, false, false, false, true, false, true, true, true, false, true];
+    for r in 0..size {
+        for c in 0..=size.saturating_sub(11) {
+            let slice = &modules[r * size + c..r * size + c + 11];
+            if slice == P1 || slice == P2 {
+                penalty += 40;
+            }
+        }
+    }
+    for c in 0..size {
+        for r in 0..=size.saturating_sub(11) {
+            let mut m1 = true;
+            let mut m2 = true;
+            for k in 0..11 {
+                let v = modules[(r + k) * size + c];
+                if v != P1[k] {
+                    m1 = false;
+                }
+                if v != P2[k] {
+                    m2 = false;
+                }
+            }
+            if m1 || m2 {
+                penalty += 40;
+            }
+        }
+    }
+
+    // Rule 4: Dark-module balance around 50%
+    let dark = modules.iter().filter(|&&b| b).count();
+    let total = size * size;
+    let pct = (dark * 100) / total;
+    let diff = pct.abs_diff(50) / 5;
+    penalty += (diff as u32) * 10;
+
+    penalty
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        let unreserved =
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// **`ledger:item:036`** — Generates a real scannable ISO/IEC 18004 SVG QR code + iPhone-compatible
+/// deep links that open any placed item (or layer) directly on iPhone.
+///
+/// Deep-link compatibility with `trillion-apps/ios/App/WorkspaceLink.swift`:
+/// - `universal_url`: `<base_url>/pages/screen-item?item_id=<id>[&layer=<layer>][&token=<tok>]`
+///   (matches `WorkspaceLink.path` line 30: `percentEncodedPath.hasPrefix("/pages/")`)
+/// - `app_deep_link`: `trillion-share://open?path=<encoded_path>`
+///   (matches `trillion-apps/ios/App/Info.plist` `CFBundleURLSchemes = ["trillion-share"]`)
+/// - `trillion_deep_link`: `trillion://open?item_id=<id>[&layer=<layer>][&token=<tok>]`
+pub fn build_item_qr_svg(
+    item_id: &str,
+    base_url: Option<&str>,
+    token: Option<&str>,
+) -> Result<Value, String> {
+    build_item_qr_svg_with_layer(item_id, None, base_url, token)
+}
+
+pub fn build_item_qr_svg_with_layer(
+    item_id: &str,
+    layer_path: Option<&str>,
+    base_url: Option<&str>,
+    token: Option<&str>,
+) -> Result<Value, String> {
+    let started = Instant::now();
+    let clean_item = item_id.trim();
+    if clean_item.is_empty() {
+        return Err("item_id cannot be empty".to_string());
+    }
+
+    let origin = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_PUBLIC_WORKSPACE_ORIGIN)
+        .trim_end_matches('/');
+
+    let mut qs = format!("item_id={}", percent_encode(clean_item));
+    if let Some(layer) = layer_path.map(str::trim).filter(|s| !s.is_empty()) {
+        qs.push_str("&layer=");
+        qs.push_str(&percent_encode(layer));
+    }
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        qs.push_str("&token=");
+        qs.push_str(&percent_encode(tok));
+    }
+
+    let workspace_path = format!("/pages/screen-item?{qs}");
+    let universal_url = format!("{origin}{workspace_path}");
+    let app_deep_link = format!("trillion-share://open?path={}", percent_encode(&workspace_path));
+    let trillion_deep_link = format!("trillion://open?{qs}");
+
+    let qr = QrMatrix::encode_bytes(universal_url.as_bytes())?;
+    let svg = qr.to_svg(4);
+    let latency_us = started.elapsed().as_micros() as u64;
+
+    Ok(json!({
+        "ok": true,
+        "ledger_item": "ledger:item:036",
+        "item_id": clean_item,
+        "layer_path": layer_path.map(str::trim).filter(|s| !s.is_empty()),
+        "deep_link": universal_url,
+        "universal_url": universal_url,
+        "app_deep_link": app_deep_link,
+        "trillion_deep_link": trillion_deep_link,
+        "workspace_path": workspace_path,
+        "qr": {
+            "standard": "ISO/IEC 18004",
+            "version": qr.version,
+            "module_count": qr.size,
+            "quiet_zone": 4,
+            "ec_level": "M",
+            "mask": qr.mask,
+        },
+        "svg": svg,
+        "latency_us": latency_us,
+        "generated_at": now_iso_utc(),
+    }))
+}
+
+// ============================================================================
+// 3. V21 Remote Computer Router (Port of remote_computer_router.py)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComputerReachError {
+    pub code: String,
+    pub message: String,
+    pub readback_row: Option<Value>,
+}
+
+impl std::fmt::Display for ComputerReachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisteredComputer {
+    pub computer_id: String,
+    pub state: String,
+    pub capabilities: Vec<String>,
+    pub daemon_reachable: bool,
+    pub lan_segment: String,
+    pub mac_address: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueuedWakeLine {
+    pub line_id: String,
+    pub line_text: String,
+    pub source_device_id: String,
+    pub required_capability: Option<String>,
+    pub queued_ms: i64,
+    pub made_by: Value,
+}
+
+fn hex_to_bytes(hex_str: &str) -> Option<Vec<u8>> {
+    if hex_str.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex_str.len() / 2);
+    let bytes = hex_str.as_bytes();
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+fn format_reason(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut s = template.to_string();
+    for (k, v) in vars {
+        s = s.replace(&format!("{{{k}}}"), v);
+    }
+    s
+}
+
+/// Build a standard 102-byte Wake-on-LAN magic packet (6x 0xFF + 16x 6-byte MAC).
+pub fn build_wol_magic_packet(
+    mac_address: &str,
+    policy: &RemoteComputerReachPolicy,
+) -> Result<Vec<u8>, ComputerReachError> {
+    let invalid_msg = policy
+        .reason_codes
+        .get("invalid_mac_address")
+        .cloned()
+        .unwrap_or_else(|| "Invalid MAC address".to_string());
+
+    let cleaned: String = mac_address
+        .trim()
+        .replace([':', '-', '.'], "")
+        .to_ascii_lowercase();
+    if cleaned.len() != 12 || !cleaned.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ComputerReachError {
+            code: "invalid_mac_address".to_string(),
+            message: invalid_msg,
+            readback_row: None,
+        });
+    }
+
+    let sync = hex_to_bytes(&policy.wol_magic_packet.sync_bytes_hex).ok_or_else(|| {
+        ComputerReachError {
+            code: "invalid_mac_address".to_string(),
+            message: invalid_msg.clone(),
+            readback_row: None,
+        }
+    })?;
+    let mac_bytes = hex_to_bytes(&cleaned).ok_or_else(|| ComputerReachError {
+        code: "invalid_mac_address".to_string(),
+        message: invalid_msg.clone(),
+        readback_row: None,
+    })?;
+
+    let mut packet = Vec::with_capacity(policy.wol_magic_packet.expected_length_bytes);
+    packet.extend_from_slice(&sync);
+    for _ in 0..policy.wol_magic_packet.mac_repetitions {
+        packet.extend_from_slice(&mac_bytes);
+    }
+    if packet.len() != policy.wol_magic_packet.expected_length_bytes {
+        return Err(ComputerReachError {
+            code: "invalid_mac_address".to_string(),
+            message: invalid_msg,
+            readback_row: None,
+        });
+    }
+    Ok(packet)
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoteComputerRouter {
+    pub policy: RemoteComputerReachPolicy,
+    computers: BTreeMap<String, RegisteredComputer>,
+    pending_wake_queues: BTreeMap<String, Vec<QueuedWakeLine>>,
+    readback_rows: Vec<Value>,
+    seq: u64,
+}
+
+impl RemoteComputerRouter {
+    pub fn new(policy: RemoteComputerReachPolicy) -> Self {
+        Self {
+            policy,
+            computers: BTreeMap::new(),
+            pending_wake_queues: BTreeMap::new(),
+            readback_rows: Vec::new(),
+            seq: 0,
+        }
+    }
+
+    pub fn register_computer(
+        &mut self,
+        computer_id: &str,
+        state: &str,
+        capabilities: &[String],
+        daemon_reachable: bool,
+        lan_segment: Option<&str>,
+        mac_address: Option<&str>,
+    ) -> Result<RegisteredComputer, String> {
+        let st = state.trim().to_ascii_lowercase();
+        if !self.policy.computer_states.iter().any(|s| s == &st) {
+            return Err(format!("Unsupported computer state: {state}"));
+        }
+        let mut caps: BTreeSet<String> = BTreeSet::new();
+        for c in capabilities {
+            let clean = c.trim().to_ascii_lowercase();
+            if !clean.is_empty() {
+                caps.insert(clean);
+            }
+        }
+        let row = RegisteredComputer {
+            computer_id: computer_id.to_string(),
+            state: st,
+            capabilities: caps.into_iter().collect(),
+            daemon_reachable,
+            lan_segment: lan_segment
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("lan:default")
+                .to_string(),
+            mac_address: mac_address
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+        };
+        self.computers.insert(computer_id.to_string(), row.clone());
+        Ok(row)
+    }
+
+    fn find_wake_helper(&self, target_computer_id: &str, lan_segment: &str) -> Option<RegisteredComputer> {
+        for (cid, comp) in &self.computers {
+            if cid == target_computer_id {
+                continue;
+            }
+            if comp.lan_segment == lan_segment
+                && (comp.state == "awake_app_open" || comp.state == "awake_app_closed")
+                && comp.daemon_reachable
+            {
+                return Some(comp.clone());
+            }
+        }
+        None
+    }
+
+    fn record_readback(&mut self, mut row: Value) -> Value {
+        self.seq += 1;
+        if let Some(obj) = row.as_object_mut() {
+            obj.insert("seq".to_string(), json!(self.seq));
+        }
+        self.readback_rows.push(row.clone());
+        row
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn route_line(
+        &mut self,
+        target_computer_id: &str,
+        line_text: &str,
+        required_capability: Option<&str>,
+        source_device_id: Option<&str>,
+        made_by: Option<Value>,
+        ts_ms: Option<i64>,
+    ) -> Result<Value, ComputerReachError> {
+        let now = ts_ms.unwrap_or_else(now_epoch_ms);
+        let src = source_device_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("device:mobile");
+        let actor = made_by.unwrap_or_else(|| {
+            json!({ "actor_id": "actor:person", "actor_kind": "person" })
+        });
+
+        let cleaned = line_text.trim();
+        if cleaned.is_empty() {
+            let msg = self
+                .policy
+                .reason_codes
+                .get("empty_line_text")
+                .cloned()
+                .unwrap_or_else(|| "Spoken or typed line payload cannot be empty.".to_string());
+            return Err(ComputerReachError {
+                code: "empty_line_text".to_string(),
+                message: msg,
+                readback_row: None,
+            });
+        }
+
+        let Some(comp) = self.computers.get(target_computer_id).cloned() else {
+            let tpl = self
+                .policy
+                .reason_codes
+                .get("unknown_computer_pin")
+                .map(String::as_str)
+                .unwrap_or("Requested computer '{computer_id}' is unknown.");
+            let msg = format_reason(tpl, &[("computer_id", target_computer_id)]);
+            let rb = self.record_readback(json!({
+                "outcome": "refused",
+                "code": "unknown_computer_pin",
+                "target_computer_id": target_computer_id,
+                "source_device_id": src,
+                "message": msg,
+                "ts_ms": now,
+                "made_by": actor,
+            }));
+            return Err(ComputerReachError {
+                code: "unknown_computer_pin".to_string(),
+                message: msg,
+                readback_row: Some(rb),
+            });
+        };
+
+        let req_cap = required_capability
+            .map(|c| c.trim().to_ascii_lowercase())
+            .filter(|c| !c.is_empty());
+        if let Some(ref cap) = req_cap {
+            if !comp.capabilities.iter().any(|c| c == cap) {
+                let tpl = self
+                    .policy
+                    .reason_codes
+                    .get("missing_capability")
+                    .map(String::as_str)
+                    .unwrap_or("Computer '{computer_id}' cannot run capability '{capability}'.");
+                let msg = format_reason(
+                    tpl,
+                    &[("computer_id", target_computer_id), ("capability", cap)],
+                );
+                let rb = self.record_readback(json!({
+                    "outcome": "refused",
+                    "code": "missing_capability",
+                    "target_computer_id": target_computer_id,
+                    "required_capability": cap,
+                    "source_device_id": src,
+                    "message": msg,
+                    "ts_ms": now,
+                    "made_by": actor,
+                }));
+                return Err(ComputerReachError {
+                    code: "missing_capability".to_string(),
+                    message: msg,
+                    readback_row: Some(rb),
+                });
+            }
+        }
+
+        let line_id_full = sha256_hex(
+            format!("{target_computer_id}|{src}|{now}|{cleaned}").as_bytes(),
+        );
+        let line_id = line_id_full[..16].to_string();
+
+        // Path 1: Awake with app open or closed (background daemon delivery)
+        if (comp.state == "awake_app_open" || comp.state == "awake_app_closed")
+            && comp.daemon_reachable
+        {
+            let channel = if comp.state == "awake_app_open" {
+                "foreground_app"
+            } else {
+                "background_daemon_closed_app"
+            };
+            return Ok(self.record_readback(json!({
+                "outcome": "delivered",
+                "delivery_channel": channel,
+                "line_id": line_id,
+                "target_computer_id": target_computer_id,
+                "source_device_id": src,
+                "required_capability": req_cap,
+                "line_text": cleaned,
+                "sent_ms": now,
+                "delivered_ms": now,
+                "made_by": actor,
+            })));
+        }
+
+        // Path 2: Sleeping -> send Wake-on-LAN via awake LAN helper + queue line idempotently
+        if comp.state == "sleeping" {
+            let Some(helper) = self.find_wake_helper(target_computer_id, &comp.lan_segment) else {
+                let tpl = self
+                    .policy
+                    .reason_codes
+                    .get("no_awake_wake_helper")
+                    .map(String::as_str)
+                    .unwrap_or("Sleeping computer '{computer_id}' has no awake LAN helper on '{lan_segment}'.");
+                let msg = format_reason(
+                    tpl,
+                    &[
+                        ("computer_id", target_computer_id),
+                        ("lan_segment", &comp.lan_segment),
+                    ],
+                );
+                let rb = self.record_readback(json!({
+                    "outcome": "refused",
+                    "code": "no_awake_wake_helper",
+                    "target_computer_id": target_computer_id,
+                    "source_device_id": src,
+                    "message": msg,
+                    "ts_ms": now,
+                    "made_by": actor,
+                }));
+                return Err(ComputerReachError {
+                    code: "no_awake_wake_helper".to_string(),
+                    message: msg,
+                    readback_row: Some(rb),
+                });
+            };
+
+            let packet = build_wol_magic_packet(
+                comp.mac_address.as_deref().unwrap_or(""),
+                &self.policy,
+            )?;
+            let packet_sha = sha256_hex(&packet);
+            let queue = self
+                .pending_wake_queues
+                .entry(target_computer_id.to_string())
+                .or_default();
+            if queue.len() < self.policy.max_queued_lines_per_computer {
+                queue.push(QueuedWakeLine {
+                    line_id: line_id.clone(),
+                    line_text: cleaned.to_string(),
+                    source_device_id: src.to_string(),
+                    required_capability: req_cap.clone(),
+                    queued_ms: now,
+                    made_by: actor.clone(),
+                });
+            }
+            let queued_depth = queue.len();
+            return Ok(self.record_readback(json!({
+                "outcome": "wake_requested_and_queued",
+                "delivery_channel": "wol_helper_relay",
+                "line_id": line_id,
+                "target_computer_id": target_computer_id,
+                "wake_helper_computer_id": helper.computer_id,
+                "wol_packet_bytes": packet.len(),
+                "wol_packet_sha256": packet_sha,
+                "wol_udp_port": self.policy.wol_magic_packet.default_udp_port,
+                "queued_depth": queued_depth,
+                "wake_requested_ms": now,
+                "made_by": actor,
+            })));
+        }
+
+        // Path 3: Offline (fail closed, never reroute)
+        let tpl = self
+            .policy
+            .reason_codes
+            .get("computer_offline_no_wake")
+            .map(String::as_str)
+            .unwrap_or("Computer '{computer_id}' is offline and cannot be woken.");
+        let msg = format_reason(tpl, &[("computer_id", target_computer_id)]);
+        let rb = self.record_readback(json!({
+            "outcome": "refused",
+            "code": "computer_offline_no_wake",
+            "target_computer_id": target_computer_id,
+            "source_device_id": src,
+            "message": msg,
+            "ts_ms": now,
+            "made_by": actor,
+        }));
+        Err(ComputerReachError {
+            code: "computer_offline_no_wake".to_string(),
+            message: msg,
+            readback_row: Some(rb),
+        })
+    }
+
+    pub fn acknowledge_computer_awake(
+        &mut self,
+        computer_id: &str,
+        new_state: Option<&str>,
+        ts_ms: Option<i64>,
+    ) -> Result<Vec<Value>, String> {
+        let now = ts_ms.unwrap_or_else(now_epoch_ms);
+        let st = new_state
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "awake_app_closed".to_string());
+        if !self.policy.computer_states.iter().any(|s| s == &st) {
+            return Err(format!("Unsupported computer state: {st}"));
+        }
+        let Some(comp) = self.computers.get_mut(computer_id) else {
+            return Err(format!("Unknown computer: {computer_id}"));
+        };
+        comp.state = st;
+        comp.daemon_reachable = true;
+
+        let queued = self
+            .pending_wake_queues
+            .remove(computer_id)
+            .unwrap_or_default();
+        let mut flushed = Vec::with_capacity(queued.len());
+        for item in queued {
+            let wake_wait_ms = (now - item.queued_ms).max(0);
+            flushed.push(self.record_readback(json!({
+                "outcome": "delivered_after_wake",
+                "delivery_channel": "background_daemon_closed_app",
+                "line_id": item.line_id,
+                "target_computer_id": computer_id,
+                "source_device_id": item.source_device_id,
+                "line_text": item.line_text,
+                "queued_ms": item.queued_ms,
+                "delivered_ms": now,
+                "wake_wait_ms": wake_wait_ms,
+                "made_by": item.made_by,
+            })));
+        }
+        Ok(flushed)
+    }
+
+    pub fn list_computers(&self) -> Vec<RegisteredComputer> {
+        self.computers.values().cloned().collect()
+    }
+
+    pub fn readback_rows(&self) -> &[Value] {
+        &self.readback_rows
+    }
+}
+
+// ============================================================================
+// 4. V22 Reply-Follow Coordinator (Port of reply_follow.py)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttentionTouch {
+    pub seq: u64,
+    pub device: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AttentionState {
+    pub seq: u64,
+    pub holder: Option<String>,
+    pub touches: Vec<AttentionTouch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxLine {
+    pub seq: u64,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxState {
+    pub next: u64,
+    pub lines: Vec<OutboxLine>,
+    pub delivered_through: u64,
+}
+
+impl Default for OutboxState {
+    fn default() -> Self {
+        Self {
+            next: 1,
+            lines: Vec::new(),
+            delivered_through: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyedReplyPart {
+    pub key: usize,
+    pub text: String,
+    pub voice: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybackAckRecord {
+    pub key: usize,
+    pub surface: String,
+    pub attention_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplyPlaybackRecord {
+    pub parts: Vec<KeyedReplyPart>,
+    pub acked: i64,
+    pub by: Vec<PlaybackAckRecord>,
+}
+
+impl Default for ReplyPlaybackRecord {
+    fn default() -> Self {
+        Self {
+            parts: Vec::new(),
+            acked: -1,
+            by: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PlaybackState {
+    pub replies: BTreeMap<String, ReplyPlaybackRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ReplyFollowSnapshot {
+    pub attention: AttentionState,
+    pub outbox: OutboxState,
+    pub playback: PlaybackState,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplyFollowCoordinator {
+    pub policy: ReplyFollowPolicy,
+    pub state: ReplyFollowSnapshot,
+    persist_path: Option<PathBuf>,
+}
+
+impl ReplyFollowCoordinator {
+    pub fn new(policy: ReplyFollowPolicy, persist_path: Option<PathBuf>) -> Self {
+        let state = persist_path
+            .as_deref()
+            .filter(|p| p.is_file())
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<ReplyFollowSnapshot>(&raw).ok())
+            .unwrap_or_default();
+        Self {
+            policy,
+            state,
+            persist_path,
+        }
+    }
+
+    fn refusal(&self, key: &str, fallback: &str) -> String {
+        self.policy
+            .refusals
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    pub fn save(&self) {
+        let Some(ref path) = self.persist_path else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if let Ok(raw) = serde_json::to_string_pretty(&self.state) {
+            if fs::write(&tmp, format!("{raw}\n")).is_ok() {
+                let _ = fs::rename(&tmp, path);
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> Value {
+        serde_json::to_value(&self.state).unwrap_or_else(|_| json!({}))
+    }
+
+    // --- Attention row (monotonic seq, never wall clock) ---
+
+    pub fn touch(&mut self, surface_id: &str) -> Value {
+        self.state.attention.seq += 1;
+        let seq = self.state.attention.seq;
+        self.state.attention.holder = Some(surface_id.to_string());
+        self.state.attention.touches.push(AttentionTouch {
+            seq,
+            device: surface_id.to_string(),
+        });
+        self.save();
+        json!({ "ok": true, "seq": seq, "holder": surface_id })
+    }
+
+    pub fn holder(&self) -> Value {
+        json!({
+            "ok": true,
+            "seq": self.state.attention.seq,
+            "holder": self.state.attention.holder,
+        })
+    }
+
+    // --- Keyed playback row (mid-reply device handoff) ---
+
+    pub fn add_part(&mut self, reply_id: &str, text: &str, voice: &str) -> Value {
+        let reply = self
+            .state
+            .playback
+            .replies
+            .entry(reply_id.to_string())
+            .or_default();
+        let key = reply.parts.len();
+        reply.parts.push(KeyedReplyPart {
+            key,
+            text: text.to_string(),
+            voice: voice.to_string(),
+        });
+        self.save();
+        json!({ "ok": true, "key": key })
+    }
+
+    pub fn next_part(&self, reply_id: &str, surface_id: Option<&str>) -> Value {
+        let Some(reply) = self.state.playback.replies.get(reply_id) else {
+            return json!({
+                "ok": false,
+                "reason": self.refusal("no_such_reply", "no such reply"),
+            });
+        };
+        if let Some(surface) = surface_id {
+            if self.policy.require_holder_match_for_play {
+                if let Some(ref holder) = self.state.attention.holder {
+                    if holder != surface {
+                        return json!({
+                            "ok": false,
+                            "reason": self.refusal("not_attention_holder", "surface does not hold current attention"),
+                            "holder": holder,
+                            "surface": surface,
+                        });
+                    }
+                }
+            }
+        }
+        let next_idx = (reply.acked + 1) as usize;
+        let part = reply.parts.get(next_idx);
+        json!({
+            "ok": true,
+            "acked": reply.acked,
+            "holder": self.state.attention.holder,
+            "seq": self.state.attention.seq,
+            "part": part,
+        })
+    }
+
+    pub fn ack_part(&mut self, reply_id: &str, key: i64, surface_id: &str) -> Value {
+        if !self.state.playback.replies.contains_key(reply_id) {
+            return json!({
+                "ok": false,
+                "reason": self.refusal("no_such_reply", "no such reply"),
+            });
+        }
+        if self.policy.require_holder_match_for_play {
+            if let Some(ref holder) = self.state.attention.holder {
+                if holder != surface_id {
+                    return json!({
+                        "ok": false,
+                        "reason": self.refusal("not_attention_holder", "surface does not hold current attention"),
+                        "holder": holder,
+                        "surface": surface_id,
+                    });
+                }
+            }
+        }
+        let reason_no_part = self.refusal("no_such_part", "no such part");
+        let reason_played = self.refusal("already_played", "already played");
+        let reason_ooo = self.refusal("out_of_order", "out of order");
+        let attention_seq = self.state.attention.seq;
+
+        let reply = self
+            .state
+            .playback
+            .replies
+            .get_mut(reply_id)
+            .expect("checked contains_key");
+        if key < 0 || (key as usize) >= reply.parts.len() {
+            return json!({ "ok": false, "reason": reason_no_part, "key": key });
+        }
+        if key <= reply.acked {
+            return json!({ "ok": false, "reason": reason_played, "key": key, "acked": reply.acked });
+        }
+        if key != reply.acked + 1 {
+            return json!({ "ok": false, "reason": reason_ooo, "key": key, "acked": reply.acked });
+        }
+        reply.acked = key;
+        reply.by.push(PlaybackAckRecord {
+            key: key as usize,
+            surface: surface_id.to_string(),
+            attention_seq,
+        });
+        self.save();
+        json!({ "ok": true, "key": key, "acked": key, "surface": surface_id })
+    }
+
+    // --- Offline line outbox ---
+
+    pub fn keep_offline_line(&mut self, text: &str, origin_surface: Option<&str>) -> Value {
+        let seq = self.state.outbox.next;
+        self.state.outbox.next += 1;
+        self.state.outbox.lines.push(OutboxLine {
+            seq,
+            text: text.to_string(),
+            surface: origin_surface.map(String::from),
+        });
+        self.save();
+        json!({ "ok": true, "seq": seq })
+    }
+
+    pub fn deliver_on_wake(&mut self) -> Value {
+        let through = self.state.outbox.delivered_through;
+        let mut due: Vec<OutboxLine> = self
+            .state
+            .outbox
+            .lines
+            .iter()
+            .filter(|line| line.seq > through)
+            .cloned()
+            .collect();
+        due.sort_by_key(|line| line.seq);
+        if let Some(last) = due.last() {
+            self.state.outbox.delivered_through = last.seq;
+            self.save();
+        }
+        json!({
+            "ok": true,
+            "delivered": due,
+            "delivered_through": self.state.outbox.delivered_through,
+        })
+    }
+}
+
+// ============================================================================
+// 5. Canonical Multi-Device Layer-Row Sync (ledger:item:072)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayerDeltaAuditRow {
+    pub sync_rev: u64,
+    pub op: String,
+    pub origin_surface: String,
+    pub made_by: String,
+    pub target_id: String,
+    pub layer_path: String,
+    pub at: String,
+}
+
+fn item_id_of(item: &Value) -> String {
+    item.get("id")
+        .or_else(|| item.get("item_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn item_layer_of(item: &Value) -> String {
+    item.get("layer_path")
+        .or_else(|| item.get("layer"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("/workspace/default")
+        .to_string()
+}
+
+fn item_priority_score(item: &Value, active_layer: &str) -> (u8, u8, u8, i64) {
+    let urgent = u8::from(
+        item.get("urgent").and_then(|v| v.as_bool()).unwrap_or(false)
+            || item.get("needs_approval").and_then(|v| v.as_bool()).unwrap_or(false)
+            || item.get("flagged").and_then(|v| v.as_bool()).unwrap_or(false)
+            || item.get("status").and_then(|v| v.as_str()) == Some("approval_needed"),
+    );
+    let on_active = u8::from(item_layer_of(item) == active_layer);
+    let pinned = u8::from(item.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false));
+    let rev = item
+        .get("sync_rev")
+        .or_else(|| item.get("updated_ms"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    (urgent, on_active, pinned, rev)
+}
+
+fn project_item_for_card(item: &Value, base_url: &str, surface: &str) -> Value {
+    let id = item_id_of(item);
+    let layer = item_layer_of(item);
+    let title = item
+        .get("title")
+        .or_else(|| item.get("label"))
+        .or_else(|| item.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(&id);
+    let summary = item
+        .get("summary")
+        .or_else(|| item.get("text"))
+        .or_else(|| item.get("body"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let kind = item
+        .get("kind")
+        .or_else(|| item.get("type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("card");
+    let status = item
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("active");
+    let flagged = item.get("flagged").and_then(|v| v.as_bool()).unwrap_or(false)
+        || item.get("needs_approval").and_then(|v| v.as_bool()).unwrap_or(false)
+        || status == "approval_needed";
+    let actions = item
+        .get("actions")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let workspace_path = format!(
+        "/pages/screen-item?item_id={}&layer={}",
+        percent_encode(&id),
+        percent_encode(&layer)
+    );
+    let deep_link = format!("{}{}", base_url.trim_end_matches('/'), workspace_path);
+
+    let mut card = json!({
+        "item_id": id,
+        "layer_path": layer,
+        "title": title,
+        "kind": kind,
+        "summary": summary,
+        "status": status,
+        "flagged": flagged,
+        "actions": actions,
+        "sync_rev": item.get("sync_rev").and_then(|v| v.as_u64()).unwrap_or(0),
+        "made_by": item.get("made_by").cloned().unwrap_or_else(|| json!("actor:local")),
+        "deep_link": deep_link,
+        "workspace_path": workspace_path,
+    });
+    if surface == "phone" {
+        if let Some(obj) = card.as_object_mut() {
+            obj.insert("touch_target_min_pt".to_string(), json!(44));
+        }
+    } else if surface == "watch" {
+        if let Some(obj) = card.as_object_mut() {
+            // Keep glance summaries compact for Watch face legibility
+            let glance: String = summary.chars().take(96).collect();
+            obj.insert("summary".to_string(), json!(glance));
+        }
+    }
+    card
+}
+
+/// **`ledger:item:072`** — Builds a canonical Mac / Phone / Watch layer-row sync snapshot
+/// driven 100% by `device-mirrors-and-sync.json` (`multi_device_layer_sync_policy`) with zero
+/// pixel streaming required.
+pub fn canonical_layer_sync_snapshot(
+    surface: &str,
+    layers: &[Value],
+    items: &[Value],
+    active_layer: &str,
+    sync_rev: u64,
+    since_rev: Option<u64>,
+    base_url: Option<&str>,
+    policy: &MultiDeviceLayerSyncPolicy,
+) -> Result<Value, String> {
+    let norm_surface = surface.trim().to_ascii_lowercase();
+    if !policy
+        .surfaces
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(&norm_surface))
+    {
+        return Err(format!(
+            "Unsupported device surface '{}'; allowed surfaces: {:?}",
+            surface, policy.surfaces
+        ));
+    }
+
+    let origin = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_PUBLIC_WORKSPACE_ORIGIN);
+
+    let filtered_items: Vec<&Value> = match since_rev {
+        Some(min_rev) => items
+            .iter()
+            .filter(|it| it.get("sync_rev").and_then(|v| v.as_u64()).unwrap_or(sync_rev) > min_rev)
+            .collect(),
+        None => items.iter().collect(),
+    };
+
+    let (layout, projected_items, truncated_count) = match norm_surface.as_str() {
+        "mac" => (
+            "spatial-canvas".to_string(),
+            filtered_items.into_iter().cloned().collect::<Vec<Value>>(),
+            0usize,
+        ),
+        "phone" => {
+            let mut sorted = filtered_items;
+            sorted.sort_by(|a, b| {
+                item_priority_score(b, active_layer).cmp(&item_priority_score(a, active_layer))
+            });
+            let cards = sorted
+                .into_iter()
+                .map(|it| project_item_for_card(it, origin, "phone"))
+                .collect::<Vec<Value>>();
+            (policy.phone_layout.clone(), cards, 0usize)
+        }
+        "watch" => {
+            let mut sorted = filtered_items;
+            sorted.sort_by(|a, b| {
+                item_priority_score(b, active_layer).cmp(&item_priority_score(a, active_layer))
+            });
+            let total = sorted.len();
+            let cap = policy.watch_max_cards;
+            let truncated = total.saturating_sub(cap);
+            let cards = sorted
+                .into_iter()
+                .take(cap)
+                .map(|it| project_item_for_card(it, origin, "watch"))
+                .collect::<Vec<Value>>();
+            ("glance-cards".to_string(), cards, truncated)
+        }
+        _ => (
+            policy.phone_layout.clone(),
+            filtered_items
+                .into_iter()
+                .map(|it| project_item_for_card(it, origin, &norm_surface))
+                .collect::<Vec<Value>>(),
+            0usize,
+        ),
+    };
+
+    Ok(json!({
+        "ok": true,
+        "ledger_item": "ledger:item:072",
+        "surface": norm_surface,
+        "supported_surfaces": policy.surfaces,
+        "transport_mode": policy.transport_mode,
+        "pixel_stream_fallback": policy.pixel_stream_fallback,
+        "pixel_stream_required": false,
+        "layout": layout,
+        "watch_max_cards": policy.watch_max_cards,
+        "phone_layout": policy.phone_layout,
+        "active_layer": active_layer,
+        "sync_rev": sync_rev,
+        "since_rev": since_rev,
+        "layers": layers,
+        "cards": projected_items,
+        "card_count": projected_items.len(),
+        "total_available": projected_items.len() + truncated_count,
+        "truncated_count": truncated_count,
+        "synced_at": now_iso_utc(),
+    }))
+}
+
+/// **`ledger:item:072`** — Applies a canonical layer/item delta mutation from any surface
+/// (`mac`, `phone`, `watch`) in pure Rust, preserving layer rows and recording an `origin_audit`
+/// entry (`remote_layer_placement_policy`).
+pub fn apply_device_layer_delta(
+    delta: &Map<String, Value>,
+    items: &mut Vec<Value>,
+    layers: &mut Vec<Value>,
+    active_layer: &mut String,
+    sync_rev: &mut u64,
+    audit_log: &mut Vec<LayerDeltaAuditRow>,
+    policy: &DeviceMirrorsAndSyncPolicy,
+) -> Result<Value, String> {
+    let origin_surface = delta
+        .get("surface")
+        .or_else(|| delta.get("origin_surface"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "delta requires surface (mac|phone|watch)".to_string())?;
+
+    if !policy
+        .multi_device_layer_sync_policy
+        .surfaces
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(&origin_surface))
+    {
+        return Err(format!(
+            "Unsupported origin surface '{origin_surface}'; allowed: {:?}",
+            policy.multi_device_layer_sync_policy.surfaces
+        ));
+    }
+
+    let op = delta
+        .get("op")
+        .or_else(|| delta.get("action"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "delta requires op (upsert_item|remove_item|activate_layer|ack_item)".to_string())?;
+
+    let made_by = delta
+        .get("made_by")
+        .or_else(|| delta.get("actor_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("actor:person")
+        .to_string();
+
+    *sync_rev += 1;
+    let rev = *sync_rev;
+    let now_str = now_iso_utc();
+    let now_ms = now_epoch_ms();
+
+    let (target_id, layer_path, applied_item) = match op {
+        "upsert_item" => {
+            let mut item = delta
+                .get("item")
+                .cloned()
+                .ok_or_else(|| "upsert_item requires item object".to_string())?;
+            let obj = item
+                .as_object_mut()
+                .ok_or_else(|| "item must be a JSON object".to_string())?;
+            let id = obj
+                .get("id")
+                .or_else(|| obj.get("item_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("item:{rev:06}"));
+            let lp = obj
+                .get("layer_path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| active_layer.clone());
+            obj.insert("id".to_string(), json!(id));
+            obj.insert("layer_path".to_string(), json!(lp));
+            obj.insert("sync_rev".to_string(), json!(rev));
+            obj.insert("updated_ms".to_string(), json!(now_ms));
+            obj.insert("origin_surface".to_string(), json!(origin_surface));
+            obj.entry("made_by".to_string())
+                .or_insert_with(|| json!(made_by));
+
+            items.retain(|it| item_id_of(it) != id);
+            items.push(item.clone());
+            ensure_layer_row(layers, &lp, &made_by);
+            (id, lp, Some(item))
+        }
+        "remove_item" => {
+            let id = delta
+                .get("item_id")
+                .or_else(|| delta.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "remove_item requires item_id".to_string())?
+                .to_string();
+            let prev = items
+                .iter()
+                .position(|it| item_id_of(it) == id)
+                .map(|idx| items.remove(idx));
+            let lp = prev
+                .as_ref()
+                .map(item_layer_of)
+                .unwrap_or_else(|| active_layer.clone());
+            (id, lp, prev)
+        }
+        "activate_layer" => {
+            let lp = delta
+                .get("layer_path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "activate_layer requires layer_path".to_string())?
+                .to_string();
+            *active_layer = lp.clone();
+            ensure_layer_row(layers, &lp, &made_by);
+            (lp.clone(), lp, None)
+        }
+        "ack_item" => {
+            let id = delta
+                .get("item_id")
+                .or_else(|| delta.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "ack_item requires item_id".to_string())?
+                .to_string();
+            let status = delta
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("acknowledged");
+            let mut found = None;
+            for it in items.iter_mut() {
+                if item_id_of(it) == id {
+                    if let Some(obj) = it.as_object_mut() {
+                        obj.insert("status".to_string(), json!(status));
+                        obj.insert("flagged".to_string(), json!(false));
+                        obj.insert("needs_approval".to_string(), json!(false));
+                        obj.insert("sync_rev".to_string(), json!(rev));
+                        obj.insert("updated_ms".to_string(), json!(now_ms));
+                        obj.insert("acked_on_surface".to_string(), json!(origin_surface));
+                    }
+                    found = Some(it.clone());
+                    break;
+                }
+            }
+            let lp = found
+                .as_ref()
+                .map(item_layer_of)
+                .unwrap_or_else(|| active_layer.clone());
+            (id, lp, found)
+        }
+        other => {
+            *sync_rev -= 1;
+            return Err(format!("Unsupported delta op: {other}"));
+        }
+    };
+
+    let audit = if policy.remote_layer_placement_policy.origin_audit {
+        let row = LayerDeltaAuditRow {
+            sync_rev: rev,
+            op: op.to_string(),
+            origin_surface: origin_surface.clone(),
+            made_by: made_by.clone(),
+            target_id: target_id.clone(),
+            layer_path: layer_path.clone(),
+            at: now_str,
+        };
+        audit_log.push(row.clone());
+        if audit_log.len() > 256 {
+            audit_log.remove(0);
+        }
+        Some(row)
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "ok": true,
+        "ledger_item": "ledger:item:072",
+        "op": op,
+        "origin_surface": origin_surface,
+        "transport": policy.remote_layer_placement_policy.transport,
+        "preserves_layer_rows": policy.remote_layer_placement_policy.preserves_layer_rows,
+        "sync_rev": rev,
+        "active_layer": active_layer,
+        "target_id": target_id,
+        "layer_path": layer_path,
+        "item": applied_item,
+        "origin_audit": audit,
+    }))
+}
+
+fn ensure_layer_row(layers: &mut Vec<Value>, layer_path: &str, made_by: &str) {
+    let exists = layers
+        .iter()
+        .any(|l| l.get("path").and_then(|v| v.as_str()) == Some(layer_path));
+    if !exists {
+        layers.push(json!({
+            "path": layer_path,
+            "name": layer_path.rsplit('/').next().unwrap_or(layer_path),
+            "visible": true,
+            "made_by": made_by,
+        }));
+    }
+}
+
+// ============================================================================
+// 6. Watch Haptic Feel Moments (ledger:item:084)
+//    1:1 parity with device-mirrors-and-sync.json + WatchFeel.swift + FeelPlayer.swift
+// ============================================================================
+
+#[derive(Debug, Default, Clone)]
+pub struct WatchHapticDebounceState {
+    last_played_by_feel_ms: BTreeMap<String, i64>,
+}
+
+fn value_as_match_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// **`ledger:item:084`** — Matches `event_kind` + `urgency` against `device-mirrors-and-sync.json`
+/// `watch_haptic_feel_moments` using exact `trillion-apps/ios/Watch/WatchFeel.swift` rules,
+/// enforcing `repeat_gap_ms` (1500 ms) per-feel debounce and emitting both raw policy fields
+/// (`type`, `intensity`, `sharpness`, `duration_ms`) and `FeelPlayer.swift` fields (`at`, `duration`).
+pub fn build_watch_haptic_payload(
+    event_kind: &str,
+    urgency: &str,
+    extra_fields: Option<&BTreeMap<String, String>>,
+    now_ms: i64,
+    debounce: &mut WatchHapticDebounceState,
+    policy: &WatchHapticFeelMomentsPolicy,
+) -> Result<Value, String> {
+    let mut event_map: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(extra) = extra_fields {
+        for (k, v) in extra {
+            event_map.insert(k.clone(), v.clone());
+        }
+    }
+    event_map.insert("event_kind".to_string(), event_kind.trim().to_string());
+    if !urgency.trim().is_empty() {
+        event_map.insert("urgency".to_string(), urgency.trim().to_string());
+    }
+
+    // Match using exact WatchFeel.swift:54-61 predicate
+    let matched = policy.moments.iter().find(|row| {
+        if row.on.typed.is_some() {
+            return false;
+        }
+        if row.on.event_kind != event_map.get("event_kind").map(String::as_str).unwrap_or("") {
+            return false;
+        }
+        let match_ok = row.on.r#match.iter().all(|(k, want)| {
+            event_map.get(k).map(String::as_str) == Some(value_as_match_str(want).as_str())
+        });
+        let prefix_ok = row.on.starts_with.iter().all(|(k, want)| {
+            let prefix = value_as_match_str(want);
+            event_map
+                .get(k)
+                .map(|actual| actual.starts_with(&prefix))
+                .unwrap_or(false)
+        });
+        match_ok && prefix_ok
+    });
+
+    let Some(moment) = matched else {
+        return Err(format!(
+            "No watch haptic moment matches event_kind='{}' urgency='{}'",
+            event_kind, urgency
+        ));
+    };
+
+    let gap_ms = policy.repeat_gap_ms as i64;
+    if let Some(&last_ms) = debounce.last_played_by_feel_ms.get(&moment.feel) {
+        let elapsed = now_ms - last_ms;
+        if elapsed >= 0 && elapsed < gap_ms {
+            return Ok(json!({
+                "ok": true,
+                "ledger_item": "ledger:item:084",
+                "dispatched": false,
+                "debounced": true,
+                "reason": "repeat_gap_ms",
+                "repeat_gap_ms": policy.repeat_gap_ms,
+                "elapsed_ms": elapsed,
+                "retry_after_ms": gap_ms - elapsed,
+                "moment_id": moment.id,
+                "feel": moment.feel,
+                "contract_source": policy.contract_source,
+            }));
+        }
+    }
+
+    debounce
+        .last_played_by_feel_ms
+        .insert(moment.feel.clone(), now_ms);
+
+    // Build events carrying BOTH device-mirrors-and-sync.json fields AND FeelPlayer.swift fields
+    // (`at` in seconds is mandatory in FeelPlayer.swift:49; `duration` in seconds is optional).
+    let mut cursor_s = 0.0_f64;
+    let mut events_json: Vec<Value> = Vec::with_capacity(moment.haptic.events.len());
+    for (idx, ev) in moment.haptic.events.iter().enumerate() {
+        let intensity = ev.intensity.clamp(0.0, 1.0);
+        let sharpness = ev.sharpness.clamp(0.0, 1.0);
+        let duration_s = (ev.duration_ms as f64) / 1000.0;
+        let at_s = (cursor_s * 1000.0).round() / 1000.0;
+        events_json.push(json!({
+            "type": ev.haptic_type,
+            "intensity": intensity,
+            "sharpness": sharpness,
+            "duration_ms": ev.duration_ms,
+            // FeelPlayer.swift contract keys:
+            "at": at_s,
+            "duration": duration_s,
+        }));
+        if idx + 1 < moment.haptic.events.len() {
+            cursor_s += duration_s + 0.04;
+        }
+    }
+
+    let feel_player_body = json!({
+        "moment": moment.id,
+        "feel": moment.feel,
+        "events": events_json,
+    });
+
+    Ok(json!({
+        "ok": true,
+        "ledger_item": "ledger:item:084",
+        "dispatched": true,
+        "debounced": false,
+        "moment_id": moment.id,
+        "feel": moment.feel,
+        "event_kind": event_kind.trim(),
+        "urgency": urgency.trim(),
+        "repeat_gap_ms": policy.repeat_gap_ms,
+        "contract_source": policy.contract_source,
+        "haptic": {
+            "events": events_json,
+        },
+        "feel_player_body": feel_player_body,
+        "dispatched_at_ms": now_ms,
+    }))
+}
+
+// ============================================================================
+// 7. Zero-Config iPhone Mirroring Target Spec
+// ============================================================================
+
+/// Returns the zero-config window-targeting & scale/orientation specification for macOS
+/// `"iPhone Mirroring"` (`com.apple.ScreenContinuity`) honoring `iphone_mirror_item_policy`
+/// from `device-mirrors-and-sync.json`, guaranteeing zero Display 1 focus steal.
+pub fn iphone_mirror_target_spec(
+    requested_orientation: Option<&str>,
+    requested_scale: Option<f64>,
+    layer_path: Option<&str>,
+    policy: &DeviceMirrorsAndSyncPolicy,
+) -> Result<Value, String> {
+    let mirror = &policy.iphone_mirror_item_policy;
+    let bounds = &policy.mac_window_mirror_policy;
+
+    let orientation = requested_orientation
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            mirror
+                .orientations
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "portrait".to_string())
+        });
+
+    if !mirror
+        .orientations
+        .iter()
+        .any(|o| o.eq_ignore_ascii_case(&orientation))
+    {
+        return Err(format!(
+            "Unsupported iPhone Mirroring orientation '{}'; allowed: {:?}",
+            orientation, mirror.orientations
+        ));
+    }
+
+    let raw_scale = requested_scale.unwrap_or(mirror.default_scale);
+    if !raw_scale.is_finite() || raw_scale <= 0.0 {
+        return Err("scale must be a positive finite number".to_string());
+    }
+    let scale = raw_scale.clamp(bounds.min_scale, bounds.max_scale);
+    let target_layer = layer_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("/workspace/default");
+
+    let (aspect_w, aspect_h) = if orientation == "landscape" {
+        (19.5_f64, 9.0_f64)
+    } else {
+        (9.0_f64, 19.5_f64)
+    };
+
+    Ok(json!({
+        "ok": true,
+        "transport": mirror.transport,
+        "app_name": IPHONE_MIRRORING_APP_NAME,
+        "bundle_id": IPHONE_MIRRORING_BUNDLE_ID,
+        "orientation": orientation,
+        "allowed_orientations": mirror.orientations,
+        "scale": scale,
+        "default_scale": mirror.default_scale,
+        "min_scale": bounds.min_scale,
+        "max_scale": bounds.max_scale,
+        "aspect_ratio": { "width": aspect_w, "height": aspect_h },
+        "global_input": mirror.global_input,
+        "steal_display_1_focus": false,
+        "window_match": {
+            "owner_names": [IPHONE_MIRRORING_APP_NAME],
+            "bundle_ids": [IPHONE_MIRRORING_BUNDLE_ID],
+            "require_frontmost": false,
+            "ax_scoped_input": true,
+            "capture_fps": bounds.capture_fps,
+        },
+        "placed_item_template": {
+            "id": "mirror:iphone-mirroring",
+            "kind": "iphone_mirror",
+            "title": IPHONE_MIRRORING_APP_NAME,
+            "layer_path": target_layer,
+            "transport": mirror.transport,
+            "orientation": orientation,
+            "scale": scale,
+            "global_input": mirror.global_input,
+            "steal_display_1_focus": false,
+        },
+    }))
+}
+
+// ============================================================================
+// 8. Thread-Safe DeviceSyncStore + Daemon HTTP / Socket Handlers
+// ============================================================================
+
+#[derive(Debug)]
+struct DeviceSyncInner {
+    router: RemoteComputerRouter,
+    reply_follow: ReplyFollowCoordinator,
+    watch_debounce: WatchHapticDebounceState,
+    sync_rev: u64,
+    audit_log: Vec<LayerDeltaAuditRow>,
+    iphone_mirror_binding: Option<Value>,
+}
+
+pub struct DeviceSyncStore {
+    policies: DeviceSyncPolicies,
+    inner: Mutex<DeviceSyncInner>,
+}
+
+impl DeviceSyncStore {
+    pub fn new(data_dir: Option<&Path>) -> Self {
+        let policies = DeviceSyncPolicies::load_from_discovery_roots();
+        let persist_path = data_dir.map(|d| d.join("reply-follow-state.json"));
+        let router = RemoteComputerRouter::new(policies.remote_reach.clone());
+        let reply_follow = ReplyFollowCoordinator::new(policies.reply_follow.clone(), persist_path);
+        Self {
+            policies,
+            inner: Mutex::new(DeviceSyncInner {
+                router,
+                reply_follow,
+                watch_debounce: WatchHapticDebounceState::default(),
+                sync_rev: 0,
+                audit_log: Vec::new(),
+                iphone_mirror_binding: None,
+            }),
+        }
+    }
+
+    pub fn policies(&self) -> &DeviceSyncPolicies {
+        &self.policies
+    }
+
+    pub fn device_attention_get(&self) -> Value {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = guard.reply_follow.holder();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert(
+                "touches".to_string(),
+                json!(guard.reply_follow.state.attention.touches),
+            );
+            obj.insert(
+                "ordering".to_string(),
+                json!(self.policies.reply_follow.attention_ordering),
+            );
+        }
+        out
+    }
+
+    pub fn device_attention_set(&self, surface_id: &str) -> Result<Value, String> {
+        let clean = surface_id.trim();
+        if clean.is_empty() {
+            return Err("surface_id cannot be empty".to_string());
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(guard.reply_follow.touch(clean))
+    }
+
+    pub fn reply_follow_state(&self) -> Value {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "ok": true,
+            "policy": {
+                "attention_ordering": self.policies.reply_follow.attention_ordering,
+                "forbid_wall_clock_tiebreak": self.policies.reply_follow.forbid_wall_clock_tiebreak,
+                "require_holder_match_for_play": self.policies.reply_follow.require_holder_match_for_play,
+            },
+            "state": guard.reply_follow.snapshot(),
+        })
+    }
+
+    pub fn reply_follow_op(&self, req: &Map<String, Value>) -> Value {
+        let op = req
+            .get("action")
+            .or_else(|| req.get("op"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("state");
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match op {
+            "touch" | "device_attention_set" => {
+                let surface = req
+                    .get("surface_id")
+                    .or_else(|| req.get("device"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if surface.trim().is_empty() {
+                    return json!({ "ok": false, "error": "surface_id is required" });
+                }
+                guard.reply_follow.touch(surface.trim())
+            }
+            "holder" | "device_attention_get" => guard.reply_follow.holder(),
+            "add_part" => {
+                let reply_id = req.get("reply_id").and_then(|v| v.as_str()).unwrap_or("");
+                let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let voice = req.get("voice").and_then(|v| v.as_str()).unwrap_or("");
+                if reply_id.is_empty() {
+                    return json!({ "ok": false, "error": "reply_id is required" });
+                }
+                guard.reply_follow.add_part(reply_id, text, voice)
+            }
+            "next_part" => {
+                let reply_id = req.get("reply_id").and_then(|v| v.as_str()).unwrap_or("");
+                let surface = req.get("surface_id").and_then(|v| v.as_str());
+                guard.reply_follow.next_part(reply_id, surface)
+            }
+            "ack_part" => {
+                let reply_id = req.get("reply_id").and_then(|v| v.as_str()).unwrap_or("");
+                let key = req.get("key").and_then(|v| v.as_i64()).unwrap_or(-1);
+                let surface = req.get("surface_id").and_then(|v| v.as_str()).unwrap_or("");
+                guard.reply_follow.ack_part(reply_id, key, surface)
+            }
+            "keep_offline_line" => {
+                let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let origin = req
+                    .get("origin_surface")
+                    .or_else(|| req.get("surface_id"))
+                    .and_then(|v| v.as_str());
+                guard.reply_follow.keep_offline_line(text, origin)
+            }
+            "deliver_on_wake" => guard.reply_follow.deliver_on_wake(),
+            _ => json!({ "ok": true, "state": guard.reply_follow.snapshot() }),
+        }
+    }
+
+    pub fn remote_computer_route(&self, req: &Map<String, Value>) -> Value {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let action = req
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("route_line");
+        match action {
+            "register" => {
+                let cid = req.get("computer_id").and_then(|v| v.as_str()).unwrap_or("");
+                let st = req.get("state").and_then(|v| v.as_str()).unwrap_or("awake_app_open");
+                let caps: Vec<String> = req
+                    .get("capabilities")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let reachable = req
+                    .get("daemon_reachable")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let lan = req.get("lan_segment").and_then(|v| v.as_str());
+                let mac = req.get("mac_address").and_then(|v| v.as_str());
+                match guard
+                    .router
+                    .register_computer(cid, st, &caps, reachable, lan, mac)
+                {
+                    Ok(row) => json!({ "ok": true, "computer": row }),
+                    Err(e) => json!({ "ok": false, "error": e }),
+                }
+            }
+            "acknowledge_awake" => {
+                let cid = req.get("computer_id").and_then(|v| v.as_str()).unwrap_or("");
+                let new_state = req.get("new_state").and_then(|v| v.as_str());
+                let ts_ms = req.get("ts_ms").and_then(|v| v.as_i64());
+                match guard.router.acknowledge_computer_awake(cid, new_state, ts_ms) {
+                    Ok(flushed) => json!({ "ok": true, "flushed": flushed }),
+                    Err(e) => json!({ "ok": false, "error": e }),
+                }
+            }
+            "list" => json!({
+                "ok": true,
+                "computers": guard.router.list_computers(),
+                "readback_rows": guard.router.readback_rows(),
+            }),
+            _ => {
+                let target = req
+                    .get("target_computer_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let text = req
+                    .get("line_text")
+                    .or_else(|| req.get("text"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let cap = req.get("required_capability").and_then(|v| v.as_str());
+                let src = req.get("source_device_id").and_then(|v| v.as_str());
+                let made_by = req.get("made_by").cloned();
+                let ts_ms = req.get("ts_ms").and_then(|v| v.as_i64());
+                match guard
+                    .router
+                    .route_line(target, text, cap, src, made_by, ts_ms)
+                {
+                    Ok(row) => json!({ "ok": true, "readback": row }),
+                    Err(err) => json!({
+                        "ok": false,
+                        "code": err.code,
+                        "error": err.message,
+                        "readback": err.readback_row,
+                    }),
+                }
+            }
+        }
+    }
+
+    pub fn dispatch_watch_haptic(
+        &self,
+        event_kind: &str,
+        urgency: &str,
+        extra: Option<&BTreeMap<String, String>>,
+        now_ms: Option<i64>,
+    ) -> Result<Value, String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        build_watch_haptic_payload(
+            event_kind,
+            urgency,
+            extra,
+            now_ms.unwrap_or_else(now_epoch_ms),
+            &mut guard.watch_debounce,
+            &self.policies.mirrors_and_sync.watch_haptic_feel_moments,
+        )
+    }
+
+    pub fn bind_iphone_mirror(
+        &self,
+        orientation: Option<&str>,
+        scale: Option<f64>,
+        layer_path: Option<&str>,
+    ) -> Result<Value, String> {
+        let spec = iphone_mirror_target_spec(
+            orientation,
+            scale,
+            layer_path,
+            &self.policies.mirrors_and_sync,
+        )?;
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.iphone_mirror_binding = Some(spec.clone());
+        Ok(spec)
+    }
+
+    pub fn current_sync_rev(&self) -> u64 {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).sync_rev
+    }
+
+    pub fn next_sync_rev(&self) -> u64 {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.sync_rev += 1;
+        guard.sync_rev
+    }
+}
+
+// ============================================================================
+// 9. Ready-to-Wire HTTP & Socket Handlers for Wave 3 Integration
+// ============================================================================
+
+fn parse_query_map(query: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for pair in query.trim_start_matches('?').split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(percent_decode(k), percent_decode(v));
+    }
+    map
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_body_obj(body: &[u8]) -> Result<Map<String, Value>, (u16, Value)> {
+    if body.is_empty() {
+        return Ok(Map::new());
+    }
+    let Ok(val) = serde_json::from_slice::<Value>(body) else {
+        return Err((400, json!({ "ok": false, "error": "invalid JSON body" })));
+    };
+    let Some(obj) = val.as_object().cloned() else {
+        return Err((400, json!({ "ok": false, "error": "body must be a JSON object" })));
+    };
+    Ok(obj)
+}
+
+/// `GET /api/devices/qr?item_id=...&layer=...&base_url=...&format=json|svg` (`ledger:item:036`)
+pub fn handle_get_devices_qr(state: &DaemonState, query: &str) -> RawHttpResponse {
+    let q = parse_query_map(query);
+    let item_id = q
+        .get("item_id")
+        .or_else(|| q.get("id"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let layer = q
+        .get("layer")
+        .or_else(|| q.get("layer_path"))
+        .map(String::as_str)
+        .map(String::from)
+        .or_else(|| {
+            state
+                .get_placed_item(item_id)
+                .and_then(|it| it.get("layer_path").and_then(|v| v.as_str()).map(String::from))
+        });
+    let base_url = q.get("base_url").map(String::as_str);
+    let token = q.get("token").map(String::as_str);
+    let want_svg = q.get("format").map(|s| s.eq_ignore_ascii_case("svg")).unwrap_or(false);
+
+    match build_item_qr_svg_with_layer(item_id, layer.as_deref(), base_url, token) {
+        Ok(payload) => {
+            if want_svg {
+                let svg = payload.get("svg").and_then(|v| v.as_str()).unwrap_or("");
+                RawHttpResponse {
+                    status: 200,
+                    content_type: "image/svg+xml; charset=utf-8".to_string(),
+                    headers: vec![("cache-control".to_string(), "no-store".to_string())],
+                    body: svg.as_bytes().to_vec(),
+                }
+            } else {
+                let body = serde_json::to_vec(&payload).unwrap_or_default();
+                RawHttpResponse {
+                    status: 200,
+                    content_type: "application/json; charset=utf-8".to_string(),
+                    headers: vec![("cache-control".to_string(), "no-store".to_string())],
+                    body,
+                }
+            }
+        }
+        Err(err) => RawHttpResponse::json_error(400, json!({ "ok": false, "error": err })),
+    }
+}
+
+/// `GET /api/devices/sync?surface=mac|phone|watch&since_rev=...` (`ledger:item:072`)
+pub fn handle_get_devices_sync(
+    store: &DeviceSyncStore,
+    state: &DaemonState,
+    query: &str,
+) -> (u16, Value) {
+    let q = parse_query_map(query);
+    let surface = q.get("surface").map(String::as_str).unwrap_or("phone");
+    let since_rev = q.get("since_rev").and_then(|s| s.parse::<u64>().ok());
+    let base_url = q.get("base_url").map(String::as_str);
+    let layers = state.list_layers_raw();
+    let items = state.snapshot_placed_items();
+    let active_layer = state.active_layer_path();
+    let sync_rev = store.current_sync_rev();
+    match canonical_layer_sync_snapshot(
+        surface,
+        &layers,
+        &items,
+        &active_layer,
+        sync_rev,
+        since_rev,
+        base_url,
+        &store.policies.mirrors_and_sync.multi_device_layer_sync_policy,
+    ) {
+        Ok(val) => (200, val),
+        Err(err) => (400, json!({ "ok": false, "error": err })),
+    }
+}
+
+/// `POST /api/devices/sync` (`ledger:item:072` canonical delta apply + WS broadcast)
+pub fn handle_post_devices_sync(
+    store: &DeviceSyncStore,
+    state: &DaemonState,
+    body: &[u8],
+) -> (u16, Value) {
+    let obj = match parse_body_obj(body) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    let mut items = state.snapshot_placed_items();
+    let mut layers = state.list_layers_raw();
+    let mut active_layer = state.active_layer_path();
+
+    let result = {
+        let mut guard = store.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let DeviceSyncInner {
+            ref mut sync_rev,
+            ref mut audit_log,
+            ..
+        } = *guard;
+        apply_device_layer_delta(
+            &obj,
+            &mut items,
+            &mut layers,
+            &mut active_layer,
+            sync_rev,
+            audit_log,
+            &store.policies.mirrors_and_sync,
+        )
+    };
+
+    match result {
+        Ok(resp) => {
+            // Propagate mutated item/layer back into DaemonState
+            let op = resp.get("op").and_then(|v| v.as_str()).unwrap_or("");
+            let made_by = obj
+                .get("made_by")
+                .and_then(|v| v.as_str())
+                .unwrap_or("actor:person");
+            match op {
+                "upsert_item" | "ack_item" => {
+                    if let Some(item) = resp.get("item").filter(|v| v.is_object()) {
+                        let lp = item_layer_of(item);
+                        state.ensure_layer_exists(&lp, made_by, None);
+                        state.upsert_board_item(item.clone());
+                    }
+                }
+                "remove_item" => {
+                    if let Some(id) = resp.get("target_id").and_then(|v| v.as_str()) {
+                        state.remove_board_item(id);
+                    }
+                }
+                "activate_layer" => {
+                    state.ensure_layer_exists(&active_layer, made_by, None);
+                    let mut m = Map::new();
+                    m.insert("path".to_string(), json!(active_layer));
+                    state.mutate_layers(&m, "activate");
+                }
+                _ => {}
+            }
+            state.broadcast_ws(&json!({
+                "type": "devices.layer_sync_delta",
+                "payload": resp,
+            }));
+            (200, resp)
+        }
+        Err(err) => (400, json!({ "ok": false, "error": err })),
+    }
+}
+
+/// `POST /api/devices/watch-haptic` (`ledger:item:084`)
+pub fn handle_post_devices_watch_haptic(
+    store: &DeviceSyncStore,
+    state: &DaemonState,
+    body: &[u8],
+) -> (u16, Value) {
+    let obj = match parse_body_obj(body) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    let event_kind = obj
+        .get("event_kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("ai_needs_you");
+    let urgency = obj
+        .get("urgency")
+        .and_then(|v| v.as_str())
+        .unwrap_or("normal");
+    let now_ms = obj.get("now_ms").and_then(|v| v.as_i64());
+    let extra: BTreeMap<String, String> = obj
+        .iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+        .collect();
+
+    match store.dispatch_watch_haptic(event_kind, urgency, Some(&extra), now_ms) {
+        Ok(payload) => {
+            if payload.get("dispatched") == Some(&Value::Bool(true)) {
+                state.broadcast_ws(&json!({
+                    "type": "devices.watch_haptic",
+                    "payload": payload,
+                }));
+            }
+            (200, payload)
+        }
+        Err(err) => (400, json!({ "ok": false, "error": err })),
+    }
+}
+
+/// `POST /api/devices/iphone-mirror` (zero-config `"iPhone Mirroring"` target binding)
+pub fn handle_post_devices_iphone_mirror(
+    store: &DeviceSyncStore,
+    state: &DaemonState,
+    body: &[u8],
+) -> (u16, Value) {
+    let obj = match parse_body_obj(body) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    let orientation = obj.get("orientation").and_then(|v| v.as_str());
+    let scale = obj.get("scale").and_then(|v| v.as_f64());
+    let layer_path = obj
+        .get("layer_path")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| state.active_layer_path());
+    let place_item = obj
+        .get("place_item")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    match store.bind_iphone_mirror(orientation, scale, Some(&layer_path)) {
+        Ok(spec) => {
+            if place_item {
+                if let Some(tpl) = spec.get("placed_item_template") {
+                    state.ensure_layer_exists(&layer_path, "actor:person", None);
+                    state.upsert_board_item(tpl.clone());
+                }
+            }
+            state.broadcast_ws(&json!({
+                "type": "devices.iphone_mirror_bound",
+                "payload": spec,
+            }));
+            (200, spec)
+        }
+        Err(err) => (400, json!({ "ok": false, "error": err })),
+    }
+}
+
+/// `GET /api/devices/attention` / `POST /api/devices/attention`
+pub fn handle_get_devices_attention(store: &DeviceSyncStore) -> (u16, Value) {
+    (200, store.device_attention_get())
+}
+
+pub fn handle_post_devices_attention(
+    store: &DeviceSyncStore,
+    state: &DaemonState,
+    body: &[u8],
+) -> (u16, Value) {
+    let obj = match parse_body_obj(body) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    let surface = obj
+        .get("surface_id")
+        .or_else(|| obj.get("device"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    match store.device_attention_set(surface) {
+        Ok(resp) => {
+            state.broadcast_ws(&json!({
+                "type": "devices.attention_changed",
+                "payload": resp,
+            }));
+            (200, resp)
+        }
+        Err(err) => (400, json!({ "ok": false, "error": err })),
+    }
+}
+
+/// `POST /api/devices/route` (V21 remote computer router)
+pub fn handle_post_devices_route(store: &DeviceSyncStore, body: &[u8]) -> (u16, Value) {
+    let obj = match parse_body_obj(body) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    let resp = store.remote_computer_route(&obj);
+    let status = if resp.get("ok") == Some(&Value::Bool(true)) {
+        200
+    } else {
+        422
+    };
+    (status, resp)
+}
+
+/// `GET/POST /api/devices/reply-follow` (V22 reply-follow state, keyed playback, offline outbox)
+pub fn handle_get_devices_reply_follow(store: &DeviceSyncStore) -> (u16, Value) {
+    (200, store.reply_follow_state())
+}
+
+pub fn handle_post_devices_reply_follow(store: &DeviceSyncStore, body: &[u8]) -> (u16, Value) {
+    let obj = match parse_body_obj(body) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    let resp = store.reply_follow_op(&obj);
+    let status = if resp.get("ok") == Some(&Value::Bool(true)) {
+        200
+    } else {
+        409
+    };
+    (status, resp)
+}
+
+/// Unified Unix-socket control op dispatcher for Wave 3 `socket.rs` integration.
+pub fn handle_socket_op(
+    store: &DeviceSyncStore,
+    state: &DaemonState,
+    op: &str,
+    req: &Map<String, Value>,
+) -> Option<Value> {
+    match op {
+        "device_attention_get" => Some(store.device_attention_get()),
+        "device_attention_set" => {
+            let surface = req
+                .get("surface_id")
+                .or_else(|| req.get("device"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Some(match store.device_attention_set(surface) {
+                Ok(v) => v,
+                Err(e) => json!({ "ok": false, "error": e }),
+            })
+        }
+        "remote_computer_route" => Some(store.remote_computer_route(req)),
+        "reply_follow_state" => Some(store.reply_follow_state()),
+        "reply_follow_op" => Some(store.reply_follow_op(req)),
+        "device_item_qr" => {
+            let item_id = req.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+            let layer = req.get("layer_path").and_then(|v| v.as_str());
+            let base_url = req.get("base_url").and_then(|v| v.as_str());
+            let token = req.get("token").and_then(|v| v.as_str());
+            Some(
+                match build_item_qr_svg_with_layer(item_id, layer, base_url, token) {
+                    Ok(v) => v,
+                    Err(e) => json!({ "ok": false, "error": e }),
+                },
+            )
+        }
+        "device_layer_sync_snapshot" => {
+            let surface = req
+                .get("surface")
+                .and_then(|v| v.as_str())
+                .unwrap_or("phone");
+            let since_rev = req.get("since_rev").and_then(|v| v.as_u64());
+            let base_url = req.get("base_url").and_then(|v| v.as_str());
+            Some(
+                match canonical_layer_sync_snapshot(
+                    surface,
+                    &state.list_layers_raw(),
+                    &state.snapshot_placed_items(),
+                    &state.active_layer_path(),
+                    store.current_sync_rev(),
+                    since_rev,
+                    base_url,
+                    &store.policies.mirrors_and_sync.multi_device_layer_sync_policy,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => json!({ "ok": false, "error": e }),
+                },
+            )
+        }
+        "device_layer_sync_delta" => {
+            let body = serde_json::to_vec(req).unwrap_or_default();
+            Some(handle_post_devices_sync(store, state, &body).1)
+        }
+        "device_watch_haptic" => {
+            let body = serde_json::to_vec(req).unwrap_or_default();
+            Some(handle_post_devices_watch_haptic(store, state, &body).1)
+        }
+        "device_iphone_mirror" => {
+            let body = serde_json::to_vec(req).unwrap_or_default();
+            Some(handle_post_devices_iphone_mirror(store, state, &body).1)
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// 10. Thorough Unit Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gf_poly_eval(coeffs: &[u8], x: u8) -> u8 {
+        let mut acc = 0u8;
+        for &c in coeffs {
+            acc = gf_mul(acc, x) ^ c;
+        }
+        acc
+    }
+
+    #[test]
+    fn qr_encoder_svg_validity_iso_invariants_and_rs_syndrome_zero() {
+        let payload = build_item_qr_svg(
+            "item:card-42",
+            Some("https://app.trillionxpursuits.com"),
+            Some("tok_abc123"),
+        )
+        .expect("QR build should succeed");
+
+        assert_eq!(payload["ok"], true);
+        assert_eq!(payload["ledger_item"], "ledger:item:036");
+        let deep_link = payload["deep_link"].as_str().unwrap();
+        // Must satisfy trillion-apps/ios/App/WorkspaceLink.swift line 30 (/pages/ prefix)
+        assert!(deep_link.starts_with("https://app.trillionxpursuits.com/pages/screen-item?"));
+        assert!(deep_link.contains("item_id=item%3Acard-42"));
+        assert!(deep_link.contains("token=tok_abc123"));
+        // Must also emit Info.plist registered trillion-share:// scheme
+        assert!(payload["app_deep_link"]
+            .as_str()
+            .unwrap()
+            .starts_with("trillion-share://open?path=%2Fpages%2Fscreen-item%3F"));
+        assert!(payload["trillion_deep_link"]
+            .as_str()
+            .unwrap()
+            .starts_with("trillion://open?item_id=item%3Acard-42"));
+
+        let svg = payload["svg"].as_str().unwrap();
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(svg.contains("shape-rendering=\"crispEdges\""));
+        assert!(svg.contains("<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>"));
+        assert!(svg.contains("<path d=\"M"));
+        assert!(svg.ends_with("</svg>"));
+
+        // Verify matrix structural invariants (finders, timing, dark module)
+        let matrix = QrMatrix::encode_bytes(deep_link.as_bytes()).unwrap();
+        let n = matrix.size;
+        assert_eq!(n, 17 + 4 * matrix.version as usize);
+        // Top-left 7x7 finder outer ring + 3x3 center dark, inner ring light
+        for i in 0..7 {
+            assert!(matrix.get(0, i));
+            assert!(matrix.get(6, i));
+            assert!(matrix.get(i, 0));
+            assert!(matrix.get(i, 6));
+        }
+        assert!(matrix.get(3, 3));
+        assert!(!matrix.get(1, 1));
+        assert!(!matrix.get(7, 7)); // white separator
+        // Dark module at (4*version + 9, 8) == (n - 8, 8)
+        assert!(matrix.get(n - 8, 8));
+        // Timing pattern alternating on row 6 and col 6
+        for i in 8..(n - 8) {
+            assert_eq!(matrix.get(6, i), i % 2 == 0);
+            assert_eq!(matrix.get(i, 6), i % 2 == 0);
+        }
+
+        // Verify Reed-Solomon syndrome == 0 on a direct codeword check
+        let data = b"https://app.trillionxpursuits.com/pages/screen-item?item_id=42";
+        let ec = rs_compute_remainder(data, 18);
+        let mut full = data.to_vec();
+        full.extend_from_slice(&ec);
+        let mut root = 1u8;
+        for _ in 0..18 {
+            assert_eq!(gf_poly_eval(&full, root), 0, "RS syndrome must be zero");
+            root = gf_mul(root, 2);
+        }
+
+        // Verify v1 (short), v7 (version-info BCH blocks), and v10 (16-bit char count) all encode cleanly
+        let m_v1 = QrMatrix::encode_bytes(b"trillion://x").unwrap();
+        assert_eq!(m_v1.version, 1);
+        assert_eq!(m_v1.size, 21);
+        let long_v7 = format!("https://app.trillionxpursuits.com/pages/screen-item?item_id=card&token={}", "a".repeat(50));
+        let m_v7 = QrMatrix::encode_bytes(long_v7.as_bytes()).unwrap();
+        assert!(m_v7.version >= 7 && m_v7.version <= 9);
+        let long_v10 = format!("https://app.trillionxpursuits.com/pages/screen-item?item_id=card&token={}", "b".repeat(130));
+        let m_v10 = QrMatrix::encode_bytes(long_v10.as_bytes()).unwrap();
+        assert!(m_v10.version >= 10);
+
+        // Empty item_id must fail closed
+        assert!(build_item_qr_svg("   ", None, None).is_err());
+    }
+
+    #[test]
+    fn canonical_layer_sync_mac_phone_watch_and_watch_six_card_cap() {
+        let policy = DeviceMirrorsAndSyncPolicy::default();
+        let layers = vec![
+            json!({ "path": "/workspace/default", "name": "default", "visible": true }),
+            json!({ "path": "/workspace/inbox", "name": "inbox", "visible": true }),
+        ];
+        // Build 10 items, with item-9 flagged urgent so it must sort to top on Watch
+        let mut items: Vec<Value> = (1..=10)
+            .map(|i| {
+                json!({
+                    "id": format!("item:{i}"),
+                    "title": format!("Card {i}"),
+                    "summary": format!("Detail for card {i}"),
+                    "layer_path": if i <= 7 { "/workspace/default" } else { "/workspace/inbox" },
+                    "flagged": i == 9,
+                    "sync_rev": i as u64,
+                })
+            })
+            .collect();
+
+        // Watch surface: strictly capped at watch_max_cards (6)
+        let watch = canonical_layer_sync_snapshot(
+            "watch",
+            &layers,
+            &items,
+            "/workspace/default",
+            10,
+            None,
+            None,
+            &policy.multi_device_layer_sync_policy,
+        )
+        .unwrap();
+        assert_eq!(watch["surface"], "watch");
+        assert_eq!(watch["transport_mode"], "canonical-layer-rows");
+        assert_eq!(watch["pixel_stream_fallback"], false);
+        assert_eq!(watch["pixel_stream_required"], false);
+        assert_eq!(watch["watch_max_cards"], 6);
+        assert_eq!(watch["card_count"], 6);
+        assert_eq!(watch["truncated_count"], 4);
+        assert_eq!(watch["total_available"], 10);
+        // Flagged item:9 must be promoted to card 0 on Watch!
+        assert_eq!(watch["cards"][0]["item_id"], "item:9");
+
+        // Phone surface: responsive-touch-cards, all 10 cards, 44pt touch target
+        let phone = canonical_layer_sync_snapshot(
+            "phone",
+            &layers,
+            &items,
+            "/workspace/default",
+            10,
+            None,
+            None,
+            &policy.multi_device_layer_sync_policy,
+        )
+        .unwrap();
+        assert_eq!(phone["layout"], "responsive-touch-cards");
+        assert_eq!(phone["card_count"], 10);
+        assert_eq!(phone["cards"][0]["touch_target_min_pt"], 44);
+
+        // Incremental delta via since_rev=8 returns only rev 9 & 10
+        let phone_delta = canonical_layer_sync_snapshot(
+            "phone",
+            &layers,
+            &items,
+            "/workspace/default",
+            10,
+            Some(8),
+            None,
+            &policy.multi_device_layer_sync_policy,
+        )
+        .unwrap();
+        assert_eq!(phone_delta["card_count"], 2);
+
+        // Unknown surface refused fail-closed
+        assert!(canonical_layer_sync_snapshot(
+            "smart-fridge",
+            &layers,
+            &items,
+            "/workspace/default",
+            10,
+            None,
+            None,
+            &policy.multi_device_layer_sync_policy,
+        )
+        .is_err());
+
+        // Apply delta from watch (ack_item on item:9) + verify origin_audit
+        let mut layers_mut = layers.clone();
+        let mut active = "/workspace/default".to_string();
+        let mut sync_rev = 10u64;
+        let mut audit = Vec::new();
+        let delta_req: Map<String, Value> = serde_json::from_value(json!({
+            "surface": "watch",
+            "op": "ack_item",
+            "item_id": "item:9",
+            "status": "approved",
+            "made_by": "actor:jibran",
+        }))
+        .unwrap();
+        let res = apply_device_layer_delta(
+            &delta_req,
+            &mut items,
+            &mut layers_mut,
+            &mut active,
+            &mut sync_rev,
+            &mut audit,
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(sync_rev, 11);
+        assert_eq!(res["item"]["status"], "approved");
+        assert_eq!(res["item"]["flagged"], false);
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].origin_surface, "watch");
+    }
+
+    #[test]
+    fn watch_haptic_moments_feel_player_parity_and_1500ms_debounce() {
+        let policy = DeviceMirrorsAndSyncPolicy::default().watch_haptic_feel_moments;
+        let mut debounce = WatchHapticDebounceState::default();
+
+        // 1. Approval needed fires immediately at t=10_000ms
+        let first = build_watch_haptic_payload(
+            "ai_needs_you",
+            "approval",
+            None,
+            10_000,
+            &mut debounce,
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(first["dispatched"], true);
+        assert_eq!(first["debounced"], false);
+        assert_eq!(first["moment_id"], "ai-needs-approval");
+        assert_eq!(first["feel"], "approval-needed");
+        let events = first["feel_player_body"]["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        // Must have FeelPlayer.swift mandatory `at` and `duration` fields
+        assert_eq!(events[0]["at"], 0.0);
+        assert_eq!(events[0]["duration"], 0.1);
+        assert_eq!(events[0]["type"], "directionUp");
+        assert!(events[1]["at"].as_f64().unwrap() > 0.1);
+        assert_eq!(events[1]["type"], "click");
+
+        // 2. Same feel 500ms later MUST be debounced (< repeat_gap_ms 1500)
+        let second = build_watch_haptic_payload(
+            "ai_needs_you",
+            "approval",
+            None,
+            10_500,
+            &mut debounce,
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(second["dispatched"], false);
+        assert_eq!(second["debounced"], true);
+        assert_eq!(second["retry_after_ms"], 1000);
+
+        // 3. Different feel ("urgent-handoff") is NOT blocked by "approval-needed"
+        let urgent = build_watch_haptic_payload(
+            "ai_needs_you",
+            "urgent",
+            None,
+            10_600,
+            &mut debounce,
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(urgent["dispatched"], true);
+        assert_eq!(urgent["feel"], "urgent-handoff");
+
+        // 4. Original feel allowed again once >= 1500ms have elapsed (11_500ms)
+        let third = build_watch_haptic_payload(
+            "ai_needs_you",
+            "approval",
+            None,
+            11_500,
+            &mut debounce,
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(third["dispatched"], true);
+        assert_eq!(third["debounced"], false);
+
+        // 5. Unknown event/urgency fails closed
+        assert!(build_watch_haptic_payload(
+            "unknown_event",
+            "normal",
+            None,
+            12_000,
+            &mut debounce,
+            &policy
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn remote_computer_router_parity_wol_and_fail_closed() {
+        let policy = RemoteComputerReachPolicy::default();
+        let pkt = build_wol_magic_packet("aa:bb:cc:dd:ee:ff", &policy).unwrap();
+        assert_eq!(pkt.len(), 102);
+        assert_eq!(&pkt[0..6], &[0xff; 6]);
+        assert_eq!(&pkt[6..12], &[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        assert_eq!(&pkt[96..102], &[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        // Exact SHA-256 parity with tools/say-which-device-has-attention/do-work/remote_computer_router.py
+        assert_eq!(
+            sha256_hex(&pkt),
+            "0923e2e1c289566664dcd785faff620cd061a978d273409bdc43529b4ca93afc"
+        );
+        assert!(build_wol_magic_packet("not-a-mac", &policy).is_err());
+
+        let mut router = RemoteComputerRouter::new(policy);
+        router
+            .register_computer(
+                "mac-studio",
+                "sleeping",
+                &["video".into(), "xcode".into()],
+                false,
+                Some("lan:office"),
+                Some("AA:BB:CC:DD:EE:FF"),
+            )
+            .unwrap();
+        router
+            .register_computer(
+                "mac-mini-helper",
+                "awake_app_closed",
+                &["relay".into()],
+                true,
+                Some("lan:office"),
+                None,
+            )
+            .unwrap();
+        router
+            .register_computer(
+                "offline-box",
+                "offline",
+                &["video".into()],
+                false,
+                Some("lan:office"),
+                None,
+            )
+            .unwrap();
+
+        // Awake app-closed delivers via background_daemon_closed_app
+        let delivered = router
+            .route_line(
+                "mac-mini-helper",
+                "ping helper",
+                Some("relay"),
+                Some("device:iphone"),
+                None,
+                Some(1_000),
+            )
+            .unwrap();
+        assert_eq!(delivered["outcome"], "delivered");
+        assert_eq!(delivered["delivery_channel"], "background_daemon_closed_app");
+
+        // Sleeping computer wakes via LAN helper and queues line
+        let queued = router
+            .route_line(
+                "mac-studio",
+                "render launch cut",
+                Some("video"),
+                Some("device:iphone"),
+                None,
+                Some(2_000),
+            )
+            .unwrap();
+        assert_eq!(queued["outcome"], "wake_requested_and_queued");
+        assert_eq!(queued["wake_helper_computer_id"], "mac-mini-helper");
+        assert_eq!(queued["wol_packet_bytes"], 102);
+        assert_eq!(queued["queued_depth"], 1);
+
+        // Acknowledge awake flushes FIFO
+        let flushed = router
+            .acknowledge_computer_awake("mac-studio", Some("awake_app_closed"), Some(5_500))
+            .unwrap();
+        assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0]["outcome"], "delivered_after_wake");
+        assert_eq!(flushed[0]["wake_wait_ms"], 3_500);
+
+        // Fail-closed: missing capability never reroutes
+        let cap_err = router
+            .route_line("mac-studio", "do cuda", Some("cuda"), None, None, Some(6_000))
+            .unwrap_err();
+        assert_eq!(cap_err.code, "missing_capability");
+        assert!(cap_err.readback_row.is_some());
+
+        // Fail-closed: offline computer never reroutes
+        let off_err = router
+            .route_line("offline-box", "hello", None, None, None, Some(6_100))
+            .unwrap_err();
+        assert_eq!(off_err.code, "computer_offline_no_wake");
+
+        // Fail-closed: unknown computer never reroutes
+        let unk_err = router
+            .route_line("ghost-mac", "hello", None, None, None, Some(6_200))
+            .unwrap_err();
+        assert_eq!(unk_err.code, "unknown_computer_pin");
+    }
+
+    #[test]
+    fn reply_follow_monotonic_attention_mid_reply_handoff_and_outbox() {
+        let mut rf = ReplyFollowCoordinator::new(ReplyFollowPolicy::default(), None);
+
+        // Monotonic attention
+        assert_eq!(rf.touch("mac")["seq"], 1);
+        assert_eq!(rf.holder()["holder"], "mac");
+
+        // Keyed reply parts
+        assert_eq!(rf.add_part("r1", "Part zero", "kokoro")["key"], 0);
+        assert_eq!(rf.add_part("r1", "Part one", "kokoro")["key"], 1);
+
+        // Phone cannot play while Mac holds attention
+        let denied = rf.next_part("r1", Some("phone"));
+        assert_eq!(denied["ok"], false);
+        assert_eq!(denied["reason"], "surface does not hold current attention");
+
+        // Mac plays and acks part 0
+        assert_eq!(rf.next_part("r1", Some("mac"))["part"]["key"], 0);
+        assert_eq!(rf.ack_part("r1", 0, "mac")["ok"], true);
+        // Replay of part 0 refused
+        assert_eq!(rf.ack_part("r1", 0, "mac")["reason"], "already played");
+
+        // Person picks up phone mid-reply -> attention moves monotonically (seq 2)
+        assert_eq!(rf.touch("phone")["seq"], 2);
+        // Mac is now blocked; Phone picks up seamlessly at part 1!
+        assert_eq!(rf.next_part("r1", Some("mac"))["ok"], false);
+        assert_eq!(rf.next_part("r1", Some("phone"))["part"]["key"], 1);
+        assert_eq!(rf.ack_part("r1", 1, "phone")["ok"], true);
+
+        // Offline outbox delivers each kept line exactly once in order
+        assert_eq!(rf.keep_offline_line("First note", Some("phone"))["seq"], 1);
+        assert_eq!(rf.keep_offline_line("Second note", Some("watch"))["seq"], 2);
+        let first_flush = rf.deliver_on_wake();
+        assert_eq!(first_flush["delivered"].as_array().unwrap().len(), 2);
+        assert_eq!(first_flush["delivered_through"], 2);
+        let second_flush = rf.deliver_on_wake();
+        assert_eq!(second_flush["delivered"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn iphone_mirror_target_spec_zero_config_and_no_display1_steal() {
+        let policy = DeviceMirrorsAndSyncPolicy::default();
+        let def = iphone_mirror_target_spec(None, None, None, &policy).unwrap();
+        assert_eq!(def["transport"], "iphone-mirroring");
+        assert_eq!(def["app_name"], "iPhone Mirroring");
+        assert_eq!(def["bundle_id"], "com.apple.ScreenContinuity");
+        assert_eq!(def["orientation"], "portrait");
+        assert_eq!(def["scale"], 0.5);
+        assert_eq!(def["global_input"], false);
+        assert_eq!(def["steal_display_1_focus"], false);
+        assert_eq!(def["window_match"]["require_frontmost"], false);
+
+        // Landscape + scale clamped to max_scale (2.0)
+        let land = iphone_mirror_target_spec(
+            Some("landscape"),
+            Some(4.0),
+            Some("/workspace/demo"),
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(land["orientation"], "landscape");
+        assert_eq!(land["scale"], 2.0);
+        assert_eq!(land["placed_item_template"]["layer_path"], "/workspace/demo");
+
+        // Invalid orientation refused
+        assert!(iphone_mirror_target_spec(Some("upside-down"), None, None, &policy).is_err());
+    }
+}

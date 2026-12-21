@@ -1,0 +1,421 @@
+{
+  "schema_version": 1,
+  "description": "Open DATA Screen-Layer Flow Registry. Adding any new flow entry here or as a standalone JSON file in tools/screens/read-data/screen-flows/<flow_id>.json or ~/.xdive/screen-flows/<flow_id>.json immediately works on /api/flows/<flow_id> with zero Rust code changes.",
+  "flows": {
+    "board-game": {
+      "flow_id": "board-game",
+      "item_kind": "board.game",
+      "default_layer": "/workspace/default",
+      "title": "Board Game",
+      "allowed_ops": ["create", "move", "patch", "reset"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:board-game:{{item_id}}",
+        "kind": "board.game",
+        "title": "{{title}}",
+        "components": [
+          { "id": "root", "type": "Card", "props": { "title": "{{title}}", "subtitle": "Interactive Board" } }
+        ]
+      }
+    },
+    "broll-order": {
+      "flow_id": "broll-order",
+      "item_kind": "broll.strip",
+      "default_layer": "/workspace/content",
+      "title": "B-Roll Order",
+      "allowed_ops": ["create", "reorder", "patch", "clear"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:broll-order:{{item_id}}",
+        "kind": "broll.strip",
+        "title": "{{title}}",
+        "components": [
+          { "id": "root", "type": "Card", "props": { "title": "{{title}}", "layout": "strip" } }
+        ]
+      }
+    },
+    "cut-review": {
+      "flow_id": "cut-review",
+      "item_kind": "video.cut-review",
+      "default_layer": "/workspace/content",
+      "title": "Cut Review",
+      "allowed_ops": ["create", "circle", "apply", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:cut-review:{{item_id}}",
+        "kind": "video.cut-review",
+        "title": "{{title}}",
+        "components": [
+          { "id": "root", "type": "Card", "props": { "title": "{{title}}", "status": "review" } }
+        ]
+      }
+    },
+    "hook-options": {
+      "flow_id": "hook-options",
+      "item_kind": "content.hooks",
+      "default_layer": "/workspace/content",
+      "title": "Hook Options",
+      "allowed_ops": ["create", "voice-pick", "pick", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:hook-options:{{item_id}}",
+        "kind": "content.hooks",
+        "title": "{{title}}",
+        "components": [
+          { "id": "root", "type": "Card", "props": { "title": "{{title}}" } }
+        ]
+      }
+    },
+    "debug-circle": {
+      "flow_id": "debug-circle",
+      "item_kind": "debug.annotation",
+      "default_layer": "/workspace/default",
+      "title": "Debug Circle",
+      "allowed_ops": ["create", "patch", "clear"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:debug-circle:{{item_id}}",
+        "kind": "debug.annotation",
+        "title": "{{title}}"
+      }
+    },
+    "pr-diff-explain": {
+      "flow_id": "pr-diff-explain",
+      "item_kind": "code.diff",
+      "default_layer": "/workspace/code",
+      "title": "PR Diff Explain",
+      "allowed_ops": ["create", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:pr-diff-explain:{{item_id}}",
+        "kind": "code.diff",
+        "title": "{{title}}"
+      }
+    },
+    "video-compare": {
+      "flow_id": "video-compare",
+      "item_kind": "media.compare",
+      "default_layer": "/workspace/content",
+      "title": "Video Compare",
+      "allowed_ops": ["create", "patch", "seek"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:video-compare:{{item_id}}",
+        "kind": "media.compare",
+        "title": "{{title}}"
+      }
+    },
+    "voice-ramble-mindmap": {
+      "flow_id": "voice-ramble-mindmap",
+      "item_kind": "graph.mindmap",
+      "default_layer": "/workspace/default",
+      "title": "Voice Ramble Mindmap",
+      "allowed_ops": ["create", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:voice-ramble-mindmap:{{item_id}}",
+        "kind": "graph.mindmap",
+        "title": "{{title}}"
+      }
+    },
+    "files-moment": {
+      "flow_id": "files-moment",
+      "item_kind": "files.moment",
+      "default_layer": "/workspace/default",
+      "title": "Files Moment",
+      "allowed_ops": ["create", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:files-moment:{{item_id}}",
+        "kind": "files.moment",
+        "title": "{{title}}"
+      }
+    },
+    "character-race": {
+      "flow_id": "character-race",
+      "item_kind": "game.race",
+      "default_layer": "/workspace/default",
+      "title": "Character Race",
+      "allowed_ops": ["create", "patch", "move"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:character-race:{{item_id}}",
+        "kind": "game.race",
+        "title": "{{title}}"
+      }
+    },
+    "pr-merged-confetti": {
+      "flow_id": "pr-merged-confetti",
+      "item_kind": "celebration.burst",
+      "default_layer": "/workspace/default",
+      "title": "PR Merged Celebration",
+      "allowed_ops": ["create"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:pr-merged-confetti:{{item_id}}",
+        "kind": "celebration.burst",
+        "title": "{{title}}"
+      }
+    },
+    "today-gallery": {
+      "flow_id": "today-gallery",
+      "item_kind": "gallery.grid",
+      "default_layer": "/workspace/default",
+      "title": "Today Gallery",
+      "allowed_ops": ["create", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:today-gallery:{{item_id}}",
+        "kind": "gallery.grid",
+        "title": "{{title}}"
+      }
+    },
+    "sketch-as-you-speak": {
+      "flow_id": "sketch-as-you-speak",
+      "item_kind": "canvas.sketch",
+      "default_layer": "/workspace/default",
+      "title": "Sketch As You Speak",
+      "allowed_ops": ["create", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:sketch-as-you-speak:{{item_id}}",
+        "kind": "canvas.sketch",
+        "title": "{{title}}"
+      }
+    },
+    "instagram-formats": {
+      "flow_id": "instagram-formats",
+      "item_kind": "content.format",
+      "default_layer": "/workspace/content",
+      "title": "Instagram Formats",
+      "allowed_ops": ["create", "patch", "pick"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:instagram-formats:{{item_id}}",
+        "kind": "content.format",
+        "title": "{{title}}"
+      }
+    },
+    "short-music": {
+      "flow_id": "short-music",
+      "item_kind": "audio.track-list",
+      "default_layer": "/workspace/content",
+      "title": "Short Music Picker",
+      "allowed_ops": ["create", "pick", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:short-music:{{item_id}}",
+        "kind": "audio.track-list",
+        "title": "{{title}}"
+      }
+    },
+    "thumbnail-variants": {
+      "flow_id": "thumbnail-variants",
+      "item_kind": "media.variants",
+      "default_layer": "/workspace/content",
+      "title": "Thumbnail Variants",
+      "allowed_ops": ["create", "patch", "pick"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:thumbnail-variants:{{item_id}}",
+        "kind": "media.variants",
+        "title": "{{title}}"
+      }
+    },
+    "timed-captions": {
+      "flow_id": "timed-captions",
+      "item_kind": "media.captions",
+      "default_layer": "/workspace/content",
+      "title": "Timed Captions",
+      "allowed_ops": ["create", "seek", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:timed-captions:{{item_id}}",
+        "kind": "media.captions",
+        "title": "{{title}}"
+      }
+    },
+    "failing-run-triage": {
+      "flow_id": "failing-run-triage",
+      "item_kind": "code.triage",
+      "default_layer": "/workspace/code",
+      "title": "Failing Run Triage",
+      "allowed_ops": ["create", "patch", "apply"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:failing-run-triage:{{item_id}}",
+        "kind": "code.triage",
+        "title": "{{title}}"
+      }
+    },
+    "sketch-to-plan": {
+      "flow_id": "sketch-to-plan",
+      "item_kind": "plan.card",
+      "default_layer": "/workspace/default",
+      "title": "Sketch To Plan",
+      "allowed_ops": ["create", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:sketch-to-plan:{{item_id}}",
+        "kind": "plan.card",
+        "title": "{{title}}"
+      }
+    },
+    "builder-task-board": {
+      "flow_id": "builder-task-board",
+      "item_kind": "board.kanban",
+      "default_layer": "/workspace/default",
+      "title": "Builder Task Board",
+      "allowed_ops": ["create", "move", "patch", "reorder"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:builder-task-board:{{item_id}}",
+        "kind": "board.kanban",
+        "title": "{{title}}"
+      }
+    },
+    "db-live-chart": {
+      "flow_id": "db-live-chart",
+      "item_kind": "data.chart",
+      "default_layer": "/workspace/default",
+      "title": "DB Live Chart",
+      "allowed_ops": ["create", "refresh", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:db-live-chart:{{item_id}}",
+        "kind": "data.chart",
+        "title": "{{title}}"
+      }
+    },
+    "investor-update-pdf": {
+      "flow_id": "investor-update-pdf",
+      "item_kind": "doc.export",
+      "default_layer": "/workspace/business",
+      "title": "Investor Update PDF",
+      "allowed_ops": ["create", "export", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:investor-update-pdf:{{item_id}}",
+        "kind": "doc.export",
+        "title": "{{title}}"
+      }
+    },
+    "marketplace-listings": {
+      "flow_id": "marketplace-listings",
+      "item_kind": "commerce.listing",
+      "default_layer": "/workspace/business",
+      "title": "Marketplace Listings",
+      "allowed_ops": ["create", "judge", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:marketplace-listings:{{item_id}}",
+        "kind": "commerce.listing",
+        "title": "{{title}}"
+      }
+    },
+    "pricing-ab": {
+      "flow_id": "pricing-ab",
+      "item_kind": "experiment.ab",
+      "default_layer": "/workspace/business",
+      "title": "Pricing A/B",
+      "allowed_ops": ["create", "patch", "pick"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:pricing-ab:{{item_id}}",
+        "kind": "experiment.ab",
+        "title": "{{title}}"
+      }
+    },
+    "ad-drafts": {
+      "flow_id": "ad-drafts",
+      "item_kind": "marketing.ad-draft",
+      "default_layer": "/workspace/business",
+      "title": "Ad Drafts",
+      "allowed_ops": ["create", "patch", "pick"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:ad-drafts:{{item_id}}",
+        "kind": "marketing.ad-draft",
+        "title": "{{title}}"
+      }
+    },
+    "content-calendar": {
+      "flow_id": "content-calendar",
+      "item_kind": "schedule.calendar",
+      "default_layer": "/workspace/content",
+      "title": "Content Calendar",
+      "allowed_ops": ["create", "reschedule", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:content-calendar:{{item_id}}",
+        "kind": "schedule.calendar",
+        "title": "{{title}}"
+      }
+    },
+    "post-revenue": {
+      "flow_id": "post-revenue",
+      "item_kind": "finance.revenue",
+      "default_layer": "/workspace/business",
+      "title": "Post Revenue",
+      "allowed_ops": ["create", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:post-revenue:{{item_id}}",
+        "kind": "finance.revenue",
+        "title": "{{title}}"
+      }
+    },
+    "leads": {
+      "flow_id": "leads",
+      "item_kind": "crm.lead",
+      "default_layer": "/workspace/business",
+      "title": "Leads",
+      "allowed_ops": ["create", "message", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:leads:{{item_id}}",
+        "kind": "crm.lead",
+        "title": "{{title}}"
+      }
+    },
+    "contract-review": {
+      "flow_id": "contract-review",
+      "item_kind": "legal.contract",
+      "default_layer": "/workspace/business",
+      "title": "Contract Review",
+      "allowed_ops": ["create", "patch", "apply"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:contract-review:{{item_id}}",
+        "kind": "legal.contract",
+        "title": "{{title}}"
+      }
+    },
+    "bookkeeping": {
+      "flow_id": "bookkeeping",
+      "item_kind": "finance.ledger",
+      "default_layer": "/workspace/business",
+      "title": "Bookkeeping",
+      "allowed_ops": ["create", "reconcile", "patch"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:bookkeeping:{{item_id}}",
+        "kind": "finance.ledger",
+        "title": "{{title}}"
+      }
+    },
+    "trip-plan": {
+      "flow_id": "trip-plan",
+      "item_kind": "travel.itinerary",
+      "default_layer": "/workspace/personal",
+      "title": "Trip Plan",
+      "allowed_ops": ["create", "patch", "reorder"],
+      "a2ui_template": {
+        "version": "v0.9",
+        "surfaceId": "flow:trip-plan:{{item_id}}",
+        "kind": "travel.itinerary",
+        "title": "{{title}}"
+      }
+    }
+  }
+}

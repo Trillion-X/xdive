@@ -93,7 +93,7 @@ public struct SurfacePoliciesDocument: Codable, Equatable, Sendable {
     }
 }
 
-/// Open DATA row describing an optional end condition (`until` / `unused_days` from `tools/share-anything`).
+/// Open DATA row describing an optional end condition (`until` / `unused_days` from `tools/share-live-screens-and-surfaces`).
 public struct SharingEndRuleDefinition: Codable, Equatable, Hashable, Identifiable, Sendable {
     public let id: String
     public let label: String
@@ -146,7 +146,168 @@ public struct SharingGrantsSchema: Codable, Equatable, Sendable {
     }
 }
 
-/// Runtime DATA loader for `surface-policies.json` and `sharing-grants-schema.json`.
+/// Open DATA row describing one connection route loaded from `share-transports.json`.
+/// Zero closed transport enums: add or reorder rows in JSON without recompiling Swift.
+public struct ShareTransportRouteDefinition: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let priority: Int
+    public let enabled: Bool
+    public let defaultVisible: Bool
+    public let userEditableOrigin: Bool
+    public let autoSelectOnlyOnPromotion: Bool
+    public let reachScope: String
+    public let kind: String
+    public let origin: String?
+    public let originEnv: String?
+    public let iceProfile: String?
+    public let label: String
+    public let description: String
+    public let allowDefaultCopyLink: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, priority, enabled, kind, origin, label, description
+        case defaultVisible = "default_visible"
+        case userEditableOrigin = "user_editable_origin"
+        case autoSelectOnlyOnPromotion = "auto_select_only_on_promotion"
+        case reachScope = "reach_scope"
+        case originEnv = "origin_env"
+        case iceProfile = "ice_profile"
+        case allowDefaultCopyLink = "allow_default_copy_link"
+    }
+
+    public init(
+        id: String,
+        priority: Int = 50,
+        enabled: Bool = true,
+        defaultVisible: Bool = false,
+        userEditableOrigin: Bool = false,
+        autoSelectOnlyOnPromotion: Bool = false,
+        reachScope: String = "global",
+        kind: String = "https_rendezvous",
+        origin: String? = nil,
+        originEnv: String? = nil,
+        iceProfile: String? = nil,
+        label: String,
+        description: String = "",
+        allowDefaultCopyLink: Bool? = nil
+    ) {
+        self.id = id
+        self.priority = priority
+        self.enabled = enabled
+        self.defaultVisible = defaultVisible
+        self.userEditableOrigin = userEditableOrigin
+        self.autoSelectOnlyOnPromotion = autoSelectOnlyOnPromotion
+        self.reachScope = reachScope
+        self.kind = kind
+        self.origin = origin
+        self.originEnv = originEnv
+        self.iceProfile = iceProfile
+        self.label = label
+        self.description = description
+        self.allowDefaultCopyLink = allowDefaultCopyLink
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 999
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        defaultVisible = try c.decodeIfPresent(Bool.self, forKey: .defaultVisible) ?? false
+        userEditableOrigin = try c.decodeIfPresent(Bool.self, forKey: .userEditableOrigin) ?? false
+        autoSelectOnlyOnPromotion = try c.decodeIfPresent(Bool.self, forKey: .autoSelectOnlyOnPromotion) ?? false
+        reachScope = try c.decodeIfPresent(String.self, forKey: .reachScope) ?? "global"
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "custom"
+        origin = try c.decodeIfPresent(String.self, forKey: .origin)
+        originEnv = try c.decodeIfPresent(String.self, forKey: .originEnv)
+        iceProfile = try c.decodeIfPresent(String.self, forKey: .iceProfile)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? id
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        allowDefaultCopyLink = try c.decodeIfPresent(Bool.self, forKey: .allowDefaultCopyLink)
+    }
+}
+
+/// Open DATA row describing plain-language UX strings and copy policy for a reach scope.
+public struct ShareReachScopeDefinition: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let label: String
+    public let plainStatus: String
+    public let invitedStatus: String?
+    public let allowDefaultCopyLink: Bool
+    public let primaryAction: String
+    public let secondaryAction: String?
+    public let secondaryOptInAction: String?
+    public let requiresHTTPS: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, label
+        case plainStatus = "plain_status"
+        case invitedStatus = "invited_status"
+        case allowDefaultCopyLink = "allow_default_copy_link"
+        case primaryAction = "primary_action"
+        case secondaryAction = "secondary_action"
+        case secondaryOptInAction = "secondary_opt_in_action"
+        case requiresHTTPS = "requires_https"
+    }
+
+    public init(
+        id: String,
+        label: String,
+        plainStatus: String,
+        invitedStatus: String? = nil,
+        allowDefaultCopyLink: Bool,
+        primaryAction: String,
+        secondaryAction: String? = nil,
+        secondaryOptInAction: String? = nil,
+        requiresHTTPS: Bool = false
+    ) {
+        self.id = id
+        self.label = label
+        self.plainStatus = plainStatus
+        self.invitedStatus = invitedStatus
+        self.allowDefaultCopyLink = allowDefaultCopyLink
+        self.primaryAction = primaryAction
+        self.secondaryAction = secondaryAction
+        self.secondaryOptInAction = secondaryOptInAction
+        self.requiresHTTPS = requiresHTTPS
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? id
+        plainStatus = try c.decodeIfPresent(String.self, forKey: .plainStatus) ?? label
+        invitedStatus = try c.decodeIfPresent(String.self, forKey: .invitedStatus)
+        allowDefaultCopyLink = try c.decodeIfPresent(Bool.self, forKey: .allowDefaultCopyLink) ?? (id != "loopback")
+        primaryAction = try c.decodeIfPresent(String.self, forKey: .primaryAction) ?? (id == "loopback" ? "Retry connection" : "Copy link")
+        secondaryAction = try c.decodeIfPresent(String.self, forKey: .secondaryAction)
+        secondaryOptInAction = try c.decodeIfPresent(String.self, forKey: .secondaryOptInAction)
+        requiresHTTPS = try c.decodeIfPresent(Bool.self, forKey: .requiresHTTPS) ?? (id == "global")
+    }
+}
+
+public struct ShareTransportsDocument: Codable, Equatable, Sendable {
+    public let schema: String?
+    public let reachScopes: [String: ShareReachScopeDefinition]?
+    public let routes: [ShareTransportRouteDefinition]
+
+    enum CodingKeys: String, CodingKey {
+        case schema
+        case reachScopes = "reach_scopes"
+        case routes
+    }
+
+    public init(
+        schema: String? = "trillion.share-transports.v1",
+        reachScopes: [String: ShareReachScopeDefinition]? = nil,
+        routes: [ShareTransportRouteDefinition]
+    ) {
+        self.schema = schema
+        self.reachScopes = reachScopes
+        self.routes = routes
+    }
+}
+
+/// Runtime DATA loader for `surface-policies.json`, `sharing-grants-schema.json`, and `share-transports.json`.
 public final class SharingPolicyRegistry: @unchecked Sendable {
     public static let shared = SharingPolicyRegistry()
 
@@ -154,7 +315,100 @@ public final class SharingPolicyRegistry: @unchecked Sendable {
     public let scopes: [SharingScopeDefinition]
     public let endRules: [SharingEndRuleDefinition]
     public let surfacePolicies: SurfacePoliciesDocument?
+    public let shareTransports: ShareTransportsDocument
     public let loadedFromBundle: Bool
+
+    public static let compiledFallbackTransports = ShareTransportsDocument(
+        schema: "trillion.share-transports.v1",
+        reachScopes: [
+            "global": ShareReachScopeDefinition(
+                id: "global",
+                label: "Global internet",
+                plainStatus: "Live • Anyone with link can join",
+                invitedStatus: "Live • Invited people only",
+                allowDefaultCopyLink: true,
+                primaryAction: "Copy link",
+                secondaryAction: "Stop",
+                requiresHTTPS: true
+            ),
+            "lan": ShareReachScopeDefinition(
+                id: "lan",
+                label: "Same Wi-Fi only",
+                plainStatus: "Same Wi-Fi only — teammates outside your network cannot open this link",
+                allowDefaultCopyLink: true,
+                primaryAction: "Copy Wi-Fi link",
+                secondaryAction: "Retry connection",
+                requiresHTTPS: false
+            ),
+            "loopback": ShareReachScopeDefinition(
+                id: "loopback",
+                label: "This Mac only",
+                plainStatus: "This Mac only — connect internet relay to share remotely",
+                allowDefaultCopyLink: false,
+                primaryAction: "Retry connection",
+                secondaryOptInAction: "Copy local-only link (this Mac only)",
+                requiresHTTPS: false
+            ),
+        ],
+        routes: [
+            ShareTransportRouteDefinition(
+                id: "managed_goxdive_rendezvous",
+                priority: 10,
+                enabled: true,
+                defaultVisible: true,
+                userEditableOrigin: false,
+                reachScope: "global",
+                kind: "https_rendezvous",
+                origin: "https://join.goxdive.com",
+                originEnv: "XDIVE_LIVE_SHARE_ORIGIN",
+                iceProfile: "managed_goxdive_ice",
+                label: "Managed global relay",
+                description: "Default internet-reachable relay with zero setup and end-to-end encryption."
+            ),
+            ShareTransportRouteDefinition(
+                id: "custom_self_hosted_relay",
+                priority: 30,
+                enabled: true,
+                defaultVisible: false,
+                userEditableOrigin: true,
+                reachScope: "global",
+                kind: "https_rendezvous",
+                origin: nil,
+                originEnv: "XDIVE_CUSTOM_RELAY_URL",
+                iceProfile: "self_hosted_eturnal_ice",
+                label: "Custom self-hosted HTTPS relay",
+                description: "Connect to your own self-hosted HTTPS relay."
+            ),
+            ShareTransportRouteDefinition(
+                id: "lan_local_network",
+                priority: 80,
+                enabled: true,
+                defaultVisible: false,
+                userEditableOrigin: false,
+                reachScope: "lan",
+                kind: "local_lan",
+                origin: nil,
+                originEnv: "XDIVE_LAN_SIGNAL_URL",
+                iceProfile: "lan_host_only_ice",
+                label: "Same Wi-Fi network",
+                description: "Local Wi-Fi sharing when no internet relay is reachable."
+            ),
+            ShareTransportRouteDefinition(
+                id: "loopback_this_mac_only",
+                priority: 99,
+                enabled: true,
+                defaultVisible: false,
+                userEditableOrigin: false,
+                reachScope: "loopback",
+                kind: "loopback_only",
+                origin: nil,
+                iceProfile: "lan_host_only_ice",
+                label: "This Mac only",
+                description: "Local-only diagnostics; refused for remote sharing.",
+                allowDefaultCopyLink: false
+            ),
+        ]
+    )
 
     public static let compiledFallbackEndRules: [SharingEndRuleDefinition] = [
         SharingEndRuleDefinition(id: "never", label: "Until stopped", shortLabel: "No end"),
@@ -185,21 +439,80 @@ public final class SharingPolicyRegistry: @unchecked Sendable {
         let decodedSchema = schemaData.flatMap { try? JSONDecoder().decode(SharingGrantsSchema.self, from: $0) }
         let policiesData = ThemeTokens.loadBundledJSON(named: "surface-policies", from: bundle)
         let decodedPolicies = policiesData.flatMap { try? JSONDecoder().decode(SurfacePoliciesDocument.self, from: $0) }
+        let transportsData = Self.loadShareTransportsJSON(from: bundle)
+        let decodedTransports = transportsData.flatMap { try? JSONDecoder().decode(ShareTransportsDocument.self, from: $0) }
 
         let resolvedSchema = decodedSchema ?? Self.compiledFallbackSchema
         self.capabilities = resolvedSchema.capabilities
         self.scopes = resolvedSchema.scopes
         self.endRules = resolvedSchema.endRules
         self.surfacePolicies = decodedPolicies
-        self.loadedFromBundle = (decodedSchema != nil && decodedPolicies != nil)
+        self.shareTransports = decodedTransports ?? Self.compiledFallbackTransports
+        self.loadedFromBundle = (decodedSchema != nil && decodedPolicies != nil && decodedTransports != nil)
     }
 
-    public init(schema: SharingGrantsSchema, surfacePolicies: SurfacePoliciesDocument? = nil) {
+    public init(
+        schema: SharingGrantsSchema,
+        surfacePolicies: SurfacePoliciesDocument? = nil,
+        shareTransports: ShareTransportsDocument? = nil
+    ) {
         self.capabilities = schema.capabilities
         self.scopes = schema.scopes
         self.endRules = schema.endRules
         self.surfacePolicies = surfacePolicies
+        self.shareTransports = shareTransports ?? Self.compiledFallbackTransports
         self.loadedFromBundle = false
+    }
+
+    /// Loads `share-transports.json` from `tools/share-live-screens-and-surfaces/read-data/`
+    /// (relative to bundle or working tree) or `Bundle.main` / `XdiveClient` resources with zero HOME leaks.
+    private static func loadShareTransportsJSON(from bundle: Bundle?) -> Data? {
+        let relPath = "tools/share-live-screens-and-surfaces/read-data/share-transports.json"
+        let fm = FileManager.default
+        var roots: [URL] = []
+        if let resURL = (bundle ?? Bundle.main).resourceURL {
+            roots.append(resURL.appendingPathComponent("brain"))
+            roots.append(resURL)
+        }
+        roots.append(URL(fileURLWithPath: fm.currentDirectoryPath))
+        for start in roots {
+            var dir = start
+            for _ in 0..<8 {
+                let candidate = dir.appendingPathComponent(relPath)
+                if fm.fileExists(atPath: candidate.path), let data = try? Data(contentsOf: candidate) {
+                    return data
+                }
+                let parent = dir.deletingLastPathComponent()
+                if parent.path == dir.path { break }
+                dir = parent
+            }
+        }
+        return ThemeTokens.loadBundledJSON(named: "share-transports", from: bundle)
+    }
+
+    /// Open-DATA sorted route list for the collapsed `Advanced: Connection route` disclosure.
+    public var transportRoutes: [ShareTransportRouteDefinition] {
+        shareTransports.routes
+            .filter { $0.enabled && !$0.autoSelectOnlyOnPromotion }
+            .sorted { $0.priority < $1.priority }
+    }
+
+    /// Plain-language reach scope metadata from `share-transports.json`.
+    public func reachScopeDefinition(for scopeID: String) -> ShareReachScopeDefinition {
+        if let row = shareTransports.reachScopes?[scopeID] {
+            return row
+        }
+        if let fallback = Self.compiledFallbackTransports.reachScopes?[scopeID] {
+            return fallback
+        }
+        return Self.compiledFallbackTransports.reachScopes?["loopback"] ?? ShareReachScopeDefinition(
+            id: "loopback",
+            label: "This Mac only",
+            plainStatus: "This Mac only — connect internet relay to share remotely",
+            allowDefaultCopyLink: false,
+            primaryAction: "Retry connection",
+            requiresHTTPS: false
+        )
     }
 
     public var defaultCapabilityIDs: Set<String> {

@@ -33,10 +33,21 @@ enum Shots {
         }
         let state = sample()
 
-        if let outPath, name == "popover" || name == "popover-demo" || name == "popover-idle" || name == "popover-8-actors" {
+        let popoverChatShots: Set<String> = [
+            "popover", "popover-demo", "popover-idle", "popover-8-actors",
+            "popover-chat-typing", "popover-chat-voice", "popover-chat-working",
+        ]
+        if let outPath, popoverChatShots.contains(name) {
             configurePopoverShot(name: name, state: state)
+            let expandChat = name.hasPrefix("popover-chat-")
+            let draft = (name == "popover-chat-typing") ? "Check on @Neon and @Robbie" : ""
             let cgImage: CGImage? = MainActor.assumeIsolated {
-                let canvas = popoverPreviewCanvas(state: state, isDark: isDark)
+                let canvas = popoverPreviewCanvas(
+                    state: state,
+                    isDark: isDark,
+                    coordinatorChatExpanded: expandChat,
+                    initialInlineChatDraft: draft
+                )
                     .environment(\.colorScheme, scheme)
                     .environment(\.popoverShotStatic, true)
                     .environment(\.livingAvatarStatic, true)
@@ -486,6 +497,63 @@ enum Shots {
                 ActorSeen(id: "live:goose:8", name: "Goose · infra", voice: "am_fenrir", working_on: "Watching deploy", speaking: false, provider: "goose"),
             ]
             state.overlay.model.micLevel = 0.35
+        } else if name == "popover-chat-typing" || name == "popover-chat-voice" || name == "popover-chat-working" {
+            state.label = .idle
+            state.tasks = []
+            state.answer = nil
+            state.answerIsProblem = false
+            state.daemonCoordinatorName = "Coordinator"
+            state.daemonCoordinatorModel = "mlx-community/Qwen4-35B-A3B-4bit"
+            state.daemonCoordinatorProvider = "qwen"
+            state.activeSpeakerId = "owner-profile"
+            state.activeSpeakerName = "Jibran Akhtar"
+            state.activeSpeakerVerified = true
+            state.actors = [
+                ActorSeen(id: "t3-neon-5bab9ceb#neon", name: "Neon", voice: nil, working_on: "Shipping popover polish", speaking: false, provider: "antigravity", on_call: true),
+                ActorSeen(id: "agy:robbie", name: "Robbie", voice: "lewis-george", working_on: "Coordinating swarm", speaking: false, provider: "antigravity", on_call: true),
+                ActorSeen(id: "live:codex:3", name: "Codex", voice: "am_adam", working_on: "Running test suite", speaking: false, provider: "openai", on_call: true),
+                ActorSeen(id: "live:claude:4", name: "Claude Code", voice: "af_heart", working_on: "Auditing build", speaking: false, provider: "claude", on_call: true),
+            ]
+            state.coordinatorMessages = [
+                CoordinatorChatMessage(
+                    id: "shot:u1",
+                    isUser: true,
+                    senderName: "Jibran Akhtar",
+                    text: "Who is active across the workspace right now?",
+                    partial: false,
+                    modality: "voice",
+                    timestamp: Date().addingTimeInterval(-14),
+                    speakerId: "jibran-akhtar",
+                    speakerName: "Jibran Akhtar",
+                    speakerVerified: true
+                ),
+                CoordinatorChatMessage(
+                    id: "shot:a1",
+                    isUser: false,
+                    senderName: "Coordinator",
+                    text: "Neon is shipping popover polish and Robbie is coordinating the swarm. All checks are moving cleanly.",
+                    partial: false,
+                    modality: "voice",
+                    timestamp: Date().addingTimeInterval(-10)
+                ),
+            ]
+            if name == "popover-chat-voice" {
+                state.live = true
+                state.listening = true
+                state.overlay.model.micLevel = 0.52
+            } else if name == "popover-chat-working" {
+                state.live = false
+                state.listening = false
+                state.coordinatorWorkingState = .thinking(
+                    label: "Thinking…",
+                    startedAt: Date().addingTimeInterval(-1.4)
+                )
+                state.overlay.model.micLevel = 0.0
+            } else {
+                state.live = false
+                state.listening = false
+                state.overlay.model.micLevel = 0.0
+            }
         } else {
             state.overlay.model.micLevel = 0.45
         }
@@ -502,7 +570,12 @@ enum Shots {
     /// Liquid Glass preview stage for `--out` PNG renders: renders `PopoverView`
     /// inside its single unified `PopoverBubbleShape` (seamless gradient triangle
     /// caret, continuous prism refraction, crisp hairline border, and ambient shadow).
-    private static func popoverPreviewCanvas(state: AppState, isDark: Bool) -> some View {
+    private static func popoverPreviewCanvas(
+        state: AppState,
+        isDark: Bool,
+        coordinatorChatExpanded: Bool = false,
+        initialInlineChatDraft: String = ""
+    ) -> some View {
         let backdrop = LinearGradient(
             colors: isDark
                 ? [srgb(0x06070A), srgb(0x0B0D14), srgb(0x121520)]
@@ -535,7 +608,11 @@ enum Shots {
                 .blur(radius: 68)
                 .offset(x: 118, y: -96)
 
-            PopoverView(state: state)
+            PopoverView(
+                state: state,
+                initialCoordinatorChatExpanded: coordinatorChatExpanded,
+                initialInlineChatDraft: initialInlineChatDraft
+            )
                 .shadow(color: srgb(0x000000, opacity: isDark ? 0.65 : 0.16), radius: 24, y: 12)
                 .shadow(color: srgb(0x000000, opacity: isDark ? 0.34 : 0.07), radius: 3, y: 1)
                 .padding(.top, 28)
@@ -821,7 +898,8 @@ enum Shots {
                     SettingsSidebarColumn(
                         selectedPane: .constant(.general),
                         searchText: .constant(""),
-                        profile: profile
+                        profile: profile,
+                        cornerRadius: 0
                     )
                     .frame(width: 204)
 
@@ -987,11 +1065,12 @@ enum Shots {
                     selectedPane: .constant(pane),
                     searchText: .constant(""),
                     profile: settings.sidebarProfileSummary,
-                    showTrafficLights: true
+                    showTrafficLights: true,
+                    cornerRadius: Theme.Radius.tahoeSidebar
                 )
                 .frame(width: SettingsMetrics.sidebarIdealWidth)
-                .padding(.vertical, 10)
-                .padding(.leading, 10)
+                .padding(.vertical, Theme.Radius.tahoeSidebarInset)
+                .padding(.leading, Theme.Radius.tahoeSidebarInset)
 
                 VStack(alignment: .leading, spacing: 0) {
                     SettingsStaticToolbarHeader(
@@ -1015,9 +1094,9 @@ enum Shots {
             }
             .frame(width: SettingsMetrics.windowWidth, height: windowHeight)
             .background(windowSurface)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.tahoeWindow, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.Radius.tahoeWindow, style: .continuous)
                     .strokeBorder(windowStroke, lineWidth: 0.75)
             )
             .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.14), radius: 22, y: 10)

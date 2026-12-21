@@ -40,7 +40,14 @@
     "speaker_ducking_ratio_barge_in_min": 1.35,
     "lexical_share_strict_when_vqe_active": 0.85,
     "vqe_residual_suppression_db_min": 12.0,
-    "playback_overlap_grace_ms": 250
+    "playback_overlap_grace_ms": 250,
+    "vqe_barge_in_confirm_ms": 180,
+    "software_barge_in_confirm_ms": 320,
+    "vqe_barge_in_margin_db": 2.0,
+    "software_barge_in_margin_db": 6.0,
+    "barge_in_dip_grace_ms": 64,
+    "barge_in_recheck_interval_ms": 180,
+    "barge_in_min_owner_score": 0.32
   },
   "decisions": {
     "suppress_as_echo": {

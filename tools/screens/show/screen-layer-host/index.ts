@@ -59,10 +59,11 @@ import {
   registerScreenLook,
 } from './theme.ts';
 import { ensureItemVersionTree } from './a2ui-renderer.ts';
-import { renderPlacedItemContent } from './renderers.ts';
-import { ScreenLayerToolbar } from './toolbar.ts';
+import { renderPlacedItemContent, resolveScreenOrBoardKind } from './renderers.ts';
+import { ScreenLayerToolbar, STARTER_STICKER_CATALOG, resolveStickerAssetUrl } from './toolbar.ts';
 import { StackedLayersHud } from './layers-hud.ts';
 import { LiveBridgeTransport } from './bridge.ts';
+import { playFeel, wakeFeelSound, type FeelTone } from '../../../ui/show/feel/play-feel';
 import type {
   ActorCursorRecord,
   AudioLogEntry,
@@ -79,6 +80,7 @@ import type {
   LayerRecord,
   LowVisionState,
   PlacedItemRecord,
+  PointerStyleMode,
   ReactionBurstEvent,
   ReadAloudState,
   RecipeVersionNode,
@@ -88,6 +90,7 @@ import type {
   ScreenLayerState,
   SessionSnapshotRecord,
   SingleFocusState,
+  StickerCatalogEntry,
   SpatialAudioParams,
   SpeechFocusState,
   SpotlightState,
@@ -182,13 +185,15 @@ export class ScreenLayerHostApp {
   private worldEl: HTMLDivElement;
   private marksSvgEl: SVGSVGElement;
   private linksSvgEl: SVGSVGElement;
+  private cursorsSvgEl: SVGSVGElement;
   private itemsLayerEl: HTMLDivElement;
   private burstLayerEl: HTMLDivElement;
   private singleFocusHudEl: HTMLDivElement;
   private readAloudBarEl: HTMLDivElement;
   private draftGroupEl: SVGGElement;
+  private lastPointerClient: { x: number; y: number } | null = null;
   private audioLog: AudioLogEntry[] = [];
-  private audioCtx: AudioContext | null = null;
+  private unwakeFeelSound: (() => void) | null = null;
   private toolbar: ScreenLayerToolbar;
   private layersHud: StackedLayersHud;
 
@@ -302,6 +307,7 @@ export class ScreenLayerHostApp {
       singleFocus: { enabled: false, layer_path: null, focused_item_id: null, queue: [], index: 0 },
       lowVision: { zoom: 1.0, high_contrast: false, speak_descriptions: true, last_description: null },
       readAloud: { item_id: null, words: [], word_index: 0, rate_wpm: 160, playing: false, dyslexia_font: false },
+      pointerStyle: 'standard',
     };
 
     // Follow OS prefers-color-scheme changes automatically unless explicitly overridden.
@@ -359,11 +365,16 @@ export class ScreenLayerHostApp {
     this.linksSvgEl.setAttribute('data-testid', 'item-links-svg');
     this.linksSvgEl.setAttribute('overflow', 'visible');
 
+    this.cursorsSvgEl = document.createElementNS(SVG_NS, 'svg');
+    this.cursorsSvgEl.setAttribute('class', 'sl-cursors-svg');
+    this.cursorsSvgEl.setAttribute('data-testid', 'actor-cursors-svg');
+    this.cursorsSvgEl.setAttribute('overflow', 'visible');
+
     this.draftGroupEl = document.createElementNS(SVG_NS, 'g');
     this.draftGroupEl.setAttribute('class', 'sl-draft-group');
 
     this.worldEl.append(this.linksSvgEl, this.itemsLayerEl, this.marksSvgEl);
-    this.viewportEl.append(this.worldEl, this.burstLayerEl, this.singleFocusHudEl, this.readAloudBarEl);
+    this.viewportEl.append(this.worldEl, this.burstLayerEl, this.cursorsSvgEl, this.singleFocusHudEl, this.readAloudBarEl);
 
     this.toolbar = new ScreenLayerToolbar({
       onSelectTool: (toolId) => this.selectTool(toolId),
@@ -397,6 +408,19 @@ export class ScreenLayerHostApp {
       },
       onUndo: () => this.undoLastMark(),
       onClearAll: () => this.clearVisibleMarks(),
+      onDropStarterSticker: (entry: StickerCatalogEntry) => {
+        this.placeSticker({
+          sticker_id: entry.id,
+          src: resolveStickerAssetUrl(entry),
+          title: entry.label,
+          width: entry.default_size?.width ?? 168,
+          height: entry.default_size?.height ?? 168,
+        });
+      },
+      onTogglePointerStyle: () => {
+        const next: PointerStyleMode = this.state.pointerStyle === 'stretchy_arm' ? 'standard' : 'stretchy_arm';
+        this.setPointerStyle(next);
+      },
       onDone: () => {
         this.state.toolbarVisible = false;
         this.state.layersHudOpen = false;
@@ -589,6 +613,110 @@ export class ScreenLayerHostApp {
         this.spacePressed = false;
         this.viewportEl.classList.remove('is-pan-ready');
       }
+    });
+
+    // Track last pointer client coordinates for Cmd+V paste placement
+    window.addEventListener('pointermove', (e) => {
+      this.lastPointerClient = { x: e.clientX, y: e.clientY };
+    });
+
+    // Drag-and-drop PNG/WebP/JPG/GIF/SVG image files onto active spatial layer -> transparent sticker
+    const isImageFile = (file: File): boolean => {
+      const mime = (file.type || '').toLowerCase();
+      if (mime.startsWith('image/')) return true;
+      return /\.(png|webp|jpe?g|gif|svg)$/i.test(file.name || '');
+    };
+    const placeImageFile = (file: File, clientX?: number, clientY?: number) => {
+      if (!isImageFile(file)) return;
+      if (file.size > 12 * 1024 * 1024) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUri = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUri.startsWith('data:image/')) return;
+        const img = new Image();
+        img.onload = () => {
+          const maxEdge = 180;
+          const nw = Math.max(1, img.naturalWidth || maxEdge);
+          const nh = Math.max(1, img.naturalHeight || maxEdge);
+          const scale = Math.min(1, maxEdge / Math.max(nw, nh));
+          const w = Math.max(64, Math.round(nw * scale));
+          const h = Math.max(64, Math.round(nh * scale));
+          const worldPt = this.clientPointToWorld(clientX, clientY);
+          this.placeSticker({
+            src: dataUri,
+            title: file.name.replace(/\.[^.]+$/, '') || 'Sticker',
+            x: Math.round(worldPt.x - w / 2),
+            y: Math.round(worldPt.y - h / 2),
+            width: w,
+            height: h,
+          });
+        };
+        img.onerror = () => {
+          const worldPt = this.clientPointToWorld(clientX, clientY);
+          this.placeSticker({
+            src: dataUri,
+            title: file.name.replace(/\.[^.]+$/, '') || 'Sticker',
+            x: Math.round(worldPt.x - 80),
+            y: Math.round(worldPt.y - 80),
+            width: 160,
+            height: 160,
+          });
+        };
+        img.src = dataUri;
+      };
+      reader.readAsDataURL(file);
+    };
+
+    this.rootEl.addEventListener('dragover', (e) => {
+      if (!this.state.interactive) return;
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      const hasFiles = Array.from(dt.types || []).includes('Files');
+      if (!hasFiles) return;
+      e.preventDefault();
+      dt.dropEffect = 'copy';
+      this.rootEl.classList.add('is-file-drop-active');
+    });
+    this.rootEl.addEventListener('dragleave', (e) => {
+      if (e.target === this.rootEl || !this.rootEl.contains(e.relatedTarget as Node | null)) {
+        this.rootEl.classList.remove('is-file-drop-active');
+      }
+    });
+    this.rootEl.addEventListener('drop', (e) => {
+      this.rootEl.classList.remove('is-file-drop-active');
+      if (!this.state.interactive) return;
+      const files = Array.from(e.dataTransfer?.files ?? []).filter(isImageFile);
+      if (files.length === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      files.forEach((f, idx) => {
+        placeImageFile(f, e.clientX + idx * 24, e.clientY + idx * 24);
+      });
+    });
+
+    // Cmd+V / Ctrl+V clipboard image paste -> transparent sticker on active layer
+    window.addEventListener('paste', (e) => {
+      if (!this.state.interactive || this.isEditingInput(e.target)) return;
+      const cd = e.clipboardData;
+      if (!cd) return;
+      const files: File[] = [];
+      for (const item of Array.from(cd.items ?? [])) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length === 0) {
+        for (const f of Array.from(cd.files ?? [])) {
+          if (isImageFile(f)) files.push(f);
+        }
+      }
+      if (files.length === 0) return;
+      e.preventDefault();
+      const pt = this.lastPointerClient;
+      files.forEach((f, idx) => {
+        placeImageFile(f, pt ? pt.x + idx * 20 : undefined, pt ? pt.y + idx * 20 : undefined);
+      });
     });
 
     // Wheel pan + ctrl/meta-wheel smooth zoom (GraphCanvas camera-math)
@@ -1709,8 +1837,126 @@ export class ScreenLayerHostApp {
     });
   }
 
+  private clientPointToWorld(clientX?: number, clientY?: number): { x: number; y: number } {
+    const rect = this.viewportEl.getBoundingClientRect();
+    const cx = typeof clientX === 'number' && Number.isFinite(clientX)
+      ? clientX - rect.left
+      : (rect.width > 0 ? rect.width / 2 : 360);
+    const cy = typeof clientY === 'number' && Number.isFinite(clientY)
+      ? clientY - rect.top
+      : (rect.height > 0 ? rect.height / 2 : 240);
+    const zoom = Math.max(0.1, this.state.camera.zoom || 1);
+    return {
+      x: (cx - this.state.camera.pan_x) / zoom,
+      y: (cy - this.state.camera.pan_y) / zoom,
+    };
+  }
+
+  private placeSticker(raw: {
+    id?: string;
+    sticker_id?: string;
+    src?: string;
+    title?: string;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    rotation_deg?: number;
+    layer_path?: string;
+    made_by?: string;
+  }): PlacedItemRecord | null {
+    const catalogHit = raw.sticker_id
+      ? STARTER_STICKER_CATALOG.find((s) => s.id === raw.sticker_id || s.slug === raw.sticker_id)
+      : undefined;
+    const src = (raw.src || (catalogHit ? resolveStickerAssetUrl(catalogHit) : '')).trim();
+    if (!src) return null;
+    const width = Number.isFinite(raw.width) ? Math.max(48, Math.min(960, raw.width!)) : (catalogHit?.default_size?.width ?? 160);
+    const height = Number.isFinite(raw.height) ? Math.max(48, Math.min(960, raw.height!)) : (catalogHit?.default_size?.height ?? 160);
+    const fallbackWorld = this.clientPointToWorld(this.lastPointerClient?.x, this.lastPointerClient?.y);
+    const x = Number.isFinite(raw.x) ? raw.x! : Math.round(fallbackWorld.x - width / 2);
+    const y = Number.isFinite(raw.y) ? raw.y! : Math.round(fallbackWorld.y - height / 2);
+    const placed = this.putItem(
+      {
+        id: raw.id || uid('sticker'),
+        kind: 'sticker',
+        title: raw.title || catalogHit?.label || 'Sticker',
+        layer_path: raw.layer_path || this.state.activeLayerPath,
+        made_by: raw.made_by || this.state.actor,
+        x,
+        y,
+        width,
+        height,
+        rotation_deg: Number.isFinite(raw.rotation_deg) ? raw.rotation_deg : 0,
+        data: {
+          src,
+          title: raw.title || catalogHit?.label || 'Sticker',
+          width,
+          height,
+          transparent: true,
+          ...(raw.sticker_id ? { sticker_id: raw.sticker_id } : {}),
+        },
+      },
+      false,
+    );
+    this.emit('sticker:placed', { item: placed });
+    return placed;
+  }
+
+  private setPointerStyle(style: PointerStyleMode): void {
+    const normalized: PointerStyleMode = style === 'stretchy_arm' ? 'stretchy_arm' : 'standard';
+    if (this.state.pointerStyle === normalized) return;
+    this.state.pointerStyle = normalized;
+    this.renderChrome();
+    this.renderCursors();
+    this.emit('pointer:style', { style: normalized });
+  }
+
+  private renderCursors(): void {
+    while (this.cursorsSvgEl.firstChild) this.cursorsSvgEl.removeChild(this.cursorsSvgEl.firstChild);
+    const entries = Object.values(this.state.cursors);
+    if (entries.length === 0 || this.state.pointerStyle !== 'stretchy_arm') return;
+    const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
+
+    for (const cursor of entries) {
+      const sx = this.state.camera.pan_x + cursor.x * this.state.camera.zoom;
+      const sy = this.state.camera.pan_y + cursor.y * this.state.camera.zoom;
+      const fromRight = sx > vw * 0.5;
+      const anchorX = fromRight ? vw : 0;
+      const anchorY = Math.max(48, Math.min(vh - 48, sy + 72));
+      const dx = sx - anchorX;
+      const dy = sy - anchorY;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      const elbowX = anchorX + dx * 0.48;
+      const elbowY = anchorY + dy * 0.48 + Math.min(64, dist * 0.14);
+      const sleeveW = Math.max(10, Math.min(24, 24 - (dist / 900) * 12));
+
+      const g = document.createElementNS(SVG_NS, 'g');
+      g.setAttribute('data-actor-arm', cursor.actor_id);
+
+      const arm = document.createElementNS(SVG_NS, 'path');
+      arm.setAttribute('d', `M ${anchorX} ${anchorY} Q ${elbowX} ${elbowY} ${sx} ${sy}`);
+      arm.setAttribute('fill', 'none');
+      arm.setAttribute('stroke', 'var(--accent-primary, #2e70fa)');
+      arm.setAttribute('stroke-width', String(sleeveW));
+      arm.setAttribute('stroke-linecap', 'round');
+      arm.setAttribute('opacity', '0.92');
+
+      const hand = document.createElementNS(SVG_NS, 'circle');
+      hand.setAttribute('cx', String(sx));
+      hand.setAttribute('cy', String(sy));
+      hand.setAttribute('r', cursor.poking ? '9' : '7');
+      hand.setAttribute('fill', '#ffd4b0');
+      hand.setAttribute('stroke', '#1c1d22');
+      hand.setAttribute('stroke-width', '2');
+
+      g.append(arm, hand);
+      this.cursorsSvgEl.appendChild(g);
+    }
+  }
+
   private putItem(raw: Partial<PlacedItemRecord> & { kind: string }, fromServer = false): PlacedItemRecord {
-    const descriptor = resolveItemKind(raw.kind);
+    const descriptor = resolveScreenOrBoardKind(raw.kind);
     const defaultSize = descriptor.default_size ?? { width: 380, height: 260 };
     const id = raw.id || uid('item');
     const item: PlacedItemRecord = {
@@ -1792,8 +2038,11 @@ export class ScreenLayerHostApp {
   }
 
   private resizeItem(id: string, width: number, height: number, fromServer = false): void {
-    const w = Math.max(160, width);
-    const h = Math.max(96, height);
+    const existing = this.state.items.find((i) => i.id === id);
+    const minW = existing?.kind === 'sticker' ? 48 : 160;
+    const minH = existing?.kind === 'sticker' ? 48 : 96;
+    const w = Math.max(minW, width);
+    const h = Math.max(minH, height);
     this.state.items = this.state.items.map((i) => (i.id === id ? { ...i, width: w, height: h } : i));
     const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"');
     const el = this.itemsLayerEl.querySelector<HTMLElement>(`[data-item-id="${escaped}"]`);
@@ -2484,8 +2733,9 @@ export class ScreenLayerHostApp {
       const isSingleFocusTarget = singleFocusApplies && sf.focused_item_id === item.id;
       const isSingleFocusHidden = singleFocusApplies && sf.focused_item_id !== item.id;
 
+      const isSticker = item.kind === 'sticker';
       const card = document.createElement('div');
-      card.className = `sl-item-card${this.state.selectedItemId === item.id ? ' is-selected' : ''}${isCollapsed ? ' is-collapsed-pill' : ''}${isItemLocked ? ' is-locked' : ''}${isSpotlightFocus ? ' is-spotlight-focus' : ''}${isSpotlightDimmed ? ' is-spotlight-dimmed' : ''}${isSingleFocusTarget ? ' is-single-focus-target' : ''}${isSingleFocusHidden ? ' is-single-focus-hidden' : ''}`;
+      card.className = `sl-item-card${isSticker ? ' is-sticker' : ''}${this.state.selectedItemId === item.id ? ' is-selected' : ''}${isCollapsed ? ' is-collapsed-pill' : ''}${isItemLocked ? ' is-locked' : ''}${isSpotlightFocus ? ' is-spotlight-focus' : ''}${isSpotlightDimmed ? ' is-spotlight-dimmed' : ''}${isSingleFocusTarget ? ' is-single-focus-target' : ''}${isSingleFocusHidden ? ' is-single-focus-hidden' : ''}`;
       card.dataset.itemId = item.id;
       card.dataset.itemKind = item.kind;
       card.dataset.layerPath = item.layer_path;
@@ -2820,7 +3070,79 @@ export class ScreenLayerHostApp {
         window.addEventListener('pointercancel', onUp);
       });
 
-      card.append(header);
+      if (isSticker) {
+        // Stickers are frameless & transparent: drag anywhere on the sticker body, hover/select shows crisp × delete pill
+        const stickerDelBtn = document.createElement('button');
+        stickerDelBtn.type = 'button';
+        stickerDelBtn.className = 'sl-sticker-delete';
+        stickerDelBtn.dataset.testid = 'sticker-delete-btn';
+        stickerDelBtn.title = 'Remove sticker';
+        stickerDelBtn.setAttribute('aria-label', 'Remove sticker');
+        stickerDelBtn.textContent = '×';
+        stickerDelBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (!canMutateItem) return;
+          this.removeItem(item.id);
+        });
+        body.addEventListener('pointerdown', (e) => {
+          if (!this.state.interactive || (e.button !== 0 && e.button !== undefined)) return;
+          if (this.isLayerLocked(item.layer_path) || !canMutateItem) return;
+          e.preventDefault();
+          e.stopPropagation();
+
+          this.state.selectedItemId = item.id;
+          this.state.selectedMarkRef = null;
+          this.syncItemSelectionClasses();
+          card.classList.add('is-dragging');
+
+          const pointerId = e.pointerId;
+          try {
+            if (pointerId != null) body.setPointerCapture?.(pointerId);
+          } catch {
+            // ignore
+          }
+          const startClientX = e.clientX ?? 0;
+          const startClientY = e.clientY ?? 0;
+          const baseX = item.x;
+          const baseY = item.y;
+          let finished = false;
+
+          const onMove = (ev: PointerEvent) => {
+            if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+            const dx = ((ev.clientX ?? startClientX) - startClientX) / this.state.camera.zoom;
+            const dy = ((ev.clientY ?? startClientY) - startClientY) / this.state.camera.zoom;
+            this.moveItem(item.id, baseX + dx, baseY + dy, true);
+          };
+          const onUp = (ev: PointerEvent) => {
+            if (finished || (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId)) return;
+            finished = true;
+            card.classList.remove('is-dragging');
+            try {
+              if (pointerId != null) body.releasePointerCapture?.(pointerId);
+            } catch {
+              // ignore
+            }
+            body.removeEventListener('pointermove', onMove);
+            body.removeEventListener('pointerup', onUp);
+            body.removeEventListener('pointercancel', onUp);
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+            const dx = ((ev.clientX ?? startClientX) - startClientX) / this.state.camera.zoom;
+            const dy = ((ev.clientY ?? startClientY) - startClientY) / this.state.camera.zoom;
+            this.moveItem(item.id, baseX + dx, baseY + dy, false);
+          };
+          body.addEventListener('pointermove', onMove);
+          body.addEventListener('pointerup', onUp);
+          body.addEventListener('pointercancel', onUp);
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+          window.addEventListener('pointercancel', onUp);
+        });
+        card.append(stickerDelBtn);
+      } else {
+        card.append(header);
+      }
 
       if (this.openWhyItemId === item.id) {
         const whyBox = document.createElement('div');
@@ -2992,6 +3314,7 @@ export class ScreenLayerHostApp {
       strokeWidth: this.state.strokeWidth,
       textFontFamily: this.state.textFontFamily,
       textFontSize: this.state.textFontSize,
+      pointerStyle: this.state.pointerStyle,
     });
     const makers = new Set<string>();
     const kinds = new Set<string>();
@@ -3434,49 +3757,26 @@ export class ScreenLayerHostApp {
     durationMs: number,
     volume: number,
     waveform: OscillatorType = 'sine',
-    pan = 0,
-    panTo?: number,
+    _pan = 0,
+    _panTo?: number,
   ): void {
-    if (typeof window === 'undefined') return;
-    try {
-      const Ctor = (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext);
-      if (!Ctor) return;
-      if (!this.audioCtx) this.audioCtx = new Ctor();
-      const ctx = this.audioCtx;
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
-      }
-      const now = ctx.currentTime;
-      const durSec = Math.max(0.03, durationMs / 1000);
-      const gainNode = ctx.createGain();
-      gainNode.gain.setValueAtTime(Math.max(0.001, Math.min(0.4, volume)), now);
-      gainNode.gain.exponentialRampToValueAtTime(0.0001, now + durSec);
-
-      if (typeof ctx.createStereoPanner === 'function') {
-        const panner = ctx.createStereoPanner();
-        const clampedPan = Math.max(-1, Math.min(1, pan));
-        panner.pan.setValueAtTime(clampedPan, now);
-        if (typeof panTo === 'number') {
-          panner.pan.linearRampToValueAtTime(Math.max(-1, Math.min(1, panTo)), now + durSec);
-        }
-        gainNode.connect(panner);
-        panner.connect(ctx.destination);
-      } else {
-        gainNode.connect(ctx.destination);
-      }
-
-      const step = durSec / Math.max(1, frequenciesHz.length);
-      frequenciesHz.forEach((hz, idx) => {
-        const osc = ctx.createOscillator();
-        osc.type = waveform;
-        osc.frequency.setValueAtTime(hz, now + idx * step);
-        osc.connect(gainNode);
-        osc.start(now + idx * step);
-        osc.stop(now + (idx + 1) * step);
-      });
-    } catch {
-      // Headless / autoplay-restricted AudioContext never breaks host
+    if (typeof window === 'undefined' || !frequenciesHz.length) return;
+    if (!this.unwakeFeelSound && typeof document !== 'undefined') {
+      this.unwakeFeelSound = wakeFeelSound(document);
     }
+    const stepMs = Math.max(20, durationMs / Math.max(1, frequenciesHz.length));
+    const gain = Math.max(0.001, Math.min(0.2, volume));
+    const tones: FeelTone[] = frequenciesHz.map((hz, idx) => ({
+      at: (idx * stepMs) / 1000,
+      hz,
+      ms: stepMs,
+      gain,
+      wave: waveform,
+    }));
+    playFeel(
+      [{ output: 'sound', play: { tones } }],
+      { target: this.rootEl, moment: 'screen-layer-host', feel: 'audio-tone' },
+    );
   }
 
   private setLayerSilence(layerPath: string, silenced: boolean, fromServer = false): boolean {
@@ -3975,6 +4275,7 @@ export class ScreenLayerHostApp {
     if (this.state.followActorId && this.state.followActorId === cursor.actor_id) {
       this.centerCameraOnWorldPoint(cursor.x, cursor.y);
     }
+    this.renderCursors();
   }
 
   createBridge(): XdiveLayerBridge {
@@ -4083,6 +4384,9 @@ export class ScreenLayerHostApp {
       getCamera: () => ({ ...this.state.camera }),
       setFollowActor: (actorId) => this.setFollowActor(actorId),
       pushCursor: (cursor) => this.handleActorCursor(cursor),
+      placeSticker: (sticker) => this.placeSticker(sticker),
+      setPointerStyle: (style) => this.setPointerStyle(style),
+      getPointerStyle: () => this.state.pointerStyle,
       setTheme: (theme) => {
         this.explicitThemeOverride = true;
         const resolved = applyScreenLookTheme(theme);

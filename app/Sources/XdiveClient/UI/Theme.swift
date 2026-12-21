@@ -721,18 +721,54 @@ public enum Theme {
         public static let monoStrong = Font.system(size: 11, weight: .semibold).monospacedDigit()
     }
 
-    /// Strict concentric corner ladder derived from `screen-look` (`nestedCorner(outer, gap) = max(0, outer - gap)`).
+    /// Strict concentric corner ladder derived from `screen-look`:
+    /// - Equal corner inset prerequisite: at any nested corner, leading/horizontal inset MUST equal vertical inset (`insetX == insetY`).
+    /// - Concentric equations: `inner = max(minimum, outer - inset)` and `outer = inner + inset`, with matched `.continuous` curvature.
     public enum Radius {
-        public static func nested(in outer: CGFloat, gap: CGFloat) -> CGFloat { max(0, outer - gap) }
+        /// Exact concentric inner corner radius for a child inset equally by `inset` from an outer `.continuous` container.
+        public static func concentricInner(outer: CGFloat, inset: CGFloat, minimum: CGFloat = 0) -> CGFloat {
+            max(minimum, outer - max(0, inset))
+        }
+
+        /// Exact concentric outer corner radius for a container wrapping a child of `inner` radius with equal corner `inset`.
+        public static func concentricOuter(inner: CGFloat, inset: CGFloat) -> CGFloat {
+            max(0, inner) + max(0, inset)
+        }
+
+        /// Verifies both the equal-corner-inset prerequisite (`|insetX - insetY| <= tolerance`)
+        /// and exact concentric radius parity (`|inner - max(0, outer - inset)| <= tolerance`).
+        public static func isConcentric(
+            outer: CGFloat,
+            inner: CGFloat,
+            insetX: CGFloat,
+            insetY: CGFloat,
+            tolerance: CGFloat = 0.5
+        ) -> Bool {
+            guard abs(insetX - insetY) <= tolerance else { return false }
+            let inset = (insetX + insetY) / 2
+            return abs(inner - concentricInner(outer: outer, inset: inset)) <= tolerance
+        }
+
+        /// Backwards-compatible alias for `concentricInner(outer:inset:)`.
+        public static func nested(in outer: CGFloat, gap: CGFloat) -> CGFloat {
+            concentricInner(outer: outer, inset: gap)
+        }
+
+        /// Native macOS 26 Tahoe unified-toolbar window corner radius (`NSThemeFrame` = 26pt continuous).
+        public static let tahoeWindow: CGFloat = 26
+        /// Native macOS 26 Tahoe symmetric floating sidebar inset (`L = T = B = 8pt`).
+        public static let tahoeSidebarInset: CGFloat = 8
+        /// Native macOS 26 Tahoe floating Liquid Glass sidebar corner radius (`26 - 8 = 18pt` continuous).
+        public static let tahoeSidebar: CGFloat = concentricInner(outer: tahoeWindow, inset: tahoeSidebarInset)
 
         public static let popover: CGFloat = CGFloat(Theme.tokens.radius?.popover ?? 24)
         public static let bubble: CGFloat = CGFloat(Theme.tokens.radius?.bubble ?? 14)
         public static let window: CGFloat = CGFloat(Theme.tokens.radius?.window ?? 12)
-        public static let card: CGFloat = nested(in: popover, gap: Space.popoverPadding) // 12
-        public static let field: CGFloat = nested(in: popover, gap: Space.popoverPadding) // 12
-        public static let segment: CGFloat = nested(in: field, gap: 3) // 9
+        public static let card: CGFloat = concentricInner(outer: popover, inset: Space.popoverPadding) // 12
+        public static let field: CGFloat = concentricInner(outer: popover, inset: Space.popoverPadding) // 12
+        public static let segment: CGFloat = concentricInner(outer: field, inset: 3) // 9
         public static let button: CGFloat = CGFloat(Theme.tokens.radius?.button ?? 8)
-        public static let innerControl: CGFloat = nested(in: field, gap: 6) // 6
+        public static let innerControl: CGFloat = concentricInner(outer: field, inset: 6) // 6
         public static let chip: CGFloat = CGFloat(Theme.tokens.radius?.chip ?? 6)
         public static let keycap: CGFloat = CGFloat(Theme.tokens.radius?.keycap ?? 6)
     }

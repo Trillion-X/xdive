@@ -12,8 +12,8 @@ import XdiveCore
 enum ScreenLookMetrics {
     /// Unified `10pt` continuous corner radius for inputs, search bars, dropdowns, sidebar items, and control rows.
     static let cornerRadius: CGFloat = 10
-    /// Concentric nested corner radius (`10 - 2 = 8`) for inner chips, thumbs, and micro-pills.
-    static let nestedCornerRadius: CGFloat = 8
+    /// Concentric nested corner radius (`concentricInner(outer: 10, inset: 2) == 8`) for inner chips, thumbs, and micro-pills.
+    static let nestedCornerRadius: CGFloat = Theme.Radius.concentricInner(outer: cornerRadius, inset: 2)
     /// Canonical row horizontal inset matching `SettingsMetrics.rowHorizontalPadding`.
     static let rowHorizontalPadding: CGFloat = SettingsMetrics.rowHorizontalPadding
     /// Canonical row vertical inset matching `SettingsMetrics.rowVerticalPadding`.
@@ -370,7 +370,7 @@ struct ScreenLookDropdown<Selection: Hashable>: View {
                 optionListBody
             }
         }
-        .padding(8)
+        .padding(6)
         .frame(minWidth: popoverMinWidth, maxWidth: 320)
     }
 
@@ -459,9 +459,12 @@ struct ScreenLookSliderRow: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
 
-                Slider(value: $value, in: range)
-                    .frame(width: sliderWidth)
-                    .accessibilityLabel(accessibilityLabel.isEmpty ? title : accessibilityLabel)
+                ScreenLookTactileSlider(
+                    value: $value,
+                    in: range,
+                    accessibilityLabel: accessibilityLabel.isEmpty ? title : accessibilityLabel
+                )
+                .frame(width: sliderWidth)
 
                 Text(maxLabel)
                     .font(T.caption)
@@ -479,6 +482,152 @@ struct ScreenLookSliderRow: View {
             }
             .fixedSize(horizontal: true, vertical: false)
         }
+    }
+}
+
+// MARK: - 5b. Canonical Screen Look Audio Controls Mixer (`ScreenLookAudioMixerPanel`)
+
+/// Compact inline/popover Screen Look Audio Controls panel separating AI Voice playback
+/// from Sound Effects (both with tactile mute buttons and `ScreenLookTactileSlider` 0–100%),
+/// plus an optional subtle `"Skip reply"` pill when Coordinator is speaking mid-sentence.
+struct ScreenLookAudioMixerPanel: View {
+    @Binding var voiceMuted: Bool
+    @Binding var voiceVolume: Double
+    @Binding var sfxMuted: Bool
+    @Binding var sfxVolume: Double
+    var isSpeakingNow: Bool = false
+    var onSkipCurrentReply: (() -> Void)? = nil
+
+    private var voiceEffectivelyMuted: Bool { voiceMuted || voiceVolume <= 0.001 }
+    private var sfxEffectivelyMuted: Bool { sfxMuted || sfxVolume <= 0.001 }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+        let voiceSliderBinding = Binding<Double>(
+            get: { voiceEffectivelyMuted ? 0 : voiceVolume },
+            set: { next in
+                voiceVolume = max(0, min(1, next))
+                voiceMuted = next <= 0.001
+            }
+        )
+        let sfxSliderBinding = Binding<Double>(
+            get: { sfxEffectivelyMuted ? 0 : sfxVolume },
+            set: { next in
+                sfxVolume = max(0, min(1, next))
+                sfxMuted = next <= 0.001
+            }
+        )
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Audio Controls")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(P.ink2)
+                Spacer(minLength: 4)
+                if isSpeakingNow, let onSkipCurrentReply {
+                    Button(action: onSkipCurrentReply) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text("Skip current reply")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(P.ink2)
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .xdiveTooltip("Stop the current spoken reply without muting")
+                    .accessibilityLabel("Skip current reply")
+                }
+            }
+
+            // AI Voice channel
+            HStack(spacing: 8) {
+                Button {
+                    let nextMuted = !voiceEffectivelyMuted
+                    voiceMuted = nextMuted
+                    if !nextMuted && voiceVolume <= 0.01 {
+                        voiceVolume = 1.0
+                    }
+                } label: {
+                    Image(systemName: voiceEffectivelyMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(voiceEffectivelyMuted ? P.cutaway : P.ink2)
+                        .frame(width: 24, height: 24)
+                        .buttonFace(primary: false, pressed: voiceEffectivelyMuted, cornerRadius: Theme.Radius.chip)
+                }
+                .buttonStyle(TactilePressStyle())
+                .xdiveTooltip(voiceEffectivelyMuted ? "Unmute AI voice" : "Mute AI voice")
+                .accessibilityLabel(voiceEffectivelyMuted ? "Unmute AI voice" : "Mute AI voice")
+
+                Text("AI Voice")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(P.ink)
+                    .frame(width: 78, alignment: .leading)
+                    .lineLimit(1)
+
+                ScreenLookTactileSlider(
+                    value: voiceSliderBinding,
+                    in: 0...1,
+                    compact: true,
+                    muted: voiceEffectivelyMuted,
+                    accessibilityLabel: "AI Voice volume"
+                )
+
+                Text(voiceEffectivelyMuted ? "Off" : "\(Int((voiceVolume * 100).rounded()))%")
+                    .font(T.mono.monospacedDigit())
+                    .foregroundStyle(voiceEffectivelyMuted ? P.ink3 : P.ink2)
+                    .frame(width: 34, alignment: .trailing)
+                    .lineLimit(1)
+            }
+
+            // Sound Effects channel
+            HStack(spacing: 8) {
+                Button {
+                    let nextMuted = !sfxEffectivelyMuted
+                    sfxMuted = nextMuted
+                    if !nextMuted && sfxVolume <= 0.01 {
+                        sfxVolume = 0.72
+                    }
+                } label: {
+                    Image(systemName: sfxEffectivelyMuted ? "bell.slash.fill" : "bell.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(sfxEffectivelyMuted ? P.cutaway : P.ink2)
+                        .frame(width: 24, height: 24)
+                        .buttonFace(primary: false, pressed: sfxEffectivelyMuted, cornerRadius: Theme.Radius.chip)
+                }
+                .buttonStyle(TactilePressStyle())
+                .xdiveTooltip(sfxEffectivelyMuted ? "Unmute sound effects" : "Mute sound effects")
+                .accessibilityLabel(sfxEffectivelyMuted ? "Unmute sound effects" : "Mute sound effects")
+
+                Text("Sound Effects")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(P.ink)
+                    .frame(width: 78, alignment: .leading)
+                    .lineLimit(1)
+
+                ScreenLookTactileSlider(
+                    value: sfxSliderBinding,
+                    in: 0...1,
+                    compact: true,
+                    muted: sfxEffectivelyMuted,
+                    accessibilityLabel: "Sound Effects volume"
+                )
+
+                Text(sfxEffectivelyMuted ? "Off" : "\(Int((sfxVolume * 100).rounded()))%")
+                    .font(T.mono.monospacedDigit())
+                    .foregroundStyle(sfxEffectivelyMuted ? P.ink3 : P.ink2)
+                    .frame(width: 34, alignment: .trailing)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.card)
+        .overlay(shape.strokeBorder(P.glassBorder, lineWidth: 0.5))
     }
 }
 
@@ -774,301 +923,5 @@ struct ScreenLookBadgePill: View {
     }
 }
 
-// MARK: - 8. DATA-Driven Chime Catalog, Sound Library & Real Audio Preview Player
-
-struct ChimeNoteSpec: Decodable, Sendable {
-    let freq_hz: Double
-    let freq_end_hz: Double?
-    let start_ms: Double
-    let duration_ms: Double
-    let gain: Double
-    let attack_ms: Double?
-    let decay_ms: Double?
-    let harmonics: [Harmonic]?
-
-    struct Harmonic: Decodable, Sendable {
-        let ratio: Double
-        let gain: Double
-    }
-}
-
-struct ChimePresetDescriptor: Identifiable, Equatable, Sendable {
-    let id: String
-    let label: String
-    let description: String
-    let kind: String
-    let notes: [ChimeNoteSpec]
-
-    static func == (lhs: ChimePresetDescriptor, rhs: ChimePresetDescriptor) -> Bool {
-        lhs.id == rhs.id && lhs.label == rhs.label && lhs.kind == rhs.kind
-    }
-}
-
-struct SoundGeneratorDescriptor: Identifiable, Equatable, Sendable {
-    let id: String
-    let label: String
-    let fallbackSound: String
-}
-
-struct DiscoveredSoundFile: Identifiable, Equatable, Sendable {
-    var id: String { path }
-    let name: String
-    let path: String
-    let source: String
-}
-
-enum ChimeAudioCatalog {
-    /// Maps legacy starter IDs (`glass_soft`, `tink_clear`, `wood_knock`, `drop_ping`) to canonical `chimes.json` presets.
-    static let legacyAliasMap: [String: String] = [
-        "glass_soft": "chime:soft-marimba",
-        "marimba_done": "chime:soft-marimba",
-        "tink_clear": "chime:gentle-bell",
-        "wood_knock": "chime:wood-knock",
-        "drop_ping": "chime:water-drop",
-    ]
-
-    static func canonicalPresetID(for raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return legacyAliasMap[trimmed] ?? trimmed
-    }
-
-    static func loadPresets() -> [ChimePresetDescriptor] {
-        guard let data = OpenToolDataLocator.discoverJSON(relativePath: "tools/capture-and-play-live-audio/read-data/chimes.json"),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let presetsObj = root["presets"] as? [String: [String: Any]] else {
-            return fallbackPresets
-        }
-        var result: [ChimePresetDescriptor] = []
-        for (id, row) in presetsObj {
-            let kind = (row["kind"] as? String) ?? "procedural"
-            guard kind != "silent" else { continue }
-            let label = (row["label"] as? String) ?? id
-            let description = (row["description"] as? String) ?? ""
-            var notes: [ChimeNoteSpec] = []
-            if let rawNotes = row["notes"],
-               let noteData = try? JSONSerialization.data(withJSONObject: rawNotes),
-               let decoded = try? JSONDecoder().decode([ChimeNoteSpec].self, from: noteData) {
-                notes = decoded
-            }
-            result.append(ChimePresetDescriptor(id: id, label: label, description: description, kind: kind, notes: notes))
-        }
-        let sorted = result.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
-        return sorted.isEmpty ? fallbackPresets : sorted
-    }
-
-    static func loadGenerators() -> [SoundGeneratorDescriptor] {
-        guard let data = OpenToolDataLocator.discoverJSON(relativePath: "tools/capture-and-play-live-audio/read-data/chimes.json"),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let gens = root["generator_protocols"] as? [String: [String: Any]] else {
-            return [
-                SoundGeneratorDescriptor(id: "diffusers-audio", label: "Local Diffusers.js Audio Generator", fallbackSound: "chime:soft-marimba"),
-                SoundGeneratorDescriptor(id: "ace-step", label: "ACE-Step Local Audio Synthesizer", fallbackSound: "chime:gentle-bell"),
-            ]
-        }
-        return gens.map { id, row in
-            SoundGeneratorDescriptor(
-                id: id,
-                label: (row["label"] as? String) ?? id,
-                fallbackSound: (row["fallback_sound"] as? String) ?? "chime:soft-marimba"
-            )
-        }
-        .sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
-    }
-
-    /// Discovers real local audio files from `~/.xdive/sounds` and repository sound directories.
-    static func discoverLocalSoundFiles() -> [DiscoveredSoundFile] {
-        let fm = FileManager.default
-        let exts: Set<String> = ["wav", "aiff", "aif", "caf", "mp3", "m4a"]
-        var found: [DiscoveredSoundFile] = []
-        var seen = Set<String>()
-
-        let homeSounds = fm.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/sounds")
-        var dirs: [(url: URL, label: String)] = [(homeSounds, "~/.xdive/sounds")]
-
-        if let toolsData = OpenToolDataLocator.discoverJSON(relativePath: "tools/capture-and-play-live-audio/read-data/chimes.json"),
-           !toolsData.isEmpty {
-            let candidates = [
-                URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("tools"),
-                URL(fileURLWithPath: "/Users/brianakhtar/dev/xdive/tools"),
-            ]
-            for dir in candidates where fm.fileExists(atPath: dir.path) {
-                dirs.append((dir, "tools"))
-                break
-            }
-        }
-
-        for (dir, sourceLabel) in dirs {
-            guard fm.fileExists(atPath: dir.path),
-                  let enumerator = fm.enumerator(
-                    at: dir,
-                    includingPropertiesForKeys: [.isRegularFileKey],
-                    options: [.skipsHiddenFiles]
-                  ) else { continue }
-            for case let fileURL as URL in enumerator {
-                let ext = fileURL.pathExtension.lowercased()
-                guard exts.contains(ext), seen.insert(fileURL.path).inserted else { continue }
-                found.append(DiscoveredSoundFile(
-                    name: fileURL.deletingPathExtension().lastPathComponent,
-                    path: fileURL.path,
-                    source: sourceLabel
-                ))
-                if found.count >= 40 { break }
-            }
-        }
-        return found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    static let fallbackPresets: [ChimePresetDescriptor] = [
-        ChimePresetDescriptor(
-            id: "chime:soft-marimba",
-            label: "Soft Marimba",
-            description: "Warm two-note major third micro-chime for completed tasks.",
-            kind: "procedural",
-            notes: [
-                ChimeNoteSpec(freq_hz: 523.25, freq_end_hz: nil, start_ms: 0, duration_ms: 110, gain: 0.72, attack_ms: 4, decay_ms: 75, harmonics: [.init(ratio: 2, gain: 0.18)]),
-                ChimeNoteSpec(freq_hz: 659.25, freq_end_hz: nil, start_ms: 58, duration_ms: 140, gain: 0.80, attack_ms: 4, decay_ms: 95, harmonics: [.init(ratio: 2, gain: 0.16)]),
-            ]
-        ),
-        ChimePresetDescriptor(
-            id: "chime:gentle-bell",
-            label: "Gentle Bell",
-            description: "Clear crystalline bell ping for confirmation requests.",
-            kind: "procedural",
-            notes: [
-                ChimeNoteSpec(freq_hz: 783.99, freq_end_hz: nil, start_ms: 0, duration_ms: 185, gain: 0.78, attack_ms: 3, decay_ms: 135, harmonics: [.init(ratio: 2, gain: 0.22)]),
-            ]
-        ),
-        ChimePresetDescriptor(
-            id: "chime:wood-knock",
-            label: "Wood Knock",
-            description: "Subtle double percussive tap for incoming party knocks.",
-            kind: "procedural",
-            notes: [
-                ChimeNoteSpec(freq_hz: 440, freq_end_hz: nil, start_ms: 0, duration_ms: 48, gain: 0.85, attack_ms: 1.5, decay_ms: 28, harmonics: [.init(ratio: 1.58, gain: 0.25)]),
-                ChimeNoteSpec(freq_hz: 493.88, freq_end_hz: nil, start_ms: 78, duration_ms: 52, gain: 0.82, attack_ms: 1.5, decay_ms: 30, harmonics: [.init(ratio: 1.58, gain: 0.22)]),
-            ]
-        ),
-        ChimePresetDescriptor(
-            id: "chime:water-drop",
-            label: "Water Drop",
-            description: "Quick rising droplet tone for incoming drops or pins.",
-            kind: "procedural",
-            notes: [
-                ChimeNoteSpec(freq_hz: 587.33, freq_end_hz: 880, start_ms: 0, duration_ms: 85, gain: 0.78, attack_ms: 3, decay_ms: 55, harmonics: [.init(ratio: 2, gain: 0.12)]),
-            ]
-        ),
-    ]
-}
-
-/// Real local chime & custom audio file preview player for Settings > Profiles > Chimes.
-@MainActor
-final class ChimeAudioPreviewPlayer {
-    static let shared = ChimeAudioPreviewPlayer()
-
-    private var activePlayer: AVAudioPlayer?
-    private var activeSound: NSSound?
-
-    private init() {}
-
-    /// Plays the chime rule immediately: local file if `custom_file`, or synthesized PCM WAV from `chimes.json`.
-    @discardableResult
-    func preview(rule: ChimeRuleItem, presets: [ChimePresetDescriptor] = ChimeAudioCatalog.loadPresets()) -> Bool {
-        guard rule.sound_mode != "silent" else { return false }
-
-        if rule.sound_mode == "custom_file" || rule.sound_asset.hasPrefix("/") || rule.sound_asset.hasPrefix("file://") {
-            let cleanPath = rule.sound_asset.hasPrefix("file://")
-                ? (URL(string: rule.sound_asset)?.path ?? rule.sound_asset)
-                : rule.sound_asset
-            if FileManager.default.fileExists(atPath: cleanPath) {
-                return playFile(atPath: cleanPath)
-            }
-        }
-
-        let canonical = ChimeAudioCatalog.canonicalPresetID(for: rule.sound_asset)
-        let preset = presets.first(where: { $0.id == canonical }) ?? presets.first ?? ChimeAudioCatalog.fallbackPresets[0]
-        return playProceduralPreset(preset)
-    }
-
-    @discardableResult
-    func playFile(atPath path: String) -> Bool {
-        let url = URL(fileURLWithPath: path)
-        if let player = try? AVAudioPlayer(contentsOf: url) {
-            player.volume = 0.65
-            player.prepareToPlay()
-            activePlayer = player
-            return player.play()
-        }
-        if let sound = NSSound(contentsOf: url, byReference: true) {
-            sound.volume = 0.65
-            activeSound = sound
-            return sound.play()
-        }
-        return false
-    }
-
-    @discardableResult
-    func playProceduralPreset(_ preset: ChimePresetDescriptor) -> Bool {
-        let wav = Self.synthesizeWAV(notes: preset.notes, sampleRate: 24_000, volume: 0.55)
-        if !wav.isEmpty, let player = try? AVAudioPlayer(data: wav) {
-            player.volume = 0.75
-            player.prepareToPlay()
-            activePlayer = player
-            return player.play()
-        }
-        if let fallback = NSSound(named: NSSound.Name("Glass")) {
-            fallback.volume = 0.45
-            activeSound = fallback
-            return fallback.play()
-        }
-        return false
-    }
-
-    /// Pure deterministic PCM16 WAV synthesis from `chimes.json` note specs (usable & testable headless).
-    nonisolated static func synthesizeWAV(notes: [ChimeNoteSpec], sampleRate: Int = 24_000, volume: Double = 0.55) -> Data {
-        guard !notes.isEmpty, sampleRate > 0 else { return Data() }
-        let totalMs = notes.map { $0.start_ms + $0.duration_ms }.max() ?? 160
-        let totalSamples = max(1, Int((totalMs / 1000.0) * Double(sampleRate)) + 120)
-        var mix = [Double](repeating: 0, count: totalSamples)
-        let tau = Double.pi * 2.0
-
-        for note in notes {
-            let startIdx = max(0, Int((note.start_ms / 1000.0) * Double(sampleRate)))
-            let len = max(1, Int((note.duration_ms / 1000.0) * Double(sampleRate)))
-            let attackSamples = max(1.0, ((note.attack_ms ?? 3.0) / 1000.0) * Double(sampleRate))
-            let decaySamples = max(1.0, ((note.decay_ms ?? (note.duration_ms * 0.7)) / 1000.0) * Double(sampleRate))
-            let f0 = note.freq_hz
-            let f1 = note.freq_end_hz ?? f0
-            let harmonics = note.harmonics ?? []
-
-            var phase = 0.0
-            for i in 0..<len {
-                let idx = startIdx + i
-                guard idx < totalSamples else { break }
-                let progress = Double(i) / Double(len)
-                let freq = f0 + (f1 - f0) * progress
-                phase += tau * freq / Double(sampleRate)
-
-                let env: Double
-                if Double(i) < attackSamples {
-                    env = Double(i) / attackSamples
-                } else {
-                    env = exp(-Double(i - Int(attackSamples)) / decaySamples)
-                }
-
-                var sample = sin(phase)
-                for h in harmonics {
-                    sample += sin(phase * h.ratio) * h.gain
-                }
-                mix[idx] += sample * note.gain * env * volume
-            }
-        }
-
-        var pcm = Data(capacity: totalSamples * 2)
-        for s in mix {
-            let clamped = max(-0.98, min(0.98, s))
-            var int16 = Int16(clamped * 32767.0).littleEndian
-            withUnsafeBytes(of: &int16) { pcm.append(contentsOf: $0) }
-        }
-        return VoiceSignatureAudio.wavData(fromPCM16: pcm, sampleRate: sampleRate)
-    }
-}
+// Chime & Sound Effects catalog + audio playback live in the single canonical owner
+// `SoundFeedbackEngine.swift` (L101 zero duplication, zero HOME path leaks).

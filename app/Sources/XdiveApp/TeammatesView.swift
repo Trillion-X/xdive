@@ -56,6 +56,8 @@ struct TeammatesView: View {
     var onSelectTargets: (([String]) -> Void)? = nil
     var onViewSurface: ((ActorSeen) -> Void)? = nil
     var onViewAllSurfaces: (() -> Void)? = nil
+    var mutedActorIDs: Set<String> = []
+    var onToggleMute: ((ActorSeen) -> Void)? = nil
     @ViewState private var localOpenInPresented = false
     @ViewState private var localMessageExpanded = false
     @StateObject private var hoverGlance = ActorHoverGlanceController()
@@ -72,9 +74,11 @@ struct TeammatesView: View {
         installedHarnesses: [InstalledHarnessItem] = [],
         loadingHarnesses: Bool = false,
         inviteCopied: Bool = false,
+        mutedActorIDs: Set<String> = [],
         onLoadHarnesses: ((ActorSeen) -> Void)? = nil,
         onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)? = nil,
         onSendMessage: ((ActorSeen, String) async -> Bool)? = nil,
+        onToggleMute: ((ActorSeen) -> Void)? = nil,
         onInvite: ((ActorSeen) -> Void)? = nil,
         onLeave: ((ActorSeen) -> Void)? = nil,
         onRename: ((ActorSeen) -> Void)? = nil,
@@ -94,9 +98,11 @@ struct TeammatesView: View {
         self.installedHarnesses = installedHarnesses
         self.loadingHarnesses = loadingHarnesses
         self.inviteCopied = inviteCopied
+        self.mutedActorIDs = mutedActorIDs
         self.onLoadHarnesses = onLoadHarnesses
         self.onOpenIn = onOpenIn
         self.onSendMessage = onSendMessage
+        self.onToggleMute = onToggleMute
         self.onInvite = onInvite
         self.onLeave = onLeave
         self.onRename = onRename
@@ -173,6 +179,7 @@ struct TeammatesView: View {
                         hoverGlance.onLoadHarnesses = onLoadHarnesses
                         hoverGlance.onOpenIn = onOpenIn
                         hoverGlance.onSendMessage = onSendMessage
+                        hoverGlance.onToggleMute = onToggleMute
                         hoverGlance.onInvite = onInvite
                         hoverGlance.onLeave = onLeave
                         hoverGlance.onRename = onRename
@@ -180,6 +187,7 @@ struct TeammatesView: View {
                         hoverGlance.state.installedHarnesses = installedHarnesses
                         hoverGlance.state.loadingHarnesses = loadingHarnesses
                         hoverGlance.state.inviteCopied = inviteCopied
+                        hoverGlance.state.mutedActorIDs = mutedActorIDs
                         if isHovering {
                             hoverGlance.beginHover(
                                 actor: actor,
@@ -258,11 +266,13 @@ struct TeammatesView: View {
                         installedHarnesses: installedHarnesses,
                         loadingHarnesses: loadingHarnesses,
                         inviteCopied: inviteCopied,
+                        isMuted: mutedActorIDs.contains(selected.id) || mutedActorIDs.contains(selected.name.lowercased()),
                         openInPresented: $localOpenInPresented,
                         messageExpanded: $localMessageExpanded,
                         onLoadHarnesses: { onLoadHarnesses?(selected) },
                         onOpenIn: onOpenIn,
                         onSendMessage: onSendMessage,
+                        onToggleMute: onToggleMute,
                         onInvite: onInvite,
                         onLeave: onLeave,
                         onRename: onRename
@@ -277,6 +287,9 @@ struct TeammatesView: View {
             }
             .onChange(of: inviteCopied) { _, next in
                 hoverGlance.state.inviteCopied = next
+            }
+            .onChange(of: mutedActorIDs) { _, next in
+                hoverGlance.state.mutedActorIDs = next
             }
             .onChange(of: actors) { _, next in
                 if let currentID = hoverGlance.state.actor?.id,
@@ -485,7 +498,8 @@ private struct ActorChip: View {
                             .truncationMode(.tail)
                             .frame(maxWidth: 110, alignment: .leading)
                     }
-                    .padding(.leading, 4)
+                    // Equal leading & vertical inset around the 22pt avatar inside the 28pt chip (`(28 - 22) / 2 == 3pt`).
+                    .padding(.leading, 3)
                     .padding(.trailing, 9)
                 } else {
                     AmbientActorIdentityStack(
@@ -495,7 +509,7 @@ private struct ActorChip: View {
                         speechLevel: actor.speaking ? speechLevel : 0,
                         provider: resolvedProvider
                     )
-                    .padding(.horizontal, 5)
+                    .padding(.horizontal, 3)
                 }
             }
             .frame(height: 28)

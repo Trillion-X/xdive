@@ -1,0 +1,1724 @@
+//! Engine-agnostic Local STT Registry & `SttAdapter` trait driven 100% by Open-DATA
+//! `talk-to-my-ais-by-voice/read-data/voice-engines.json` (v2 & v3 compatible).
+//!
+//! Enforces fail-closed SPDX `stt_license_policy` at load time (blocking `Fritter-ASR/Fritter`,
+//! `Infatoshi/phonon`, NC, GPL, AGPL, LGPL, SSPL, BSL, FSL, and non-Tier-1 licenses).
+//!
+//! Automatically discovers already-installed on-disk artifacts on Apple Silicon:
+//! - `~/Library/Application Support/FluidAudio/Models/parakeet-ultra/` (603 MB CoreML ANE, CC-BY-4.0)
+//! - `~/Library/Application Support/xdive/models/parakeet-tdt-0.6b-v3-int8/` (636 MB INT8 ONNX, CC-BY-4.0)
+//! - `~/.cache/huggingface/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx/` (2.37 GB FP32 fallback)
+//! - `cohere-transcribe-2.0[-nano]` (Apache-2.0, CoreML / GGUF / MLX)
+//! - `moonshine-streaming-{tiny,small,medium}` (MIT, native ergodic streaming)
+//! - `earlybird-29m` (MIT, 16 MB — **predictive sidecar ONLY, never sole authoritative truth!**)
+
+use crate::voice::parakeet_stt::ParakeetSttEngine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Instant, SystemTime};
+
+/// Default static CoreML encoder duration buckets (ms) avoiding dynamic-shape recompilation.
+pub const DEFAULT_STATIC_SHAPE_BUCKETS_MS: [u32; 4] = [2000, 4000, 8000, 12000];
+
+/// Execution mode reported by an `SttAdapter` purely from `voice-engines.json` DATA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SttMode {
+    /// Engine consumes fixed chunks natively with internal cache (Moonshine v2, Nemotron, Parakeet-EOU).
+    NativeChunkStreaming {
+        chunk_ms: u32,
+        emits_eou_token: bool,
+    },
+    /// Engine predicts mid-word + confidence (Earlybird-29M sidecar — NEVER authoritative alone!).
+    PredictiveWordStream {
+        chunk_ms: u32,
+        lead_ms: u32,
+        guess_words: u8,
+    },
+    /// Engine decodes windowed segments on pause ticks (Parakeet Ultra CoreML, Parakeet INT8 ONNX, Cohere).
+    EarlyPauseWindowed {
+        min_audio_ms: u32,
+        max_window_ms: u32,
+        bucket_ms: Vec<u32>,
+    },
+}
+
+/// Output hypothesis emitted by any `SttAdapter`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SttHypothesis {
+    pub engine_id: String,
+    pub variant_id: String,
+    pub span_start_sample: u64,
+    pub span_end_sample: u64,
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<(String, f32)>,
+    #[serde(default)]
+    pub predicted_next: Vec<(String, f32)>,
+    pub eou_prob: Option<f32>,
+    pub is_stable: bool,
+    pub authoritative_for_commit: bool,
+    pub latency_ms: f64,
+}
+
+/// Engine-agnostic streaming / early-pause local STT adapter trait.
+pub trait SttAdapter: Send + Sync {
+    fn engine_id(&self) -> &str;
+    fn variant_id(&self) -> &str;
+    fn backend(&self) -> &str;
+    fn compute_unit(&self) -> &str;
+    fn authoritative_for_commit(&self) -> bool;
+    fn mode(&self) -> SttMode;
+    fn feed_chunk(
+        &self,
+        pcm_16k: &[i16],
+        span_start: u64,
+        is_pause_tick: bool,
+        is_final: bool,
+    ) -> Result<Option<SttHypothesis>, String>;
+    fn reset_utterance(&self);
+}
+
+/// Fail-closed SPDX commercial-clean license gate parsed from `voice-engines.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SttLicensePolicy {
+    #[serde(default = "default_allowed_spdx")]
+    pub allowed_spdx: Vec<String>,
+    #[serde(default = "default_blocked_tokens")]
+    pub blocked_spdx_tokens: Vec<String>,
+    #[serde(default = "default_blocked_repos")]
+    pub blocked_repo_patterns: Vec<String>,
+    #[serde(default = "default_enforcement")]
+    pub enforcement: String,
+}
+
+fn default_allowed_spdx() -> Vec<String> {
+    ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "CC-BY-4.0"]
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+fn default_blocked_tokens() -> Vec<String> {
+    [
+        "NC",
+        "NONCOMMERCIAL",
+        "GPL",
+        "AGPL",
+        "LGPL",
+        "SSPL",
+        "BSL",
+        "FSL",
+        "ALL-RIGHTS-RESERVED",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+fn default_blocked_repos() -> Vec<String> {
+    [
+        "Fritter-ASR/Fritter",
+        "Infatoshi/phonon",
+        "kareem-g/swooplet",
+        "screenpipe/screenpipe",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+fn default_enforcement() -> String {
+    "fail_closed_tier1_only".to_string()
+}
+
+impl Default for SttLicensePolicy {
+    fn default() -> Self {
+        Self {
+            allowed_spdx: default_allowed_spdx(),
+            blocked_spdx_tokens: default_blocked_tokens(),
+            blocked_repo_patterns: default_blocked_repos(),
+            enforcement: default_enforcement(),
+        }
+    }
+}
+
+impl SttLicensePolicy {
+    pub fn from_json(val: Option<&Value>) -> Self {
+        let mut policy = Self::default();
+        let Some(obj) = val.and_then(|v| v.as_object()) else {
+            return policy;
+        };
+        let read_str_list = |key: &str| -> Option<Vec<String>> {
+            obj.get(key).and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+        };
+        // Support both v2 `tier1_commercial_clean_spdx` and v3 `allowed_spdx`.
+        if let Some(list) = read_str_list("allowed_spdx")
+            .or_else(|| read_str_list("tier1_commercial_clean_spdx"))
+        {
+            if !list.is_empty() {
+                policy.allowed_spdx = list;
+            }
+        }
+        if let Some(list) = read_str_list("blocked_spdx_tokens") {
+            let mut merged = list;
+            // Always retain FSL and NONCOMMERCIAL guards even when loading a v2 file.
+            for mandatory in ["FSL", "NONCOMMERCIAL", "NC", "GPL", "LGPL", "AGPL"] {
+                if !merged.iter().any(|t| t.eq_ignore_ascii_case(mandatory)) {
+                    merged.push(mandatory.to_string());
+                }
+            }
+            policy.blocked_spdx_tokens = merged;
+        }
+        if let Some(list) = read_str_list("blocked_repo_patterns") {
+            let mut merged = list;
+            for mandatory in ["Fritter-ASR/Fritter", "Infatoshi/phonon"] {
+                if !merged.iter().any(|r| r.eq_ignore_ascii_case(mandatory)) {
+                    merged.push(mandatory.to_string());
+                }
+            }
+            policy.blocked_repo_patterns = merged;
+        }
+        if let Some(enf) = obj.get("enforcement").and_then(|v| v.as_str()) {
+            if !enf.trim().is_empty() {
+                policy.enforcement = enf.trim().to_string();
+            }
+        }
+        policy
+    }
+
+    /// Fail-closed validation of `(repo_or_id, spdx_license)`.
+    pub fn validate(&self, repo_or_id: &str, spdx_license: &str) -> Result<(), String> {
+        let repo_lc = repo_or_id.trim().to_lowercase();
+        for pat in &self.blocked_repo_patterns {
+            let pat_lc = pat.trim().to_lowercase();
+            if !pat_lc.is_empty() && repo_lc.contains(&pat_lc) {
+                return Err(format!(
+                    "stt_license_policy blocked repo pattern '{pat}' for '{repo_or_id}'"
+                ));
+            }
+        }
+
+        let spdx = spdx_license.trim();
+        if spdx.is_empty() {
+            return Err(format!(
+                "stt_license_policy fail-closed: missing SPDX license for '{repo_or_id}'"
+            ));
+        }
+
+        let spdx_upper = spdx.to_uppercase();
+        // Check exact phrase token for ALL-RIGHTS-RESERVED first.
+        for blocked in &self.blocked_spdx_tokens {
+            let b_up = blocked.trim().to_uppercase();
+            if b_up.contains('-') {
+                if spdx_upper.contains(&b_up) {
+                    return Err(format!(
+                        "stt_license_policy blocked SPDX token '{blocked}' in '{spdx}' for '{repo_or_id}'"
+                    ));
+                }
+            } else {
+                let matched = spdx_upper
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|tok| tok == b_up);
+                if matched {
+                    return Err(format!(
+                        "stt_license_policy blocked SPDX token '{blocked}' in '{spdx}' for '{repo_or_id}'"
+                    ));
+                }
+            }
+        }
+
+        if self.enforcement.eq_ignore_ascii_case("fail_closed_tier1_only") {
+            let allowed = self
+                .allowed_spdx
+                .iter()
+                .any(|a| a.trim().eq_ignore_ascii_case(spdx));
+            if !allowed {
+                return Err(format!(
+                    "stt_license_policy fail-closed: SPDX '{spdx}' is not in Tier-1 allowlist for '{repo_or_id}'"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Streaming capability metadata declared per engine in `voice-engines.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamingCapability {
+    #[serde(default = "default_stream_mode")]
+    pub mode: String,
+    #[serde(default = "default_chunk_ms")]
+    pub chunk_ms: u32,
+    #[serde(default = "default_min_audio_ms")]
+    pub min_audio_ms: u32,
+    #[serde(default = "default_max_window_ms")]
+    pub max_window_ms: u32,
+    #[serde(default = "default_buckets")]
+    pub static_shape_buckets_ms: Vec<u32>,
+    #[serde(default)]
+    pub emits_native_eou: bool,
+    #[serde(default)]
+    pub eou_token_id: Option<i32>,
+    #[serde(default = "default_lead_ms")]
+    pub lead_ms: u32,
+    #[serde(default = "default_guess_words")]
+    pub guess_words: u8,
+    #[serde(default = "default_true")]
+    pub authoritative_for_commit: bool,
+    #[serde(default = "default_compute_unit")]
+    pub preferred_compute_unit: String,
+}
+
+fn default_stream_mode() -> String {
+    "early_pause_windowed".to_string()
+}
+fn default_chunk_ms() -> u32 {
+    160
+}
+fn default_min_audio_ms() -> u32 {
+    320
+}
+fn default_max_window_ms() -> u32 {
+    12_000
+}
+fn default_buckets() -> Vec<u32> {
+    DEFAULT_STATIC_SHAPE_BUCKETS_MS.to_vec()
+}
+fn default_lead_ms() -> u32 {
+    90
+}
+fn default_guess_words() -> u8 {
+    2
+}
+fn default_true() -> bool {
+    true
+}
+fn default_compute_unit() -> String {
+    "cpu".to_string()
+}
+
+impl Default for StreamingCapability {
+    fn default() -> Self {
+        Self {
+            mode: default_stream_mode(),
+            chunk_ms: default_chunk_ms(),
+            min_audio_ms: default_min_audio_ms(),
+            max_window_ms: default_max_window_ms(),
+            static_shape_buckets_ms: default_buckets(),
+            emits_native_eou: false,
+            eou_token_id: None,
+            lead_ms: default_lead_ms(),
+            guess_words: default_guess_words(),
+            authoritative_for_commit: true,
+            preferred_compute_unit: default_compute_unit(),
+        }
+    }
+}
+
+impl StreamingCapability {
+    pub fn to_stt_mode(&self) -> SttMode {
+        match self.mode.as_str() {
+            "native_chunk_streaming" => SttMode::NativeChunkStreaming {
+                chunk_ms: self.chunk_ms,
+                emits_eou_token: self.emits_native_eou,
+            },
+            "predictive_word_stream" => SttMode::PredictiveWordStream {
+                chunk_ms: self.chunk_ms,
+                lead_ms: self.lead_ms,
+                guess_words: self.guess_words,
+            },
+            _ => SttMode::EarlyPauseWindowed {
+                min_audio_ms: self.min_audio_ms,
+                max_window_ms: self.max_window_ms,
+                bucket_ms: if self.static_shape_buckets_ms.is_empty() {
+                    DEFAULT_STATIC_SHAPE_BUCKETS_MS.to_vec()
+                } else {
+                    self.static_shape_buckets_ms.clone()
+                },
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeVariantDescriptor {
+    pub variant_id: String,
+    pub backend: String,
+    #[serde(default)]
+    pub repo_id: String,
+    #[serde(default)]
+    pub spdx_license: String,
+    #[serde(default)]
+    pub quantization: String,
+    #[serde(default)]
+    pub local_cache_hints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SttEngineDescriptor {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub hf_repo_id: String,
+    #[serde(default)]
+    pub spdx_license: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub runtime_variants: Vec<RuntimeVariantDescriptor>,
+    #[serde(default)]
+    pub streaming_capability: StreamingCapability,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredModel {
+    pub engine_id: String,
+    pub variant_id: String,
+    pub backend: String,
+    pub quantization: String,
+    pub path: PathBuf,
+    pub authoritative_for_commit: bool,
+}
+
+/// CoreML ANE adapter descriptor for `moondream/parakeet-ultra` (`*.mlmodelc`).
+///
+/// Discovers compiled CoreML bundles on disk (`Encoder.mlmodelc`, `Decoder.mlmodelc`,
+/// `JointDecisionv3.mlmodelc`, `Preprocessor.mlmodelc`). When a Swift FluidAudio C-ABI/XPC
+/// bridge is not linked into this binary, cleanly delegates inference to an optional
+/// authoritative fallback adapter (e.g. INT8 ONNX `parakeet-tdt-0.6b-v3`) while reporting
+/// exact ANE artifact readiness.
+pub struct FluidAudioCoreMlAdapter {
+    pub engine_id: String,
+    pub variant_id: String,
+    pub model_dir: Option<PathBuf>,
+    pub streaming: StreamingCapability,
+    fallback: Option<Arc<dyn SttAdapter>>,
+}
+
+impl FluidAudioCoreMlAdapter {
+    pub fn new(
+        engine_id: String,
+        variant_id: String,
+        model_dir: Option<PathBuf>,
+        streaming: StreamingCapability,
+        fallback: Option<Arc<dyn SttAdapter>>,
+    ) -> Self {
+        Self {
+            engine_id,
+            variant_id,
+            model_dir,
+            streaming,
+            fallback,
+        }
+    }
+
+    pub fn discover_parakeet_ultra_dir() -> Option<PathBuf> {
+        if let Ok(env_dir) = std::env::var("XDIVE_PARAKEET_ULTRA_COREML_DIR") {
+            let p = PathBuf::from(env_dir.trim());
+            if is_valid_fluidaudio_coreml_dir(&p) {
+                return Some(p);
+            }
+        }
+        let home = home_dir();
+        let dir = home
+            .join("Library")
+            .join("Application Support")
+            .join("FluidAudio")
+            .join("Models")
+            .join("parakeet-ultra");
+        if is_valid_fluidaudio_coreml_dir(&dir) {
+            Some(dir)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn is_valid_fluidaudio_coreml_dir(dir: &Path) -> bool {
+    dir.join("Encoder.mlmodelc").is_dir()
+        && dir.join("Decoder.mlmodelc").is_dir()
+        && dir.join("JointDecisionv3.mlmodelc").is_dir()
+        && dir.join("Preprocessor.mlmodelc").is_dir()
+}
+
+impl SttAdapter for FluidAudioCoreMlAdapter {
+    fn engine_id(&self) -> &str {
+        &self.engine_id
+    }
+    fn variant_id(&self) -> &str {
+        &self.variant_id
+    }
+    fn backend(&self) -> &str {
+        "fluidaudio_coreml"
+    }
+    fn compute_unit(&self) -> &str {
+        "cpu_and_neural_engine"
+    }
+    fn authoritative_for_commit(&self) -> bool {
+        self.streaming.authoritative_for_commit
+    }
+    fn mode(&self) -> SttMode {
+        self.streaming.to_stt_mode()
+    }
+    fn feed_chunk(
+        &self,
+        pcm_16k: &[i16],
+        span_start: u64,
+        is_pause_tick: bool,
+        is_final: bool,
+    ) -> Result<Option<SttHypothesis>, String> {
+        if !is_pause_tick && !is_final {
+            return Ok(None);
+        }
+        let audio_ms = (pcm_16k.len() as u32).saturating_mul(1000) / 16_000;
+        if !is_final && audio_ms < self.streaming.min_audio_ms {
+            return Ok(None);
+        }
+        if let Some(ref fb) = self.fallback {
+            return fb.feed_chunk(pcm_16k, span_start, is_pause_tick, is_final);
+        }
+        Err("fluidaudio_coreml C-ABI bridge not linked in this build and no fallback ONNX adapter attached".to_string())
+    }
+    fn reset_utterance(&self) {
+        if let Some(ref fb) = self.fallback {
+            fb.reset_utterance();
+        }
+    }
+}
+
+/// ONNX Runtime TDT adapter preferring `parakeet-tdt-0.6b-v3-int8` (636 MB) over FP32 (2.37 GB).
+pub struct OnnxTdtAdapter {
+    pub engine_id: String,
+    pub variant_id: String,
+    pub model_dir: Option<PathBuf>,
+    pub streaming: StreamingCapability,
+    engine: RwLock<Option<Arc<ParakeetSttEngine>>>,
+}
+
+impl OnnxTdtAdapter {
+    pub fn new(
+        engine_id: String,
+        variant_id: String,
+        model_dir: Option<PathBuf>,
+        streaming: StreamingCapability,
+        engine: Option<Arc<ParakeetSttEngine>>,
+    ) -> Self {
+        Self {
+            engine_id,
+            variant_id,
+            model_dir,
+            streaming,
+            engine: RwLock::new(engine),
+        }
+    }
+
+    pub fn attach_engine(&self, engine: Arc<ParakeetSttEngine>) {
+        if let Ok(mut g) = self.engine.write() {
+            *g = Some(engine);
+        }
+    }
+
+    pub fn loaded_engine(&self) -> Option<Arc<ParakeetSttEngine>> {
+        self.engine.read().ok().and_then(|g| g.clone())
+    }
+
+    fn ensure_loaded(&self) -> Option<Arc<ParakeetSttEngine>> {
+        if let Some(existing) = self.loaded_engine() {
+            return Some(existing);
+        }
+        let dir = self.model_dir.clone().or_else(|| {
+            if self.engine_id.contains("parakeet") {
+                ParakeetSttEngine::discover_dir()
+            } else {
+                None
+            }
+        })?;
+        let _ = crate::voice::ensure_ort_initialized();
+        let loaded = ParakeetSttEngine::load(&dir).ok().map(Arc::new)?;
+        self.attach_engine(Arc::clone(&loaded));
+        Some(loaded)
+    }
+}
+
+impl SttAdapter for OnnxTdtAdapter {
+    fn engine_id(&self) -> &str {
+        &self.engine_id
+    }
+    fn variant_id(&self) -> &str {
+        &self.variant_id
+    }
+    fn backend(&self) -> &str {
+        "onnx_asr"
+    }
+    fn compute_unit(&self) -> &str {
+        &self.streaming.preferred_compute_unit
+    }
+    fn authoritative_for_commit(&self) -> bool {
+        self.streaming.authoritative_for_commit
+    }
+    fn mode(&self) -> SttMode {
+        self.streaming.to_stt_mode()
+    }
+    fn feed_chunk(
+        &self,
+        pcm_16k: &[i16],
+        span_start: u64,
+        is_pause_tick: bool,
+        is_final: bool,
+    ) -> Result<Option<SttHypothesis>, String> {
+        if !is_pause_tick && !is_final {
+            return Ok(None);
+        }
+        let audio_ms = (pcm_16k.len() as u32).saturating_mul(1000) / 16_000;
+        if !is_final && audio_ms < self.streaming.min_audio_ms {
+            return Ok(None);
+        }
+        let t0 = Instant::now();
+        let Some(engine) = self.ensure_loaded() else {
+            return Err(format!(
+                "onnx_asr model unavailable for engine '{}' variant '{}'",
+                self.engine_id, self.variant_id
+            ));
+        };
+        let res = engine.transcribe_16k(pcm_16k)?;
+        Ok(Some(SttHypothesis {
+            engine_id: self.engine_id.clone(),
+            variant_id: self.variant_id.clone(),
+            span_start_sample: span_start,
+            span_end_sample: span_start + pcm_16k.len() as u64,
+            text: res.text,
+            words: Vec::new(),
+            predicted_next: Vec::new(),
+            eou_prob: None,
+            is_stable: is_final || audio_ms >= self.streaming.min_audio_ms,
+            authoritative_for_commit: self.streaming.authoritative_for_commit,
+            latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        }))
+    }
+    fn reset_utterance(&self) {}
+}
+
+/// Descriptor-backed adapter for windowed seq2seq engines (`cohere-transcribe-2.0[-nano]`).
+pub struct CohereWindowAdapter {
+    pub engine_id: String,
+    pub variant_id: String,
+    pub backend: String,
+    pub model_path: Option<PathBuf>,
+    pub streaming: StreamingCapability,
+}
+
+impl SttAdapter for CohereWindowAdapter {
+    fn engine_id(&self) -> &str {
+        &self.engine_id
+    }
+    fn variant_id(&self) -> &str {
+        &self.variant_id
+    }
+    fn backend(&self) -> &str {
+        &self.backend
+    }
+    fn compute_unit(&self) -> &str {
+        &self.streaming.preferred_compute_unit
+    }
+    fn authoritative_for_commit(&self) -> bool {
+        self.streaming.authoritative_for_commit
+    }
+    fn mode(&self) -> SttMode {
+        self.streaming.to_stt_mode()
+    }
+    fn feed_chunk(
+        &self,
+        _pcm_16k: &[i16],
+        _span_start: u64,
+        is_pause_tick: bool,
+        is_final: bool,
+    ) -> Result<Option<SttHypothesis>, String> {
+        if !is_pause_tick && !is_final {
+            return Ok(None);
+        }
+        Err(format!(
+            "engine '{}' ({}) is registered cleanly but weights/runtime are not installed on disk",
+            self.engine_id, self.backend
+        ))
+    }
+    fn reset_utterance(&self) {}
+}
+
+/// Descriptor-backed adapter for native ergodic streaming engines (`moonshine-streaming-*`, MIT).
+pub struct MoonshineStreamingAdapter {
+    pub engine_id: String,
+    pub variant_id: String,
+    pub backend: String,
+    pub model_path: Option<PathBuf>,
+    pub streaming: StreamingCapability,
+}
+
+impl SttAdapter for MoonshineStreamingAdapter {
+    fn engine_id(&self) -> &str {
+        &self.engine_id
+    }
+    fn variant_id(&self) -> &str {
+        &self.variant_id
+    }
+    fn backend(&self) -> &str {
+        &self.backend
+    }
+    fn compute_unit(&self) -> &str {
+        &self.streaming.preferred_compute_unit
+    }
+    fn authoritative_for_commit(&self) -> bool {
+        self.streaming.authoritative_for_commit
+    }
+    fn mode(&self) -> SttMode {
+        SttMode::NativeChunkStreaming {
+            chunk_ms: self.streaming.chunk_ms,
+            emits_eou_token: self.streaming.emits_native_eou,
+        }
+    }
+    fn feed_chunk(
+        &self,
+        _pcm_16k: &[i16],
+        _span_start: u64,
+        _is_pause_tick: bool,
+        _is_final: bool,
+    ) -> Result<Option<SttHypothesis>, String> {
+        Err(format!(
+            "streaming engine '{}' ({}) is registered cleanly but weights/runtime are not installed on disk",
+            self.engine_id, self.backend
+        ))
+    }
+    fn reset_utterance(&self) {}
+}
+
+/// Predictive word-stream sidecar adapter (`earlybird-29m`, MIT, 16 MB).
+///
+/// **INVARIANT:** `authoritative_for_commit()` ALWAYS returns `false`.
+/// Earlybird has 32% WER at 10 dB chatter and 1.3–6 rewrites/word — it is strictly a
+/// speculative trigger / pre-warm sidecar, NEVER sole authoritative transcript truth.
+pub struct EarlybirdSidecarAdapter {
+    pub engine_id: String,
+    pub model_path: Option<PathBuf>,
+    pub chunk_ms: u32,
+    pub lead_ms: u32,
+    pub guess_words: u8,
+}
+
+impl EarlybirdSidecarAdapter {
+    pub fn discover() -> Self {
+        let home = home_dir();
+        let snaps = home
+            .join(".cache")
+            .join("huggingface")
+            .join("hub")
+            .join("models--sahilmahendrakar--Earlybird-29M")
+            .join("snapshots");
+        let model_path = fs::read_dir(snaps).ok().and_then(|rd| {
+            let mut dirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path().join("earlybird.safetensors"))
+                .filter(|p| p.is_file())
+                .collect();
+            dirs.sort();
+            dirs.pop()
+        });
+        Self {
+            engine_id: "earlybird-29m".to_string(),
+            model_path,
+            chunk_ms: 80,
+            lead_ms: 90,
+            guess_words: 2,
+        }
+    }
+
+    pub fn weights_present(&self) -> bool {
+        self.model_path.as_ref().map(|p| p.is_file()).unwrap_or(false)
+    }
+}
+
+impl SttAdapter for EarlybirdSidecarAdapter {
+    fn engine_id(&self) -> &str {
+        &self.engine_id
+    }
+    fn variant_id(&self) -> &str {
+        "safetensors_4bit_sidecar"
+    }
+    fn backend(&self) -> &str {
+        "earlybird_predictive"
+    }
+    fn compute_unit(&self) -> &str {
+        "cpu"
+    }
+    fn authoritative_for_commit(&self) -> bool {
+        // Hard invariant: Earlybird-29M is NEVER sole authoritative truth.
+        false
+    }
+    fn mode(&self) -> SttMode {
+        SttMode::PredictiveWordStream {
+            chunk_ms: self.chunk_ms,
+            lead_ms: self.lead_ms,
+            guess_words: self.guess_words,
+        }
+    }
+    fn feed_chunk(
+        &self,
+        _pcm_16k: &[i16],
+        _span_start: u64,
+        _is_pause_tick: bool,
+        _is_final: bool,
+    ) -> Result<Option<SttHypothesis>, String> {
+        if !self.weights_present() {
+            return Ok(None);
+        }
+        Err("earlybird-29m custom 4-bit safetensors requires one-time FP16/ONNX export for pure-Rust execution".to_string())
+    }
+    fn reset_utterance(&self) {}
+}
+
+struct RegistryState {
+    schema_version: u32,
+    license_policy: SttLicensePolicy,
+    role_defaults: HashMap<String, Vec<String>>,
+    fallback_engine_id: String,
+    active_role: String,
+    active_engine_id: String,
+    descriptors: Vec<SttEngineDescriptor>,
+    blocked_entries: Vec<(String, String)>,
+    adapters: HashMap<String, Arc<dyn SttAdapter>>,
+    discovered_models: Vec<DiscoveredModel>,
+    earlybird_sidecar: Option<Arc<EarlybirdSidecarAdapter>>,
+    source_path: Option<PathBuf>,
+    source_mtime: Option<SystemTime>,
+}
+
+/// Engine-agnostic Open-DATA registry of local STT engines with fail-closed SPDX policy
+/// and mtime-based hot-reload.
+pub struct SttRegistry {
+    inner: RwLock<RegistryState>,
+}
+
+impl SttRegistry {
+    pub fn load_from_roots(roots: &[PathBuf]) -> Self {
+        if let Some(path) = find_voice_engines_json(roots) {
+            if let Ok(reg) = Self::load_from_path(&path) {
+                return reg;
+            }
+        }
+        Self::load_from_json_str(Self::embedded_default_json())
+            .expect("embedded voice-engines.json defaults must always be valid")
+    }
+
+    pub fn load_from_path(path: &Path) -> Result<Self, String> {
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("read voice-engines.json {}: {e}", path.display()))?;
+        let mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
+        let reg = Self::load_from_json_str(&raw)?;
+        if let Ok(mut g) = reg.inner.write() {
+            g.source_path = Some(path.to_path_buf());
+            g.source_mtime = mtime;
+        }
+        Ok(reg)
+    }
+
+    pub fn load_from_json_str(json_str: &str) -> Result<Self, String> {
+        let val: Value =
+            serde_json::from_str(json_str).map_err(|e| format!("parse voice-engines.json: {e}"))?;
+        let state = build_registry_state(&val, None, None)?;
+        Ok(Self {
+            inner: RwLock::new(state),
+        })
+    }
+
+    /// Hot-reload `voice-engines.json` if its mtime changed on disk (zero Rust edits / zero restart).
+    pub fn reload_if_changed(&self) -> Result<bool, String> {
+        let (path, prev_mtime) = {
+            let g = self.inner.read().map_err(|_| "stt_registry lock poisoned")?;
+            (g.source_path.clone(), g.source_mtime)
+        };
+        let Some(path) = path else {
+            return Ok(false);
+        };
+        let cur_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if cur_mtime == prev_mtime {
+            return Ok(false);
+        }
+        let raw = fs::read_to_string(&path)
+            .map_err(|e| format!("reload voice-engines.json {}: {e}", path.display()))?;
+        let val: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("reparse voice-engines.json: {e}"))?;
+        let new_state = build_registry_state(&val, Some(path), cur_mtime)?;
+        let mut g = self.inner.write().map_err(|_| "stt_registry lock poisoned")?;
+        *g = new_state;
+        Ok(true)
+    }
+
+    pub fn schema_version(&self) -> u32 {
+        self.inner.read().map(|g| g.schema_version).unwrap_or(0)
+    }
+
+    pub fn active_engine_id(&self) -> String {
+        self.inner
+            .read()
+            .map(|g| g.active_engine_id.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn active_adapter(&self) -> Option<Arc<dyn SttAdapter>> {
+        let g = self.inner.read().ok()?;
+        g.adapters.get(&g.active_engine_id).cloned()
+    }
+
+    /// Returns the active adapter when authoritative, else the highest-priority installed
+    /// authoritative fallback adapter (never returns Earlybird or another non-authoritative sidecar).
+    pub fn authoritative_adapter_for_transcribe(&self) -> Option<Arc<dyn SttAdapter>> {
+        let g = self.inner.read().ok()?;
+        if let Some(a) = g.adapters.get(&g.active_engine_id) {
+            if a.authoritative_for_commit() {
+                return Some(Arc::clone(a));
+            }
+        }
+        if let Some(fb) = g.adapters.get(&g.fallback_engine_id) {
+            if fb.authoritative_for_commit() {
+                return Some(Arc::clone(fb));
+            }
+        }
+        g.descriptors
+            .iter()
+            .filter(|d| d.enabled && d.streaming_capability.authoritative_for_commit)
+            .find_map(|d| g.adapters.get(&d.id).cloned())
+    }
+
+    pub fn earlybird_sidecar(&self) -> Option<Arc<EarlybirdSidecarAdapter>> {
+        self.inner.read().ok().and_then(|g| g.earlybird_sidecar.clone())
+    }
+
+    /// Resolve a cached `ParakeetSttEngine` from any registered `onnx_asr` adapter if present.
+    pub fn parakeet_onnx_engine(&self) -> Option<Arc<ParakeetSttEngine>> {
+        let model_dir = {
+            let g = self.inner.read().ok()?;
+            g.discovered_models
+                .iter()
+                .find(|m| m.backend == "onnx_asr" && m.engine_id.contains("parakeet") && m.quantization.eq_ignore_ascii_case("int8"))
+                .or_else(|| g.discovered_models.iter().find(|m| m.backend == "onnx_asr" && m.engine_id.contains("parakeet")))
+                .map(|m| m.path.clone())
+        }
+        .or_else(ParakeetSttEngine::discover_dir)?;
+        let _ = crate::voice::ensure_ort_initialized();
+        ParakeetSttEngine::load(&model_dir).ok().map(Arc::new)
+    }
+
+    pub fn role_defaults(&self) -> HashMap<String, Vec<String>> {
+        self.inner
+            .read()
+            .map(|g| g.role_defaults.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn discovered_models(&self) -> Vec<DiscoveredModel> {
+        self.inner
+            .read()
+            .map(|g| g.discovered_models.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn blocked_entries(&self) -> Vec<(String, String)> {
+        self.inner
+            .read()
+            .map(|g| g.blocked_entries.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn validate_license(&self, repo_or_id: &str, spdx: &str) -> Result<(), String> {
+        let g = self
+            .inner
+            .read()
+            .map_err(|_| "stt_registry lock poisoned".to_string())?;
+        g.license_policy.validate(repo_or_id, spdx)
+    }
+
+    /// Switch the active engine at runtime (fail-closed SPDX validated; rejects sidecars for commit roles).
+    pub fn set_active_engine(&self, engine_id: &str) -> Result<(), String> {
+        let mut g = self
+            .inner
+            .write()
+            .map_err(|_| "stt_registry lock poisoned".to_string())?;
+        let Some(desc) = g.descriptors.iter().find(|d| d.id == engine_id).cloned() else {
+            return Err(format!("STT engine '{engine_id}' not admitted in registry (missing or blocked by license policy)"));
+        };
+        g.license_policy
+            .validate(if desc.hf_repo_id.is_empty() { &desc.id } else { &desc.hf_repo_id }, &desc.spdx_license)?;
+        if !desc.streaming_capability.authoritative_for_commit {
+            return Err(format!(
+                "engine '{engine_id}' is non-authoritative (sidecar only) and cannot be sole primary STT"
+            ));
+        }
+        g.active_engine_id = engine_id.to_string();
+        Ok(())
+    }
+
+    pub fn adapter_ids(&self) -> Vec<String> {
+        self.inner
+            .read()
+            .map(|g| g.descriptors.iter().map(|d| d.id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn readiness_json(&self) -> Value {
+        let Ok(g) = self.inner.read() else {
+            return json!({ "error": "stt_registry lock poisoned" });
+        };
+        let active = g.adapters.get(&g.active_engine_id);
+        let parakeet_ultra_dir = FluidAudioCoreMlAdapter::discover_parakeet_ultra_dir();
+        let parakeet_onnx_dir = ParakeetSttEngine::discover_dir();
+        let sidecar = g.earlybird_sidecar.as_ref();
+        json!({
+            "schema_version": g.schema_version,
+            "active_role": g.active_role,
+            "role_defaults": g.role_defaults,
+            "active_engine_id": g.active_engine_id,
+            "fallback_engine_id": g.fallback_engine_id,
+            "backend": active.map(|a| a.backend()),
+            "compute_unit": active.map(|a| a.compute_unit()),
+            "streaming_mode": active.map(|a| a.mode()),
+            "authoritative_for_commit": active.map(|a| a.authoritative_for_commit()).unwrap_or(false),
+            "license_enforcement": g.license_policy.enforcement,
+            "admitted_engines": g.descriptors.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
+            "blocked_engines": g.blocked_entries.iter().map(|(id, why)| json!({"id": id, "reason": why})).collect::<Vec<_>>(),
+            "parakeet_ultra_ane_ready": parakeet_ultra_dir.is_some(),
+            "parakeet_ultra_ane_dir": parakeet_ultra_dir.map(|p| p.display().to_string()),
+            "parakeet_onnx_ready": parakeet_onnx_dir.is_some(),
+            "parakeet_onnx_dir": parakeet_onnx_dir.map(|p| p.display().to_string()),
+            "discovered_models": g.discovered_models.iter().map(|m| json!({
+                "engine_id": m.engine_id,
+                "variant_id": m.variant_id,
+                "backend": m.backend,
+                "quantization": m.quantization,
+                "path": m.path.display().to_string(),
+                "authoritative_for_commit": m.authoritative_for_commit,
+            })).collect::<Vec<_>>(),
+            "earlybird_sidecar": {
+                "installed": sidecar.map(|s| s.weights_present()).unwrap_or(false),
+                "authoritative_for_commit": false,
+                "path": sidecar.and_then(|s| s.model_path.as_ref().map(|p| p.display().to_string())),
+            },
+            "source_path": g.source_path.as_ref().map(|p| p.display().to_string()),
+        })
+    }
+
+    /// Embedded safe default `voice-engines.json` v3 descriptor used if no disk copy is found.
+    pub fn embedded_default_json() -> &'static str {
+        r#"{
+  "schema_version": 3,
+  "stt_license_policy": {
+    "enforcement": "fail_closed_tier1_only",
+    "allowed_spdx": ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "CC-BY-4.0"],
+    "blocked_spdx_tokens": ["NC", "NONCOMMERCIAL", "GPL", "AGPL", "LGPL", "SSPL", "BSL", "FSL", "ALL-RIGHTS-RESERVED"],
+    "blocked_repo_patterns": ["Fritter-ASR/Fritter", "Infatoshi/phonon", "kareem-g/swooplet", "screenpipe/screenpipe"]
+  },
+  "stt_selection_policy": {
+    "role_defaults": {
+      "coordinator_fast_verbatim": ["parakeet-ultra", "parakeet-tdt-0.6b-v3", "cohere-transcribe-2.0-nano", "moonshine-streaming-small"],
+      "human_dictation_clean": ["cohere-transcribe-2.0-nano", "cohere-transcribe-2.0", "parakeet-ultra", "parakeet-tdt-0.6b-v3"]
+    },
+    "fallback_stt_engine_id": "parakeet-tdt-0.6b-v3"
+  },
+  "stt_engines": [
+    {
+      "id": "parakeet-ultra",
+      "display_name": "Parakeet Ultra (Moondream CC-BY-4.0 CoreML ANE)",
+      "hf_repo_id": "moondream/parakeet-ultra",
+      "spdx_license": "CC-BY-4.0",
+      "enabled": true,
+      "status": "installed_ready",
+      "streaming_capability": {
+        "mode": "early_pause_windowed",
+        "chunk_ms": 160,
+        "min_audio_ms": 320,
+        "max_window_ms": 12000,
+        "static_shape_buckets_ms": [2000, 4000, 8000, 12000],
+        "emits_native_eou": false,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "cpu_and_neural_engine"
+      },
+      "runtime_variants": [
+        {
+          "variant_id": "coreml_ane_fluidaudio",
+          "backend": "fluidaudio_coreml",
+          "repo_id": "moondream/parakeet-ultra",
+          "spdx_license": "CC-BY-4.0",
+          "quantization": "int8_ane",
+          "local_cache_hints": ["~/Library/Application Support/FluidAudio/Models/parakeet-ultra"]
+        }
+      ]
+    },
+    {
+      "id": "parakeet-tdt-0.6b-v3",
+      "display_name": "Parakeet TDT 0.6B v3 (INT8 ONNX)",
+      "hf_repo_id": "nvidia/parakeet-tdt-0.6b-v3",
+      "spdx_license": "CC-BY-4.0",
+      "enabled": true,
+      "status": "installed_ready",
+      "streaming_capability": {
+        "mode": "early_pause_windowed",
+        "chunk_ms": 160,
+        "min_audio_ms": 320,
+        "max_window_ms": 12000,
+        "static_shape_buckets_ms": [2000, 4000, 8000, 12000],
+        "emits_native_eou": false,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "cpu"
+      },
+      "runtime_variants": [
+        {
+          "variant_id": "onnx_int8",
+          "backend": "onnx_asr",
+          "repo_id": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+          "spdx_license": "CC-BY-4.0",
+          "quantization": "int8",
+          "local_cache_hints": ["~/Library/Application Support/xdive/models/parakeet-tdt-0.6b-v3-int8"]
+        },
+        {
+          "variant_id": "onnx_fp32",
+          "backend": "onnx_asr",
+          "repo_id": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+          "spdx_license": "CC-BY-4.0",
+          "quantization": "fp32",
+          "local_cache_hints": ["~/.cache/huggingface/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx"]
+        }
+      ]
+    },
+    {
+      "id": "cohere-transcribe-2.0-nano",
+      "display_name": "Cohere Transcribe 2.0 Nano (Apache-2.0)",
+      "hf_repo_id": "CohereLabs/cohere-transcribe-2.0-nano",
+      "spdx_license": "Apache-2.0",
+      "enabled": true,
+      "status": "available_downloadable",
+      "streaming_capability": {
+        "mode": "early_pause_windowed",
+        "chunk_ms": 200,
+        "min_audio_ms": 320,
+        "max_window_ms": 15000,
+        "static_shape_buckets_ms": [2000, 5000, 10000, 15000],
+        "emits_native_eou": false,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "cpu_and_neural_engine"
+      },
+      "runtime_variants": [
+        {
+          "variant_id": "coreml_ane",
+          "backend": "coreml",
+          "repo_id": "whispernotes/cohere-transcribe-2-nano-coreml",
+          "spdx_license": "Apache-2.0",
+          "quantization": "fp16_ane",
+          "local_cache_hints": ["~/.cache/huggingface/hub/models--whispernotes--cohere-transcribe-2-nano-coreml"]
+        }
+      ]
+    },
+    {
+      "id": "cohere-transcribe-2.0",
+      "display_name": "Cohere Transcribe 2.0 (2B Apache-2.0)",
+      "hf_repo_id": "CohereLabs/cohere-transcribe-2.0",
+      "spdx_license": "Apache-2.0",
+      "enabled": true,
+      "status": "available_downloadable",
+      "streaming_capability": {
+        "mode": "early_pause_windowed",
+        "chunk_ms": 200,
+        "min_audio_ms": 320,
+        "max_window_ms": 15000,
+        "static_shape_buckets_ms": [2000, 5000, 10000, 15000],
+        "emits_native_eou": false,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "metal"
+      },
+      "runtime_variants": [
+        {
+          "variant_id": "mlx",
+          "backend": "mlx_audio",
+          "repo_id": "CohereLabs/cohere-transcribe-2.0",
+          "spdx_license": "Apache-2.0",
+          "quantization": "bf16_or_4bit",
+          "local_cache_hints": ["~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0"]
+        }
+      ]
+    },
+    {
+      "id": "moonshine-streaming-small",
+      "display_name": "Moonshine Streaming Small (MIT)",
+      "hf_repo_id": "moonshine-ai/moonshine-streaming-small",
+      "spdx_license": "MIT",
+      "enabled": true,
+      "status": "available_downloadable",
+      "streaming_capability": {
+        "mode": "native_chunk_streaming",
+        "chunk_ms": 100,
+        "min_audio_ms": 160,
+        "max_window_ms": 15000,
+        "static_shape_buckets_ms": [2000, 5000, 10000, 15000],
+        "emits_native_eou": false,
+        "authoritative_for_commit": true,
+        "preferred_compute_unit": "cpu_and_neural_engine"
+      },
+      "runtime_variants": [
+        {
+          "variant_id": "coreml_ane",
+          "backend": "coreml",
+          "repo_id": "moonshine-ai/moonshine-streaming-small",
+          "spdx_license": "MIT",
+          "quantization": "fp16_ane",
+          "local_cache_hints": ["~/.cache/huggingface/hub/models--moonshine-ai--moonshine-streaming-small"]
+        }
+      ]
+    },
+    {
+      "id": "moonshine-streaming-tiny",
+      "display_name": "Moonshine Streaming Tiny (MIT)",
+      "hf_repo_id": "moonshine-ai/moonshine-streaming-tiny",
+      "spdx_license": "MIT",
+      "enabled": true,
+      "status": "available_downloadable",
+      "streaming_capability": {
+        "mode": "native_chunk_streaming",
+        "chunk_ms": 100,
+        "min_audio_ms": 160,
+        "max_window_ms": 10000,
+        "static_shape_buckets_ms": [2000, 5000, 10000],
+        "emits_native_eou": false,
+        "authoritative_for_commit": false,
+        "preferred_compute_unit": "cpu"
+      },
+      "runtime_variants": [
+        {
+          "variant_id": "onnx_cpu",
+          "backend": "onnx_asr",
+          "repo_id": "moonshine-ai/moonshine-streaming-tiny",
+          "spdx_license": "MIT",
+          "quantization": "int8",
+          "local_cache_hints": ["~/.cache/huggingface/hub/models--moonshine-ai--moonshine-streaming-tiny"]
+        }
+      ]
+    }
+  ],
+  "predictive_sidecars": [
+    {
+      "id": "earlybird-29m",
+      "hf_repo_id": "sahilmahendrakar/Earlybird-29M",
+      "file": "earlybird.safetensors",
+      "spdx_license": "MIT",
+      "backend": "earlybird_predictive",
+      "chunk_ms": 80,
+      "lead_ms": 90,
+      "guess_words": 2,
+      "authoritative_for_commit": false
+    }
+  ]
+}"#
+    }
+}
+
+fn build_registry_state(
+    val: &Value,
+    source_path: Option<PathBuf>,
+    source_mtime: Option<SystemTime>,
+) -> Result<RegistryState, String> {
+    let schema_version = val
+        .get("schema_version")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(2) as u32;
+    let license_policy = SttLicensePolicy::from_json(val.get("stt_license_policy"));
+
+    let mut role_defaults: HashMap<String, Vec<String>> = HashMap::new();
+    let mut fallback_engine_id = "parakeet-tdt-0.6b-v3".to_string();
+    let mut active_role = "coordinator_fast_verbatim".to_string();
+
+    if let Some(sel) = val.get("stt_selection_policy") {
+        if let Some(fb) = sel.get("fallback_stt_engine_id").and_then(|v| v.as_str()) {
+            if !fb.trim().is_empty() {
+                fallback_engine_id = fb.trim().to_string();
+            }
+        }
+        if let Some(role) = sel.get("active_role").and_then(|v| v.as_str()) {
+            if !role.trim().is_empty() {
+                active_role = role.trim().to_string();
+            }
+        }
+        if let Some(roles_obj) = sel.get("role_defaults").and_then(|v| v.as_object()) {
+            for (k, v) in roles_obj {
+                if let Some(arr) = v.as_array() {
+                    let ids: Vec<String> = arr
+                        .iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    role_defaults.insert(k.clone(), ids);
+                }
+            }
+        }
+    }
+
+    let mut descriptors = Vec::new();
+    let mut blocked_entries = Vec::new();
+    let mut discovered_models = Vec::new();
+
+    if let Some(engines) = val.get("stt_engines").and_then(|v| v.as_array()) {
+        for raw in engines {
+            let Ok(mut desc) = serde_json::from_value::<SttEngineDescriptor>(raw.clone()) else {
+                continue;
+            };
+            let check_target = if desc.hf_repo_id.is_empty() {
+                desc.id.clone()
+            } else {
+                desc.hf_repo_id.clone()
+            };
+            if let Err(why) = license_policy.validate(&check_target, &desc.spdx_license) {
+                blocked_entries.push((desc.id.clone(), why));
+                continue;
+            }
+            // Also validate each runtime variant fail-closed; drop non-compliant variants.
+            let mut valid_variants = Vec::new();
+            for var in desc.runtime_variants.drain(..) {
+                let v_repo = if var.repo_id.is_empty() {
+                    &check_target
+                } else {
+                    &var.repo_id
+                };
+                let v_spdx = if var.spdx_license.is_empty() {
+                    &desc.spdx_license
+                } else {
+                    &var.spdx_license
+                };
+                if let Err(why) = license_policy.validate(v_repo, v_spdx) {
+                    blocked_entries.push((format!("{}:{}", desc.id, var.variant_id), why));
+                    continue;
+                }
+                for hint in &var.local_cache_hints {
+                    let expanded = expand_tilde(hint);
+                    if expanded.exists() {
+                        discovered_models.push(DiscoveredModel {
+                            engine_id: desc.id.clone(),
+                            variant_id: var.variant_id.clone(),
+                            backend: var.backend.clone(),
+                            quantization: var.quantization.clone(),
+                            path: expanded,
+                            authoritative_for_commit: desc
+                                .streaming_capability
+                                .authoritative_for_commit,
+                        });
+                        break;
+                    }
+                }
+                valid_variants.push(var);
+            }
+            desc.runtime_variants = valid_variants;
+            // Infer streaming mode from family/id when reading legacy v2 files lacking `streaming_capability`.
+            if raw.get("streaming_capability").is_none() {
+                if desc.id.starts_with("moonshine-streaming") {
+                    desc.streaming_capability.mode = "native_chunk_streaming".to_string();
+                    desc.streaming_capability.chunk_ms = 100;
+                    desc.streaming_capability.min_audio_ms = 160;
+                    desc.streaming_capability.preferred_compute_unit =
+                        "cpu_and_neural_engine".to_string();
+                } else if desc.id == "parakeet-ultra" {
+                    desc.streaming_capability.preferred_compute_unit =
+                        "cpu_and_neural_engine".to_string();
+                }
+            }
+            descriptors.push(desc);
+        }
+    }
+
+    // Build adapters (ONNX fallback first so FluidAudioCoreMlAdapter can delegate cleanly if C-ABI unlinked).
+    let mut adapters: HashMap<String, Arc<dyn SttAdapter>> = HashMap::new();
+    let mut shared_onnx_fallback: Option<Arc<dyn SttAdapter>> = None;
+
+    for desc in &descriptors {
+        let Some(var) = pick_preferred_variant(&desc.runtime_variants, &discovered_models, &desc.id)
+        else {
+            continue;
+        };
+        if var.backend == "onnx_asr" && desc.id.contains("parakeet") {
+            let discovered = discovered_models
+                .iter()
+                .find(|m| m.engine_id == desc.id && m.variant_id == var.variant_id)
+                .map(|m| m.path.clone())
+                .or_else(ParakeetSttEngine::discover_dir);
+            let ad = Arc::new(OnnxTdtAdapter::new(
+                desc.id.clone(),
+                var.variant_id.clone(),
+                discovered,
+                desc.streaming_capability.clone(),
+                None,
+            ));
+            if shared_onnx_fallback.is_none() && desc.streaming_capability.authoritative_for_commit
+            {
+                shared_onnx_fallback = Some(ad.clone());
+            }
+            adapters.insert(desc.id.clone(), ad);
+        }
+    }
+
+    for desc in &descriptors {
+        if adapters.contains_key(&desc.id) {
+            continue;
+        }
+        let chosen = pick_preferred_variant(&desc.runtime_variants, &discovered_models, &desc.id);
+        let (variant_id, backend) = match chosen {
+            Some(v) => (v.variant_id.clone(), v.backend.clone()),
+            None => (
+                "default".to_string(),
+                desc.backend
+                    .clone()
+                    .unwrap_or_else(|| "onnx_asr".to_string()),
+            ),
+        };
+        let disc_path = discovered_models
+            .iter()
+            .find(|m| m.engine_id == desc.id && m.variant_id == variant_id)
+            .map(|m| m.path.clone());
+
+        let adapter: Arc<dyn SttAdapter> = if backend == "fluidaudio_coreml" {
+            let dir = disc_path
+                .filter(|p| is_valid_fluidaudio_coreml_dir(p))
+                .or_else(FluidAudioCoreMlAdapter::discover_parakeet_ultra_dir);
+            Arc::new(FluidAudioCoreMlAdapter::new(
+                desc.id.clone(),
+                variant_id,
+                dir,
+                desc.streaming_capability.clone(),
+                shared_onnx_fallback.clone(),
+            ))
+        } else if desc.id.starts_with("moonshine-streaming")
+            || desc.streaming_capability.mode == "native_chunk_streaming"
+        {
+            Arc::new(MoonshineStreamingAdapter {
+                engine_id: desc.id.clone(),
+                variant_id,
+                backend,
+                model_path: disc_path,
+                streaming: desc.streaming_capability.clone(),
+            })
+        } else if backend == "onnx_asr" {
+            Arc::new(OnnxTdtAdapter::new(
+                desc.id.clone(),
+                variant_id,
+                disc_path,
+                desc.streaming_capability.clone(),
+                None,
+            ))
+        } else {
+            Arc::new(CohereWindowAdapter {
+                engine_id: desc.id.clone(),
+                variant_id,
+                backend,
+                model_path: disc_path,
+                streaming: desc.streaming_capability.clone(),
+            })
+        };
+        adapters.insert(desc.id.clone(), adapter);
+    }
+
+    // Predictive sidecar (Earlybird-29M, MIT) — strictly non-authoritative!
+    let earlybird_sidecar = {
+        let mut sidecar = EarlybirdSidecarAdapter::discover();
+        if let Some(arr) = val.get("predictive_sidecars").and_then(|v| v.as_array()) {
+            for s in arr {
+                let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let repo = s.get("hf_repo_id").and_then(|v| v.as_str()).unwrap_or(id);
+                let spdx = s.get("spdx_license").and_then(|v| v.as_str()).unwrap_or("");
+                if let Err(why) = license_policy.validate(repo, spdx) {
+                    blocked_entries.push((id.to_string(), why));
+                    continue;
+                }
+                if id == "earlybird-29m" {
+                    if let Some(cm) = s.get("chunk_ms").and_then(|v| v.as_u64()) {
+                        sidecar.chunk_ms = cm as u32;
+                    }
+                    if let Some(lm) = s.get("lead_ms").and_then(|v| v.as_u64()) {
+                        sidecar.lead_ms = lm as u32;
+                    }
+                    if let Some(gw) = s.get("guess_words").and_then(|v| v.as_u64()) {
+                        sidecar.guess_words = gw as u8;
+                    }
+                }
+            }
+        }
+        Some(Arc::new(sidecar))
+    };
+
+    // Pick active engine from explicit `active_engine_id` or `role_defaults[active_role]`.
+    let explicit_active = val
+        .get("stt_selection_policy")
+        .and_then(|s| s.get("active_engine_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let active_engine_id = explicit_active
+        .filter(|id| {
+            descriptors
+                .iter()
+                .any(|d| d.id == *id && d.enabled && d.streaming_capability.authoritative_for_commit)
+        })
+        .map(String::from)
+        .or_else(|| {
+            role_defaults.get(&active_role).and_then(|prefs| {
+                prefs.iter().find_map(|id| {
+                    let exists = descriptors.iter().any(|d| {
+                        d.id == *id && d.enabled && d.streaming_capability.authoritative_for_commit
+                    });
+                    if exists { Some(id.clone()) } else { None }
+                })
+            })
+        })
+        .or_else(|| {
+            descriptors
+                .iter()
+                .find(|d| d.id == fallback_engine_id && d.enabled)
+                .map(|d| d.id.clone())
+        })
+        .or_else(|| {
+            descriptors
+                .iter()
+                .find(|d| d.enabled && d.streaming_capability.authoritative_for_commit)
+                .map(|d| d.id.clone())
+        })
+        .unwrap_or_else(|| fallback_engine_id.clone());
+
+    Ok(RegistryState {
+        schema_version,
+        license_policy,
+        role_defaults,
+        fallback_engine_id,
+        active_role,
+        active_engine_id,
+        descriptors,
+        blocked_entries,
+        adapters,
+        discovered_models,
+        earlybird_sidecar,
+        source_path,
+        source_mtime,
+    })
+}
+
+fn pick_preferred_variant<'a>(
+    variants: &'a [RuntimeVariantDescriptor],
+    discovered: &[DiscoveredModel],
+    engine_id: &str,
+) -> Option<&'a RuntimeVariantDescriptor> {
+    if variants.is_empty() {
+        return None;
+    }
+    // Prefer an on-disk discovered INT8 variant first, then any discovered variant, then INT8/ANE declared.
+    if let Some(v) = variants.iter().find(|v| {
+        v.quantization.eq_ignore_ascii_case("int8")
+            && discovered
+                .iter()
+                .any(|m| m.engine_id == engine_id && m.variant_id == v.variant_id)
+    }) {
+        return Some(v);
+    }
+    if let Some(v) = variants.iter().find(|v| {
+        discovered
+            .iter()
+            .any(|m| m.engine_id == engine_id && m.variant_id == v.variant_id)
+    }) {
+        return Some(v);
+    }
+    if let Some(v) = variants
+        .iter()
+        .find(|v| v.quantization.to_lowercase().contains("int8"))
+    {
+        return Some(v);
+    }
+    variants.first()
+}
+
+pub fn find_voice_engines_json(roots: &[PathBuf]) -> Option<PathBuf> {
+    if let Ok(env_p) = std::env::var("XDIVE_VOICE_ENGINES_JSON") {
+        let p = PathBuf::from(env_p.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for root in roots {
+        for rel in [
+            "tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
+            "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
+        ] {
+            let p = root.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn expand_tilde(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("~/") {
+        home_dir().join(rest)
+    } else if path == "~" {
+        home_dir()
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_voice_engines_json_and_blocks_nc_gpl_fsl_and_fritter_fail_closed() {
+        let hostile_json = r#"{
+          "schema_version": 3,
+          "stt_license_policy": {
+            "enforcement": "fail_closed_tier1_only",
+            "allowed_spdx": ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "CC-BY-4.0"],
+            "blocked_spdx_tokens": ["NC", "GPL", "AGPL", "LGPL", "SSPL", "BSL", "FSL", "ALL-RIGHTS-RESERVED"],
+            "blocked_repo_patterns": ["Fritter-ASR/Fritter", "Infatoshi/phonon"]
+          },
+          "stt_selection_policy": {
+            "role_defaults": {
+              "coordinator_fast_verbatim": ["bad-fritter", "bad-phonon", "parakeet-tdt-0.6b-v3"]
+            },
+            "fallback_stt_engine_id": "parakeet-tdt-0.6b-v3"
+          },
+          "stt_engines": [
+            { "id": "bad-fritter", "hf_repo_id": "Fritter-ASR/Fritter", "spdx_license": "MIT", "enabled": true },
+            { "id": "bad-phonon", "hf_repo_id": "Infatoshi/phonon", "spdx_license": "Apache-2.0", "enabled": true },
+            { "id": "bad-nc", "hf_repo_id": "org/nc-model", "spdx_license": "CC-BY-NC-4.0", "enabled": true },
+            { "id": "bad-gpl", "hf_repo_id": "org/gpl-model", "spdx_license": "GPL-3.0", "enabled": true },
+            { "id": "bad-lgpl", "hf_repo_id": "org/lgpl-model", "spdx_license": "LGPL-3.0", "enabled": true },
+            { "id": "bad-fsl", "hf_repo_id": "org/fsl-model", "spdx_license": "FSL-1.1-MIT", "enabled": true },
+            { "id": "bad-polyform", "hf_repo_id": "org/pf-model", "spdx_license": "PolyForm-Noncommercial-1.0.0", "enabled": true },
+            { "id": "bad-nvidia", "hf_repo_id": "nvidia/parakeet-realtime-eou-120m", "spdx_license": "NVIDIA-Open-Model-License", "enabled": true },
+            {
+              "id": "parakeet-tdt-0.6b-v3",
+              "hf_repo_id": "nvidia/parakeet-tdt-0.6b-v3",
+              "spdx_license": "CC-BY-4.0",
+              "enabled": true,
+              "streaming_capability": {
+                "mode": "early_pause_windowed",
+                "chunk_ms": 160,
+                "min_audio_ms": 320,
+                "max_window_ms": 12000,
+                "static_shape_buckets_ms": [2000, 4000, 8000, 12000],
+                "authoritative_for_commit": true,
+                "preferred_compute_unit": "cpu"
+              },
+              "runtime_variants": [
+                {
+                  "variant_id": "onnx_int8",
+                  "backend": "onnx_asr",
+                  "repo_id": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+                  "spdx_license": "CC-BY-4.0",
+                  "quantization": "int8",
+                  "local_cache_hints": ["~/Library/Application Support/xdive/models/parakeet-tdt-0.6b-v3-int8"]
+                }
+              ]
+            }
+          ]
+        }"#;
+
+        let reg = SttRegistry::load_from_json_str(hostile_json).unwrap();
+        let admitted = reg.adapter_ids();
+        assert_eq!(admitted, vec!["parakeet-tdt-0.6b-v3".to_string()]);
+        assert_eq!(reg.active_engine_id(), "parakeet-tdt-0.6b-v3");
+
+        let blocked_ids: Vec<String> = reg.blocked_entries().into_iter().map(|(id, _)| id).collect();
+        for expected in [
+            "bad-fritter",
+            "bad-phonon",
+            "bad-nc",
+            "bad-gpl",
+            "bad-lgpl",
+            "bad-fsl",
+            "bad-polyform",
+            "bad-nvidia",
+        ] {
+            assert!(
+                blocked_ids.iter().any(|id| id == expected),
+                "expected '{expected}' to be blocked fail-closed, got {blocked_ids:?}"
+            );
+        }
+
+        // Direct validator checks
+        assert!(reg.validate_license("Fritter-ASR/Fritter", "CC-BY-4.0").is_err());
+        assert!(reg.validate_license("Infatoshi/phonon", "MIT").is_err());
+        assert!(reg.validate_license("safe/repo", "CC-BY-NC-4.0").is_err());
+        assert!(reg.validate_license("safe/repo", "GPL-3.0-only").is_err());
+        assert!(reg.validate_license("safe/repo", "FSL-1.1-MIT").is_err());
+        assert!(reg.validate_license("safe/repo", "CC-BY-4.0").is_ok());
+        assert!(reg.validate_license("safe/repo", "Apache-2.0").is_ok());
+        assert!(reg.validate_license("safe/repo", "MIT").is_ok());
+
+        // Earlybird-29M sidecar invariant: NEVER sole authoritative truth.
+        let sidecar = reg.earlybird_sidecar().unwrap();
+        assert!(!sidecar.authoritative_for_commit());
+        assert!(matches!(sidecar.mode(), SttMode::PredictiveWordStream { .. }));
+    }
+
+    #[test]
+    fn swapping_active_engine_changes_mode_with_zero_code_change() {
+        let reg = SttRegistry::load_from_json_str(SttRegistry::embedded_default_json()).unwrap();
+        // Default active engine is parakeet-ultra (ANE EarlyPauseWindowed).
+        assert_eq!(reg.active_engine_id(), "parakeet-ultra");
+        let a1 = reg.active_adapter().unwrap();
+        assert_eq!(a1.backend(), "fluidaudio_coreml");
+        assert_eq!(a1.compute_unit(), "cpu_and_neural_engine");
+        assert!(matches!(a1.mode(), SttMode::EarlyPauseWindowed { .. }));
+
+        // Flip active engine to moonshine-streaming-small -> NativeChunkStreaming!
+        reg.set_active_engine("moonshine-streaming-small").unwrap();
+        assert_eq!(reg.active_engine_id(), "moonshine-streaming-small");
+        let a2 = reg.active_adapter().unwrap();
+        assert!(matches!(
+            a2.mode(),
+            SttMode::NativeChunkStreaming { chunk_ms: 100, .. }
+        ));
+
+        // Flip to parakeet-tdt-0.6b-v3 -> ONNX INT8 EarlyPauseWindowed!
+        reg.set_active_engine("parakeet-tdt-0.6b-v3").unwrap();
+        let a3 = reg.active_adapter().unwrap();
+        assert_eq!(a3.backend(), "onnx_asr");
+        assert_eq!(a3.variant_id(), "onnx_int8");
+
+        // Non-authoritative engine (moonshine-streaming-tiny) refused as primary STT.
+        assert!(reg.set_active_engine("moonshine-streaming-tiny").is_err());
+
+        // Hot-reload from JSON file on disk swaps engine without any code change.
+        let tmp_path = std::env::temp_dir().join(format!(
+            "xdive_voice_engines_test_{}.json",
+            std::process::id()
+        ));
+        let mut parsed: Value = serde_json::from_str(SttRegistry::embedded_default_json()).unwrap();
+        parsed["stt_selection_policy"]["active_engine_id"] = json!("parakeet-tdt-0.6b-v3");
+        fs::write(&tmp_path, serde_json::to_string(&parsed).unwrap()).unwrap();
+        let file_reg = SttRegistry::load_from_path(&tmp_path).unwrap();
+        assert_eq!(file_reg.active_engine_id(), "parakeet-tdt-0.6b-v3");
+        let _ = fs::remove_file(&tmp_path);
+    }
+}

@@ -1,0 +1,141 @@
+{
+  "_what": "Open DATA configuration for the ONE shared OBS-safe camera bus and selectable perception providers in tools/act-on-what-any-device-sees. Every modality (hands, eye gaze, blinks, face blendshapes, head motion, silent-speech lip-reading) subscribes to this single AVCaptureSession frame bus with zero webcam lock fights and zero closed enums.",
+  "schema": "trillion.camera-bus.v1",
+  "camera_bus": {
+    "preferred_device_uid": null,
+    "fallback_to_builtin": true,
+    "exclude_device_patterns": [
+      "OBS Virtual",
+      "Cam Link",
+      "Elgato",
+      "Sony",
+      "Canon EOS",
+      "Blackmagic",
+      "NDI",
+      "Virtual Camera",
+      "Snap Camera",
+      "mmhmm"
+    ],
+    "resolution": {
+      "width": 640,
+      "height": 480
+    },
+    "pixel_format": "420v",
+    "fps_active": 30,
+    "fps_idle": 15,
+    "idle_after_ms": 8000,
+    "stop_camera_when_zero_subscribers": true,
+    "release_timeout_ms": 150
+  },
+  "active_providers": {
+    "eye": "mediapipe_coreml",
+    "face": "mediapipe_coreml",
+    "head": "mediapipe_coreml",
+    "hand": "hybrid_vision_mediapipe",
+    "lip": "mediapipe_coreml",
+    "sound": "live_audio_dsp_rust"
+  },
+  "providers": {
+    "mediapipe_coreml": {
+      "kind": "camera_ml",
+      "runtime": "coreml_fp16",
+      "license": "Apache-2.0",
+      "models": [
+        "face_landmarker.task",
+        "gesture_recognizer.task"
+      ],
+      "emits_modalities": ["eye", "face", "head", "hand", "lip"],
+      "single_thread_metal_safe": true,
+      "target_latency_ms": 14.0
+    },
+    "hybrid_vision_mediapipe": {
+      "kind": "camera_ml",
+      "runtime": "hybrid_coreml_vision",
+      "license": "Apache-2.0",
+      "models": [
+        "face_landmarker.task",
+        "VNDetectHumanHandPoseRequest.rev1"
+      ],
+      "emits_modalities": ["eye", "face", "head", "hand", "lip"],
+      "single_thread_metal_safe": true,
+      "target_latency_ms": 10.0
+    },
+    "apple_vision_native": {
+      "kind": "camera_ml",
+      "runtime": "apple_vision_rev3",
+      "license": "Apple-System",
+      "models": [
+        "VNDetectFaceLandmarksRequest.rev3",
+        "VNDetectHumanHandPoseRequest.rev1"
+      ],
+      "emits_modalities": ["eye", "head", "hand"],
+      "single_thread_metal_safe": true,
+      "target_latency_ms": 11.0
+    },
+    "airpods_imu_head": {
+      "kind": "headphone_imu",
+      "runtime": "cm_headphone_motion",
+      "license": "MIT",
+      "models": [],
+      "emits_modalities": ["head"],
+      "single_thread_metal_safe": true,
+      "target_latency_ms": 1.0
+    },
+    "live_audio_dsp_rust": {
+      "kind": "audio_dsp",
+      "runtime": "liblive_audio_dsp_dylib",
+      "license": "MIT",
+      "models": [],
+      "emits_modalities": ["sound"],
+      "single_thread_metal_safe": true,
+      "target_latency_ms": 1.0
+    }
+  },
+  "calibration": {
+    "default_calibrator_kind": "ridge_poly2_headpose",
+    "default_pattern": "5pt_quick",
+    "storage_relative_home_path": ".xdive/gaze-calibration.json",
+    "json_only": true,
+    "allow_pickle": false,
+    "patterns": {
+      "5pt_quick": {
+        "label": "5-Point Quick (5s)",
+        "duration_s": 5.0,
+        "points": [
+          [0.50, 0.50],
+          [0.12, 0.14],
+          [0.88, 0.14],
+          [0.88, 0.86],
+          [0.12, 0.86]
+        ],
+        "motion_dots": []
+      },
+      "9pt_standard": {
+        "label": "9-Point Standard (9s)",
+        "duration_s": 9.0,
+        "points": [
+          [0.10, 0.10], [0.50, 0.10], [0.90, 0.10],
+          [0.10, 0.50], [0.50, 0.50], [0.90, 0.50],
+          [0.10, 0.90], [0.50, 0.90], [0.90, 0.90]
+        ],
+        "motion_dots": []
+      },
+      "13pt_plus_3motion_logo_cv": {
+        "label": "13-Point + Head Motion (LOGO-CV)",
+        "duration_s": 18.0,
+        "points": [
+          [0.10, 0.10], [0.50, 0.10], [0.90, 0.10],
+          [0.30, 0.30], [0.70, 0.30],
+          [0.10, 0.50], [0.50, 0.50], [0.90, 0.50],
+          [0.30, 0.70], [0.70, 0.70],
+          [0.10, 0.90], [0.50, 0.90], [0.90, 0.90]
+        ],
+        "motion_dots": [
+          [0.50, 0.50],
+          [0.25, 0.50],
+          [0.75, 0.50]
+        ]
+      }
+    }
+  }
+}

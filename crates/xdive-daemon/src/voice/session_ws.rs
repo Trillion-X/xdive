@@ -1,0 +1,3025 @@
+//! Native Rust `/v1/session` WebSocket server implementing the full `Protocol.swift`
+//! v1 wire contract (`Envelope` text frames + `MediaFrame` binary PCM16/JPEG frames +
+//! mutual HMAC-SHA256 `owner_proof` + bounded 2-lane priority writer + live ONNX &
+//! Open-DATA Realtime Multimodal Transport pipeline).
+
+#[path = "../realtime/mod.rs"]
+pub mod realtime;
+
+use crate::state::{constant_time_eq, now_epoch_ms, DaemonState, DAEMON_NAME, DAEMON_VERSION};
+use crate::voice::audio_capture::{AudioCapturePipeline, EarlyPauseTick, MediaFrame, MediaKind, VadEvent};
+use crate::voice::clause_fsm::{
+    normalize_tokens, ClauseBoundaryFsm, ClauseFsmAction, ClauseFsmConfig, RollbackOutcome,
+    SessionSpeculativeLedger,
+};
+use crate::voice::ring_buffer::SMART_TURN_WINDOW_SAMPLES;
+use crate::voice::turn_pipeline::route_voice_turn;
+use crate::ws::{owner_proof, read_ws_frame_ex, send_ws_close, write_ws_frame, WsFrameEx};
+use coordinate_tools_and_turns::TurnCancelToken;
+use realtime::{
+    default_transport_registry, resolve_active_stt_engine_id, AudioChunk, AudioRing,
+    EnvCredentialProvider, LatestFrameMailbox, LiveToolSpec, RealtimeEvent, RealtimeTransport,
+    ToolWorkerPool, TransportCatalog, TxWakeup, VideoFrame,
+};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io;
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+static NEXT_EVT_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_TURN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Default)]
+struct PendingContinuation {
+    session_id: String,
+    text: String,
+    gen: u64,
+}
+
+static PENDING_CONTINUATION: std::sync::OnceLock<(Mutex<PendingContinuation>, Condvar)> =
+    std::sync::OnceLock::new();
+
+fn pending_continuation() -> &'static (Mutex<PendingContinuation>, Condvar) {
+    PENDING_CONTINUATION.get_or_init(|| (Mutex::new(PendingContinuation::default()), Condvar::new()))
+}
+
+enum SlotState<T> {
+    Pending { epoch: u64 },
+    Ready { epoch: u64, item: T },
+    Skipped,
+}
+
+struct TurnQueueInner<T> {
+    next_seq: u64,
+    next_dispatch_seq: u64,
+    cancel_epoch: u64,
+    closed: bool,
+    slots: BTreeMap<u64, SlotState<T>>,
+}
+
+/// Strictly ordered per-session FIFO turn queue with explicit interrupt superseding.
+/// - Typed turns (`enqueue_immediate`) and audio turns (`reserve` -> `resolve`) ALWAYS execute
+///   in exact arrival order (`1 -> 2 -> 3 -> 4`) with zero silent drops or thread-race reordering.
+/// - Explicit interrupts (`interrupt_older_turns`) bump `cancel_epoch` and drop stale older queued
+///   slots while allowing subsequent turns to proceed cleanly in FIFO order.
+struct SessionTurnQueue<T> {
+    inner: Mutex<TurnQueueInner<T>>,
+    cvar: Condvar,
+}
+
+impl<T> SessionTurnQueue<T> {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(TurnQueueInner {
+                next_seq: 1,
+                next_dispatch_seq: 1,
+                cancel_epoch: 0,
+                closed: false,
+                slots: BTreeMap::new(),
+            }),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn enqueue_immediate(&self, item: T) -> (u64, u64) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = g.next_seq;
+        g.next_seq += 1;
+        let epoch = g.cancel_epoch;
+        g.slots.insert(seq, SlotState::Ready { epoch, item });
+        self.cvar.notify_all();
+        (seq, epoch)
+    }
+
+    fn reserve(self: &Arc<Self>) -> SeqTicket<T> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = g.next_seq;
+        g.next_seq += 1;
+        let epoch = g.cancel_epoch;
+        g.slots.insert(seq, SlotState::Pending { epoch });
+        SeqTicket {
+            queue: Arc::clone(self),
+            seq,
+            epoch,
+            finished: false,
+        }
+    }
+
+    fn resolve_seq(&self, seq: u64, epoch: u64, item: Option<T>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let cur_epoch = g.cancel_epoch;
+        if let Some(slot) = g.slots.get_mut(&seq) {
+            match item {
+                Some(v) if epoch >= cur_epoch => {
+                    *slot = SlotState::Ready { epoch, item: v };
+                }
+                _ => {
+                    *slot = SlotState::Skipped;
+                }
+            }
+        }
+        self.cvar.notify_all();
+    }
+
+    /// Bump epoch and mark all older pending/ready turns as skipped so explicit barge-in / stop
+    /// never executes stale pre-interrupt turns.
+    fn interrupt_older_turns(&self) -> u64 {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.cancel_epoch += 1;
+        let cur = g.cancel_epoch;
+        for slot in g.slots.values_mut() {
+            let stale = match slot {
+                SlotState::Pending { epoch } | SlotState::Ready { epoch, .. } => *epoch < cur,
+                SlotState::Skipped => false,
+            };
+            if stale {
+                *slot = SlotState::Skipped;
+            }
+        }
+        self.cvar.notify_all();
+        cur
+    }
+
+    fn close(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.closed = true;
+        self.cvar.notify_all();
+    }
+
+    fn pop_next_ready(&self) -> Option<T> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            while let Some(slot) = g.slots.get(&g.next_dispatch_seq) {
+                match slot {
+                    SlotState::Skipped => {
+                        let k = g.next_dispatch_seq;
+                        g.slots.remove(&k);
+                        g.next_dispatch_seq += 1;
+                    }
+                    SlotState::Ready { epoch, .. } => {
+                        let k = g.next_dispatch_seq;
+                        let cur_epoch = g.cancel_epoch;
+                        let is_stale = *epoch < cur_epoch;
+                        let removed = g.slots.remove(&k);
+                        g.next_dispatch_seq += 1;
+                        if !is_stale {
+                            if let Some(SlotState::Ready { item, .. }) = removed {
+                                return Some(item);
+                            }
+                        }
+                    }
+                    SlotState::Pending { .. } => break,
+                }
+            }
+            if g.closed {
+                return None;
+            }
+            g = self.cvar.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// RAII ticket for an in-flight audio STT/gate turn; automatically marks the slot skipped on drop
+/// so an early return or error never stalls subsequent queued turns.
+struct SeqTicket<T> {
+    queue: Arc<SessionTurnQueue<T>>,
+    seq: u64,
+    epoch: u64,
+    finished: bool,
+}
+
+impl<T> SeqTicket<T> {
+    fn resolve(mut self, item: T) {
+        self.finished = true;
+        self.queue.resolve_seq(self.seq, self.epoch, Some(item));
+    }
+
+    fn skip(mut self) {
+        self.finished = true;
+        self.queue.resolve_seq(self.seq, self.epoch, None);
+    }
+}
+
+impl<T> Drop for SeqTicket<T> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.queue.resolve_seq(self.seq, self.epoch, None);
+        }
+    }
+}
+
+struct QueuedTurn {
+    session_id: String,
+    voice_override: Option<String>,
+    synthesize_only_tts: bool,
+    text: String,
+    turn_id: u64,
+    vad_end_ms: u64,
+    stt_ms: f64,
+    gate_ms: f64,
+    gate_score: f64,
+    t_pipeline: Instant,
+}
+
+fn build_agents_payload(actors: &Value) -> Value {
+    let arr = actors
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|a| {
+                    let id = a.get("id").and_then(|v| v.as_str())?;
+                    let name = a
+                        .get("name")
+                        .or_else(|| a.get("chosen"))
+                        .or_else(|| a.get("given"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(id);
+                    let kind = a
+                        .get("provider")
+                        .or_else(|| a.get("kind"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("ai");
+                    let seat_key = a
+                        .get("seat_key")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(id);
+                    let voice = a.get("voice").and_then(|v| v.as_str()).unwrap_or("");
+                    Some(json!({
+                        "id": id,
+                        "name": name,
+                        "kind": kind,
+                        "seat": {
+                            "key": seat_key,
+                            "name": name,
+                            "voice": voice,
+                        }
+                    }))
+                })
+                .collect::<Vec<Value>>()
+        })
+        .unwrap_or_default();
+    Value::Array(arr)
+}
+
+const DEFAULT_RESUME_PHRASES: &[&str] = &["xdive listen", "unmute", "wake up"];
+const SESSION_CONTROL_QUEUE_CAP: usize = 256;
+const SESSION_AUDIO_RING_CAP: usize = 64;
+const SESSION_TOOL_WORKERS: usize = 8;
+
+enum OutboundWs {
+    Text(String),
+    #[allow(dead_code)]
+    Binary(Vec<u8>),
+    Pong(Vec<u8>),
+    Ping(Vec<u8>),
+    Close(u16, String),
+}
+
+/// Bounded 2-lane priority outbound writer handle (`Pattern 7`, `Pattern 20`, `Pattern 60`):
+/// - Lane 1: `control` (`sync_channel(256)` — envelopes, cancel, pong, close; never stalls behind audio)
+/// - Lane 2: `audio_out` (`AudioRing(64)` drop-oldest tagged with `playback_gen: AtomicU64` for O(1) barge-in flush)
+#[derive(Clone)]
+struct SessionOutboundTx {
+    control: mpsc::SyncSender<OutboundWs>,
+    audio_out: Arc<AudioRing>,
+    playback_gen: Arc<AtomicU64>,
+    wakeup: Arc<TxWakeup>,
+    closed: Arc<AtomicBool>,
+}
+
+struct SessionOutboundRx {
+    control: mpsc::Receiver<OutboundWs>,
+    audio_out: Arc<AudioRing>,
+    playback_gen: Arc<AtomicU64>,
+    wakeup: Arc<TxWakeup>,
+    closed: Arc<AtomicBool>,
+}
+
+impl SessionOutboundTx {
+    fn new_pair(control_cap: usize, audio_cap: usize) -> (Self, SessionOutboundRx) {
+        let wakeup = Arc::new(TxWakeup::new());
+        let (ctrl_tx, ctrl_rx) = mpsc::sync_channel::<OutboundWs>(control_cap.max(8));
+        let audio_out = Arc::new(AudioRing::new(audio_cap.max(1), 0, Arc::clone(&wakeup)));
+        let playback_gen = Arc::new(AtomicU64::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        (
+            Self {
+                control: ctrl_tx,
+                audio_out: Arc::clone(&audio_out),
+                playback_gen: Arc::clone(&playback_gen),
+                wakeup: Arc::clone(&wakeup),
+                closed: Arc::clone(&closed),
+            },
+            SessionOutboundRx {
+                control: ctrl_rx,
+                audio_out,
+                playback_gen,
+                wakeup,
+                closed,
+            },
+        )
+    }
+
+    fn send(&self, msg: OutboundWs) -> Result<(), ()> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(());
+        }
+        let res = self.control.try_send(msg).map_err(|_| ());
+        self.wakeup.notify();
+        res
+    }
+
+    fn push_audio_out(&self, pcm16_le: Vec<u8>, sample_rate_hz: u32, seq: u64) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let g = self.playback_gen.load(Ordering::Acquire);
+        self.audio_out
+            .push_drop_oldest(AudioChunk::new(pcm16_le, sample_rate_hz, seq).with_generation(g));
+    }
+
+    fn bump_playback_gen(&self) -> u64 {
+        let next = self.playback_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        self.audio_out.flush_below_gen(next);
+        self.wakeup.notify();
+        next
+    }
+
+    fn close_writer(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.wakeup.notify();
+    }
+}
+
+fn next_event_id() -> String {
+    let seq = NEXT_EVT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ms = (now_epoch_ms() as u64) & 0xffff_ffff_ffff;
+    format!("evt_{ms:012x}{seq:08x}")
+}
+
+fn make_envelope(
+    msg_type: &str,
+    session_id: Option<&str>,
+    ts: f64,
+    data: Value,
+) -> Value {
+    let mut obj = Map::new();
+    obj.insert("type".to_string(), Value::String(msg_type.to_string()));
+    obj.insert("id".to_string(), Value::String(next_event_id()));
+    if let Some(sid) = session_id {
+        obj.insert("session".to_string(), Value::String(sid.to_string()));
+    }
+    obj.insert("ts".to_string(), json!(ts));
+    obj.insert("data".to_string(), data);
+    Value::Object(obj)
+}
+
+fn send_envelope(
+    tx: &SessionOutboundTx,
+    msg_type: &str,
+    session_id: Option<&str>,
+    started: Instant,
+    data: Value,
+) {
+    let env = make_envelope(msg_type, session_id, started.elapsed().as_secs_f64(), data);
+    if let Ok(s) = serde_json::to_string(&env) {
+        let _ = tx.send(OutboundWs::Text(s));
+    }
+}
+
+fn send_raw_json(tx: &SessionOutboundTx, val: &Value) {
+    if let Ok(s) = serde_json::to_string(val) {
+        let _ = tx.send(OutboundWs::Text(s));
+    }
+}
+
+struct SessionRuntimeState {
+    session_id: String,
+    session_open: bool,
+    is_owner: bool,
+    mic_state: String,
+    input_sample_rate: u32,
+    live_on: bool,
+    live_provider: Option<String>,
+    live_adapter_id: Option<String>,
+    live_transport: Option<Arc<dyn RealtimeTransport>>,
+    live_cancel: TurnCancelToken,
+    tool_pool: Arc<ToolWorkerPool>,
+    frame_mailbox: Arc<LatestFrameMailbox>,
+    audio_seq: u64,
+    mode: String,
+    target_app: Option<String>,
+    frontmost_app: Option<String>,
+    last_frame_seq: u32,
+    voice_override: Option<String>,
+    synthesize_only_tts: bool,
+    clock_offset_s: Option<f64>,
+    tasks: HashMap<String, Value>,
+    active_utterance_epoch: Arc<AtomicU64>,
+    clause_fsm: Arc<Mutex<ClauseBoundaryFsm>>,
+    spec_ledger: Arc<Mutex<SessionSpeculativeLedger>>,
+    early_pause_busy: Arc<AtomicBool>,
+}
+
+/// Entrypoint called by `ws.rs` after RFC 6455 HTTP 101 upgrade on `/v1/session`.
+pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
+    let started = Instant::now();
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let Ok(mut writer_stream) = stream.try_clone() else {
+        return;
+    };
+    let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+    let (rpc_tx, rpc_rx) = mpsc::channel::<String>();
+
+    // Forward computer_rpc outbound JSON envelopes onto the bounded priority WS writer.
+    let tx_rpc_bridge = tx.clone();
+    let rpc_bridge_handle = thread::Builder::new()
+        .name("xdive-session-rpc-bridge".to_string())
+        .spawn(move || {
+            while let Ok(frame_json) = rpc_rx.recv() {
+                if tx_rpc_bridge.send(OutboundWs::Text(frame_json)).is_err() {
+                    break;
+                }
+            }
+        });
+
+    // Dedicated bounded 2-lane priority writer thread (Pattern 60):
+    // Control lane always preempts AudioOut ring; stale audio invalidated in O(1) via playback_gen.
+    let writer_handle = thread::Builder::new()
+        .name("xdive-session-ws-tx".to_string())
+        .spawn(move || {
+            let mut audio_out_seq = 0u32;
+            loop {
+                let mut did_work = false;
+                // Lane 1: Control (reliable, highest priority)
+                while let Ok(msg) = rx.control.try_recv() {
+                    did_work = true;
+                    let res = match msg {
+                        OutboundWs::Text(s) => write_ws_frame(&mut writer_stream, 0x1, s.as_bytes()),
+                        OutboundWs::Binary(b) => write_ws_frame(&mut writer_stream, 0x2, &b),
+                        OutboundWs::Pong(p) => write_ws_frame(&mut writer_stream, 0xA, &p),
+                        OutboundWs::Ping(p) => write_ws_frame(&mut writer_stream, 0x9, &p),
+                        OutboundWs::Close(code, reason) => {
+                            let _ = send_ws_close(&mut writer_stream, code, &reason);
+                            rx.closed.store(true, Ordering::Release);
+                            return;
+                        }
+                    };
+                    if res.is_err() {
+                        rx.closed.store(true, Ordering::Release);
+                        return;
+                    }
+                }
+                // Lane 2: AudioOut ring (drop-oldest, fresh playback_gen only)
+                let cur_gen = rx.playback_gen.load(Ordering::Acquire);
+                if let Some(chunk) = rx.audio_out.pop_fresh(cur_gen) {
+                    audio_out_seq = audio_out_seq.wrapping_add(1);
+                    let mf = MediaFrame {
+                        kind: MediaKind::Pcm16,
+                        ts: started.elapsed().as_secs_f64(),
+                        seq: audio_out_seq,
+                        payload: chunk.pcm16_le,
+                    };
+                    if write_ws_frame(&mut writer_stream, 0x2, &mf.encode()).is_err() {
+                        rx.closed.store(true, Ordering::Release);
+                        return;
+                    }
+                    continue;
+                }
+                if rx.closed.load(Ordering::Acquire) {
+                    break;
+                }
+                if !did_work {
+                    let seen = rx.wakeup.current();
+                    let _ = rx.wakeup.wait_timeout(seen, Duration::from_millis(250));
+                }
+            }
+        });
+
+    let voice_rt = state.voice_runtime();
+    let profile = voice_rt.turn_profile();
+    let tts_playing = Arc::new(AtomicBool::new(false));
+    let barge_in_cancel = Arc::new(AtomicBool::new(false));
+    let mic_paused = Arc::new(AtomicBool::new(false));
+    let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+    // Single per-session FIFO turn executor so rapid sequential messages (1, 2, 3, 4) ALWAYS run
+    // in exact arrival order without silently superseding or dropping earlier messages.
+    let turn_worker_handle = {
+        let queue_bg = Arc::clone(&turn_queue);
+        let state_bg = Arc::clone(&state);
+        let tts_bg = Arc::clone(&tts_playing);
+        let cancel_bg = Arc::clone(&barge_in_cancel);
+        let mic_paused_bg = Arc::clone(&mic_paused);
+        let tx_bg = tx.clone();
+        thread::Builder::new()
+            .name("xdive-session-turn-worker".to_string())
+            .spawn(move || {
+                while let Some(job) = queue_bg.pop_next_ready() {
+                    run_routed_reply(
+                        &state_bg,
+                        &job.session_id,
+                        job.voice_override.as_deref(),
+                        job.synthesize_only_tts,
+                        &job.text,
+                        job.turn_id,
+                        job.vad_end_ms,
+                        job.stt_ms,
+                        job.gate_ms,
+                        job.gate_score,
+                        job.t_pipeline,
+                        &tts_bg,
+                        &cancel_bg,
+                        &mic_paused_bg,
+                        &tx_bg,
+                        started,
+                    );
+                }
+            })
+    };
+    // Swift `Audio.swift` captures and sends 24 kHz mono PCM16 frames by default (without
+    // sending `sample_rate` in `session.create`); explicit `sample_rate` overrides this.
+    let mut audio_cap = AudioCapturePipeline::new(
+        24_000,
+        profile.vad_min_hangover_ms,
+        voice_rt.silero_model(),
+        Arc::clone(&tts_playing),
+        Arc::clone(&barge_in_cancel),
+    );
+    audio_cap.set_tts_echo(Arc::clone(state.tts_echo()));
+    audio_cap.set_early_pause_ticks_ms(profile.early_pause_ticks_ms.clone());
+
+    let session_cancel = TurnCancelToken::new();
+    let clause_fsm_cfg = ClauseFsmConfig {
+        early_pause_ticks_ms: profile.early_pause_ticks_ms.clone(),
+        clause_smart_turn_threshold: profile.clause_smart_turn_threshold,
+        turn_release_smart_turn_threshold: profile.turn_release_smart_turn_threshold,
+        silence_floor_ms: profile.turn_release_silence_floor_ms,
+        hangover_ms: profile.turn_release_hangover_ms,
+        ..ClauseFsmConfig::default()
+    };
+    let tool_pool = Arc::new(ToolWorkerPool::new(
+        SESSION_TOOL_WORKERS,
+        128,
+        vec!["act".to_string(), "draw".to_string()],
+        session_cancel.clone(),
+    ));
+    let frame_mailbox = Arc::new(LatestFrameMailbox::new(Arc::new(TxWakeup::new())));
+
+    let mut sess = SessionRuntimeState {
+        session_id: format!("rust-sess-{}", now_epoch_ms()),
+        session_open: false,
+        is_owner: false,
+        mic_state: "open".to_string(),
+        input_sample_rate: 24_000,
+        live_on: false,
+        live_provider: None,
+        live_adapter_id: None,
+        live_transport: None,
+        live_cancel: session_cancel.clone(),
+        tool_pool,
+        frame_mailbox,
+        audio_seq: 0,
+        mode: "background".to_string(),
+        target_app: None,
+        frontmost_app: None,
+        last_frame_seq: 0,
+        voice_override: None,
+        synthesize_only_tts: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
+        clock_offset_s: None,
+        tasks: HashMap::new(),
+        active_utterance_epoch: Arc::new(AtomicU64::new(0)),
+        clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(clause_fsm_cfg))),
+        spec_ledger: Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel))),
+        early_pause_busy: Arc::new(AtomicBool::new(false)),
+    };
+
+    voice_rt.register_session(&sess.session_id);
+
+    let tx_actors_poll = tx.clone();
+    let state_actors_poll = Arc::clone(&state);
+    let stop_actors_poll = Arc::new(AtomicBool::new(false));
+    let stop_actors_poll_bg = Arc::clone(&stop_actors_poll);
+    let actors_poll_handle = thread::Builder::new()
+        .name("xdive-session-actors-poll".to_string())
+        .spawn(move || {
+            let mut last_json = String::new();
+            while !stop_actors_poll_bg.load(Ordering::Acquire) {
+                for _ in 0..25 {
+                    if stop_actors_poll_bg.load(Ordering::Acquire) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+                let actors = state_actors_poll.list_actors(None)["actors"].clone();
+                // Compare structural identity (id, name, status, speaking) only so hovering an
+                // agent chip in SwiftUI never flickers when `working_on` ticks every 2 seconds!
+                let fingerprint: Vec<(String, String, String, bool)> = actors
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|a| {
+                                (
+                                    a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    a.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    a.get("speaking").and_then(|v| v.as_bool()).unwrap_or(false),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let serialized = serde_json::to_string(&fingerprint).unwrap_or_default();
+                if serialized != last_json {
+                    last_json = serialized;
+                    send_envelope(
+                        &tx_actors_poll,
+                        "actors.updated",
+                        None,
+                        started,
+                        json!({ "actors": actors }),
+                    );
+                    send_envelope(
+                        &tx_actors_poll,
+                        "agents.updated",
+                        None,
+                        started,
+                        json!({ "agents": build_agents_payload(&actors) }),
+                    );
+                }
+            }
+        });
+
+    loop {
+        match read_ws_frame_ex(&mut stream) {
+            Ok(Some(WsFrameEx::Ping(data))) => {
+                let _ = tx.send(OutboundWs::Pong(data));
+            }
+            Ok(Some(WsFrameEx::Pong(_))) => continue,
+            Ok(Some(WsFrameEx::Close(code, reason))) => {
+                let _ = tx.send(OutboundWs::Close(code, reason));
+                break;
+            }
+            Ok(Some(WsFrameEx::Binary(bytes))) => {
+                handle_binary_frame(
+                    &bytes,
+                    &state,
+                    &mut sess,
+                    &mut audio_cap,
+                    &tts_playing,
+                    &barge_in_cancel,
+                    &mic_paused,
+                    &turn_queue,
+                    &tx,
+                    started,
+                );
+            }
+            Ok(Some(WsFrameEx::Text(txt))) => {
+                let Ok(val) = serde_json::from_str::<Value>(&txt) else {
+                    send_envelope(
+                        &tx,
+                        "error",
+                        Some(&sess.session_id),
+                        started,
+                        json!({ "code": "invalid_json", "message": "invalid json frame" }),
+                    );
+                    continue;
+                };
+                handle_text_frame(
+                    &val,
+                    &state,
+                    &mut sess,
+                    &mut audio_cap,
+                    &tts_playing,
+                    &barge_in_cancel,
+                    &mic_paused,
+                    &turn_queue,
+                    &tx,
+                    &rpc_tx,
+                    started,
+                );
+            }
+            Ok(None) => break,
+            Err(ref e)
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                if tx.send(OutboundWs::Ping(b"hb".to_vec())).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    barge_in_cancel.store(true, Ordering::Release);
+    sess.live_cancel.cancel("session_closed");
+    sess.tool_pool.cancel_all("session_closed");
+    sess.frame_mailbox.close();
+    if let Some(t) = sess.live_transport.take() {
+        t.close(1000, "session_closed");
+    }
+    tx.bump_playback_gen();
+    turn_queue.interrupt_older_turns();
+    turn_queue.close();
+    stop_actors_poll.store(true, Ordering::Release);
+    state.computer_rpc().detach_session(&sess.session_id);
+    voice_rt.unregister_session(&sess.session_id);
+    drop(rpc_tx);
+    tx.close_writer();
+    drop(tx);
+    if let Ok(h) = turn_worker_handle {
+        let _ = h.join();
+    }
+    if let Ok(h) = actors_poll_handle {
+        let _ = h.join();
+    }
+    if let Ok(h) = rpc_bridge_handle {
+        let _ = h.join();
+    }
+    if let Ok(h) = writer_handle {
+        let _ = h.join();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_binary_frame(
+    bytes: &[u8],
+    state: &Arc<DaemonState>,
+    sess: &mut SessionRuntimeState,
+    audio_cap: &mut AudioCapturePipeline,
+    tts_playing: &Arc<AtomicBool>,
+    barge_in_cancel: &Arc<AtomicBool>,
+    mic_paused: &Arc<AtomicBool>,
+    turn_queue: &Arc<SessionTurnQueue<QueuedTurn>>,
+    tx: &SessionOutboundTx,
+    started: Instant,
+) {
+    // Support both Swift MediaFrame (13-byte BE header) and raw PCM16-LE buffers
+    let (pcm_payload, is_pcm) = match MediaFrame::decode(bytes) {
+        Ok(mf) => match mf.kind {
+            MediaKind::Jpeg => {
+                sess.last_frame_seq = mf.seq;
+                let frame = VideoFrame::from_jpeg(mf.payload.clone(), 0, 0, mf.seq);
+                sess.frame_mailbox.publish(frame.clone());
+                if let Some(ref transport) = sess.live_transport {
+                    let _ = transport.offer_frame(frame);
+                }
+                state.computer_rpc().record_jpeg_frame(mf.seq, mf.payload);
+                (Vec::new(), false)
+            }
+            MediaKind::Pcm16 => (mf.payload, true),
+            MediaKind::Voice => (Vec::new(), false),
+        },
+        Err(_) => (bytes.to_vec(), bytes.len() >= 2),
+    };
+
+    if mic_paused.load(Ordering::Acquire) {
+        if sess.mic_state != "paused" {
+            sess.mic_state = "paused".to_string();
+            audio_cap.reset();
+        }
+        return;
+    }
+
+    if !is_pcm || sess.mic_state != "open" {
+        return;
+    }
+
+    if let Some(ref transport) = sess.live_transport {
+        sess.audio_seq = sess.audio_seq.wrapping_add(1);
+        let _ = transport.try_send_audio(AudioChunk::new(
+            pcm_payload.clone(),
+            sess.input_sample_rate,
+            sess.audio_seq,
+        ));
+    }
+
+    let events = audio_cap.feed_pcm16_bytes(state, &pcm_payload);
+    let early_pause_ticks = audio_cap.drain_early_pause_ticks();
+    // Run sub-1ms Acoustic Gesture Classifier (liblive_audio_dsp.dylib) on the 16 kHz resampled stream!
+    if pcm_payload.len() >= 2 {
+        let pcm16_raw: Vec<i16> = pcm_payload
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let pcm16_16k = if sess.input_sample_rate != 16_000 {
+            state.resample_pcm16(&pcm16_raw, sess.input_sample_rate, 16_000)
+        } else {
+            pcm16_raw
+        };
+        let speech_active = events
+            .iter()
+            .any(|e| matches!(e, VadEvent::Start { .. } | VadEvent::BargeIn { .. }));
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        if let Some(sev) = state.sound_gestures().process_pcm16_frame(
+            &pcm16_16k,
+            16_000,
+            now_ms,
+            speech_active,
+            None,
+        ) {
+            send_envelope(
+                tx,
+                "gesture.sound",
+                Some(&sess.session_id),
+                started,
+                serde_json::to_value(&sev).unwrap_or_default(),
+            );
+            if matches!(
+                sev.operation.as_str(),
+                "decision.dismiss" | "control.emergency_stop" | "audio.mute_all" | "stop_speaking" | "freedom_pause"
+            ) {
+                barge_in_cancel.store(true, Ordering::Release);
+            }
+            crate::sound_gestures::dispatch_sound_gesture_operation(
+                state,
+                &sev.operation,
+                &serde_json::to_value(&sev).unwrap_or_default(),
+            );
+        }
+    }
+    for ev in events {
+        match ev {
+            VadEvent::Start { during_tts, .. } => {
+                let new_epoch = sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+                state.voice_runtime().speaker_gate().clear_epoch_owner_cache(None);
+                if let Ok(mut fsm) = sess.clause_fsm.lock() {
+                    fsm.on_speech_start(new_epoch, during_tts);
+                }
+                // NEVER kill Kokoro playback on raw VadEvent::Start (90 ms)!
+                // While TTS is playing or in its echo-suppression grace window, suppress Start
+                // completely so Mac speaker output never self-kills Kokoro mid-word.
+                let tts_guard_active = during_tts
+                    || tts_playing.load(Ordering::Acquire)
+                    || state.tts_echo().is_playing_or_grace();
+                if !tts_guard_active {
+                    send_envelope(
+                        tx,
+                        "live.activity",
+                        Some(&sess.session_id),
+                        started,
+                        json!({ "who": "user", "active": true }),
+                    );
+                }
+            }
+            VadEvent::BargeIn {
+                pcm_16k,
+                full_duplex_aec,
+                rms_db,
+                ducking_ratio,
+                ..
+            } => {
+                // Verify genuine owner barge-in BEFORE stopping Kokoro playback:
+                // - When WeSpeaker + enrolled owner voiceprint are available, require owner match!
+                // - Under `software-ducking-only` (no hardware AEC), never auto-barge-in without
+                //   confirmed owner verification (explicit Escape/Stop/triple_clap/shhh still work).
+                let gate = state.voice_runtime().speaker_gate();
+                let gate_dec = gate.verify_barge_in_owner_16k(state, &pcm_16k);
+                let verified_owner = match gate_dec {
+                    Some(ref dec) => {
+                        let ok = dec.admitted && dec.is_me;
+                        eprintln!(
+                            "[voice] barge_in_check aec={full_duplex_aec} rms_db={rms_db:.1} ratio={ducking_ratio:?} speaker_gate_decision={} score={:?} is_me={} verified={ok}",
+                            dec.decision, dec.score, dec.is_me
+                        );
+                        ok
+                    }
+                    None => {
+                        eprintln!(
+                            "[voice] barge_in_check aec={full_duplex_aec} rms_db={rms_db:.1} ratio={ducking_ratio:?} wespeaker=unavailable verified={full_duplex_aec}"
+                        );
+                        full_duplex_aec
+                    }
+                };
+                if verified_owner {
+                    let prev_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
+                    let rollbacks = sess
+                        .spec_ledger
+                        .lock()
+                        .map(|mut l| l.rollback_epoch(prev_epoch, "voice_barge_in"))
+                        .unwrap_or_default();
+                    emit_speculative_rollbacks(state, tx, &sess.session_id, started, prev_epoch, &rollbacks);
+                    if let Ok(mut fsm) = sess.clause_fsm.lock() {
+                        fsm.on_owner_verified_barge_in(gate_dec.as_ref().and_then(|d| d.score));
+                    }
+                    barge_in_cancel.store(true, Ordering::Release);
+                    tts_playing.store(false, Ordering::Release);
+                    audio_cap.accept_barge_in();
+                    turn_queue.interrupt_older_turns();
+                    crate::voice::fast_reply::cancel_active_voice_turns();
+                    let _ = state.coordinator_runtime().cancel_all_turns("voice_barge_in");
+                    let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
+                    send_envelope(
+                        tx,
+                        "live.activity",
+                        Some(&sess.session_id),
+                        started,
+                        json!({ "who": "agent", "active": false, "interrupted": true }),
+                    );
+                    send_envelope(
+                        tx,
+                        "live.activity",
+                        Some(&sess.session_id),
+                        started,
+                        json!({ "who": "user", "active": true }),
+                    );
+                    send_envelope(
+                        tx,
+                        "computer.label.updated",
+                        Some(&sess.session_id),
+                        started,
+                        json!({ "label": "Listening", "detail": "voice_barge_in" }),
+                    );
+                    state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "voice_barge_in" }));
+                }
+            }
+            VadEvent::End {
+                pcm_16k,
+                vad_end_ms,
+                captured_during_tts,
+                clip_rms,
+                ..
+            } => {
+                let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
+                sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
+                if let Ok(mut fsm) = sess.clause_fsm.lock() {
+                    fsm.reset();
+                }
+                let barge_in_utterance = audio_cap.last_end_was_barge_in();
+                if !captured_during_tts || barge_in_utterance {
+                    send_envelope(
+                        tx,
+                        "input.audio.ended",
+                        Some(&sess.session_id),
+                        started,
+                        json!({}),
+                    );
+                    send_envelope(
+                        tx,
+                        "live.activity",
+                        Some(&sess.session_id),
+                        started,
+                        json!({ "who": "user", "active": false }),
+                    );
+                }
+                let ticket = turn_queue.reserve();
+                spawn_audio_turn_worker(
+                    Arc::clone(state),
+                    sess.session_id.clone(),
+                    sess.voice_override.clone(),
+                    sess.synthesize_only_tts,
+                    pcm_16k,
+                    vad_end_ms,
+                    captured_during_tts && !barge_in_utterance,
+                    clip_rms,
+                    utt_epoch,
+                    Arc::clone(&sess.spec_ledger),
+                    ticket,
+                    tx.clone(),
+                    started,
+                );
+            }
+        }
+    }
+
+    if !early_pause_ticks.is_empty() && audio_cap.is_active() {
+        let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
+        let ring = audio_cap.ring_buffer();
+        for tick in early_pause_ticks {
+            let pcm_16k = ring.copy_range_vec(tick.utterance_start, tick.current_sample);
+            let smart_turn_start = tick
+                .current_sample
+                .saturating_sub(SMART_TURN_WINDOW_SAMPLES as u64);
+            let smart_turn_pcm = ring.copy_range_vec(smart_turn_start, tick.current_sample);
+            spawn_early_pause_worker(
+                Arc::clone(state),
+                sess.session_id.clone(),
+                utt_epoch,
+                tick,
+                pcm_16k,
+                smart_turn_pcm,
+                Arc::clone(&sess.active_utterance_epoch),
+                Arc::clone(&sess.clause_fsm),
+                Arc::clone(&sess.spec_ledger),
+                Arc::clone(&sess.early_pause_busy),
+                tx.clone(),
+                started,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_text_frame(
+    val: &Value,
+    state: &Arc<DaemonState>,
+    sess: &mut SessionRuntimeState,
+    audio_cap: &mut AudioCapturePipeline,
+    tts_playing: &Arc<AtomicBool>,
+    barge_in_cancel: &Arc<AtomicBool>,
+    mic_paused: &Arc<AtomicBool>,
+    turn_queue: &Arc<SessionTurnQueue<QueuedTurn>>,
+    tx: &SessionOutboundTx,
+    rpc_tx: &mpsc::Sender<String>,
+    started: Instant,
+) {
+    let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let data = val.get("data").filter(|v| v.is_object()).unwrap_or(val);
+
+    match msg_type {
+        "session.create" => {
+            if let Some(id) = data
+                .get("session_id")
+                .or_else(|| val.get("session_id"))
+                .or_else(|| val.get("session"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                state.computer_rpc().detach_session(&sess.session_id);
+                state.voice_runtime().unregister_session(&sess.session_id);
+                sess.session_id = id.to_string();
+                state.voice_runtime().register_session(&sess.session_id);
+            }
+            if let Some(m) = data.get("mode").and_then(|v| v.as_str()) {
+                sess.mode = m.to_string();
+            }
+            if let Some(app) = data.get("target_app").and_then(|v| v.as_str()) {
+                sess.target_app = Some(app.to_string());
+            }
+            if let Some(ms) = data.get("end_on_silence_ms").and_then(|v| v.as_u64()) {
+                audio_cap.set_hangover_ms(ms);
+            }
+            if let Some(sr) = data.get("sample_rate").and_then(|v| v.as_u64()) {
+                let rate = sr as u32;
+                if rate > 0 {
+                    sess.input_sample_rate = rate;
+                    audio_cap.set_input_rate(rate);
+                }
+            }
+            if let Some(mute) = data.get("synthesize_only_tts").and_then(|v| v.as_bool()) {
+                sess.synthesize_only_tts = mute;
+            }
+            if let Some(vqe) = data
+                .get("vqe_backend")
+                .or_else(|| val.get("vqe_backend"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                state.tts_echo().set_vqe_backend(vqe);
+            }
+
+            let nonce = data
+                .get("owner_nonce")
+                .or_else(|| val.get("owner_nonce"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let app_proof = data
+                .get("owner_proof")
+                .or_else(|| val.get("owner_proof"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+
+            let mut brain_proof: Option<String> = None;
+            if let Some(token) = state.owner_token() {
+                if !nonce.is_empty() && !app_proof.is_empty() {
+                    let expected = owner_proof(token, "xdive owner app\n", nonce);
+                    if constant_time_eq(expected.as_bytes(), app_proof.as_bytes()) {
+                        sess.is_owner = true;
+                        brain_proof = Some(owner_proof(token, "xdive owner brain\n", nonce));
+                    }
+                }
+            }
+
+            // Attach to computer_rpc ONLY after owner proof check so probe sockets never hijack the Mac app!
+            state
+                .computer_rpc()
+                .attach_session_owned(&sess.session_id, sess.is_owner, rpc_tx.clone());
+            if sess.is_owner || !state.computer_rpc().has_active_session() {
+                state.computer_rpc().sync_session_config(
+                    Some(&sess.mode),
+                    sess.target_app.as_deref(),
+                    data.get("drive_consent").and_then(|v| v.as_bool()),
+                );
+                if let Some(asked) = data.get("confirmations").and_then(|v| v.as_bool()) {
+                    if asked || sess.is_owner {
+                        state.computer_rpc().sync_confirmations(asked);
+                    }
+                }
+            }
+
+            sess.session_open = true;
+            let voice_rt = state.voice_runtime();
+            // Warm Potion ONNX turn classifier on session open (<5 ms) so /health reports potion_loaded: true
+            let _ = voice_rt.potion_classifier();
+            let voices = voice_rt.fast_reply().fetch_voices();
+            let speaks = !voices.is_empty();
+            let readiness = voice_rt.readiness_summary();
+            let native_engines = state.status_payload()["native_engines"].clone();
+
+            let active_stt_id = resolve_active_stt_engine_id(&state.discovery_roots_list());
+            let mut created_data = json!({
+                "session": sess.session_id,
+                "session_id": sess.session_id,
+                "brain": format!("{DAEMON_NAME}/{DAEMON_VERSION}"),
+                "provider": state.config().app_provider.clone().unwrap_or_else(|| "local:splash".to_string()),
+                "stt": if readiness["parakeet_stt_ready"].as_bool().unwrap_or(false) { active_stt_id } else { "local".to_string() },
+                "voice_local": true,
+                "speaks": speaks,
+                "voices": voices,
+                "routines": true,
+                "engine": "rust",
+                "owner": sess.is_owner,
+                "vqe_backend": state.tts_echo().vqe_backend(),
+                "native_engines": native_engines,
+                "voice_runtime": readiness,
+            });
+            if let Some(bp) = brain_proof {
+                created_data["owner_proof"] = Value::String(bp);
+            }
+
+            // Emit Swift-compatible Envelope (`data: SessionCreated`) AND keep top-level fields
+            // (`session_id`, `owner_proof`, `engine`) accessible for legacy WS integration tests.
+            let mut created_env = make_envelope(
+                "session.created",
+                Some(&sess.session_id),
+                started.elapsed().as_secs_f64(),
+                created_data.clone(),
+            );
+            if let Some(obj) = created_env.as_object_mut() {
+                obj.insert("session_id".to_string(), Value::String(sess.session_id.clone()));
+                obj.insert("engine".to_string(), Value::String("rust".to_string()));
+                obj.insert("owner".to_string(), Value::Bool(sess.is_owner));
+                obj.insert("voice_local".to_string(), Value::Bool(true));
+                obj.insert("native_engines".to_string(), native_engines);
+                if let Some(bp) = created_data.get("owner_proof").cloned() {
+                    obj.insert("owner_proof".to_string(), bp);
+                }
+            }
+            send_raw_json(tx, &created_env);
+
+            let actors = state.list_actors(None)["actors"].clone();
+            send_envelope(
+                tx,
+                "actors.updated",
+                Some(&sess.session_id),
+                started,
+                json!({ "actors": actors }),
+            );
+            send_envelope(
+                tx,
+                "agents.updated",
+                Some(&sess.session_id),
+                started,
+                json!({ "agents": build_agents_payload(&actors) }),
+            );
+            let placed = state.list_placed_items(&Map::new())["items"].clone();
+            send_envelope(
+                tx,
+                "placed.updated",
+                Some(&sess.session_id),
+                started,
+                json!({ "items": placed }),
+            );
+            send_envelope(
+                tx,
+                "mic.state",
+                Some(&sess.session_id),
+                started,
+                json!({
+                    "state": sess.mic_state,
+                    "how": "session.create",
+                    "resume_phrases": DEFAULT_RESUME_PHRASES,
+                }),
+            );
+        }
+
+        // Exact Protocol.swift D11 contract: `clock.sync` -> `clock.sync.reply`
+        "clock.sync" => {
+            let app_clock = data
+                .get("app")
+                .or_else(|| val.get("app"))
+                .or_else(|| data.get("client_ts"))
+                .or_else(|| val.get("client_ts"))
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0);
+            let brain_clock = started.elapsed().as_secs_f64();
+            sess.clock_offset_s = Some(brain_clock - app_clock);
+            send_envelope(
+                tx,
+                "clock.sync.reply",
+                Some(&sess.session_id),
+                started,
+                json!({
+                    "app": app_clock,
+                    "brain": brain_clock,
+                    "server_ts_ms": now_epoch_ms(),
+                }),
+            );
+        }
+
+        "mic.set" => {
+            let requested = data
+                .get("state")
+                .and_then(|v| v.as_str())
+                .map(|s| if s == "paused" { "paused" } else { "open" })
+                .or_else(|| {
+                    data.get("active")
+                        .or_else(|| val.get("active"))
+                        .and_then(|v| v.as_bool())
+                        .map(|b| if b { "open" } else { "paused" })
+                })
+                .unwrap_or("open");
+            let how = data
+                .get("how")
+                .and_then(|v| v.as_str())
+                .unwrap_or("app");
+            sess.mic_state = requested.to_string();
+            let paused = sess.mic_state == "paused";
+            mic_paused.store(paused, Ordering::Release);
+            if paused {
+                audio_cap.reset();
+            }
+            send_envelope(
+                tx,
+                "mic.state",
+                Some(&sess.session_id),
+                started,
+                json!({
+                    "state": sess.mic_state,
+                    "how": how,
+                    "resume_phrases": DEFAULT_RESUME_PHRASES,
+                }),
+            );
+        }
+
+        "live.start" => {
+            let requested = data
+                .get("adapter")
+                .or_else(|| data.get("mode"))
+                .or_else(|| data.get("provider"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(speak) = data.get("speak").and_then(|v| v.as_bool()) {
+                let mut patch = Map::new();
+                patch.insert("tts_enabled".to_string(), Value::Bool(speak));
+                let _ = state.update_coordinator(&patch);
+            }
+            if let Some(prev) = sess.live_transport.take() {
+                prev.close(1000, "restarted");
+            }
+            let catalog = TransportCatalog::load_from_roots(&state.discovery_roots_list())
+                .unwrap_or_else(TransportCatalog::fallback_default);
+            let registry = default_transport_registry(catalog);
+            let live_cancel = TurnCancelToken::new();
+            let creds = Arc::new(EnvCredentialProvider);
+            let live_tools = declared_live_tools();
+            match registry.connect_with_failover(
+                requested,
+                "You are xdive, a helpful real-time multimodal voice and screen assistant.",
+                &live_tools,
+                creds,
+                live_cancel.clone(),
+            ) {
+                Ok((transport, ev_rx, fallback_from, fallback_reason)) => {
+                    let adapter_id = transport.adapter_id().to_string();
+                    let provider_label = transport
+                        .descriptor()
+                        .default_provider
+                        .clone()
+                        .unwrap_or_else(|| adapter_id.clone());
+                    let metrics_snap = transport.metrics();
+                    sess.live_on = true;
+                    sess.live_adapter_id = Some(adapter_id.clone());
+                    sess.live_provider = Some(provider_label.clone());
+                    sess.live_transport = Some(Arc::clone(&transport));
+                    sess.live_cancel = live_cancel.clone();
+
+                    // Spawn non-blocking event pump dispatching ToolCalls to ToolWorkerPool (N=8)
+                    let tx_ev = tx.clone();
+                    let sid_ev = sess.session_id.clone();
+                    let pool_ev = Arc::clone(&sess.tool_pool);
+                    let t_ev = Arc::clone(&transport);
+                    let cancel_ev = live_cancel;
+                    let state_ev = Arc::clone(state);
+                    let _ = thread::Builder::new()
+                        .name(format!("xdive-live-ev-{adapter_id}"))
+                        .spawn(move || {
+                            let mut out_seq = 0u64;
+                            while !cancel_ev.is_cancelled() {
+                                let Ok(ev) = ev_rx.recv() else { break };
+                                match ev {
+                                    RealtimeEvent::TranscriptIn { text, is_final } => {
+                                        send_envelope(
+                                            &tx_ev,
+                                            "live.transcript",
+                                            Some(&sid_ev),
+                                            started,
+                                            json!({ "role": "user", "text": text, "final": is_final }),
+                                        );
+                                    }
+                                    RealtimeEvent::TranscriptOut { text, is_final } => {
+                                        send_envelope(
+                                            &tx_ev,
+                                            "live.transcript",
+                                            Some(&sid_ev),
+                                            started,
+                                            json!({ "role": "agent", "text": text, "final": is_final }),
+                                        );
+                                    }
+                                    RealtimeEvent::AudioOut { pcm16_le, sample_rate_hz } => {
+                                        out_seq = out_seq.wrapping_add(1);
+                                        tx_ev.push_audio_out(pcm16_le, sample_rate_hz, out_seq);
+                                    }
+                                    RealtimeEvent::UserActivity { active } => {
+                                        send_envelope(
+                                            &tx_ev,
+                                            "live.activity",
+                                            Some(&sid_ev),
+                                            started,
+                                            json!({ "who": "user", "active": active }),
+                                        );
+                                    }
+                                    RealtimeEvent::Interrupted { source } => {
+                                        tx_ev.bump_playback_gen();
+                                        pool_ev.cancel_all(&source);
+                                        send_envelope(
+                                            &tx_ev,
+                                            "live.activity",
+                                            Some(&sid_ev),
+                                            started,
+                                            json!({ "who": "agent", "active": false, "interrupted": true, "source": source }),
+                                        );
+                                    }
+                                    RealtimeEvent::ToolCancel { call_ids } => {
+                                        for cid in call_ids {
+                                            pool_ev.cancel_call(&cid, "server_tool_cancel");
+                                        }
+                                    }
+                                    RealtimeEvent::ToolCall { call_id, name, args } => {
+                                        let t_res = Arc::clone(&t_ev);
+                                        let state_tool = Arc::clone(&state_ev);
+                                        pool_ev.dispatch(
+                                            call_id,
+                                            name,
+                                            args,
+                                            move |tool_name, tool_args, tok| {
+                                                if tok.is_cancelled() {
+                                                    return Err(("cancelled".to_string(), false));
+                                                }
+                                                let map = tool_args.as_object().cloned().unwrap_or_default();
+                                                dispatch_live_tool(&state_tool, tool_name, &map)
+                                            },
+                                            move |outcome| {
+                                                let _ = t_res.send_tool_result(
+                                                    &outcome.call_id,
+                                                    &outcome.name,
+                                                    &outcome.result,
+                                                    outcome.is_error,
+                                                );
+                                            },
+                                        );
+                                    }
+                                    RealtimeEvent::Closed { .. } => break,
+                                    _ => {}
+                                }
+                            }
+                        });
+
+                    let mut live_state = json!({
+                        "on": true,
+                        "provider": provider_label,
+                        "adapter_id": adapter_id,
+                        "metrics": metrics_snap,
+                    });
+                    if let Some(fb) = fallback_from {
+                        live_state["fallback_from"] = Value::String(fb);
+                    }
+                    if let Some(r) = fallback_reason {
+                        live_state["reason"] = Value::String(r);
+                    }
+                    send_envelope(tx, "live.state", Some(&sess.session_id), started, live_state);
+                }
+                Err(err) => {
+                    sess.live_on = false;
+                    send_envelope(
+                        tx,
+                        "live.state",
+                        Some(&sess.session_id),
+                        started,
+                        json!({
+                            "on": false,
+                            "error": err.code,
+                            "message": err.message,
+                            "permanent": err.permanent,
+                        }),
+                    );
+                }
+            }
+        }
+
+        "live.stop" | "tts.stop" | "audio.stop" | "speech.stop" | "interrupt" => {
+            tx.bump_playback_gen();
+            sess.tool_pool.cancel_all(msg_type);
+            barge_in_cancel.store(true, Ordering::Release);
+            tts_playing.store(false, Ordering::Release);
+            turn_queue.interrupt_older_turns();
+            crate::voice::fast_reply::cancel_active_voice_turns();
+            let _ = state.coordinator_runtime().cancel_all_turns("voice_barge_in");
+            let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
+            if let Some(ref transport) = sess.live_transport {
+                let _ = transport.cancel_response(msg_type);
+            }
+            if msg_type == "live.stop" {
+                sess.live_on = false;
+                sess.live_cancel.cancel("client_stop");
+                if let Some(transport) = sess.live_transport.take() {
+                    let metrics = transport.metrics();
+                    transport.close(1000, "client_stop");
+                    send_envelope(
+                        tx,
+                        "live.state",
+                        Some(&sess.session_id),
+                        started,
+                        json!({
+                            "on": false,
+                            "provider": sess.live_provider,
+                            "adapter_id": sess.live_adapter_id,
+                            "metrics": metrics,
+                        }),
+                    );
+                } else {
+                    send_envelope(
+                        tx,
+                        "live.state",
+                        Some(&sess.session_id),
+                        started,
+                        json!({ "on": false, "provider": sess.live_provider }),
+                    );
+                }
+            }
+        }
+
+        "input.audio.end" => {
+            if let Some(VadEvent::End {
+                pcm_16k,
+                vad_end_ms,
+                captured_during_tts,
+                clip_rms,
+                ..
+            }) = audio_cap.flush()
+            {
+                let barge_in_utterance = audio_cap.last_end_was_barge_in();
+                send_envelope(
+                    tx,
+                    "input.audio.ended",
+                    Some(&sess.session_id),
+                    started,
+                    json!({}),
+                );
+                let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
+                sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
+                if let Ok(mut fsm) = sess.clause_fsm.lock() {
+                    fsm.reset();
+                }
+                let ticket = turn_queue.reserve();
+                spawn_audio_turn_worker(
+                    Arc::clone(state),
+                    sess.session_id.clone(),
+                    sess.voice_override.clone(),
+                    sess.synthesize_only_tts,
+                    pcm_16k,
+                    vad_end_ms,
+                    captured_during_tts && !barge_in_utterance,
+                    clip_rms,
+                    utt_epoch,
+                    Arc::clone(&sess.spec_ledger),
+                    ticket,
+                    tx.clone(),
+                    started,
+                );
+            } else {
+                send_envelope(
+                    tx,
+                    "input.audio.ended",
+                    Some(&sess.session_id),
+                    started,
+                    json!({}),
+                );
+            }
+        }
+
+        "input.text.append" => {
+            let text = data
+                .get("text")
+                .or_else(|| val.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                return;
+            }
+            send_envelope(
+                tx,
+                "live.transcript",
+                Some(&sess.session_id),
+                started,
+                json!({ "role": "user", "text": text, "final": true }),
+            );
+            let turn_id = NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed);
+            // If this text turn is an explicit mic-mute or stop command, cancel older turns immediately.
+            let is_urgent_control = crate::voice::turn_pipeline::is_mic_mute_command(&text);
+            if is_urgent_control {
+                barge_in_cancel.store(true, Ordering::Release);
+                turn_queue.interrupt_older_turns();
+                crate::voice::fast_reply::cancel_active_voice_turns();
+                let _ = state.coordinator_runtime().cancel_all_turns("mic_mute");
+            }
+            turn_queue.enqueue_immediate(QueuedTurn {
+                session_id: sess.session_id.clone(),
+                voice_override: sess.voice_override.clone(),
+                synthesize_only_tts: sess.synthesize_only_tts,
+                text,
+                turn_id,
+                vad_end_ms: 0,
+                stt_ms: 0.0,
+                gate_ms: 0.0,
+                gate_score: 1.0,
+                t_pipeline: Instant::now(),
+            });
+        }
+
+        "computer.input.nack" => {
+            let scope = data
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or("user-input");
+            // B-12: Stop active speech, commands & tasks on escape/permission/user-input nack!
+            barge_in_cancel.store(true, Ordering::Release);
+            tts_playing.store(false, Ordering::Release);
+            turn_queue.interrupt_older_turns();
+            crate::voice::fast_reply::cancel_active_voice_turns();
+            let _ = state.coordinator_runtime().cancel_all_turns("user_nack");
+            let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
+            let _ = state.computer_rpc().op_cancel(&Map::new());
+            if scope == "user-input" {
+                send_envelope(
+                    tx,
+                    "pointer.taken",
+                    Some(&sess.session_id),
+                    started,
+                    json!({ "idle_s": 0.0 }),
+                );
+            } else if scope == "escape" && sess.live_on {
+                sess.live_on = false;
+                send_envelope(
+                    tx,
+                    "live.state",
+                    Some(&sess.session_id),
+                    started,
+                    json!({ "on": false, "provider": sess.live_provider }),
+                );
+            }
+        }
+
+        "computer.command.results" => {
+            state.computer_rpc().resolve_command_results(data);
+        }
+
+        "ax.result" | "ax.elements" => {
+            state.computer_rpc().resolve_ax_result(data);
+        }
+
+        "session.surface" => {
+            state.computer_rpc().resolve_surface_report(data);
+        }
+
+        "draw.event" => {
+            if data.get("kind").and_then(|v| v.as_str()) == Some("cleared") {
+                let _ = state.clear_placed_items(&Map::new());
+            }
+        }
+
+        "media.frame.meta" => {
+            if let Some(seq) = data.get("seq").and_then(|v| v.as_u64()) {
+                sess.last_frame_seq = seq as u32;
+                let w = data.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
+                let h = data.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
+                state.computer_rpc().update_frame_meta(seq as u32, w, h);
+            }
+        }
+
+        "client.state" => {
+            let app = data.get("frontmost_app").and_then(|v| v.as_str());
+            if let Some(a) = app {
+                sess.frontmost_app = Some(a.to_string());
+            }
+            let held = data.get("held").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect::<Vec<_>>()
+            });
+            state.computer_rpc().sync_client_state(app, held);
+            if let Some(vqe) = data
+                .get("vqe_backend")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                state.tts_echo().set_vqe_backend(vqe);
+            }
+            if let Some(dc) = data.get("drive_consent").and_then(|v| v.as_bool()) {
+                state.computer_rpc().sync_session_config(None, None, Some(dc));
+                if !dc {
+                    let _ = state.computer_rpc().op_cancel(&Map::new());
+                }
+            }
+        }
+
+        "task.activate" | "task.dismiss" | "task.finish" => {
+            let task_id = data
+                .get("task_id")
+                .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
+                .unwrap_or_else(|| format!("{}", now_epoch_ms()));
+            let next_state = match msg_type {
+                "task.activate" => "active",
+                "task.dismiss" => "dismissed",
+                _ => "done",
+            };
+            let title = data
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let row = json!({
+                "task_id": task_id,
+                "state": next_state,
+                "title": title,
+                "origin": "user",
+            });
+            state
+                .computer_rpc()
+                .upsert_task_from_ws(&task_id, next_state, &title, "user");
+            sess.tasks.insert(task_id, row.clone());
+            send_envelope(tx, "task.updated", Some(&sess.session_id), started, row);
+        }
+
+        "confirm.reply" => {
+            let cid = data
+                .get("confirm_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let approved = data
+                .get("approved")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !cid.is_empty() {
+                // First unblock any gated `op_act` confirmation wait on this session.
+                let resolved_act = state.computer_rpc().resolve_confirm_reply(cid, approved);
+                if !resolved_act {
+                    let choice = if approved { "approve" } else { "reject" };
+                    let _ = state.decision_respond(cid, choice, Some("confirm"), Some("user"), None, None);
+                }
+            }
+        }
+
+        "answer.insert" => {
+            let text = data.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            if !text.is_empty() {
+                send_envelope(
+                    tx,
+                    "computer.label.updated",
+                    Some(&sess.session_id),
+                    started,
+                    json!({ "label": "Listening", "detail": "inserted" }),
+                );
+            }
+        }
+
+        "agent.name" => {
+            let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if !id.is_empty() {
+                persist_json_field(&state.data_dir_resolved().join("agent-names.json"), id, Value::String(name.to_string()));
+                let actors = state.list_actors(None)["actors"].clone();
+                send_envelope(
+                    tx,
+                    "actors.updated",
+                    Some(&sess.session_id),
+                    started,
+                    json!({ "actors": actors }),
+                );
+            }
+        }
+
+        "memory.set" => {
+            let mem = data.get("text").or_else(|| data.get("memory")).cloned().unwrap_or(Value::String(String::new()));
+            if mem.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) {
+                crate::voice::fast_reply::clear_voice_history();
+                state.coordinator_runtime().harness().memory.clear();
+            }
+            let _ = fs::write(
+                state.data_dir_resolved().join("memory.json"),
+                serde_json::to_string_pretty(&json!({ "memory": mem, "updated_at_ms": now_epoch_ms() }))
+                    .unwrap_or_default(),
+            );
+        }
+
+        "routines.set" => {
+            let _ = fs::write(
+                state.data_dir_resolved().join("routines.json"),
+                serde_json::to_string_pretty(data).unwrap_or_default(),
+            );
+        }
+
+        "voices.set" => {
+            // B-19: ClientSession sends `{"agents": {"xdive": "<voice>", ...}}` (also accept top-level fallback)
+            let coord_voice = data
+                .get("agents")
+                .and_then(|a| a.get("xdive").or_else(|| a.get("coordinator")))
+                .or_else(|| data.get("xdive"))
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            if let Some(ref v) = coord_voice {
+                sess.voice_override = Some(v.clone());
+                let mut patch = Map::new();
+                patch.insert("tts_voice".to_string(), Value::String(v.clone()));
+                let _ = state.update_coordinator(&patch);
+            }
+            let _ = fs::write(
+                state.data_dir_resolved().join("voices.json"),
+                serde_json::to_string_pretty(data).unwrap_or_default(),
+            );
+        }
+
+        "seats.set" => {
+            // B-20: ClientSession sends single-seat patch `{"key", "name", "voice"}` — MERGE atomically
+            // into ~/.xdive/seats.json map instead of overwriting all other seats!
+            let seats_path = state.data_dir_resolved().join("seats.json");
+            let mut seats_map: Map<String, Value> = fs::read_to_string(&seats_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            if let Some(key) = data.get("key").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                let mut entry = seats_map
+                    .get(key)
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(name) = data.get("name").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                    entry.insert("name".to_string(), Value::String(name.trim().to_string()));
+                }
+                if let Some(voice) = data.get("voice").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                    entry.insert("voice".to_string(), Value::String(voice.trim().to_string()));
+                }
+                seats_map.insert(key.to_string(), Value::Object(entry));
+                if let Some(parent) = seats_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let tmp = seats_path.with_extension("tmp");
+                if let Ok(text) = serde_json::to_string_pretty(&Value::Object(seats_map)) {
+                    if fs::write(&tmp, text).is_ok() {
+                        let _ = fs::rename(&tmp, &seats_path);
+                    }
+                }
+            }
+            state.invalidate_discovered_actors_cache();
+            let actors = state.list_actors(None)["actors"].clone();
+            send_envelope(
+                tx,
+                "actors.updated",
+                Some(&sess.session_id),
+                started,
+                json!({ "actors": actors }),
+            );
+            send_envelope(
+                tx,
+                "agents.updated",
+                Some(&sess.session_id),
+                started,
+                json!({ "agents": build_agents_payload(&actors) }),
+            );
+        }
+
+        // Compat daemon control frames (preserves 100% of existing integration.rs WS tests)
+        "ping" => {
+            send_raw_json(
+                tx,
+                &json!({
+                    "type": "pong",
+                    "ts_ms": now_epoch_ms(),
+                    "echo": val.get("ts").cloned().unwrap_or(Value::Null),
+                }),
+            );
+        }
+        "status" => {
+            send_raw_json(
+                tx,
+                &json!({
+                    "type": "status",
+                    "session_open": sess.session_open,
+                    "value": state.status_payload(),
+                }),
+            );
+        }
+        "policy.check" => {
+            let action = val.get("action").cloned().unwrap_or_else(|| val.clone());
+            let reply = match state.evaluate_auto_approve(&action) {
+                Ok(res) => json!({ "type": "policy.result", "ok": true, "value": res }),
+                Err(e) => json!({ "type": "policy.result", "ok": false, "error": e.message() }),
+            };
+            send_raw_json(tx, &reply);
+        }
+        "turn.route" => {
+            let reply = match state.route_turn(val) {
+                Ok(res) => json!({ "type": "turn.routed", "ok": true, "value": res }),
+                Err(e) => json!({ "type": "turn.routed", "ok": false, "error": e.message() }),
+            };
+            send_raw_json(tx, &reply);
+        }
+        "decision.respond" => {
+            let obj = val.as_object();
+            let decision_id = val.get("decision_id").and_then(|v| v.as_str()).unwrap_or("");
+            let choice_id = val
+                .get("choice_id")
+                .or_else(|| val.get("decision"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let modality = val.get("modality").and_then(|v| v.as_str());
+            let actor = val.get("actor").and_then(|v| v.as_str());
+            let metadata = val.get("metadata").cloned();
+            let reply = match state.decision_respond(decision_id, choice_id, modality, actor, metadata, obj) {
+                Ok(res) => json!({ "type": "decision.updated", "ok": true, "value": res }),
+                Err(e) => json!({ "type": "decision.updated", "ok": false, "error": e.message() }),
+            };
+            send_raw_json(tx, &reply);
+        }
+        "actors.list" => {
+            send_raw_json(
+                tx,
+                &json!({
+                    "type": "actors.updated",
+                    "actors": state.list_actors(None)["actors"],
+                }),
+            );
+        }
+        "placed.list" => {
+            send_raw_json(
+                tx,
+                &json!({
+                    "type": "placed.updated",
+                    "items": state.list_placed_items(&Map::new())["items"],
+                }),
+            );
+        }
+        _ => {
+            send_raw_json(
+                tx,
+                &json!({
+                    "type": "ack",
+                    "received": msg_type,
+                    "ts_ms": now_epoch_ms(),
+                }),
+            );
+        }
+    }
+}
+
+fn emit_speculative_rollbacks(
+    state: &Arc<DaemonState>,
+    tx: &SessionOutboundTx,
+    session_id: &str,
+    started: Instant,
+    utterance_epoch: u64,
+    rollbacks: &[RollbackOutcome],
+) {
+    for rb in rollbacks {
+        let payload = json!({
+            "session_id": session_id,
+            "utterance_epoch": utterance_epoch,
+            "clause_id": rb.clause_id,
+            "reason": rb.reason,
+            "rollback_ms": rb.rollback_ms,
+            "was_staged_dropped": rb.was_staged_dropped,
+            "executed_rollback_ops": rb.executed_rollback_ops,
+        });
+        send_envelope(
+            tx,
+            "coordinator:speculative_rollback",
+            Some(session_id),
+            started,
+            payload.clone(),
+        );
+        let mut ws_evt = payload;
+        if let Some(obj) = ws_evt.as_object_mut() {
+            obj.insert(
+                "type".to_string(),
+                Value::String("coordinator:speculative_rollback".to_string()),
+            );
+        }
+        state.broadcast_ws(&ws_evt);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_early_pause_worker(
+    state: Arc<DaemonState>,
+    session_id: String,
+    utterance_epoch: u64,
+    tick: EarlyPauseTick,
+    pcm_16k: Vec<i16>,
+    smart_turn_pcm: Vec<i16>,
+    active_utterance_epoch: Arc<AtomicU64>,
+    clause_fsm: Arc<Mutex<ClauseBoundaryFsm>>,
+    spec_ledger: Arc<Mutex<SessionSpeculativeLedger>>,
+    early_pause_busy: Arc<AtomicBool>,
+    tx: SessionOutboundTx,
+    started: Instant,
+) {
+    if early_pause_busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let busy_err = Arc::clone(&early_pause_busy);
+    let spawn_res = thread::Builder::new()
+        .name(format!("xdive-early-pause-{utterance_epoch}-{}", tick.quiet_ms))
+        .spawn(move || {
+            struct BusyGuard(Arc<AtomicBool>);
+            impl Drop for BusyGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = BusyGuard(early_pause_busy);
+
+            // Drop immediately if the utterance already committed or restarted.
+            if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch {
+                return;
+            }
+            let after_margin_db = clause_fsm
+                .lock()
+                .map(|f| f.config.after_margin_db)
+                .unwrap_or(6.0);
+            if tick.after_db > tick.frozen_noise_db + after_margin_db {
+                return;
+            }
+
+            let voice_rt = state.voice_runtime();
+            let during_tts = tick.captured_during_tts || state.tts_echo().is_playing_or_grace();
+
+            // 1. Early WeSpeaker owner verification (>= 180 ms, sticky per utterance_epoch >= 0.45).
+            let gate_enabled = state
+                .get_voice_gate()
+                .get("voice_gate_enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let (owner_verified, owner_score) = if !gate_enabled {
+                (true, Some(1.0))
+            } else {
+                match voice_rt.speaker_gate().verify_early_clause_owner_16k(
+                    &state,
+                    utterance_epoch,
+                    &pcm_16k,
+                ) {
+                    Some(dec) => (dec.admitted && dec.is_me, dec.score),
+                    None => (!during_tts, None),
+                }
+            };
+            if !owner_verified {
+                return;
+            }
+
+            // 2. Smart Turn v3.2 semantic end-of-turn / clause probability.
+            let st_res = voice_rt
+                .smart_turn_scorer()
+                .score_pcm16(&smart_turn_pcm, tick.quiet_ms);
+
+            // 3. Active local STT engine hypothesis from SttRegistry (early-pause windowed).
+            let reg = voice_rt.stt_registry();
+            let _ = reg.reload_if_changed();
+            let Some(adapter) = reg.authoritative_adapter_for_transcribe() else {
+                return;
+            };
+            let hyp = match adapter.feed_chunk(&pcm_16k, tick.utterance_start, true, false) {
+                Ok(Some(h)) => h,
+                _ => return,
+            };
+            if hyp.text.trim().is_empty() {
+                return;
+            }
+
+            // 4. TtsEchoTracker own-voice suppression check.
+            let echo_eval = state.tts_echo().evaluate_transcript(
+                &hyp.text,
+                during_tts,
+                Some(tick.clip_rms),
+                None,
+            );
+            let echo_detected = echo_eval.is_echo;
+
+            // Drop stale hypothesis if FinalCommit / Start already happened while STT ran.
+            if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch {
+                return;
+            }
+
+            // 5. Evaluate dual-clock ClauseBoundaryFsm with Pattern 65 taint policy.
+            let profile = voice_rt.turn_profile();
+            let completeness = profile.evaluate_clause_completeness(&hyp.text);
+            let gates = crate::voice::clause_fsm::EarlyPauseGates {
+                quiet_ms: tick.quiet_ms,
+                speech_ms: tick.speech_ms,
+                after_db: tick.after_db,
+                frozen_noise_db: tick.frozen_noise_db,
+                smart_turn_prob: st_res.probability,
+                owner_verified,
+                owner_score,
+                echo_detected,
+                native_eou: hyp.eou_prob.map(|p| p >= 0.85).unwrap_or(false),
+                predictive_stable_steps: if hyp.is_stable { 2 } else { 0 },
+            };
+            let action = match clause_fsm.lock() {
+                Ok(mut fsm) => fsm.evaluate_early_pause(gates, completeness),
+                Err(_) => return,
+            };
+
+            match action {
+                ClauseFsmAction::Hold { .. } | ClauseFsmAction::ReleaseTurn { .. } => {}
+                ClauseFsmAction::KvPrewarmOnly { reason } => {
+                    eprintln!(
+                        "[voice] early_pause epoch={utterance_epoch} quiet_ms={} action=kv_prewarm reason={reason} text={:?}",
+                        tick.quiet_ms, hyp.text
+                    );
+                }
+                ClauseFsmAction::RollbackAndRedirect { matched_phrase } => {
+                    let rollbacks = spec_ledger
+                        .lock()
+                        .map(|mut l| {
+                            l.rollback_epoch(
+                                utterance_epoch,
+                                &format!("self_correction:{matched_phrase}"),
+                            )
+                        })
+                        .unwrap_or_default();
+                    emit_speculative_rollbacks(
+                        &state,
+                        &tx,
+                        &session_id,
+                        started,
+                        utterance_epoch,
+                        &rollbacks,
+                    );
+                }
+                ClauseFsmAction::BlockedIrreversible { reason } => {
+                    eprintln!(
+                        "[voice] early_pause epoch={utterance_epoch} quiet_ms={} action=blocked_irreversible reason={reason} text={:?}",
+                        tick.quiet_ms, hyp.text
+                    );
+                }
+                ClauseFsmAction::DispatchSpeculative {
+                    side_effect_class,
+                    verdict,
+                    taint_tag,
+                } => {
+                    // Deduplicate repeated early-pause ticks carrying the same normalized clause.
+                    let norm_hyp = normalize_tokens(&hyp.text);
+                    let Ok(mut ledger) = spec_ledger.lock() else {
+                        return;
+                    };
+                    if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch {
+                        return;
+                    }
+                    let already_tracked = ledger
+                        .active_receipts()
+                        .iter()
+                        .any(|r| {
+                            r.utterance_epoch == utterance_epoch
+                                && normalize_tokens(&r.text) == norm_hyp
+                        });
+                    if already_tracked {
+                        return;
+                    }
+                    match ledger.dispatch_speculative_clause(
+                        utterance_epoch,
+                        tick.utterance_start,
+                        tick.current_sample,
+                        &hyp.text,
+                        &hyp.engine_id,
+                        side_effect_class,
+                        Vec::new(),
+                    ) {
+                        Ok(receipt) => {
+                            let payload = json!({
+                                "session_id": session_id,
+                                "utterance_epoch": utterance_epoch,
+                                "clause_id": receipt.clause_id,
+                                "text": receipt.text,
+                                "engine_id": receipt.engine_id,
+                                "side_effect_class": side_effect_class,
+                                "verdict": verdict,
+                                "taint_tag": taint_tag,
+                                "taint_sources": receipt.taint_sources(),
+                                "state": receipt.state,
+                                "quiet_ms": tick.quiet_ms,
+                                "smart_turn_prob": st_res.probability,
+                                "smart_turn_backend": st_res.backend,
+                                "owner_score": owner_score,
+                                "stt_latency_ms": hyp.latency_ms,
+                            });
+                            send_envelope(
+                                &tx,
+                                "coordinator:speculative_dispatch",
+                                Some(&session_id),
+                                started,
+                                payload.clone(),
+                            );
+                            let mut ws_evt = payload;
+                            if let Some(obj) = ws_evt.as_object_mut() {
+                                obj.insert(
+                                    "type".to_string(),
+                                    Value::String("coordinator:speculative_dispatch".to_string()),
+                                );
+                            }
+                            state.broadcast_ws(&ws_evt);
+                        }
+                        Err(block_reason) => {
+                            eprintln!(
+                                "[voice] early_pause epoch={utterance_epoch} ledger_blocked={block_reason} text={:?}",
+                                hyp.text
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    if spawn_res.is_err() {
+        busy_err.store(false, Ordering::Release);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_audio_turn_worker(
+    state: Arc<DaemonState>,
+    session_id: String,
+    voice_override: Option<String>,
+    synthesize_only_tts: bool,
+    pcm_16k: Vec<i16>,
+    vad_end_ms: u64,
+    captured_during_tts: bool,
+    clip_rms: f64,
+    utterance_epoch: u64,
+    spec_ledger: Arc<Mutex<SessionSpeculativeLedger>>,
+    ticket: SeqTicket<QueuedTurn>,
+    tx: SessionOutboundTx,
+    started: Instant,
+) {
+    let turn_id = NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let _ = thread::Builder::new()
+        .name(format!("xdive-voice-stt-{turn_id}"))
+        .spawn(move || {
+            let t_pipeline = Instant::now();
+            let voice_rt = state.voice_runtime();
+            let during_tts = captured_during_tts || state.tts_echo().is_playing_or_grace();
+
+            // Run speaker gate & Parakeet ONNX STT concurrently!
+            let state_gate = Arc::clone(&state);
+            let pcm_gate = pcm_16k.clone();
+            let gate_handle = thread::spawn(move || {
+                state_gate
+                    .voice_runtime()
+                    .gate_speaker_16k_ex(&state_gate, &pcm_gate, during_tts)
+            });
+
+            let stt_res = voice_rt.transcribe_16k(&pcm_16k);
+            let gate_res = gate_handle.join().ok();
+
+            let (gate_decision_lbl, gate_score_opt, gate_is_me) = gate_res
+                .as_ref()
+                .map(|g| (g.decision.as_str(), g.score, g.is_me))
+                .unwrap_or(("none", None, false));
+
+            let (raw_transcript, stt_ms) = match stt_res {
+                Ok(r) => (r.text, r.latency_ms),
+                Err(err) => {
+                    if let Some(ref g) = gate_res {
+                        if !g.admitted {
+                            eprintln!(
+                                "[voice] turn={turn_id} vad_end_ms={vad_end_ms} speaker_gate_decision={} score={:?} is_me={} lexical_echo=none captured_during_tts={during_tts} stt_error={err}",
+                                g.decision, g.score, g.is_me
+                            );
+                            let rbs = spec_ledger
+                                .lock()
+                                .map(|mut l| l.rollback_epoch(utterance_epoch, "speaker_gate_rejected"))
+                                .unwrap_or_default();
+                            emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                            ticket.skip();
+                            return;
+                        }
+                    }
+                    eprintln!("[voice] turn={turn_id} stt_error={err}");
+                    let rbs = spec_ledger
+                        .lock()
+                        .map(|mut l| l.rollback_epoch(utterance_epoch, "stt_error"))
+                        .unwrap_or_default();
+                    emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                    send_envelope(
+                        &tx,
+                        "error",
+                        Some(&session_id),
+                        started,
+                        json!({
+                            "code": "audio",
+                            "message": err,
+                            "speech_fallback": true,
+                        }),
+                    );
+                    ticket.skip();
+                    return;
+                }
+            };
+
+            // 1. Run lexical + acoustic own-voice echo suppression FIRST before emitting
+            //    any chat bubble, coordinator turn, or speaker-rejection toast!
+            if !raw_transcript.trim().is_empty() {
+                let echo_eval = state.tts_echo().evaluate_transcript(
+                    &raw_transcript,
+                    during_tts,
+                    Some(clip_rms),
+                    None,
+                );
+                if echo_eval.is_echo {
+                    eprintln!(
+                        "[voice] turn={turn_id} vad_end_ms={vad_end_ms} dropped=self_echo reason={} backend={} speaker_gate_decision={gate_decision_lbl} score={gate_score_opt:?} is_me={gate_is_me} lexical_echo={:?} captured_during_tts={during_tts} text={:?}",
+                        echo_eval.reason,
+                        echo_eval.backend,
+                        echo_eval.lexical_match.as_ref().map(|m| (&m.rule, m.share)),
+                        raw_transcript
+                    );
+                    let rbs = spec_ledger
+                        .lock()
+                        .map(|mut l| l.rollback_epoch(utterance_epoch, "self_echo"))
+                        .unwrap_or_default();
+                    emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                    ticket.skip();
+                    return;
+                }
+            }
+
+            // 2. Enforce WeSpeaker enrolled voice-print gate (strict down to 300ms during TTS, 500ms outside).
+            if let Some(ref g) = gate_res {
+                if !g.admitted {
+                    if !during_tts {
+                        send_envelope(
+                            &tx,
+                            "voice_gate_rejected",
+                            Some(&session_id),
+                            started,
+                            json!({
+                                "reason": g.reason,
+                                "kind": g.decision,
+                                "source": g.engine,
+                                "message": format!("Voice did not match enrolled owner ({:.2})", g.score.unwrap_or(0.0)),
+                            }),
+                        );
+                    }
+                    eprintln!(
+                        "[voice] turn={turn_id} vad_end_ms={vad_end_ms} speaker_gate_decision={} score={:?} is_me={} lexical_echo=none captured_during_tts={during_tts} latency_ms={:.1} text={:?}",
+                        g.decision,
+                        g.score,
+                        g.is_me,
+                        g.latency_ms,
+                        raw_transcript
+                    );
+                    let rbs = spec_ledger
+                        .lock()
+                        .map(|mut l| l.rollback_epoch(utterance_epoch, "speaker_gate_rejected"))
+                        .unwrap_or_default();
+                    emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                    ticket.skip();
+                    return;
+                }
+            }
+
+            if raw_transcript.trim().is_empty() {
+                let rbs = spec_ledger
+                    .lock()
+                    .map(|mut l| l.rollback_epoch(utterance_epoch, "empty_transcript"))
+                    .unwrap_or_default();
+                emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                ticket.skip();
+                return;
+            }
+            eprintln!(
+                "[voice] turn={turn_id} vad_end_ms={vad_end_ms} speaker_gate_decision={gate_decision_lbl} score={gate_score_opt:?} is_me={gate_is_me} lexical_echo=false captured_during_tts={during_tts} text={:?}",
+                raw_transcript
+            );
+
+            // B-29: Coalesce trailing incomplete clauses / hesitations from turn-routing.json
+            // so mid-sentence pauses ("actually...", "and then...") merge cleanly before firing!
+            let profile = voice_rt.turn_profile();
+            let (cont_lock, cont_cvar) = pending_continuation();
+            let merged_text = {
+                let mut g = cont_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let combined = if g.session_id == session_id && !g.text.is_empty() {
+                    format!("{} {}", g.text.trim(), raw_transcript.trim())
+                } else {
+                    raw_transcript.trim().to_string()
+                };
+                g.session_id = session_id.clone();
+                g.gen = turn_id;
+                cont_cvar.notify_all();
+                let hold_ms = profile.continuation_hold_ms(&combined);
+                if hold_ms > 0 && combined.split_whitespace().count() <= 14 {
+                    g.text = combined.clone();
+                    send_envelope(
+                        &tx,
+                        "live.transcript",
+                        Some(&session_id),
+                        started,
+                        json!({ "role": "user", "text": combined, "final": false }),
+                    );
+                    let deadline = Instant::now() + Duration::from_millis(hold_ms);
+                    while g.gen == turn_id {
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        let (guard, _) = cont_cvar
+                            .wait_timeout(g, rem)
+                            .unwrap_or_else(|e| e.into_inner());
+                        g = guard;
+                    }
+                    if g.gen != turn_id {
+                        // A newer spoken chunk arrived and absorbed this fragment!
+                        let rbs = spec_ledger
+                            .lock()
+                            .map(|mut l| l.rollback_epoch(utterance_epoch, "continuation_superseded"))
+                            .unwrap_or_default();
+                        emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                        ticket.skip();
+                        return;
+                    }
+                    std::mem::take(&mut g.text)
+                } else {
+                    g.text.clear();
+                    combined
+                }
+            };
+            let transcript = merged_text;
+
+            // Reconcile any early-pause speculative clauses against the authoritative FinalCommit
+            // transcript: promote verbatim matches (clearing taint, preventing double-execution) and
+            // roll back any mismatched or self-corrected clauses.
+            let correction_triggers = profile.speculative_correction.all_correction_triggers();
+            let promo = spec_ledger.lock().ok().map(|mut l| {
+                l.reconcile_final_commit(utterance_epoch, &transcript, &correction_triggers)
+            });
+            if let Some(ref outcome) = promo {
+                if !outcome.rolled_back.is_empty() {
+                    emit_speculative_rollbacks(
+                        &state,
+                        &tx,
+                        &session_id,
+                        started,
+                        utterance_epoch,
+                        &outcome.rolled_back,
+                    );
+                }
+                if !outcome.promoted_clause_ids.is_empty() {
+                    eprintln!(
+                        "[voice] turn={turn_id} epoch={utterance_epoch} speculative_promoted={:?} staged_released={:?} double_exec_prevented={} taint_cleared={} delta={:?}",
+                        outcome.promoted_clause_ids,
+                        outcome.released_staged_ids,
+                        outcome.double_exec_prevented,
+                        outcome.taint_cleared,
+                        outcome.remaining_delta_text
+                    );
+                }
+            }
+
+            send_envelope(
+                &tx,
+                "live.transcript",
+                Some(&session_id),
+                started,
+                json!({ "role": "user", "text": transcript, "final": true }),
+            );
+
+            ticket.resolve(QueuedTurn {
+                session_id,
+                voice_override,
+                synthesize_only_tts,
+                text: transcript,
+                turn_id,
+                vad_end_ms,
+                stt_ms,
+                gate_ms: gate_res.as_ref().map(|g| g.latency_ms).unwrap_or(0.0),
+                gate_score: gate_res.as_ref().and_then(|g| g.score).unwrap_or(1.0),
+                t_pipeline,
+            });
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_routed_reply(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    voice_override: Option<&str>,
+    synthesize_only_tts: bool,
+    text: &str,
+    turn_id: u64,
+    vad_end_ms: u64,
+    stt_ms: f64,
+    gate_ms: f64,
+    gate_score: f64,
+    t_pipeline: Instant,
+    tts_playing: &Arc<AtomicBool>,
+    barge_in_cancel: &Arc<AtomicBool>,
+    mic_paused: &Arc<AtomicBool>,
+    tx: &SessionOutboundTx,
+    started: Instant,
+) {
+    let voice_rt = state.voice_runtime();
+    let profile = voice_rt.turn_profile();
+    let potion = voice_rt.potion_classifier();
+    let decision = route_voice_turn(state, potion.as_deref(), &profile, text);
+
+    if decision.action == "mute_mic" {
+        mic_paused.store(true, Ordering::Release);
+        barge_in_cancel.store(true, Ordering::Release);
+        tts_playing.store(false, Ordering::Release);
+        crate::voice::fast_reply::cancel_active_voice_turns();
+        let _ = state.coordinator_runtime().cancel_all_turns("mic_muted");
+        let _ = voice_rt.fast_reply().stop_kokoro_playback();
+        send_envelope(
+            tx,
+            "mic.state",
+            Some(session_id),
+            started,
+            json!({
+                "state": "paused",
+                "how": "voice",
+                "resume_phrases": DEFAULT_RESUME_PHRASES,
+            }),
+        );
+        send_envelope(
+            tx,
+            "live.activity",
+            Some(session_id),
+            started,
+            json!({ "who": "agent", "active": false }),
+        );
+        send_envelope(
+            tx,
+            "live.transcript",
+            Some(session_id),
+            started,
+            json!({
+                "role": "agent",
+                "text": "Mic muted. Say \"xdive listen\" or \"unmute\" when you want me back.",
+                "final": true,
+            }),
+        );
+        send_envelope(
+            tx,
+            "computer.label.updated",
+            Some(session_id),
+            started,
+            json!({ "label": "Muted", "detail": "mic_muted" }),
+        );
+        state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "mic_muted" }));
+        eprintln!(
+            "[voice] turn={turn_id} router_us={} action=mute_mic mic_state=paused",
+            decision.router_us
+        );
+        return;
+    }
+
+    if decision.cancel_speech {
+        barge_in_cancel.store(true, Ordering::Release);
+        tts_playing.store(false, Ordering::Release);
+        crate::voice::fast_reply::cancel_active_voice_turns();
+        let _ = state.coordinator_runtime().cancel_all_turns("voice_barge_in");
+        let _ = voice_rt.fast_reply().stop_kokoro_playback();
+        send_envelope(
+            tx,
+            "live.activity",
+            Some(session_id),
+            started,
+            json!({ "who": "agent", "active": false, "interrupted": true }),
+        );
+        send_envelope(
+            tx,
+            "computer.label.updated",
+            Some(session_id),
+            started,
+            json!({ "label": "Listening", "detail": "interrupt_stop" }),
+        );
+        state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "interrupt_stop" }));
+        eprintln!(
+            "[voice] turn={turn_id} router_us={} action=interrupt_stop cancelled=true",
+            decision.router_us
+        );
+        return;
+    }
+
+    if decision.action == "stay_quiet" {
+        let reason = decision.silent_ack_reason();
+        state.broadcast_ws(&json!({
+            "type": "coordinator:silent_ack",
+            "reason": reason,
+            "text": text,
+            "session_id": session_id,
+            "turn_id": turn_id,
+        }));
+        send_envelope(
+            tx,
+            "coordinator:silent_ack",
+            Some(session_id),
+            started,
+            json!({
+                "reason": reason,
+                "text": text,
+                "turn_id": turn_id,
+            }),
+        );
+        state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "silent_ack" }));
+        send_envelope(
+            tx,
+            "computer.label.updated",
+            Some(session_id),
+            started,
+            json!({ "label": "Listening", "detail": "silent_ack" }),
+        );
+        eprintln!(
+            "[voice] turn={turn_id} router_us={} action=stay_quiet reason={reason} potion={}",
+            decision.router_us,
+            decision
+                .potion
+                .as_ref()
+                .map(|p| p.label.as_str())
+                .unwrap_or("none")
+        );
+        return;
+    }
+
+    send_envelope(
+        tx,
+        "computer.label.updated",
+        Some(session_id),
+        started,
+        json!({ "label": "Thinking", "detail": decision.action }),
+    );
+
+    let tx_say = tx.clone();
+    let sid_say = session_id.to_string();
+    let outcome = voice_rt.fast_reply().execute_turn(
+        state,
+        &decision,
+        voice_override,
+        tts_playing,
+        barge_in_cancel,
+        synthesize_only_tts,
+        move |clause| {
+            send_envelope(
+                &tx_say,
+                "say",
+                Some(&sid_say),
+                started,
+                json!({ "text": clause }),
+            );
+        },
+    );
+
+    if !outcome.reply_text.is_empty() {
+        send_envelope(
+            tx,
+            "live.transcript",
+            Some(session_id),
+            started,
+            json!({ "role": "agent", "text": outcome.reply_text, "final": true }),
+        );
+    }
+
+    let total_first_word_ms = stt_ms
+        + (decision.router_us as f64) / 1000.0
+        + outcome.llm_ttft_ms
+        + outcome.tts_first_ms;
+    let total_wall_ms = t_pipeline.elapsed().as_secs_f64() * 1000.0;
+
+    send_envelope(
+        tx,
+        "clock.report",
+        Some(session_id),
+        started,
+        json!({
+            "cmd_id": format!("turn_{turn_id}"),
+            "obs": stt_ms,
+            "inf": outcome.llm_ttft_ms,
+            "disp": outcome.tts_first_ms,
+            "fb": total_first_word_ms,
+            "vad_end_ms": vad_end_ms,
+            "stt_ms": stt_ms,
+            "gate_ms": gate_ms,
+            "router_us": decision.router_us,
+            "ack_mode": decision.ack_mode,
+            "fast_spoke": outcome.fast_spoke,
+            "llm_ttft_ms": outcome.llm_ttft_ms,
+            "tts_first_ms": outcome.tts_first_ms,
+            "total_first_word_ms": total_first_word_ms,
+            "total_wall_ms": total_wall_ms,
+        }),
+    );
+
+    state.broadcast_ws(&json!({ "type": "coordinator:done" }));
+    send_envelope(
+        tx,
+        "computer.label.updated",
+        Some(session_id),
+        started,
+        json!({ "label": "Listening" }),
+    );
+
+    eprintln!(
+        "[voice] turn={turn_id} vad_end_ms={vad_end_ms} stt_ms={stt_ms:.1} gate=me({gate_score:.2},{gate_ms:.1}ms) router_us={} ack_mode={} fast_spoke={} llm_ttft_ms={:.1} tts_first_ms={:.1} total_first_word_ms={:.1}",
+        decision.router_us,
+        decision.ack_mode,
+        outcome.fast_spoke,
+        outcome.llm_ttft_ms,
+        outcome.tts_first_ms,
+        total_first_word_ms
+    );
+}
+
+fn declared_live_tools() -> Vec<LiveToolSpec> {
+    vec![
+        LiveToolSpec {
+            name: "observe".to_string(),
+            description: "Observe the current screen snapshot and metadata.".to_string(),
+            parameters: json!({ "type": "object", "properties": {} }),
+            behavior: Some("NON_BLOCKING".to_string()),
+            mutates_ui: false,
+        },
+        LiveToolSpec {
+            name: "find".to_string(),
+            description: "Resolve a semantic screen target to an element handle/coordinates.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "query": { "type": "string" } },
+                "required": ["query"]
+            }),
+            behavior: Some("NON_BLOCKING".to_string()),
+            mutates_ui: false,
+        },
+        LiveToolSpec {
+            name: "check".to_string(),
+            description: "Verify a post-action screen predicate.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "question": { "type": "string" } },
+                "required": ["question"]
+            }),
+            behavior: Some("NON_BLOCKING".to_string()),
+            mutates_ui: false,
+        },
+        LiveToolSpec {
+            name: "resolve_ladder".to_string(),
+            description: "Preview the structured-first action execution ladder for a task.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string" },
+                    "available_rungs": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+            behavior: Some("NON_BLOCKING".to_string()),
+            mutates_ui: false,
+        },
+        LiveToolSpec {
+            name: "elements".to_string(),
+            description: "Query accessibility elements on the active window.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "role": { "type": "string" } }
+            }),
+            behavior: Some("NON_BLOCKING".to_string()),
+            mutates_ui: false,
+        },
+        LiveToolSpec {
+            name: "act".to_string(),
+            description: "Execute validated computer control command lines.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "lines": { "type": "array", "items": { "type": "string" } } },
+                "required": ["lines"]
+            }),
+            behavior: Some("NON_BLOCKING".to_string()),
+            mutates_ui: true,
+        },
+        LiveToolSpec {
+            name: "cancel".to_string(),
+            description: "Cancel active computer actions.".to_string(),
+            parameters: json!({ "type": "object", "properties": {} }),
+            behavior: Some("NON_BLOCKING".to_string()),
+            mutates_ui: false,
+        },
+    ]
+}
+
+fn is_policy_or_user_denial_value(val: &Value) -> bool {
+    if let Some(arr) = val.as_array() {
+        return arr.iter().any(|item| {
+            item.as_str()
+                .map(|s| {
+                    let lc = s.to_lowercase();
+                    lc.contains("(blocked:") || lc.contains("(declined)") || lc.contains("policy denied")
+                })
+                .unwrap_or(false)
+        });
+    }
+    val.get("denied").and_then(|v| v.as_bool()) == Some(true)
+        || val
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_lowercase().contains("denied") || s.to_lowercase().contains("declined"))
+            .unwrap_or(false)
+}
+
+fn is_policy_or_user_denial_msg(msg: &str) -> bool {
+    let lc = msg.to_lowercase();
+    lc.contains("denied")
+        || lc.contains("declined")
+        || lc.contains("blocked:")
+        || lc.contains("drive_consent")
+        || lc.contains("taint_firewall")
+}
+
+fn dispatch_live_tool(
+    state: &Arc<DaemonState>,
+    tool_name: &str,
+    map: &Map<String, Value>,
+) -> Result<Value, (String, bool)> {
+    match tool_name {
+        "observe" => state
+            .computer_rpc()
+            .op_observe(map)
+            .map_err(|e| (e.message().to_string(), false)),
+        "find" => state
+            .computer_rpc()
+            .op_find(state, map)
+            .map_err(|e| (e.message().to_string(), false)),
+        "check" => state
+            .computer_rpc()
+            .op_check(state, map)
+            .map_err(|e| (e.message().to_string(), false)),
+        "resolve_ladder" => state
+            .computer_rpc()
+            .op_resolve_ladder(map)
+            .map_err(|e| (e.message().to_string(), false)),
+        "elements" => state
+            .computer_rpc()
+            .op_elements(map)
+            .map_err(|e| (e.message().to_string(), false)),
+        "act" => match state.computer_rpc().op_act(state, map) {
+            Ok(val) => {
+                if is_policy_or_user_denial_value(&val) {
+                    Err((format!("action denied: {val}"), true))
+                } else {
+                    Ok(val)
+                }
+            }
+            Err(e) => {
+                let msg = e.message().to_string();
+                let denied = is_policy_or_user_denial_msg(&msg);
+                Err((msg, denied))
+            }
+        },
+        "cancel" => state
+            .computer_rpc()
+            .op_cancel(map)
+            .map_err(|e| (e.message().to_string(), false)),
+        other => Err((format!("unknown tool: {other}"), false)),
+    }
+}
+
+fn persist_json_field(path: &std::path::Path, key: &str, value: Value) {
+    let mut map = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    map.insert(key.to_string(), value);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&Value::Object(map)) {
+        let _ = fs::write(path, serialized);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{DaemonConfig, DaemonState};
+
+    fn test_daemon_state() -> Arc<DaemonState> {
+        Arc::new(DaemonState::new(DaemonConfig::default()))
+    }
+
+    fn drain_envelopes(rx: &SessionOutboundRx) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok(msg) = rx.control.try_recv() {
+            if let OutboundWs::Text(s) = msg {
+                if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                    out.push(v);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mute_your_mic_completes_cleanly_without_hanging_in_thinking() {
+        let state = test_daemon_state();
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let tts_playing = Arc::new(AtomicBool::new(true));
+        let barge_in_cancel = Arc::new(AtomicBool::new(false));
+        let mic_paused = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+
+        for phrase in ["Mute your mic", "hey xdive mute my mic please", "stop listening"] {
+            mic_paused.store(false, Ordering::Release);
+            tts_playing.store(true, Ordering::Release);
+            run_routed_reply(
+                &state,
+                "sess-mute-test",
+                None,
+                true,
+                phrase,
+                1,
+                0,
+                0.0,
+                0.0,
+                1.0,
+                Instant::now(),
+                &tts_playing,
+                &barge_in_cancel,
+                &mic_paused,
+                &tx,
+                started,
+            );
+            assert!(mic_paused.load(Ordering::Acquire), "expected mic_paused=true for {phrase:?}");
+            assert!(!tts_playing.load(Ordering::Acquire), "expected tts_playing=false for {phrase:?}");
+            let envs = drain_envelopes(&rx);
+            assert!(
+                envs.iter().any(|e| e["type"] == "mic.state" && e["data"]["state"] == "paused"),
+                "expected mic.state paused envelope for {phrase:?}, got {envs:?}"
+            );
+            assert!(
+                !envs.iter().any(|e| e["type"] == "computer.label.updated" && e["data"]["label"] == "Thinking"),
+                "mute command must NEVER enter Thinking label for {phrase:?}: {envs:?}"
+            );
+            assert!(
+                envs.iter().any(|e| e["type"] == "computer.label.updated" && e["data"]["label"] == "Muted"),
+                "expected Muted label for {phrase:?}: {envs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stay_quiet_emits_structured_coordinator_silent_ack() {
+        let state = test_daemon_state();
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let tts_playing = Arc::new(AtomicBool::new(false));
+        let barge_in_cancel = Arc::new(AtomicBool::new(false));
+        let mic_paused = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+
+        let phrase = "Welcome back chat, drop a like everybody watching the livestream";
+        run_routed_reply(
+            &state,
+            "sess-silent-ack",
+            None,
+            true,
+            phrase,
+            42,
+            0,
+            0.0,
+            0.0,
+            1.0,
+            Instant::now(),
+            &tts_playing,
+            &barge_in_cancel,
+            &mic_paused,
+            &tx,
+            started,
+        );
+
+        let envs = drain_envelopes(&rx);
+        let ack = envs
+            .iter()
+            .find(|e| e["type"] == "coordinator:silent_ack")
+            .expect("expected coordinator:silent_ack envelope");
+        assert_eq!(ack["data"]["text"], phrase);
+        assert!(
+            !ack["data"]["reason"].as_str().unwrap_or("").is_empty(),
+            "expected non-empty silent_ack reason, got {ack:?}"
+        );
+        assert!(
+            envs.iter().any(|e| e["type"] == "computer.label.updated" && e["data"]["label"] == "Listening"),
+            "expected Listening label after silent_ack: {envs:?}"
+        );
+    }
+
+    #[test]
+    fn session_turn_queue_preserves_strict_fifo_order_and_interrupts_stale_turns() {
+        // 1. Rapid sequential messages 1, 2, 3, 4 execute strictly in FIFO order with zero drops.
+        let q = Arc::new(SessionTurnQueue::<u32>::new());
+        for i in 1..=4 {
+            q.enqueue_immediate(i);
+        }
+        q.close();
+        let mut out = Vec::new();
+        while let Some(v) = q.pop_next_ready() {
+            out.push(v);
+        }
+        assert_eq!(out, vec![1, 2, 3, 4]);
+
+        // 2. Out-of-order async STT completion still dispatches strictly in reservation order,
+        //    and skipped/dropped slots never stall later slots!
+        let q2 = Arc::new(SessionTurnQueue::<&'static str>::new());
+        let t1 = q2.reserve();
+        let t2 = q2.reserve();
+        let t3 = q2.reserve();
+        // t3 finishes first, t2 is skipped (echo), t1 finishes last
+        t3.resolve("third");
+        t2.skip();
+        t1.resolve("first");
+        q2.close();
+        let mut out2 = Vec::new();
+        while let Some(v) = q2.pop_next_ready() {
+            out2.push(v);
+        }
+        assert_eq!(out2, vec!["first", "third"]);
+
+        // 3. Explicit interrupt drops older queued turns while allowing new post-interrupt turns.
+        let q3 = Arc::new(SessionTurnQueue::<&'static str>::new());
+        q3.enqueue_immediate("stale-1");
+        q3.enqueue_immediate("stale-2");
+        q3.interrupt_older_turns();
+        q3.enqueue_immediate("fresh-1");
+        q3.enqueue_immediate("fresh-2");
+        q3.close();
+        let mut out3 = Vec::new();
+        while let Some(v) = q3.pop_next_ready() {
+            out3.push(v);
+        }
+        assert_eq!(out3, vec!["fresh-1", "fresh-2"]);
+    }
+
+    #[test]
+    fn live_tool_dispatch_rejects_unknown_tools_and_declares_all_handlers() {
+        let state = test_daemon_state();
+        let specs = declared_live_tools();
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        for required in ["observe", "find", "check", "resolve_ladder", "elements", "act", "cancel"] {
+            assert!(names.contains(&required), "missing declared LiveToolSpec '{required}'");
+        }
+        let err = dispatch_live_tool(&state, "nonexistent_tool", &Map::new())
+            .expect_err("unknown tool must NEVER return fake ok:true");
+        assert!(err.0.contains("unknown tool: nonexistent_tool"));
+        assert!(!err.1);
+
+        let ladder = dispatch_live_tool(
+            &state,
+            "resolve_ladder",
+            json!({ "action": "rename 20 files", "available_rungs": ["cli", "screen_pixel"] })
+                .as_object()
+                .unwrap(),
+        )
+        .expect("resolve_ladder should succeed");
+        assert_eq!(ladder["ordered_rungs"][0], "cli", "got {ladder}");
+
+        // Denial detection sets is_denial = true for denial_epoch bumping.
+        assert!(is_policy_or_user_denial_value(&json!(["press return (declined)"])));
+        assert!(is_policy_or_user_denial_value(&json!(["rm -rf / (blocked: hard_deny)"])));
+        assert!(is_policy_or_user_denial_msg("drive mode requires explicit app drive_consent"));
+    }
+}

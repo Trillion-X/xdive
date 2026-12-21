@@ -233,60 +233,109 @@ struct AgentCursorGlyph: View {
         dark: Bool
     ) -> some View {
         let isGlass = skin.fillKind == .glass
-        switch skin.shape {
-        case .pointer:
-            styledShape(AgentPointerShape(), fillStyle: fillStyle, edgeColor: edgeColor, shadowColor: shadowColor, glowColor: glowColor, glow: glow, dark: dark, isGlass: isGlass)
-        case .chevron:
-            styledShape(AgentChevronShape(), fillStyle: fillStyle, edgeColor: edgeColor, shadowColor: shadowColor, glowColor: glowColor, glow: glow, dark: dark, isGlass: isGlass)
-        case .spark:
-            styledShape(AgentSparkShape(), fillStyle: fillStyle, edgeColor: edgeColor, shadowColor: shadowColor, glowColor: glowColor, glow: glow, dark: dark, isGlass: isGlass)
-        case .path:
-            styledShape(CustomNormalizedShape(segments: skin.pathSegments), fillStyle: fillStyle, edgeColor: edgeColor, shadowColor: shadowColor, glowColor: glowColor, glow: glow, dark: dark, isGlass: isGlass)
-        case .ring:
-            ZStack {
-                Circle()
-                    .strokeBorder(fillStyle, lineWidth: 3.2)
-                    .overlay(Circle().strokeBorder(edgeColor.opacity(isGlass ? 0.85 : 0.45), lineWidth: 0.75))
-                Circle()
-                    .fill(fillStyle)
-                    .frame(width: 5.5, height: 5.5)
-                    .overlay(Circle().stroke(Color.white.opacity(0.75), lineWidth: 0.6))
-            }
-            .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1.5)
-            .shadow(color: glowColor.opacity((dark ? 0.55 : 0.38) * glow), radius: 8, x: 0, y: 4)
-        case .orb:
-            ZStack {
-                Circle()
-                    .fill(fillStyle)
-                if isGlass {
-                    Circle().fill(.ultraThinMaterial).opacity(0.45)
+        if skin.renderer == "composite_layers" && !skin.layers.isEmpty {
+            compositeLayersBody(glowColor: glowColor, glow: glow, dark: dark)
+        } else {
+            switch skin.shape.rawValue {
+            case "chevron":
+                styledShape(AgentChevronShape(), fillStyle: fillStyle, edgeColor: edgeColor, shadowColor: shadowColor, glowColor: glowColor, glow: glow, dark: dark, isGlass: isGlass)
+            case "spark":
+                styledShape(AgentSparkShape(), fillStyle: fillStyle, edgeColor: edgeColor, shadowColor: shadowColor, glowColor: glowColor, glow: glow, dark: dark, isGlass: isGlass)
+            case "path":
+                styledShape(CustomNormalizedShape(segments: skin.pathSegments), fillStyle: fillStyle, edgeColor: edgeColor, shadowColor: shadowColor, glowColor: glowColor, glow: glow, dark: dark, isGlass: isGlass)
+            case "ring":
+                ZStack {
+                    Circle()
+                        .strokeBorder(fillStyle, lineWidth: 3.2)
+                        .overlay(Circle().strokeBorder(edgeColor.opacity(isGlass ? 0.85 : 0.45), lineWidth: 0.75))
+                    Circle()
+                        .fill(fillStyle)
+                        .frame(width: 5.5, height: 5.5)
+                        .overlay(Circle().stroke(Color.white.opacity(0.75), lineWidth: 0.6))
                 }
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [.white.opacity(0.72), .clear],
-                            center: UnitPoint(x: 0.32, y: 0.28),
-                            startRadius: 0.5,
-                            endRadius: 9
+                .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1.5)
+                .shadow(color: glowColor.opacity((dark ? 0.55 : 0.38) * glow), radius: 8, x: 0, y: 4)
+            case "orb":
+                ZStack {
+                    Circle()
+                        .fill(fillStyle)
+                    if isGlass {
+                        Circle().fill(.ultraThinMaterial).opacity(0.45)
+                    }
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [.white.opacity(0.72), .clear],
+                                center: UnitPoint(x: 0.32, y: 0.28),
+                                startRadius: 0.5,
+                                endRadius: 9
+                            )
                         )
-                    )
-                Circle()
-                    .strokeBorder(edgeColor.opacity(isGlass ? 0.9 : 0.65), lineWidth: isGlass ? 1.1 : 0.8)
+                    Circle()
+                        .strokeBorder(edgeColor.opacity(isGlass ? 0.9 : 0.65), lineWidth: isGlass ? 1.1 : 0.8)
+                }
+                .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1.5)
+                .shadow(color: glowColor.opacity((dark ? 0.60 : 0.42) * glow), radius: 9, x: 0, y: 4)
+            case "symbol":
+                Image(systemName: skin.symbolName)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(fillStyle)
+                    .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1.5)
+                    .shadow(color: glowColor.opacity((dark ? 0.55 : 0.38) * glow), radius: 8, x: 0, y: 4)
+            case "glyph":
+                Text(skin.glyph)
+                    .font(.system(size: 19))
+                    .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1.5)
+                    .shadow(color: glowColor.opacity((dark ? 0.55 : 0.38) * glow), radius: 8, x: 0, y: 4)
+            default:
+                styledShape(AgentPointerShape(), fillStyle: fillStyle, edgeColor: edgeColor, shadowColor: shadowColor, glowColor: glowColor, glow: glow, dark: dark, isGlass: isGlass)
             }
-            .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1.5)
-            .shadow(color: glowColor.opacity((dark ? 0.60 : 0.42) * glow), radius: 9, x: 0, y: 4)
-        case .symbol:
-            Image(systemName: skin.symbolName)
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(fillStyle)
-                .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1.5)
-                .shadow(color: glowColor.opacity((dark ? 0.55 : 0.38) * glow), radius: 8, x: 0, y: 4)
-        case .glyph:
-            Text(skin.glyph)
-                .font(.system(size: 19))
-                .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1.5)
-                .shadow(color: glowColor.opacity((dark ? 0.55 : 0.38) * glow), radius: 8, x: 0, y: 4)
         }
+    }
+
+    @ViewBuilder
+    private func compositeLayersBody(glowColor: Color, glow: Double, dark: Bool) -> some View {
+        ZStack {
+            ForEach(Array(skin.layers.enumerated()), id: \.offset) { _, layer in
+                let opacity = layer.opacity ?? 0.9
+                let radius = CGFloat(layer.radiusPx ?? 14.0)
+                let strokeW = CGFloat(layer.strokeWidthPx ?? 2.0)
+                let layerColor = layer.color.flatMap { CursorColorParser.parse($0)?.swiftUI } ?? glowColor
+                switch layer.kind.lowercased() {
+                case "radial_glow":
+                    let palette = (layer.colors ?? []).compactMap { CursorColorParser.parse($0)?.swiftUI }
+                    let colors = palette.isEmpty ? [layerColor, .clear] : (palette + [.clear])
+                    Circle()
+                        .fill(RadialGradient(colors: colors, center: .center, startRadius: 1, endRadius: radius))
+                        .frame(width: radius * 2, height: radius * 2)
+                        .opacity(opacity)
+                case "ring":
+                    Circle()
+                        .strokeBorder(layerColor, lineWidth: strokeW)
+                        .frame(width: radius * 2, height: radius * 2)
+                        .opacity(opacity)
+                case "dot":
+                    let strokeColor = layer.strokeColor.flatMap { CursorColorParser.parse($0)?.swiftUI }
+                    Circle()
+                        .fill(layerColor)
+                        .frame(width: radius * 2, height: radius * 2)
+                        .overlay(
+                            Circle()
+                                .stroke(strokeColor ?? .clear, lineWidth: strokeColor != nil ? strokeW : 0)
+                        )
+                        .opacity(opacity)
+                case "crosshair":
+                    ZStack {
+                        Rectangle().fill(layerColor).frame(width: radius * 2, height: strokeW)
+                        Rectangle().fill(layerColor).frame(width: strokeW, height: radius * 2)
+                    }
+                    .opacity(opacity)
+                default:
+                    EmptyView()
+                }
+            }
+        }
+        .shadow(color: glowColor.opacity((dark ? 0.55 : 0.35) * glow), radius: 6, x: 0, y: 2)
     }
 
     @ViewBuilder

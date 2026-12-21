@@ -1,0 +1,22 @@
+{
+  "start_here": "Say to your AI: \"Watch my MacBook camera for 30 seconds; when I point up and hold it while looking at the screen, click in Safari where my finger points, as a rehearsal first.\" It writes the request with your camera row and runs gestures.py on your computer.",
+  "lists": [],
+  "no_lists_because": "It keeps no list: it reads camera rows given in the request and hands each deliberate gesture to tool:click-on-this-macs-screen.",
+  "workflows": [],
+  "tools": ["tool:act-on-a-deliberate-gesture-while-looking", "tool:click-on-this-macs-screen", "tool:look-at-a-device"],
+  "instructions": [
+    "1. Name the camera as a row { id, kind: mac, sense: camera, camera_name: \"MacBook Pro Camera\" }; it opens through the app's camera relay, so the app must be open and allowed to use the camera.",
+    "2. Say the app to act in and, if you want it to really click, act: true; without it every gesture is a rehearsal (dry run).",
+    "3. The AI runs `python3 -I tools/act-on-what-any-device-sees/do-work/gestures.py REQUEST.json`; each act prints the gesture, where the eyes were, where it clicked and what click-on-this-macs-screen said.",
+    "4. Which gestures count, how long they are held and how sure the model must be are read-data/settings.json gestures rows."
+  ],
+  "worked_examples": [
+    {
+      "title": "A recording with no hand in view does nothing",
+      "ask": "Watch my court recording for 12 seconds and act on a deliberate gesture in Finder.",
+      "mcp": { "server": "{cli}", "tool": "do_one_thing_in_my_account", "input": { "method": "tools:list", "input": { "tool": "tool:act-on-a-deliberate-gesture-while-looking" } } },
+      "given": "gestures.py with one recording row (the iPhone forehand recording at 4 s), app Finder, on an M5 Max, Dec 17 2026 8:09 AM CST.",
+      "hands_back": "{\"answer\": {\"frames\": 113, \"frames_with_a_hand\": 0, \"frames_with_a_face\": 0, \"deliberate_gestures\": 0, \"per_frame_ms\": {\"p50\": 71, \"p95\": 116}, \"model_ms\": {\"p50\": 10.7, \"p95\": 14.6}, \"rss_mb\": 697.8, \"load_s\": 0.55, \"decisions\": []}}"
+    }
+  ]
+}

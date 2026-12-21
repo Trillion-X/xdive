@@ -1,0 +1,26 @@
+[package]
+name = "read-what-is-on-screen"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure-Rust per-app notes store, accessibility element table formatter/filter/ref-diff, and privacy rule engine for read-what-is-on-screen"
+
+[lib]
+name = "read_what_is_on_screen"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "read-what-is-on-screen"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

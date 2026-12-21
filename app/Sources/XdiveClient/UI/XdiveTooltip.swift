@@ -70,12 +70,13 @@ public struct XdiveTooltipPlacement: Equatable, Sendable {
         visibleFrameQuartz: CGRect,
         mainDisplayHeight: CGFloat,
         offset: CGFloat = XdiveTooltipPolicy.preferredOffset,
-        collisionPadding: CGFloat = XdiveTooltipPolicy.collisionPadding
+        collisionPadding: CGFloat = XdiveTooltipPolicy.collisionPadding,
+        pointerQuartzPoint: CGPoint? = nil
     ) -> XdiveTooltipPlacement {
         let minX = visibleFrameQuartz.minX + collisionPadding
         let maxX = visibleFrameQuartz.maxX - collisionPadding - cardSize.width
         let rawX = (anchorQuartzRect.midX - cardSize.width * 0.5).rounded()
-        let clampedX = minX <= maxX ? min(max(rawX, minX), maxX) : visibleFrameQuartz.minX
+        var clampedX = minX <= maxX ? min(max(rawX, minX), maxX) : visibleFrameQuartz.minX
 
         let minY = visibleFrameQuartz.minY + collisionPadding
         let maxY = visibleFrameQuartz.maxY - collisionPadding - cardSize.height
@@ -83,7 +84,7 @@ public struct XdiveTooltipPlacement: Equatable, Sendable {
         let belowY = (anchorQuartzRect.maxY + offset).rounded()
 
         let placedAbove: Bool
-        let chosenY: CGFloat
+        var chosenY: CGFloat
         if aboveY >= minY {
             placedAbove = true
             chosenY = min(maxY, aboveY)
@@ -97,6 +98,36 @@ public struct XdiveTooltipPlacement: Equatable, Sendable {
             placedAbove = spaceAbove >= spaceBelow
             let target = placedAbove ? aboveY : belowY
             chosenY = minY <= maxY ? min(max(target, minY), maxY) : visibleFrameQuartz.minY
+        }
+
+        // Cursor-aware collision avoidance: when flipped below near the top edge (e.g. menu-bar
+        // popover header icons), a macOS pointer cursor extends ~20pt below its hotspot. Prefer
+        // dodging horizontally past the pointer footprint so the tooltip neither sits under the
+        // cursor nor drops straight down over the Coordinator bar below the header row.
+        if let pointer = pointerQuartzPoint {
+            let cursorFootprint = CGRect(x: pointer.x - 4, y: pointer.y - 2, width: 18, height: 22)
+            let initialCard = CGRect(x: clampedX, y: chosenY, width: cardSize.width, height: cardSize.height)
+            if initialCard.intersects(cursorFootprint) {
+                if !placedAbove {
+                    let leftOfCursorX = floor(cursorFootprint.minX - 6 - cardSize.width)
+                    let rightOfCursorX = ceil(cursorFootprint.maxX + 6)
+                    let clearBelowY = ceil(cursorFootprint.maxY + 4)
+                    if leftOfCursorX >= minX {
+                        clampedX = leftOfCursorX
+                        chosenY = min(maxY, max(minY, round(anchorQuartzRect.minY + (anchorQuartzRect.height - cardSize.height) * 0.5)))
+                    } else if rightOfCursorX <= maxX {
+                        clampedX = rightOfCursorX
+                        chosenY = min(maxY, max(minY, round(anchorQuartzRect.minY + (anchorQuartzRect.height - cardSize.height) * 0.5)))
+                    } else if clearBelowY <= maxY {
+                        chosenY = clearBelowY
+                    }
+                } else {
+                    let clearAboveY = floor(cursorFootprint.minY - 4 - cardSize.height)
+                    if clearAboveY >= minY {
+                        chosenY = clearAboveY
+                    }
+                }
+            }
         }
 
         let cardQuartz = CGRect(x: clampedX, y: chosenY, width: cardSize.width, height: cardSize.height)
@@ -522,11 +553,15 @@ public final class XdiveTooltipController: ObservableObject {
             height: vf.height
         )
 
+        let mouseAppKit = NSEvent.mouseLocation
+        let pointerQuartz = CGPoint(x: mouseAppKit.x, y: mainH - mouseAppKit.y)
+
         let placement = XdiveTooltipPlacement.compute(
             cardSize: lastCardSize,
             anchorQuartzRect: anchorRect,
             visibleFrameQuartz: visibleQuartz,
-            mainDisplayHeight: mainH
+            mainDisplayHeight: mainH,
+            pointerQuartzPoint: pointerQuartz
         )
         state.placedAbove = placement.placedAbove
 
@@ -558,7 +593,8 @@ public final class XdiveTooltipController: ObservableObject {
                 cardSize: measuredCard,
                 anchorQuartzRect: anchorRect,
                 visibleFrameQuartz: visibleQuartz,
-                mainDisplayHeight: mainH
+                mainDisplayHeight: mainH,
+                pointerQuartzPoint: pointerQuartz
             )
             state.placedAbove = refined.placedAbove
             p.setFrame(refined.panelFrameAppKit, display: false)

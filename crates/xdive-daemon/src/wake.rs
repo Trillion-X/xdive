@@ -1979,7 +1979,11 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
         "wake_seeds_reader_argv" => {
             let seeds = req.get("seeds").unwrap_or(&Value::Null);
             let custom_reader = req.get("custom_reader").and_then(|v| v.as_str());
-            let py_exe = req.get("py_exe").and_then(|v| v.as_str()).unwrap_or("python3");
+            let py_exe = req
+                .get("py_exe")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("");
             let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let limit = req.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
             match build_seeds_reader_argv(
@@ -2113,6 +2117,12 @@ pub fn build_seeds_reader_argv(
         return Err("seeds.run is empty".to_string());
     }
     if run[0] == "python3" {
+        if py_exe.is_empty() {
+            return Err(
+                "seeds.run requires an explicit executable (no default python3 fallback)"
+                    .to_string(),
+            );
+        }
         run[0] = py_exe.to_string();
     }
     if let Some(last) = run.last_mut() {
@@ -2192,6 +2202,220 @@ pub fn resolve_direct_seeds_config(seeds: &Value, limit: Option<usize>) -> Value
         "timeout_s": timeout_s,
         "effective_limit": effective_limit,
     })
+}
+
+// ------------------------------------------------------------------ Live Subprocess Execution (B-39)
+
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::time::{Duration, Instant};
+
+static NEXT_SPAWN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone)]
+pub struct SubprocessResult {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    pub spawn_error: Option<String>,
+}
+
+/// Execute `argv` with `stdin_text` on stdin, enforcing `timeout` without shell interpolation.
+pub fn run_subprocess_once(
+    argv: &[String],
+    stdin_text: Option<&str>,
+    timeout: Duration,
+    extra_path: Option<&str>,
+) -> SubprocessResult {
+    if argv.is_empty() || argv[0].trim().is_empty() {
+        return SubprocessResult {
+            exit_code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out: false,
+            spawn_error: Some("empty argv".to_string()),
+        };
+    }
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .stdin(if stdin_text.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(p) = extra_path.filter(|s| !s.is_empty()) {
+        cmd.env("PATH", p);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return SubprocessResult {
+                exit_code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                timed_out: false,
+                spawn_error: Some(format!("{}: {e}", argv[0])),
+            };
+        }
+    };
+
+    if let Some(input) = stdin_text {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
+            let _ = stdin.flush();
+        }
+    }
+
+    // Drain stdout/stderr on short-lived reader threads so large child outputs never deadlock pipes.
+    let stdout_handle = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    SubprocessResult {
+        exit_code,
+        stdout,
+        stderr,
+        timed_out,
+        spawn_error: None,
+    }
+}
+
+/// Extract thread/session ID from spawn stdout JSON or bare final line (exact parity with `wake.py::_parse_spawn_output`).
+pub fn parse_spawn_output(stdout: &str) -> Option<String> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        for key in ["thread_id", "session_id", "conversation_id", "id"] {
+            if let Some(s) = val.get(key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                return Some(s.trim().to_string());
+            }
+        }
+    }
+    for line in trimmed.lines().rev() {
+        let l = line.trim();
+        if l.starts_with('{') {
+            if let Ok(val) = serde_json::from_str::<Value>(l) {
+                for key in ["thread_id", "session_id", "conversation_id", "id"] {
+                    if let Some(s) = val.get(key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                        return Some(s.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .last()
+        .filter(|l| is_safe_id(l))
+        .map(String::from)
+}
+
+/// Live busy probe: checks active spawns + optional DATA `busy_probe` command (with 1s cache).
+pub fn probe_busy_live(
+    where_obj: &Map<String, Value>,
+    chat: &str,
+    rules: &Value,
+    catalog: &[Value],
+    now_s: f64,
+    timeout_s: f64,
+) -> bool {
+    if spawn_actor_is_busy(chat) {
+        return true;
+    }
+    let Some((argv, probe)) = resolve_busy_probe_command(where_obj, rules, catalog, None, None) else {
+        return false;
+    };
+    let cache_key = format!("{}|{}", chat, argv.join(" "));
+    if let Some(cached) = probe_cache_get(&cache_key, now_s, 1.0) {
+        return cached;
+    }
+    let sp = search_path(None, rules);
+    let res = run_subprocess_once(&argv, None, Duration::from_secs_f64(timeout_s.clamp(0.1, 3.0)), Some(&sp));
+    let mut busy = false;
+    if !res.timed_out && res.exit_code == Some(0) {
+        if let Ok(val) = serde_json::from_str::<Value>(res.stdout.trim()) {
+            let busy_set: HashSet<String> = string_list(probe.get("busy_statuses"), true)
+                .into_iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            let paths = string_list(probe.get("status_paths"), true);
+            for path in paths {
+                let mut cur = &val;
+                for seg in path.split('.') {
+                    match cur.get(seg) {
+                        Some(next) => cur = next,
+                        None => {
+                            cur = &Value::Null;
+                            break;
+                        }
+                    }
+                }
+                if let Some(st) = cur.as_str() {
+                    if busy_set.contains(&st.trim().to_ascii_lowercase()) {
+                        busy = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    probe_cache_put(cache_key, now_s, busy);
+    busy
+}
+
+pub fn load_runtime_rules_and_catalog(project_root: Option<&Path>) -> (Value, Vec<Value>) {
+    let rules = load_default_rules(&[], project_root);
+    let catalog = load_harness_catalog(None, &rules, &[], project_root, None, None);
+    (rules, catalog)
+}
+
+pub fn next_spawn_id() -> String {
+    let seq = NEXT_SPAWN_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+    format!("spawn_{:x}_{seq}", crate::state::now_epoch_ms() as u64)
 }
 
 #[cfg(test)]
@@ -2361,5 +2585,37 @@ mod tests {
         assert!(msg.starts_with("[voice] Check the tests\n\nHeader:\n"));
         assert!(!msg.contains("SEEDS-READ:"));
         assert!(!msg.contains("seed:6"));
+    }
+
+    #[test]
+    fn subprocess_runner_and_spawn_output_parser_enforce_timeout_and_ids() {
+        let res = run_subprocess_once(
+            &["/bin/cat".to_string()],
+            Some("hello wake"),
+            Duration::from_secs(2),
+            None,
+        );
+        assert!(res.spawn_error.is_none());
+        assert!(!res.timed_out);
+        assert_eq!(res.exit_code, Some(0));
+        assert_eq!(res.stdout, "hello wake");
+
+        let to_res = run_subprocess_once(
+            &["/bin/sleep".to_string(), "5".to_string()],
+            None,
+            Duration::from_millis(80),
+            None,
+        );
+        assert!(to_res.timed_out);
+
+        assert_eq!(
+            parse_spawn_output(r#"{"thread_id":"th-abc-123"}"#).as_deref(),
+            Some("th-abc-123")
+        );
+        assert_eq!(
+            parse_spawn_output("log line\n{\"session_id\": \"sess_99\"}\n").as_deref(),
+            Some("sess_99")
+        );
+        assert_eq!(parse_spawn_output("worker-42\n").as_deref(), Some("worker-42"));
     }
 }

@@ -1,9 +1,9 @@
 [package]
 name = "action-gate"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Sub-millisecond DATA-driven deterministic action safety gate (rule checks, floors, return_may_send, DENY_TEXT, fast-path, risk thresholds)"
+description = "Sub-millisecond DATA-driven deterministic action safety gate, VeriSafe pre-action checks, real ONNX Runtime RLCD decider + BPE tokenizer, open-DATA decision router, owner/approval/workflow/security-audit guards, and acting lock"
 
 [lib]
 name = "action_gate"
@@ -15,12 +15,26 @@ name = "action-gate"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
+blake3 = "1"
+chrono = { version = "0.4", features = ["serde"] }
 fancy-regex = "0.13"
+hex = "0.4"
+libc = "0.2"
+libloading = "0.8"
+ort = { version = "2.0.0-rc.10", default-features = false, features = ["load-dynamic", "ndarray"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 unicode-general-category = "1"
 unicode-normalization = "0.1"
+ureq = { version = "2", features = ["json"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 opt-level = 3

@@ -27,7 +27,16 @@ final class PopoverPanel: NSPanel {
     var onUserDragMoved: (() -> Void)?
     var onUserDragEnded: (() -> Void)?
     private(set) var isUserDragging = false
+    private(set) var isUserResizing = false
     private var movedDuringCurrentDrag = false
+
+    func beginUserResize() {
+        isUserResizing = true
+    }
+
+    func endUserResize() {
+        isUserResizing = false
+    }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -46,7 +55,7 @@ final class PopoverPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown, isMovable, isMovableByWindowBackground {
+        if event.type == .leftMouseDown, isMovable, isMovableByWindowBackground, !isUserResizing {
             let originBefore = frame.origin
             isUserDragging = true
             movedDuringCurrentDrag = false
@@ -54,7 +63,7 @@ final class PopoverPanel: NSPanel {
             let didMove = movedDuringCurrentDrag || frame.origin != originBefore
             isUserDragging = false
             movedDuringCurrentDrag = false
-            if didMove {
+            if didMove && !isUserResizing {
                 onUserDragEnded?()
             }
             return
@@ -66,7 +75,7 @@ final class PopoverPanel: NSPanel {
     /// Programmatic `setFrame` calls are ignored so only live user drags update
     /// redock affordances and persisted placement.
     func noteDidMove() {
-        guard isUserDragging else { return }
+        guard isUserDragging, !isUserResizing else { return }
         movedDuringCurrentDrag = true
         onUserDragMoved?()
     }
@@ -107,6 +116,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popoverLastBubbleSize = CGSize(width: PopoverView.fixedWidth, height: 200)
     private var headerDragStartMouse: CGPoint?
     private var headerDragStartTopLeft: CGPoint?
+    private var resizeStartMouse: CGPoint?
+    private var resizeStartBubbleSize: CGSize?
+    private var resizeStartFrame: CGRect?
     private var surfaceViewerController: SurfaceViewerWindowController?
     private var coordinatorDeskController: CoordinatorDeskWindowController?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
@@ -197,7 +209,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening, state.$voiceGateNotice)
-            .combineLatest(state.$pendingDecisions)
+            .combineLatest(state.$pendingDecisions, state.$coordinatorWorkingState, state.$heardVoiceActive)
+            .combineLatest(state.$activeSpeakerName, state.$activeSpeakerVerified)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -218,15 +231,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onOpenCoordinatorDesk = { [weak self] in
             self?.openCoordinatorDesk()
         }
-        state.onDeskTranscript = { [weak self] role, text, partial, modality in
+        state.onDeskTranscript = { [weak self] role, text, partial, modality, id in
             guard let self else { return }
             MainActor.assumeIsolated {
                 self.coordinatorDeskController?.pushTranscript(
                     role: role,
                     text: text,
                     partial: partial,
-                    modality: modality
+                    modality: modality,
+                    id: id
                 )
+            }
+        }
+        state.onDeskStatusNotice = { [weak self] message in
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                self.coordinatorDeskController?.pushStatusNotice(message)
             }
         }
         state.onChromeTrigger = { [weak self] op, _ in
@@ -320,12 +340,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popoverScreen = screen
         popoverAnchor.isFloating = startFloating
         popoverAnchor.isNearRedockZone = false
+        popoverAnchor.customWidth = state.popoverCustomWidth
+        popoverAnchor.customHeight = state.popoverCustomHeight
+        popoverAnchor.isMentionPickerOpen = false
 
-        let maxHeight = min(CommandBox.maxHeight(visibleFrame: screen.visibleFrame), PopoverView.maxCompactHeight)
-        let measured = commandView(on: screen, showArrow: !startFloating, arrowOffsetX: nil, isFloating: startFloating).makeController().preferredContentSize
+        let screenMaxHeight = CommandBox.maxHeight(visibleFrame: screen.visibleFrame)
+        let savedWidth = state.popoverCustomWidth ?? PopoverView.fixedWidth
+        let initialWidth = PopoverView.clampedWidth(savedWidth)
+        let initialHeight: CGFloat
+        if let savedHeight = state.popoverCustomHeight {
+            initialHeight = PopoverView.clampedHeight(savedHeight, screenLimit: screenMaxHeight)
+        } else {
+            let maxHeight = min(screenMaxHeight, PopoverView.maxCompactHeight)
+            let measured = commandView(
+                on: screen,
+                showArrow: !startFloating,
+                arrowOffsetX: nil,
+                isFloating: startFloating,
+                preferredWidth: state.popoverCustomWidth,
+                preferredHeight: nil
+            ).makeController().preferredContentSize
+            initialHeight = min(max(measured.height, 120), maxHeight)
+        }
         let initialBubbleSize = CGSize(
-            width: PopoverView.fixedWidth,
-            height: min(max(measured.height, 120), maxHeight)
+            width: initialWidth,
+            height: initialHeight
         )
         popoverLastBubbleSize = initialBubbleSize
 
@@ -356,14 +395,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let hostView = PopoverPanelHostView(
             anchor: popoverAnchor,
-            buildContent: { [weak self] arrowX, floating, nearRedock in
+            buildContent: { [weak self] arrowX, floating, nearRedock, customWidth, customHeight in
                 guard let self else { return PopoverView(state: AppState.shared) }
                 return self.commandView(
                     on: screen,
                     showArrow: !floating,
                     arrowOffsetX: floating ? nil : arrowX,
                     isFloating: floating,
-                    isNearRedockZone: nearRedock
+                    isNearRedockZone: nearRedock,
+                    preferredWidth: customWidth,
+                    preferredHeight: customHeight
                 )
             },
             onSizeChange: { [weak self] newSize in
@@ -396,6 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.setFrame(initialFrame, display: true)
 
         popoverPanel = panel
+        state.setPopoverOpen(true)
         installPopoverDismissMonitors(panel: panel)
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -413,12 +455,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showArrow: Bool = true,
         arrowOffsetX: CGFloat? = nil,
         isFloating: Bool = false,
-        isNearRedockZone: Bool = false
+        isNearRedockZone: Bool = false,
+        preferredWidth: CGFloat? = nil,
+        preferredHeight: CGFloat? = nil
     ) -> PopoverView {
         PopoverView(state: state,
                     openSettings: { [weak self] in self?.show("settings") },
                     openGuide: { [weak self] in self?.openInteractiveGuide() },
                     maximumHeight: CommandBox.maxHeight(visibleFrame: screen.visibleFrame),
+                    preferredWidth: preferredWidth,
+                    preferredHeight: preferredHeight,
                     showArrow: showArrow,
                     arrowOffsetX: arrowOffsetX,
                     isFloating: isFloating,
@@ -429,6 +475,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     },
                     onHeaderDragEnded: { [weak self] in
                         self?.handlePopoverHeaderDragEnded()
+                    },
+                    onResizeChanged: { [weak self] edge, mouseLocation in
+                        self?.handlePopoverResizeChanged(edge: edge, mouseLocation: mouseLocation)
+                    },
+                    onResizeEnded: { [weak self] in
+                        self?.handlePopoverResizeEnded()
+                    },
+                    onResetSize: { [weak self] in
+                        self?.resetPopoverSize()
+                    },
+                    onMentionPickerOpenChanged: { [weak self] isOpen in
+                        self?.popoverAnchor.isMentionPickerOpen = isOpen
+                    },
+                    registerDismissMentionPicker: { [weak self] dismiss in
+                        self?.popoverAnchor.onDismissMentionPicker = dismiss
                     },
                     onOpenSurfaceViewer: { [weak self] actors in
                         self?.openSurfaceViewer(actors: actors)
@@ -509,6 +570,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             headerDragStartTopLeft = nil
         }
         handleFloatingPanelDragEnded()
+    }
+
+    /// Live user edge/corner drag-resize handler: clamps width to `340...640` and height to `260...840`
+    /// (bounded by display visible height), keeps the top caret anchored cleanly beneath the menu-bar
+    /// icon when docked, and smoothly updates the floating panel frame when detached.
+    private func handlePopoverResizeChanged(edge: PopoverResizeEdge, mouseLocation: CGPoint) {
+        guard let panel = popoverPanel, panel.isVisible else { return }
+        if resizeStartMouse == nil {
+            resizeStartMouse = mouseLocation
+            resizeStartBubbleSize = popoverLastBubbleSize
+            resizeStartFrame = panel.frame
+        }
+        guard let startMouse = resizeStartMouse,
+              let startSize = resizeStartBubbleSize,
+              let startFrame = resizeStartFrame else { return }
+
+        let screen = statusItem?.button?.window?.screen ?? popoverScreen ?? panel.screen ?? NSScreen.main
+        let screenMaxHeight = screen.map { CommandBox.maxHeight(visibleFrame: $0.visibleFrame) }
+
+        let dx = mouseLocation.x - startMouse.x
+        let dy = startMouse.y - mouseLocation.y // AppKit screen Y grows upward; dragging down increases height
+
+        var nextWidth = popoverAnchor.customWidth ?? startSize.width
+        var nextHeight = popoverAnchor.customHeight
+
+        switch edge {
+        case .left:
+            nextWidth = PopoverView.clampedWidth(startSize.width - dx)
+        case .right:
+            nextWidth = PopoverView.clampedWidth(startSize.width + dx)
+        case .bottom:
+            nextHeight = PopoverView.clampedHeight(startSize.height + dy, screenLimit: screenMaxHeight)
+        case .bottomLeft:
+            nextWidth = PopoverView.clampedWidth(startSize.width - dx)
+            nextHeight = PopoverView.clampedHeight(startSize.height + dy, screenLimit: screenMaxHeight)
+        case .bottomRight:
+            nextWidth = PopoverView.clampedWidth(startSize.width + dx)
+            nextHeight = PopoverView.clampedHeight(startSize.height + dy, screenLimit: screenMaxHeight)
+        }
+
+        let resolvedWidth = edge.affectsWidth ? nextWidth : PopoverView.clampedWidth(popoverAnchor.customWidth ?? startSize.width)
+        let resolvedHeight = edge.affectsHeight
+            ? (nextHeight ?? PopoverView.clampedHeight(startSize.height, screenLimit: screenMaxHeight))
+            : (popoverAnchor.customHeight ?? startSize.height)
+
+        if edge.affectsWidth {
+            popoverAnchor.customWidth = resolvedWidth
+        }
+        if edge.affectsHeight {
+            popoverAnchor.customHeight = resolvedHeight
+        }
+
+        let nextBubbleSize = CGSize(width: resolvedWidth, height: resolvedHeight)
+        popoverLastBubbleSize = nextBubbleSize
+
+        if popoverAnchor.isFloating {
+            let nextMinX: CGFloat
+            if edge == .left || edge == .bottomLeft {
+                nextMinX = (startFrame.maxX - resolvedWidth).rounded()
+            } else {
+                nextMinX = startFrame.minX
+            }
+            let nextMinY = (startFrame.maxY - resolvedHeight).rounded()
+            var nextFrame = CGRect(x: nextMinX, y: nextMinY, width: resolvedWidth, height: resolvedHeight)
+            if let visible = screen?.visibleFrame {
+                nextFrame = CommandBox.clamped(nextFrame, to: visible)
+            }
+            panel.setFrame(nextFrame, display: true)
+            panel.invalidateShadow()
+        } else {
+            keepPopoverOnScreen()
+        }
+    }
+
+    private func handlePopoverResizeEnded() {
+        defer {
+            resizeStartMouse = nil
+            resizeStartBubbleSize = nil
+            resizeStartFrame = nil
+        }
+        state.setPopoverCustomSize(
+            width: popoverAnchor.customWidth,
+            height: popoverAnchor.customHeight
+        )
+        if popoverAnchor.isFloating, let panel = popoverPanel {
+            state.surfacePlacementStore.undock(at: panel.frame)
+        }
+    }
+
+    private func resetPopoverSize() {
+        popoverAnchor.customWidth = nil
+        popoverAnchor.customHeight = nil
+        state.resetPopoverCustomSize()
     }
 
     private func handleFloatingPanelDragMoved() {
@@ -689,6 +843,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let localKey = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak panel] event in
             guard let self, let panel, panel.isVisible, event.window === panel else { return event }
             if event.keyCode == 53 {
+                if self.popoverAnchor.isMentionPickerOpen {
+                    self.popoverAnchor.onDismissMentionPicker?()
+                    return nil
+                }
                 self.closePopover()
                 return nil
             }
@@ -740,6 +898,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popoverPanel?.orderOut(nil)
         popoverPanel = nil
         popoverScreen = nil
+        state.setPopoverOpen(false)
     }
 
     /// Re-anchors the open `PopoverPanel` whenever SwiftUI content grows or shrinks
@@ -747,9 +906,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// beneath the menu-bar `X` icon and never drifts off-screen.
     func repositionPopover(bubbleSize: CGSize) {
         guard isPopoverShown else { return }
+        if popoverPanel?.isUserResizing == true { return }
         let clamped = CGSize(
-            width: PopoverView.fixedWidth,
-            height: min(max(bubbleSize.height, 120), PopoverView.maxCompactHeight)
+            width: PopoverView.clampedWidth(bubbleSize.width),
+            height: min(max(bubbleSize.height, 120), PopoverView.maxHeight)
         )
         guard abs(clamped.width - popoverLastBubbleSize.width) > 0.5
             || abs(clamped.height - popoverLastBubbleSize.height) > 0.5 else {
@@ -958,21 +1118,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         b.title = ""
         b.imagePosition = .imageOnly
         b.image = StatusIcon.image(activity: activity, status: state.status, pendingDecisionsCount: pendingCount)
+        let snapshot = state.sixSurfaceSnapshot
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
+        let speakerSuffix: String = {
+            guard snapshot.speakerVerified, let name = snapshot.speakerName, !name.isEmpty else { return "" }
+            return " · Verified voice: \(name)"
+        }()
         if let notice = state.voiceGateNotice {
             b.toolTip = notice
             b.setAccessibilityLabel("xdive. \(notice)")
+        } else if snapshot.isWorking {
+            let liveLine = "\(state.coordinatorDisplayName): \(snapshot.workingLabel)\(speakerSuffix)"
+            b.toolTip = liveLine
+            b.setAccessibilityLabel("xdive\(word). \(liveLine)")
         } else if pendingCount > 0 {
             let summary = StatusIcon.pendingTooltip(coordinatorName: state.coordinatorDisplayName, pendingCount: pendingCount)
             b.toolTip = summary
             b.setAccessibilityLabel("xdive\(word). \(summary)")
         } else if state.status == .connected {
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
-            b.setAccessibilityLabel("xdive\(word). \(state.sendingText)")
+            let liveStatus: String = {
+                if state.listening || state.live { return "Live voice active" }
+                if state.voiceStaysLocal { return "Local voice ready" }
+                return "Ready"
+            }()
+            b.toolTip = "xdive · \(liveStatus)\(speakerSuffix)"
+            b.setAccessibilityLabel("xdive\(word). \(liveStatus)\(speakerSuffix)")
+        } else if !state.actors.isEmpty {
+            let count = state.actors.count
+            let actorSummary = count == 1 ? "1 teammate connected" : "\(count) teammates connected"
+            b.toolTip = "xdive · \(actorSummary)\(speakerSuffix)"
+            b.setAccessibilityLabel("xdive\(word). \(actorSummary)\(speakerSuffix)")
         } else {
-            b.toolTip = "xdive: hold \(state.companion.talk.display) to talk. Not sending anything."
-            b.setAccessibilityLabel("xdive\(word)")
+            b.toolTip = "xdive · Click to open"
+            b.setAccessibilityLabel("xdive\(word). Click to open")
         }
     }
 
@@ -1249,13 +1428,12 @@ enum AppWindows {
         var title = "xdive"
         switch name {
         case "onboarding":
-            // A first run picks up where it left off (a relaunch for Screen
-            // Recording); Run onboarding again starts from the agent page.
+            // Single-screen `<12s` / 0-click Express Setup by default (with optional Customize drawer).
             let flow = state.onboarded ? OnboardingFlow()
                 : OnboardingFlow.resume(saved: state.onboardingResumeStep,
                                         .init(consentCovered: state.disclosureAccepted,
                                               permissionsGranted: PermissionsModel.allGranted))
-            view = AnyView(OnboardingView(state: state, flow: flow, finish: onboardingDone))
+            view = AnyView(OnboardingView(state: state, flow: flow, presentationMode: .express, finish: onboardingDone))
             style.insert(.fullSizeContentView)
         case "settings":
             view = AnyView(SettingsView(state: state, initialPane: initialSettingsPane))
@@ -1272,23 +1450,21 @@ enum AppWindows {
             view = AnyView(PopoverView(state: state, showArrow: false).background(P.surface))
         }
         let host = NSHostingController(rootView: view)
-        let w = NSWindow(contentViewController: host)
-        w.styleMask = style
-        w.title = title
-        w.appearance = state.appearanceMode.nsAppearance
-        if name == "onboarding" {
-            w.titlebarAppearsTransparent = true
-            w.titleVisibility = .hidden
-            w.isMovableByWindowBackground = true
-            w.backgroundColor = NSColor(name: nil) { app in
-                Theme.isDark(app) ? NSColor(hex: OB.surfaceHex.dark) : NSColor(hex: OB.surfaceHex.light)
-            }
-            w.setContentSize(OnboardingView.size)
-        }
+        let w: NSWindow
         if name == "settings" || name == "history" {
             // TRUE native macOS 26 Tahoe unified split-view toolbar + floating Liquid Glass sidebar:
-            // empty title + hidden titlebar + unified toolbar style + .none separator removes any
-            // hard opaque bottom border so content dissolves smoothly into the translucent top blur.
+            // `.fullSizeContentView` and `toolbarStyle = .unified` MUST be configured on the NSWindow
+            // BEFORE attaching `contentViewController`. Calling `NSWindow(contentViewController:)`
+            // first and mutating `styleMask` afterwards shifts `NavigationSplitRepresentable` by
+            // -10pt vertically, pushing `NSContainerConcentricGlassEffectView` to asymmetric insets
+            // (L=8, T=8, B=-2) and breaking 26pt -> 18pt concentricity with `NSThemeFrame`.
+            let initialSize = NSSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)
+            w = NSWindow(
+                contentRect: NSRect(origin: .zero, size: initialSize),
+                styleMask: style,
+                backing: .buffered,
+                defer: false
+            )
             w.title = ""
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
@@ -1296,6 +1472,23 @@ enum AppWindows {
             w.toolbarStyle = .unified
             w.isMovableByWindowBackground = true
             w.minSize = NSSize(width: 740, height: 520)
+            w.appearance = state.appearanceMode.nsAppearance
+            w.contentViewController = host
+            w.setContentSize(initialSize)
+        } else {
+            w = NSWindow(contentViewController: host)
+            w.styleMask = style
+            w.title = title
+            w.appearance = state.appearanceMode.nsAppearance
+            if name == "onboarding" {
+                w.titlebarAppearsTransparent = true
+                w.titleVisibility = .hidden
+                w.isMovableByWindowBackground = true
+                w.backgroundColor = NSColor(name: nil) { app in
+                    Theme.isDark(app) ? NSColor(hex: OB.surfaceHex.dark) : NSColor(hex: OB.surfaceHex.light)
+                }
+                w.setContentSize(OnboardingView.size)
+            }
         }
         return w
     }

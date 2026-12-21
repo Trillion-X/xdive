@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "crisp-glass",
+  "label": "Crisp Glass",
+  "description": "Clean Apple & Screen Look glass marimba and chime transients.",
+  "silent": false,
+  "sample_rate_hz": 48000,
+  "cues": {
+    "coordinator.reply": "coordinator.reply.wav",
+    "coordinator.thinking": "coordinator.thinking.wav",
+    "decision.needs_you": "decision.needs_you.wav",
+    "agent.finished": "agent.finished.wav",
+    "agent.error": "agent.error.wav",
+    "voice.sent": "voice.sent.wav",
+    "sticker.placed": "sticker.placed.wav"
+  }
+}

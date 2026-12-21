@@ -1,0 +1,3533 @@
+//! Native Rust Computer-Use Session RPC Bridge (`crates/xdive-daemon/src/computer_rpc.rs`).
+//!
+//! Bridges Unix control-socket ops (`observe`, `act`, `elements`, `tasks`, `task_status`,
+//! `run_task`, `mode`, `set_mode`, `cancel`, `stop`, `set_target`, `virtual_display`) directly
+//! onto the active native `/v1/session` WebSocket connection's `computer.commands`, `ax.query`,
+//! `session.configure`, and JPEG screenshot frame store — zero Python `:8767` upstream required.
+
+use crate::action_ladder::{load_ladder_config, resolve_ladder, LadderResolution};
+use crate::check_verifier::{
+    diff_frame_bytes, fast_roi_hash64, load_check_policy, load_multimodal_endpoints,
+    run_decide_native, verify_check, CheckRequest, NativeHttpCheckClient, ResolvedRoleEndpoint,
+};
+use crate::element_store::ElementTableStore;
+use crate::state::{now_epoch_ms, DaemonError, DaemonState};
+use crate::target_resolver::{
+    check_raw_coord_guardrail, format_element_action_line, load_target_resolver_policy,
+    parse_grounder_response, parse_target_refs, resolved_target_to_json, AttemptReceipt,
+    DisambiguateChoice, GrounderHit, ResolvedTarget, ResolverBackend, ResolverPipeline,
+    TargetRefKind,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+const ESCALATION_POLICY_REL_PATH: &str =
+    "tools/operate-a-computer-screen/read-data/escalation-policy.json";
+const BUNDLE_ESCALATION_POLICY_REL_PATH: &str =
+    "Contents/Resources/brain/tools/operate-a-computer-screen/read-data/escalation-policy.json";
+
+/// Open-DATA escalation policy loaded from `tools/operate-a-computer-screen/read-data/escalation-policy.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EscalationPolicy {
+    #[serde(default = "default_strike_limit")]
+    pub strike_limit: u32,
+    #[serde(default = "default_stall_timeout_ms")]
+    pub stall_timeout_ms: u64,
+    #[serde(default = "default_verify_timeout_ms")]
+    pub verify_timeout_ms: u64,
+    #[serde(default = "default_escalate_target")]
+    pub escalate_target: String,
+    #[serde(default = "default_true")]
+    pub emit_overlay_on_escalate: bool,
+    #[serde(default = "default_overlay_label")]
+    pub overlay_label: String,
+    #[serde(default = "default_true")]
+    pub pause_auto_clicks_on_escalate: bool,
+    #[serde(default = "default_max_failed_steps")]
+    pub max_failed_steps_retained: usize,
+    #[serde(default = "default_ax_snapshot_max")]
+    pub ax_snapshot_max_elements: usize,
+    #[serde(default = "default_true")]
+    pub reset_on_verified_success: bool,
+}
+
+fn default_strike_limit() -> u32 {
+    2
+}
+fn default_stall_timeout_ms() -> u64 {
+    10_000
+}
+fn default_verify_timeout_ms() -> u64 {
+    1_500
+}
+fn default_escalate_target() -> String {
+    "coordinator".to_string()
+}
+fn default_overlay_label() -> String {
+    "Needs review".to_string()
+}
+fn default_max_failed_steps() -> usize {
+    2
+}
+fn default_ax_snapshot_max() -> usize {
+    40
+}
+fn default_true() -> bool {
+    true
+}
+
+impl Default for EscalationPolicy {
+    fn default() -> Self {
+        Self {
+            strike_limit: default_strike_limit(),
+            stall_timeout_ms: default_stall_timeout_ms(),
+            verify_timeout_ms: default_verify_timeout_ms(),
+            escalate_target: default_escalate_target(),
+            emit_overlay_on_escalate: true,
+            overlay_label: default_overlay_label(),
+            pause_auto_clicks_on_escalate: true,
+            max_failed_steps_retained: default_max_failed_steps(),
+            ax_snapshot_max_elements: default_ax_snapshot_max(),
+            reset_on_verified_success: true,
+        }
+    }
+}
+
+/// Load open-DATA escalation policy from `XDIVE_ESCALATION_POLICY_JSON` or
+/// `tools/operate-a-computer-screen/read-data/escalation-policy.json`.
+pub fn load_escalation_policy() -> EscalationPolicy {
+    if let Ok(env_p) = std::env::var("XDIVE_ESCALATION_POLICY_JSON") {
+        let p = PathBuf::from(env_p.trim());
+        if let Some(pol) = load_escalation_policy_from(&p) {
+            return pol;
+        }
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(r) = std::env::var("XDIVE_REPO_ROOT") {
+        let trimmed = r.trim();
+        if !trimmed.is_empty() {
+            roots.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        for anc in cwd.ancestors().skip(1).take(4) {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().skip(1).take(5) {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    for root in roots {
+        for rel in [ESCALATION_POLICY_REL_PATH, BUNDLE_ESCALATION_POLICY_REL_PATH] {
+            let p = root.join(rel);
+            if let Some(pol) = load_escalation_policy_from(&p) {
+                return pol;
+            }
+        }
+    }
+    EscalationPolicy::default()
+}
+
+pub fn load_escalation_policy_from(path: &Path) -> Option<EscalationPolicy> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<EscalationPolicy>(&raw).ok()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FailedStepRecord {
+    pub step_signature: String,
+    pub line: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_text: Option<String>,
+    pub reason: String,
+    pub ts_ms: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ActorEscalationState {
+    pub consecutive_strikes: u32,
+    pub first_failure_ts_ms: Option<i64>,
+    pub last_failure_ts_ms: Option<i64>,
+    pub last_step_signature: Option<String>,
+    pub failed_steps: Vec<FailedStepRecord>,
+    pub paused: bool,
+    pub escalation_reason: Option<String>,
+}
+
+const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];
+const DRAW_VERBS: &[&str] = &[
+    "mark", "circle", "box", "rect", "arrow", "line", "highlight", "label", "text", "clear",
+    "erase", "spotlight", "callout", "stroke", "draw",
+];
+
+static NEXT_TASK_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_CMD_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_CONFIRM_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_QUERY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone)]
+pub struct FrameSnapshot {
+    pub seq: u32,
+    pub jpeg_bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub ts_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionTaskRecord {
+    pub task_id: u64,
+    pub state: String,
+    pub title: String,
+    pub mode: String,
+    pub origin: String,
+    pub outcome: Option<String>,
+    pub notes: Vec<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl SessionTaskRecord {
+    pub fn to_mcp_json(&self) -> Value {
+        json!({
+            "id": self.task_id,
+            "task_id": self.task_id,
+            "state": self.state,
+            "title": self.title,
+            "mode": self.mode,
+            "origin": self.origin,
+            "outcome": self.outcome,
+            "notes": self.notes,
+            "created_at_ms": self.created_at_ms,
+            "updated_at_ms": self.updated_at_ms,
+        })
+    }
+}
+
+struct ActiveSessionSlot {
+    session_id: String,
+    outbound_tx: mpsc::Sender<String>,
+}
+
+const MAX_RESOLVED_REFS: usize = 64;
+
+struct ComputerRpcInner {
+    active_session: Option<ActiveSessionSlot>,
+    latest_frame: Option<FrameSnapshot>,
+    prev_frame: Option<FrameSnapshot>,
+    pre_act_frame_jpeg: Option<Vec<u8>>,
+    latest_frame_hash: Option<u64>,
+    last_act_ts_ms: Option<i64>,
+    element_store: ElementTableStore,
+    resolved_refs: BTreeMap<String, ResolvedTarget>,
+    resolved_ref_order: Vec<String>,
+    next_ref_seq: u64,
+    mode: String,
+    drive_consent: bool,
+    confirmations: bool,
+    frontmost_app: Option<String>,
+    held_keys: Vec<String>,
+    label: String,
+    target_app: Option<String>,
+    capture_mode: String,
+    virtual_surfaces: BTreeMap<String, Value>,
+    tasks: BTreeMap<u64, SessionTaskRecord>,
+    pending_cmd_waiters: HashMap<String, mpsc::Sender<Value>>,
+    pending_confirm_waiters: HashMap<String, mpsc::Sender<bool>>,
+    pending_ax_waiters: HashMap<String, mpsc::Sender<Value>>,
+    pending_surface_waiters: Vec<mpsc::Sender<Value>>,
+    cancelled_epoch: u64,
+    escalation_policy: EscalationPolicy,
+    actor_escalations: HashMap<String, ActorEscalationState>,
+}
+
+impl Default for ComputerRpcInner {
+    fn default() -> Self {
+        Self {
+            active_session: None,
+            latest_frame: None,
+            prev_frame: None,
+            pre_act_frame_jpeg: None,
+            latest_frame_hash: None,
+            last_act_ts_ms: None,
+            element_store: ElementTableStore::new(8),
+            resolved_refs: BTreeMap::new(),
+            resolved_ref_order: Vec::new(),
+            next_ref_seq: 1,
+            mode: "background".to_string(),
+            drive_consent: false,
+            confirmations: true,
+            frontmost_app: None,
+            held_keys: Vec::new(),
+            label: "Listening".to_string(),
+            target_app: None,
+            capture_mode: "screen".to_string(),
+            virtual_surfaces: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+            pending_cmd_waiters: HashMap::new(),
+            pending_confirm_waiters: HashMap::new(),
+            pending_ax_waiters: HashMap::new(),
+            pending_surface_waiters: Vec::new(),
+            cancelled_epoch: 0,
+            escalation_policy: load_escalation_policy(),
+            actor_escalations: HashMap::new(),
+        }
+    }
+}
+
+pub struct ComputerRpcHub {
+    inner: Mutex<ComputerRpcInner>,
+    frame_cv: Condvar,
+    ax_cv: Condvar,
+}
+
+impl Default for ComputerRpcHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ComputerRpcHub {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(ComputerRpcInner::default()),
+            frame_cv: Condvar::new(),
+            ax_cv: Condvar::new(),
+        }
+    }
+
+    /// Attach a live `/v1/session` WebSocket outbound JSON sender to receive RPC commands.
+    /// Protects an already-attached Mac app session from being hijacked by non-owner probes!
+    pub fn attach_session(&self, session_id: &str, outbound_tx: mpsc::Sender<String>) {
+        self.attach_session_owned(session_id, false, outbound_tx);
+    }
+
+    pub fn attach_session_owned(
+        &self,
+        session_id: &str,
+        is_owner: bool,
+        outbound_tx: mpsc::Sender<String>,
+    ) {
+        if let Ok(mut g) = self.inner.lock() {
+            let incoming_is_probe =
+                session_id.starts_with("verify-") || session_id.starts_with("rust-sess-");
+            if (!is_owner || incoming_is_probe) && g.active_session.is_some() {
+                return;
+            }
+            g.active_session = Some(ActiveSessionSlot {
+                session_id: session_id.to_string(),
+                outbound_tx,
+            });
+        }
+    }
+
+    /// Detach a `/v1/session` WebSocket when it closes, waking any blocked RPC waiters cleanly.
+    pub fn detach_session(&self, session_id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            if g.active_session
+                .as_ref()
+                .map(|s| s.session_id == session_id)
+                .unwrap_or(false)
+            {
+                g.active_session = None;
+                for (_, tx) in g.pending_cmd_waiters.drain() {
+                    let _ = tx.send(json!({ "ok": false, "error": "session disconnected" }));
+                }
+                for (_, tx) in g.pending_confirm_waiters.drain() {
+                    let _ = tx.send(false);
+                }
+                for (_, tx) in g.pending_ax_waiters.drain() {
+                    let _ = tx.send(json!({ "elements": [], "error": "session disconnected" }));
+                }
+                for tx in g.pending_surface_waiters.drain(..) {
+                    let _ = tx.send(json!({ "error": "session disconnected" }));
+                }
+            }
+        }
+        self.frame_cv.notify_all();
+        self.ax_cv.notify_all();
+    }
+
+    pub fn has_active_session(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.active_session.is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn latest_frame_dims(&self) -> (u32, u32) {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.latest_frame.as_ref().map(|f| (f.width, f.height)))
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .unwrap_or((1728, 1117))
+    }
+
+    pub fn escalation_policy(&self) -> EscalationPolicy {
+        self.inner
+            .lock()
+            .map(|g| g.escalation_policy.clone())
+            .unwrap_or_else(|_| load_escalation_policy())
+    }
+
+    pub fn set_escalation_policy(&self, policy: EscalationPolicy) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.escalation_policy = policy;
+        }
+    }
+
+    pub fn reset_actor_escalation(&self, actor_id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.actor_escalations.remove(actor_id);
+        }
+    }
+
+    pub fn actor_escalation_status(&self, actor_id: &str) -> Value {
+        let Ok(g) = self.inner.lock() else {
+            return json!({ "actor_id": actor_id, "paused": false, "strikes": 0 });
+        };
+        let st = g.actor_escalations.get(actor_id);
+        json!({
+            "actor_id": actor_id,
+            "paused": st.map(|s| s.paused).unwrap_or(false),
+            "strikes": st.map(|s| s.consecutive_strikes).unwrap_or(0),
+            "strike_limit": g.escalation_policy.strike_limit,
+            "stall_timeout_ms": g.escalation_policy.stall_timeout_ms,
+            "escalation_reason": st.and_then(|s| s.escalation_reason.clone()),
+            "last_failed_steps": st.map(|s| s.failed_steps.clone()).unwrap_or_default(),
+        })
+    }
+
+    /// Record a failed or unverified step for `actor_id` at `now_ms`.
+    /// When `strikes >= strike_limit` OR `elapsed_ms >= stall_timeout_ms`, pauses further
+    /// automatic clicks for that actor, returns the structured escalation payload (including
+    /// last failed steps and AX snapshot), and emits a `computer.escalated` session event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_actor_strike_at(
+        &self,
+        actor_id: &str,
+        line: &str,
+        expected_text: Option<&str>,
+        expected_role: Option<&str>,
+        verified: Option<bool>,
+        matched_text: Option<&str>,
+        reason: &str,
+        step_started_at_ms: Option<i64>,
+        now_ms: i64,
+        partial_results: &[String],
+    ) -> Option<Value> {
+        let mut g = self.inner.lock().ok()?;
+        let policy = g.escalation_policy.clone();
+        let max_keep = policy.max_failed_steps_retained.max(2);
+        let sig = build_step_signature(line, expected_text, expected_role);
+
+        let entry = g
+            .actor_escalations
+            .entry(actor_id.to_string())
+            .or_default();
+        if entry.first_failure_ts_ms.is_none() {
+            entry.first_failure_ts_ms = Some(step_started_at_ms.unwrap_or(now_ms));
+        }
+        entry.last_failure_ts_ms = Some(now_ms);
+        entry.consecutive_strikes = entry.consecutive_strikes.saturating_add(1);
+        entry.last_step_signature = Some(sig.clone());
+        entry.failed_steps.push(FailedStepRecord {
+            step_signature: sig,
+            line: line.to_string(),
+            expected_text: expected_text.map(String::from),
+            expected_role: expected_role.map(String::from),
+            verified,
+            matched_text: matched_text.map(String::from),
+            reason: reason.to_string(),
+            ts_ms: now_ms,
+        });
+        if entry.failed_steps.len() > max_keep {
+            let excess = entry.failed_steps.len() - max_keep;
+            entry.failed_steps.drain(0..excess);
+        }
+
+        let first_ts = entry.first_failure_ts_ms.unwrap_or(now_ms);
+        let mut elapsed_ms = (now_ms - first_ts).max(0) as u64;
+        if let Some(started) = step_started_at_ms {
+            elapsed_ms = elapsed_ms.max((now_ms - started).max(0) as u64);
+        }
+
+        let strike_limit = policy.strike_limit.max(1);
+        let strike_hit = entry.consecutive_strikes >= strike_limit;
+        let stall_hit = policy.stall_timeout_ms > 0 && elapsed_ms >= policy.stall_timeout_ms;
+
+        if !strike_hit && !stall_hit {
+            return None;
+        }
+
+        let escalation_reason = if strike_hit && stall_hit {
+            format!(
+                "strike_limit_and_stall ({}/{} strikes, {}ms >= {}ms): {}",
+                entry.consecutive_strikes,
+                strike_limit,
+                elapsed_ms,
+                policy.stall_timeout_ms,
+                reason
+            )
+        } else if strike_hit {
+            format!(
+                "strike_limit_reached ({}/{}): {}",
+                entry.consecutive_strikes, strike_limit, reason
+            )
+        } else {
+            format!(
+                "stall_timeout_exceeded ({}ms >= {}ms): {}",
+                elapsed_ms, policy.stall_timeout_ms, reason
+            )
+        };
+
+        entry.paused = policy.pause_auto_clicks_on_escalate;
+        entry.escalation_reason = Some(escalation_reason.clone());
+        let strikes = entry.consecutive_strikes;
+        let failed_steps = entry.failed_steps.clone();
+        let paused = entry.paused;
+        let resolver_pol = load_target_resolver_policy();
+        let ax_snapshot: Vec<Value> = g
+            .element_store
+            .latest_elements_safe_json(policy.ax_snapshot_max_elements, &resolver_pol.redact_secure_roles);
+        let ax_delta_text = g.element_store.latest_delta().map(|d| {
+            d.to_compact_text(policy.ax_snapshot_max_elements, &resolver_pol.redact_secure_roles)
+        });
+        let frontmost_app = g.frontmost_app.clone();
+        let target_app = g.target_app.clone();
+
+        let payload = json!({
+            "ok": false,
+            "escalated": true,
+            "paused": paused,
+            "actor_id": actor_id,
+            "escalate_target": policy.escalate_target,
+            "escalation_reason": escalation_reason,
+            "strikes": strikes,
+            "strike_limit": strike_limit,
+            "elapsed_ms": elapsed_ms,
+            "stall_timeout_ms": policy.stall_timeout_ms,
+            "frontmost_app": frontmost_app,
+            "target_app": target_app,
+            "last_failed_steps": failed_steps,
+            "ax_snapshot": ax_snapshot,
+            "ax_delta": ax_delta_text,
+            "results": partial_results,
+        });
+
+        if let Some(ref slot) = g.active_session {
+            let env = make_rpc_envelope(
+                "computer.escalated",
+                Some(&slot.session_id),
+                payload.clone(),
+            );
+            let _ = slot.outbound_tx.send(env);
+            if policy.emit_overlay_on_escalate {
+                let lbl = make_rpc_envelope(
+                    "computer.label.updated",
+                    Some(&slot.session_id),
+                    json!({
+                        "label": policy.overlay_label,
+                        "detail": escalation_reason,
+                    }),
+                );
+                let _ = slot.outbound_tx.send(lbl);
+            }
+        }
+
+        Some(payload)
+    }
+
+    /// Store a newly received JPEG screenshot frame from `/v1/session` binary frames.
+    pub fn record_jpeg_frame(&self, seq: u32, jpeg_bytes: Vec<u8>) {
+        if jpeg_bytes.is_empty() {
+            return;
+        }
+        let (width, height) = parse_jpeg_dimensions(&jpeg_bytes).unwrap_or((0, 0));
+        let fhash = fast_roi_hash64(&jpeg_bytes);
+        if let Ok(mut g) = self.inner.lock() {
+            let prev_w = g.latest_frame.as_ref().map(|f| f.width).unwrap_or(0);
+            let prev_h = g.latest_frame.as_ref().map(|f| f.height).unwrap_or(0);
+            if let Some(old) = g.latest_frame.take() {
+                g.prev_frame = Some(old);
+            }
+            g.latest_frame_hash = Some(fhash);
+            g.latest_frame = Some(FrameSnapshot {
+                seq,
+                jpeg_bytes,
+                width: if width > 0 { width } else { prev_w },
+                height: if height > 0 { height } else { prev_h },
+                ts_ms: now_epoch_ms(),
+            });
+        }
+        self.frame_cv.notify_all();
+        self.ax_cv.notify_all();
+    }
+
+    /// Update frame metadata (e.g. `media.frame.meta` width/height/seq).
+    pub fn update_frame_meta(&self, seq: u32, width: Option<u32>, height: Option<u32>) {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(ref mut f) = g.latest_frame {
+                if seq > 0 {
+                    f.seq = seq;
+                }
+                if let Some(w) = width.filter(|&w| w > 0) {
+                    f.width = w;
+                }
+                if let Some(h) = height.filter(|&h| h > 0) {
+                    f.height = h;
+                }
+            }
+        }
+    }
+
+    /// Sync session mode/target/consent updates originating from `/v1/session`.
+    pub fn sync_session_config(
+        &self,
+        mode: Option<&str>,
+        target_app: Option<&str>,
+        drive_consent: Option<bool>,
+    ) {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(m) = mode {
+                g.mode = m.to_string();
+            }
+            if let Some(app) = target_app {
+                g.target_app = Some(app.to_string());
+            }
+            if let Some(c) = drive_consent {
+                g.drive_consent = c;
+            }
+        }
+    }
+
+    pub fn sync_confirmations(&self, confirmations: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.confirmations = confirmations;
+        }
+    }
+
+    pub fn sync_client_state(&self, frontmost_app: Option<&str>, held: Option<Vec<String>>) {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(app) = frontmost_app {
+                g.frontmost_app = Some(app.to_string());
+            }
+            if let Some(h) = held {
+                g.held_keys = h;
+            }
+        }
+    }
+
+    /// Deliver `confirm.reply` from `/v1/session` to unblock a gated `op_act` confirmation wait.
+    pub fn resolve_confirm_reply(&self, confirm_id: &str, approved: bool) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        if let Some(tx) = g.pending_confirm_waiters.remove(confirm_id) {
+            let _ = tx.send(approved);
+            return true;
+        }
+        false
+    }
+
+    /// Upsert a task row from `/v1/session` (`task.activate`, `task.dismiss`, `task.finish`).
+    pub fn upsert_task_from_ws(&self, task_id_raw: &str, state: &str, title: &str, origin: &str) {
+        let tid = task_id_raw
+            .parse::<u64>()
+            .unwrap_or_else(|_| NEXT_TASK_SEQ.fetch_add(1, Ordering::Relaxed));
+        let now = now_epoch_ms();
+        let outcome = match state {
+            "done" => Some("completed".to_string()),
+            "dismissed" | "stopped" => Some("stopped".to_string()),
+            _ => None,
+        };
+        if let Ok(mut g) = self.inner.lock() {
+            let mode = g.mode.clone();
+            let entry = g.tasks.entry(tid).or_insert_with(|| SessionTaskRecord {
+                task_id: tid,
+                state: state.to_string(),
+                title: title.to_string(),
+                mode,
+                origin: origin.to_string(),
+                outcome: outcome.clone(),
+                notes: Vec::new(),
+                created_at_ms: now,
+                updated_at_ms: now,
+            });
+            entry.state = state.to_string();
+            if !title.is_empty() {
+                entry.title = title.to_string();
+            }
+            entry.outcome = outcome;
+            entry.updated_at_ms = now;
+        }
+    }
+
+    /// Deliver `computer.command.results` from the connected `/v1/session` app.
+    pub fn resolve_command_results(&self, data: &Value) {
+        let mut g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+
+        // Support both `{ results: [ { cmd_id, ok, ... } ] }` and single `{ cmd_id, ok, ... }`
+        if let Some(arr) = data.get("results").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(cid) = item
+                    .get("cmd_id")
+                    .or_else(|| item.get("id"))
+                    .and_then(|v| v.as_str())
+                {
+                    if let Some(tx) = g.pending_cmd_waiters.remove(cid) {
+                        let _ = tx.send(item.clone());
+                    }
+                }
+            }
+            return;
+        }
+
+        if let Some(cid) = data
+            .get("cmd_id")
+            .or_else(|| data.get("id"))
+            .and_then(|v| v.as_str())
+        {
+            if let Some(tx) = g.pending_cmd_waiters.remove(cid) {
+                let _ = tx.send(data.clone());
+            }
+            return;
+        }
+
+        // If app sent a single unnamed result and exactly one waiter is pending, fulfill it.
+        if g.pending_cmd_waiters.len() == 1 {
+            let key = g.pending_cmd_waiters.keys().next().cloned();
+            if let Some(k) = key {
+                if let Some(tx) = g.pending_cmd_waiters.remove(&k) {
+                    let _ = tx.send(data.clone());
+                }
+            }
+        }
+    }
+
+    /// Deliver `ax.result` or `ax.elements` from `/v1/session` into Pattern 108 `ElementTableStore`.
+    /// Preserves `table_id`, `frame_seq`, `[shotW, shotH]`, `truncated`, and `unchanged: true`,
+    /// strips `AXSecureTextField` values, and wakes `Condvar` retry waiters immediately.
+    pub fn resolve_ax_result(&self, data: &Value) {
+        let redact = load_target_resolver_policy().redact_secure_roles;
+        let should_ingest = data.get("elements").and_then(|v| v.as_array()).is_some()
+            || data.get("unchanged").and_then(|v| v.as_bool()) == Some(true)
+            || data.get("table").and_then(|v| v.as_str()).is_some()
+            || data.get("table_id").and_then(|v| v.as_str()).is_some();
+        let mut g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if should_ingest {
+            g.element_store
+                .ingest_ax_payload(data, now_epoch_ms(), &redact);
+        }
+        let mut woken_waiter = false;
+        if let Some(qid) = data
+            .get("query_id")
+            .or_else(|| data.get("id"))
+            .and_then(|v| v.as_str())
+        {
+            if let Some(tx) = g.pending_ax_waiters.remove(qid) {
+                let _ = tx.send(data.clone());
+                woken_waiter = true;
+            }
+        }
+        if !woken_waiter {
+            for (_, tx) in g.pending_ax_waiters.drain() {
+                let _ = tx.send(data.clone());
+            }
+        }
+        drop(g);
+        self.ax_cv.notify_all();
+    }
+
+    fn alloc_and_record_ref(&self, mut target: ResolvedTarget) -> ResolvedTarget {
+        if let Ok(mut g) = self.inner.lock() {
+            if target.ref_id.is_empty() {
+                let seq = g.next_ref_seq;
+                g.next_ref_seq = g.next_ref_seq.saturating_add(1);
+                target.ref_id = format!("t{seq}");
+            }
+            let id = target.ref_id.clone();
+            g.resolved_ref_order.retain(|x| x != &id);
+            g.resolved_ref_order.push(id.clone());
+            g.resolved_refs.insert(id, target.clone());
+            while g.resolved_ref_order.len() > MAX_RESOLVED_REFS {
+                let oldest = g.resolved_ref_order.remove(0);
+                g.resolved_refs.remove(&oldest);
+            }
+        }
+        target
+    }
+
+    fn build_live_backend(
+        &self,
+        state: &DaemonState,
+        frame_opt: Option<FrameSnapshot>,
+    ) -> LiveResolverBackend {
+        let ep = state.coordinator_runtime().resolve_active_endpoint();
+        let settings = state.coordinator_runtime().current_settings();
+        let api_key = settings
+            .api_key_env
+            .as_deref()
+            .and_then(|k| std::env::var(k).ok())
+            .filter(|v| !v.trim().is_empty());
+        LiveResolverBackend {
+            endpoints: load_multimodal_endpoints(),
+            active_base_url: ep.as_ref().map(|e| e.base_url.clone()),
+            active_model: ep.as_ref().map(|e| e.model.clone()),
+            active_api_key: api_key,
+            active_supports_vision: true,
+            frame: frame_opt,
+        }
+    }
+
+    /// Deliver `session.surface` report from `/v1/session`.
+    pub fn resolve_surface_report(&self, data: &Value) {
+        let mut g = match self.inner.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let actor_id = data
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string();
+        let is_detached = data.get("detached").and_then(|v| v.as_bool()) == Some(true)
+            || data.get("surface").and_then(|v| v.as_str()) == Some("screen");
+        if is_detached {
+            g.virtual_surfaces.remove(&actor_id);
+        } else {
+            g.virtual_surfaces.insert(actor_id, data.clone());
+        }
+        for tx in g.pending_surface_waiters.drain(..) {
+            let _ = tx.send(data.clone());
+        }
+    }
+
+    // ------------------------------------------------------------------ Control-Socket RPCs
+
+    /// `observe`: Return latest JPEG (base64), seq, label, mode, and tasks.
+    pub fn op_observe(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let wait_ms = req
+            .get("timeout_ms")
+            .and_then(|v| v.as_u64())
+            .or_else(|| {
+                req.get("timeout_s")
+                    .and_then(|v| v.as_f64())
+                    .map(|s| (s.clamp(0.0, 15.0) * 1000.0) as u64)
+            })
+            .unwrap_or(500);
+        let deadline = Instant::now() + Duration::from_millis(wait_ms);
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+
+        while g.latest_frame.is_none() && g.active_session.is_some() {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            let (next_g, _) = self
+                .frame_cv
+                .wait_timeout(g, rem)
+                .map_err(|_| DaemonError::Internal("computer_rpc condvar poisoned".to_string()))?;
+            g = next_g;
+        }
+
+        let Some(frame) = g.latest_frame.clone() else {
+            return Err(DaemonError::BadRequest("no screen frame".to_string()));
+        };
+
+        let tasks: Vec<Value> = g.tasks.values().map(|t| t.to_mcp_json()).collect();
+        let session_id = g
+            .active_session
+            .as_ref()
+            .map(|s| s.session_id.clone());
+        let latest_table_id = g.element_store.latest_table_id().map(String::from);
+        let frame_age_ms = (now_epoch_ms() - frame.ts_ms).max(0);
+
+        Ok(json!({
+            "jpeg": base64_encode(&frame.jpeg_bytes),
+            "seq": frame.seq,
+            "width": frame.width,
+            "height": frame.height,
+            "ts_ms": frame.ts_ms,
+            "frame_age_ms": frame_age_ms,
+            "latest_table_id": latest_table_id,
+            "label": g.label,
+            "mode": g.mode,
+            "target_app": g.target_app,
+            "tasks": tasks,
+            "session_id": session_id,
+        }))
+    }
+
+    /// `find`: Resolve `@"target"` via the DATA waterfall (`ax_direct -> ax_fuzzy -> ax_choice_text -> vision_grounder`),
+    /// preserving `(table_id, element_n)` handles and recording `@tN` in `resolved_refs` (cap 64).
+    pub fn op_find(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let query = req
+            .get("target")
+            .or_else(|| req.get("query"))
+            .or_else(|| req.get("text"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("find requires non-empty target/query".to_string()))?;
+        let policy = load_target_resolver_policy();
+        let retry_window_ms = req
+            .get("retry_window_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(policy.ax_retry_window_ms)
+            .min(5_000);
+        let deadline = Instant::now() + Duration::from_millis(retry_window_ms);
+        let poll_step = Duration::from_millis(policy.ax_poll_interval_ms.clamp(25, 500));
+
+        let mut last_attempts: Vec<AttemptReceipt>;
+        let mut last_err: String;
+        let mut first_pass = true;
+
+        loop {
+            let (table_ver, frame_seq, store_snap, frame_snap) = {
+                let g = self
+                    .inner
+                    .lock()
+                    .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+                (
+                    g.element_store.table_version(),
+                    g.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0),
+                    g.element_store.clone(),
+                    g.latest_frame.clone(),
+                )
+            };
+            // Mutex released before invoking ResolverPipeline::find (which may perform network I/O).
+            let backend = self.build_live_backend(state, frame_snap);
+            let found_res =
+                ResolverPipeline::find(query, String::new(), &store_snap, &policy, &backend);
+            match found_res {
+                Ok(target) => {
+                    let stored = self.alloc_and_record_ref(target);
+                    return Ok(resolved_target_to_json(&stored));
+                }
+                Err((err, attempts)) => {
+                    last_err = err;
+                    last_attempts = attempts;
+                }
+            }
+            if !self.has_active_session() || (!first_pass && Instant::now() >= deadline) {
+                break;
+            }
+            first_pass = false;
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            let wait_for = rem.min(poll_step);
+            if let Ok(g) = self.inner.lock() {
+                let _ = self.ax_cv.wait_timeout_while(g, wait_for, |inner| {
+                    inner.element_store.table_version() == table_ver
+                        && inner.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0) == frame_seq
+                });
+            }
+        }
+
+        Ok(json!({
+            "ok": false,
+            "found": false,
+            "target_query": query,
+            "error": last_err,
+            "attempts": last_attempts,
+        }))
+    }
+
+    /// `check`: Fast Pattern 113 non-vision-safe yes/no verifier (`ax_exact_delta -> roi_xxh3_diff -> ax_predicate_text -> vision_predicate`).
+    pub fn op_check(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let question = req
+            .get("question")
+            .or_else(|| req.get("instructions"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("check requires non-empty question".to_string()))?;
+        let policy = load_check_policy();
+        let endpoints = load_multimodal_endpoints();
+
+        let expected_text = req
+            .get("expected_text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let expected_role = req
+            .get("expected_role")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let pre_frame_seq = req.get("pre_frame_seq").and_then(|v| v.as_u64()).map(|v| v as u32);
+        let after_act_ts_ms = req
+            .get("after_act_ts_ms")
+            .and_then(|v| v.as_i64())
+            .or_else(|| self.inner.lock().ok().and_then(|g| g.last_act_ts_ms));
+
+        if let (Some(pre_seq), Some(act_ts)) = (pre_frame_seq, after_act_ts_ms) {
+            if self.has_active_session() {
+                let target_ts = act_ts.saturating_add(policy.post_action_settle_ms as i64);
+                let deadline = Instant::now() + Duration::from_millis(policy.post_action_wait_ms.min(2000));
+                if let Ok(mut g) = self.inner.lock() {
+                    while Instant::now() < deadline {
+                        let ready = g
+                            .latest_frame
+                            .as_ref()
+                            .map(|f| f.seq > pre_seq && f.ts_ms >= target_ts)
+                            .unwrap_or(false);
+                        if ready {
+                            break;
+                        }
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        let Ok((next_g, _)) = self.frame_cv.wait_timeout(g, rem) else {
+                            break;
+                        };
+                        g = next_g;
+                    }
+                }
+            }
+        }
+
+        let ep = state.coordinator_runtime().resolve_active_endpoint();
+        let settings = state.coordinator_runtime().current_settings();
+        let api_key = settings
+            .api_key_env
+            .as_deref()
+            .and_then(|k| std::env::var(k).ok())
+            .filter(|v| !v.trim().is_empty());
+        let active_supports_vision = req
+            .get("supports_vision")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        let (post_frame_b64, post_frame_seq, frame_diff, store_snap, delta_snap) = {
+            let g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+            let post_b64 = g.latest_frame.as_ref().map(|f| base64_encode(&f.jpeg_bytes));
+            let post_seq = g.latest_frame.as_ref().map(|f| f.seq);
+            let prior_bytes = g
+                .pre_act_frame_jpeg
+                .as_deref()
+                .or_else(|| g.prev_frame.as_ref().map(|f| f.jpeg_bytes.as_slice()));
+            let diff = match (prior_bytes, g.latest_frame.as_ref()) {
+                (Some(prev), Some(curr)) => Some(diff_frame_bytes(prev, &curr.jpeg_bytes)),
+                _ => None,
+            };
+            (
+                post_b64,
+                post_seq,
+                diff,
+                g.element_store.clone(),
+                g.element_store.latest_delta().cloned(),
+            )
+        };
+        let creq = CheckRequest {
+            question: question.to_string(),
+            expected_text,
+            expected_role,
+            after_act_ts_ms,
+            pre_table_id: req.get("pre_table_id").and_then(|v| v.as_str()).map(String::from),
+            pre_frame_seq,
+            post_frame_seq,
+            frame_diff,
+            post_frame_jpeg_b64: post_frame_b64,
+        };
+        // Mutex released before calling verify_check (which may invoke NativeHttpCheckClient).
+        let outcome = verify_check(
+            &creq,
+            &store_snap,
+            delta_snap.as_ref(),
+            &policy,
+            &endpoints,
+            ep.as_ref().map(|e| e.base_url.as_str()),
+            ep.as_ref().map(|e| e.model.as_str()),
+            api_key.as_deref(),
+            active_supports_vision,
+            &NativeHttpCheckClient,
+        );
+        serde_json::to_value(outcome)
+            .map_err(|e| DaemonError::Internal(format!("serialize check outcome: {e}")))
+    }
+
+    /// `resolve_ladder`: Read-only preview of the `V68` action execution ladder.
+    pub fn op_resolve_ladder(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let task = req
+            .get("task")
+            .or_else(|| req.get("action"))
+            .or_else(|| req.get("text"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let app = req.get("app").and_then(|v| v.as_str());
+        let domain = req.get("domain").and_then(|v| v.as_str());
+        let available: Option<Vec<String>> = req
+            .get("available_interfaces")
+            .or_else(|| req.get("available_rungs"))
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+        let extra_rungs: Vec<String> = req
+            .get("extra_rungs")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let cfg = load_ladder_config();
+        let res: LadderResolution = resolve_ladder(
+            &cfg,
+            task,
+            app,
+            domain,
+            available.as_deref(),
+            &extra_rungs,
+        );
+        serde_json::to_value(res)
+            .map_err(|e| DaemonError::Internal(format!("serialize ladder resolution: {e}")))
+    }
+
+    /// `act`: Execute validated command lines over active `/v1/session` `computer.commands`,
+    /// passing every mutating line through `libaction_gate.dylib` + `confirm.request`/`confirm.reply`.
+    pub fn op_act(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let lines: Vec<String> = req
+            .get("lines")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .or_else(|| {
+                req.get("line")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| vec![s])
+            })
+            .unwrap_or_default();
+
+        if lines.is_empty() {
+            return Err(DaemonError::BadRequest("act requires non-empty lines".to_string()));
+        }
+
+        let timeout_ms = req
+            .get("timeout_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(5000)
+            .clamp(50, 30_000);
+        let confirm_timeout_ms = req
+            .get("confirm_timeout_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(60_000)
+            .clamp(250, 120_000);
+
+        let all_draw = lines.iter().all(|l| is_draw_or_say_line(l));
+        let actor_id = req
+            .get("actor_id")
+            .or_else(|| req.get("actor"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_string();
+        let expected_text = req
+            .get("expected_text")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let expected_role = req
+            .get("expected_role")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let step_started_at_ms = req.get("step_started_at_ms").and_then(|v| v.as_i64());
+        let detailed_response = expected_text.is_some()
+            || req
+                .get("detailed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+        if req
+            .get("reset_escalation")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            self.reset_actor_escalation(&actor_id);
+        }
+
+        let (
+            has_session,
+            session_id,
+            mode,
+            drive_consent,
+            confirmations,
+            frontmost_app,
+            held_keys,
+            frame_seq,
+            tx_opt,
+            policy,
+            already_escalated,
+        ) = {
+            let mut g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+            // Capture pre-act frame snapshot so subsequent `op_check` diffs against the true pre-action frame.
+            g.pre_act_frame_jpeg = g.latest_frame.as_ref().map(|f| f.jpeg_bytes.clone());
+            let pol = g.escalation_policy.clone();
+            let paused_payload = if !all_draw {
+                g.actor_escalations.get(&actor_id).and_then(|st| {
+                    if st.paused {
+                        let rpol = load_target_resolver_policy();
+                        let ax_snapshot: Vec<Value> = g
+                            .element_store
+                            .latest_elements_safe_json(pol.ax_snapshot_max_elements, &rpol.redact_secure_roles);
+                        let ax_delta_text = g.element_store.latest_delta().map(|d| {
+                            d.to_compact_text(pol.ax_snapshot_max_elements, &rpol.redact_secure_roles)
+                        });
+                        Some(json!({
+                            "ok": false,
+                            "escalated": true,
+                            "paused": true,
+                            "actor_id": actor_id,
+                            "escalate_target": pol.escalate_target,
+                            "escalation_reason": st.escalation_reason.clone().unwrap_or_else(|| "paused_after_escalation".to_string()),
+                            "strikes": st.consecutive_strikes,
+                            "strike_limit": pol.strike_limit,
+                            "stall_timeout_ms": pol.stall_timeout_ms,
+                            "frontmost_app": g.frontmost_app,
+                            "target_app": g.target_app,
+                            "last_failed_steps": st.failed_steps,
+                            "ax_snapshot": ax_snapshot,
+                            "ax_delta": ax_delta_text,
+                            "results": [],
+                        }))
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            (
+                g.active_session.is_some(),
+                g.active_session.as_ref().map(|s| s.session_id.clone()),
+                g.mode.clone(),
+                g.drive_consent,
+                g.confirmations,
+                g.frontmost_app.clone().or_else(|| g.target_app.clone()),
+                g.held_keys.clone(),
+                g.latest_frame.as_ref().map(|f| f.seq),
+                g.active_session.as_ref().map(|s| s.outbound_tx.clone()),
+                pol,
+                paused_payload,
+            )
+        };
+
+        if let Some(paused) = already_escalated {
+            return Ok(paused);
+        }
+
+        let verify_timeout_ms = req
+            .get("verify_timeout_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(policy.verify_timeout_ms)
+            .clamp(0, 15_000);
+
+        if mode == "drive" && !drive_consent && !all_draw {
+            return Err(DaemonError::BadRequest(
+                "drive mode requires explicit app drive_consent".to_string(),
+            ));
+        }
+
+        if !has_session {
+            if all_draw {
+                let results: Vec<String> = lines.iter().map(|l| format!("{l} (ok)")).collect();
+                return Ok(Value::Array(
+                    results.into_iter().map(Value::String).collect(),
+                ));
+            }
+            return Err(DaemonError::BadRequest(
+                "no active /v1/session connected for act".to_string(),
+            ));
+        }
+
+        let tx = tx_opt.unwrap();
+        let resolver_policy = load_target_resolver_policy();
+        let ladder_cfg = load_ladder_config();
+        let ladder_res = resolve_ladder(
+            &ladder_cfg,
+            &lines.join("; "),
+            frontmost_app.as_deref(),
+            req.get("domain").and_then(|v| v.as_str()),
+            None,
+            &[],
+        );
+        let allow_raw_coords = req
+            .get("allow_raw_coords")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || req
+                .get("screen_fallback_authorized")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            || ladder_res.used_fallback_to_screen;
+
+        let mut results: Vec<String> = Vec::with_capacity(lines.len());
+        let mut attempts: Vec<AttemptReceipt> = Vec::new();
+        let mut fallback_reasons: Vec<Value> = Vec::new();
+        let mut last_verified: Option<bool> = None;
+        let mut last_landed: bool = true;
+        let mut last_via: String = "os_ax".to_string();
+        let mut last_matched_text: Option<String> = None;
+        let mut last_verify_ms: Option<f64> = None;
+        let mut all_ok = true;
+
+        for (idx, line) in lines.iter().enumerate() {
+            let is_last_line = idx + 1 == lines.len();
+            let step_expected_text = if is_last_line {
+                expected_text.as_deref()
+            } else {
+                None
+            };
+            let step_expected_role = if is_last_line {
+                expected_role.as_deref()
+            } else {
+                None
+            };
+            if let Some(said) = extract_say_text(line) {
+                let env = make_rpc_envelope("say", session_id.as_deref(), json!({ "text": said }));
+                let _ = tx.send(env);
+                results.push(format!("{line} (ok)"));
+                continue;
+            }
+
+            let stale_retries_allowed = resolver_policy.stale_target_retry_limit;
+            let mut stale_attempt = 0u32;
+            let mut active_line = line.clone();
+
+            'stale_loop: loop {
+                let mut resolved_handle: Option<(String, u32)> = None;
+                let mut resolved_action_name: Option<String> = None;
+                let mut resolved_element_meta: Option<Value> = None;
+                let mut resolved_via: Option<String> = None;
+                let mut semantic_query_for_retry: Option<String> = None;
+                let mut semantic_verb_for_retry: Option<(String, Option<String>)> = None;
+
+                if !is_draw_or_say_line(&active_line) {
+                    let tokens = parse_target_refs(&active_line, &resolver_policy);
+                    if let Some(tok) = tokens.into_iter().next() {
+                        let verb = active_line
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("click")
+                            .to_string();
+                        let tail_str = active_line[tok.end..].trim();
+                        let tail_opt = if tail_str.is_empty() {
+                            None
+                        } else {
+                            Some(tail_str.to_string())
+                        };
+                        let resolved_opt = match tok.kind {
+                            TargetRefKind::Semantic(q) => {
+                                semantic_query_for_retry = Some(q.clone());
+                                semantic_verb_for_retry = Some((verb.clone(), tail_opt.clone()));
+                                let (store_snap, frame_snap) = {
+                                    let g = self.inner.lock().map_err(|_| {
+                                        DaemonError::Internal("computer_rpc lock poisoned".to_string())
+                                    })?;
+                                    (g.element_store.clone(), g.latest_frame.clone())
+                                };
+                                // Mutex released before invoking ResolverPipeline::find (may perform network I/O).
+                                let backend = self.build_live_backend(state, frame_snap);
+                                let res = ResolverPipeline::find(
+                                    &q,
+                                    String::new(),
+                                    &store_snap,
+                                    &resolver_policy,
+                                    &backend,
+                                );
+                                match res {
+                                    Ok(t) => {
+                                        let stored = self.alloc_and_record_ref(t);
+                                        attempts.extend(stored.attempts.clone());
+                                        Ok(stored)
+                                    }
+                                    Err((err, att)) => {
+                                        attempts.extend(att);
+                                        Err(err)
+                                    }
+                                }
+                            }
+                            TargetRefKind::SessionRef(ref_id) => {
+                                let g = self.inner.lock().map_err(|_| {
+                                    DaemonError::Internal("computer_rpc lock poisoned".to_string())
+                                })?;
+                                g.resolved_refs
+                                    .get(&ref_id)
+                                    .cloned()
+                                    .ok_or_else(|| format!("stale_target: unknown ref @{ref_id}"))
+                            }
+                            TargetRefKind::TableRow { table_id, n } => {
+                                let g = self.inner.lock().map_err(|_| {
+                                    DaemonError::Internal("computer_rpc lock poisoned".to_string())
+                                })?;
+                                let tid = table_id
+                                    .or_else(|| g.element_store.latest_table_id().map(String::from));
+                                if let Some(tid) = tid {
+                                    match g.element_store.check_handle_staleness(&tid, n) {
+                                        Ok(el) => {
+                                            let (cx, cy) = el.center();
+                                            Ok(ResolvedTarget {
+                                                ref_id: format!("#{tid}:{n}"),
+                                                target_query: tok.raw.clone(),
+                                                x: cx,
+                                                y: cy,
+                                                w: el.w,
+                                                h: el.h,
+                                                label: el.display_name().to_string(),
+                                                role: el.role.clone(),
+                                                via: "ax_direct".to_string(),
+                                                table_id: Some(tid),
+                                                element_n: Some(n),
+                                                layer: el.layer.clone(),
+                                                score: 1.0,
+                                                frame_seq: g.element_store.latest_frame_seq(),
+                                                resolve_ms: 0.0,
+                                                attempts: Vec::new(),
+                                            })
+                                        }
+                                        Err(e) => Err(e),
+                                    }
+                                } else {
+                                    Err("stale_target: no active AX table".to_string())
+                                }
+                            }
+                        };
+
+                        match resolved_opt {
+                            Ok(tgt) => {
+                                resolved_via = Some(tgt.via.clone());
+                                resolved_element_meta = Some(json!({
+                                    "role": tgt.role,
+                                    "name": tgt.label,
+                                    "layer": tgt.layer,
+                                    "table_id": tgt.table_id,
+                                    "n": tgt.element_n,
+                                }));
+                                if resolver_policy.preserve_ax_handle {
+                                    if let (Some(tid), Some(n)) = (tgt.table_id.clone(), tgt.element_n) {
+                                        let (wire_line, sem_action) = format_element_action_line(
+                                            &verb,
+                                            n,
+                                            tail_opt.as_deref(),
+                                        );
+                                        active_line = wire_line;
+                                        resolved_action_name = Some(sem_action);
+                                        resolved_handle = Some((tid, n));
+                                    } else {
+                                        active_line = format!("{verb} {} {}", tgt.x, tgt.y);
+                                    }
+                                } else {
+                                    active_line = format!("{verb} {} {}", tgt.x, tgt.y);
+                                }
+                            }
+                            Err(err) => {
+                                all_ok = false;
+                                last_landed = false;
+                                results.push(format!("{line} (error: {err})"));
+                                if !is_draw_or_say_line(line) {
+                                    if let Some(esc) = self.record_actor_strike_at(
+                                        &actor_id,
+                                        line,
+                                        step_expected_text,
+                                        step_expected_role,
+                                        Some(false),
+                                        None,
+                                        &err,
+                                        step_started_at_ms,
+                                        now_epoch_ms(),
+                                        &results,
+                                    ) {
+                                        return Ok(esc);
+                                    }
+                                }
+                                break 'stale_loop;
+                            }
+                        }
+                    } else {
+                        let g_refs = self
+                            .inner
+                            .lock()
+                            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+                        if let Err(err) = check_raw_coord_guardrail(
+                            &active_line,
+                            &g_refs.resolved_refs,
+                            allow_raw_coords,
+                            &resolver_policy,
+                        ) {
+                            drop(g_refs);
+                            return Err(DaemonError::BadRequest(err));
+                        }
+                    }
+                }
+
+                let seq_num = NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed);
+                let cmd_id = format!("c_{seq_num:012}");
+
+                if !is_draw_or_say_line(&active_line) {
+                    let (mut cmd_input, target_pt) = parse_act_command_input(&active_line);
+                    if let Some(ref meta) = resolved_element_meta {
+                        cmd_input["element"] = meta.clone();
+                        cmd_input["has_element"] = json!(resolved_handle.is_some());
+                    }
+                    let mut started_data = json!({ "cmd_id": cmd_id });
+                    if let Some(t) = target_pt {
+                        started_data["target"] = t;
+                    }
+                    if let Some(fs) = frame_seq {
+                        started_data["frame_seq"] = json!(fs);
+                    }
+                    if let Some(ref a) = resolved_action_name {
+                        started_data["action"] = json!(a);
+                    }
+                    let _ = tx.send(make_rpc_envelope(
+                        "computer.safety.started",
+                        session_id.as_deref(),
+                        started_data,
+                    ));
+
+                    let gate_req = json!({
+                        "cmd": cmd_input,
+                        "platform": "macos",
+                        "mode": "mutating",
+                        "confirmations": confirmations,
+                        "held": held_keys,
+                        "app": frontmost_app,
+                        "use_local_fallback": true,
+                    });
+                    let gate_resp = state.evaluate_action_gate(&gate_req)?;
+                    let mut action = gate_resp
+                        .get("verdict")
+                        .and_then(|v| v.get("action"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("confirm")
+                        .to_string();
+                    let mut reason = gate_resp
+                        .get("verdict")
+                        .and_then(|v| v.get("reason"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let risk = gate_resp
+                        .get("verdict")
+                        .and_then(|v| v.get("risk"))
+                        .and_then(|v| v.as_f64());
+                    let confirmation_tier = gate_resp
+                        .get("confirmation_tier")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("standard")
+                        .to_string();
+                    let closes_reason = gate_resp
+                        .get("closes_reason")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty());
+
+                    let mut action_desc = json!({
+                        "tool": "xdive_act",
+                        "action_kind": cmd_input.get("verb").and_then(|v| v.as_str()).unwrap_or("act"),
+                        "pattern": active_line,
+                        "title": active_line,
+                        "target": frontmost_app.clone().unwrap_or_default(),
+                        "modality": req.get("modality").and_then(|v| v.as_str()).unwrap_or("mcp"),
+                        "now_ms": now_epoch_ms() as u64,
+                    });
+                    for taint_k in ["taint", "taint_sources", "speaker_verified", "speaker_similarity"] {
+                        if let Some(v) = req.get(taint_k) {
+                            action_desc[taint_k] = v.clone();
+                        }
+                    }
+                    let mut taint_forced_confirm = false;
+                    if let Ok(aa) = state.evaluate_auto_approve(&action_desc) {
+                        let aa_reason = aa.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                        if aa_reason.starts_with("taint_firewall:") && action == "allow" {
+                            action = "confirm".to_string();
+                            reason = aa_reason.to_string();
+                            taint_forced_confirm = true;
+                        } else if action == "confirm"
+                            && closes_reason.is_none()
+                            && aa.get("auto_execute").and_then(|v| v.as_bool()) == Some(true)
+                        {
+                            action = "allow".to_string();
+                            reason = aa_reason.to_string();
+                        }
+                    }
+
+                    if action == "confirm"
+                        && !confirmations
+                        && !taint_forced_confirm
+                        && closes_reason.is_none()
+                    {
+                        action = "allow".to_string();
+                    }
+
+                    if action == "deny" {
+                        let _ = tx.send(make_rpc_envelope(
+                            "computer.safety.finished",
+                            session_id.as_deref(),
+                            json!({
+                                "cmd_id": cmd_id,
+                                "outcome": "block",
+                                "risk": risk,
+                                "reason": reason,
+                            }),
+                        ));
+                        results.push(format!("{line} (blocked: {reason})"));
+                        last_landed = false;
+                        break 'stale_loop;
+                    }
+
+                    if action == "confirm" {
+                        let confirm_id = format!(
+                            "cfm_{:012}",
+                            NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed)
+                        );
+                        let (cfm_tx, cfm_rx) = mpsc::channel::<bool>();
+                        {
+                            let mut g = self.inner.lock().map_err(|_| {
+                                DaemonError::Internal("computer_rpc lock poisoned".to_string())
+                            })?;
+                            g.pending_confirm_waiters.insert(confirm_id.clone(), cfm_tx);
+                        }
+                        let summary = if reason.is_empty() {
+                            active_line.clone()
+                        } else {
+                            format!("{active_line} ({reason})")
+                        };
+                        let _ = tx.send(make_rpc_envelope(
+                            "computer.label.updated",
+                            session_id.as_deref(),
+                            json!({ "label": "Waiting for you" }),
+                        ));
+                        let _ = tx.send(make_rpc_envelope(
+                            "confirm.request",
+                            session_id.as_deref(),
+                            json!({
+                                "confirm_id": confirm_id,
+                                "cmd_id": cmd_id,
+                                "summary": summary,
+                                "countdown_s": (confirm_timeout_ms as f64) / 1000.0,
+                                "confirmation_tier": confirmation_tier,
+                            }),
+                        ));
+
+                        let approved = cfm_rx
+                            .recv_timeout(Duration::from_millis(confirm_timeout_ms))
+                            .unwrap_or(false);
+                        if let Ok(mut g) = self.inner.lock() {
+                            g.pending_confirm_waiters.remove(&confirm_id);
+                        }
+                        let _ = tx.send(make_rpc_envelope(
+                            "computer.label.updated",
+                            session_id.as_deref(),
+                            json!({ "label": "Working" }),
+                        ));
+                        if !approved {
+                            let _ = tx.send(make_rpc_envelope(
+                                "computer.safety.finished",
+                                session_id.as_deref(),
+                                json!({
+                                    "cmd_id": cmd_id,
+                                    "outcome": "block",
+                                    "risk": risk,
+                                    "reason": "declined by user",
+                                    "withdrawn": true,
+                                }),
+                            ));
+                            results.push(format!("{line} (declined)"));
+                            last_landed = false;
+                            break 'stale_loop;
+                        }
+                    }
+
+                    let _ = tx.send(make_rpc_envelope(
+                        "computer.safety.finished",
+                        session_id.as_deref(),
+                        json!({
+                            "cmd_id": cmd_id,
+                            "outcome": "allow",
+                            "risk": risk,
+                            "reason": reason,
+                        }),
+                    ));
+                }
+
+                let (resp_tx, resp_rx) = mpsc::channel::<Value>();
+                {
+                    let mut g = self
+                        .inner
+                        .lock()
+                        .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+                    g.last_act_ts_ms = Some(now_epoch_ms());
+                    g.pending_cmd_waiters.insert(cmd_id.clone(), resp_tx);
+                }
+
+                let mut item = json!({
+                    "cmd_id": cmd_id,
+                    "line": active_line,
+                    "mode": mode,
+                });
+                if let Some((ref tid, n)) = resolved_handle {
+                    item["element"] = json!({ "table": tid, "n": n });
+                }
+                if let Some(ref sem_act) = resolved_action_name {
+                    item["action"] = json!(sem_act);
+                }
+                if let Some(fs) = frame_seq {
+                    item["seq"] = json!(fs);
+                    item["frame_seq"] = json!(fs);
+                }
+                if let Some(exp_text) = step_expected_text {
+                    item["expected_text"] = Value::String(exp_text.to_string());
+                    item["verify_timeout_ms"] = json!(verify_timeout_ms);
+                    if let Some(exp_role) = step_expected_role {
+                        item["expected_role"] = Value::String(exp_role.to_string());
+                    }
+                }
+                let env = make_rpc_envelope(
+                    "computer.commands",
+                    session_id.as_deref(),
+                    json!({ "cmds": [item] }),
+                );
+                let send_t0 = Instant::now();
+                if tx.send(env).is_err() {
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.pending_cmd_waiters.remove(&cmd_id);
+                    }
+                    all_ok = false;
+                    last_landed = false;
+                    results.push(format!("{active_line} (error: session closed)"));
+                    if !is_draw_or_say_line(&active_line) {
+                        if let Some(esc) = self.record_actor_strike_at(
+                            &actor_id,
+                            &active_line,
+                            step_expected_text,
+                            step_expected_role,
+                            None,
+                            None,
+                            "session closed",
+                            step_started_at_ms,
+                            now_epoch_ms(),
+                            &results,
+                        ) {
+                            return Ok(esc);
+                        }
+                    }
+                    break 'stale_loop;
+                }
+
+                let effective_timeout_ms = if step_expected_text.is_some() {
+                    timeout_ms.saturating_add(verify_timeout_ms)
+                } else {
+                    timeout_ms
+                };
+
+                match resp_rx.recv_timeout(Duration::from_millis(effective_timeout_ms)) {
+                    Ok(reply) => {
+                        let dur_ms = send_t0.elapsed().as_secs_f64() * 1000.0;
+                        let cmd_ok = reply.get("ok").and_then(|v| v.as_bool()) == Some(true);
+                        let err_str = reply
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("command failed");
+
+                        if !cmd_ok
+                            && err_str == "stale_target"
+                            && stale_attempt < stale_retries_allowed
+                            && semantic_query_for_retry.is_some()
+                        {
+                            stale_attempt += 1;
+                            fallback_reasons.push(json!({
+                                "rung_id": resolved_via.clone().unwrap_or_else(|| "os_ax".to_string()),
+                                "reason": "stale_target_retry",
+                            }));
+                            attempts.push(AttemptReceipt {
+                                tier_or_rung: resolved_via.clone().unwrap_or_else(|| "os_ax".to_string()),
+                                structured: resolved_handle.is_some(),
+                                ok: false,
+                                duration_ms: dur_ms,
+                                cost_usd: 0.0,
+                                reason: Some("stale_target".to_string()),
+                            });
+                            let pre_ver = {
+                                let mut g = self.inner.lock().map_err(|_| {
+                                    DaemonError::Internal("computer_rpc lock poisoned".to_string())
+                                })?;
+                                if let Some((ref tid, _)) = resolved_handle {
+                                    g.element_store.invalidate_table(tid);
+                                }
+                                g.element_store.table_version()
+                            };
+                            if let Ok(g) = self.inner.lock() {
+                                let _ = self.ax_cv.wait_timeout_while(
+                                    g,
+                                    Duration::from_millis(resolver_policy.ax_poll_interval_ms.clamp(50, 500)),
+                                    |inner| inner.element_store.table_version() == pre_ver,
+                                );
+                            }
+                            if let (Some(q), Some((v, t))) =
+                                (semantic_query_for_retry.as_ref(), semantic_verb_for_retry.as_ref())
+                            {
+                                active_line = if let Some(ref tail) = t {
+                                    format!("{v} @\"{q}\" {tail}")
+                                } else {
+                                    format!("{v} @\"{q}\"")
+                                };
+                                continue 'stale_loop;
+                            }
+                        }
+
+                        let verified = reply
+                            .get("verified")
+                            .or_else(|| reply.get("observed").and_then(|o| o.get("verified")))
+                            .and_then(|v| v.as_bool());
+                        let matched_text = reply
+                            .get("matched_text")
+                            .or_else(|| reply.get("observed").and_then(|o| o.get("matched_text")))
+                            .and_then(|v| v.as_str())
+                            .map(String::from);
+                        let verify_ms = reply
+                            .get("verify_ms")
+                            .or_else(|| reply.get("observed").and_then(|o| o.get("verify_ms")))
+                            .and_then(|v| v.as_f64());
+
+                        if step_expected_text.is_some() {
+                            last_verified = Some(verified.unwrap_or(false));
+                            last_matched_text = matched_text.clone();
+                            last_verify_ms = verify_ms;
+                        }
+                        if let Some(ref rv) = resolved_via {
+                            last_via = rv.clone();
+                        }
+
+                        let rung_label = if resolved_handle.is_some() {
+                            "os_ax"
+                        } else {
+                            "screen_pixel"
+                        };
+
+                        if cmd_ok {
+                            if let Some(exp_text) = step_expected_text {
+                                if verified == Some(true) {
+                                    last_landed = true;
+                                    attempts.push(AttemptReceipt {
+                                        tier_or_rung: rung_label.to_string(),
+                                        structured: resolved_handle.is_some(),
+                                        ok: true,
+                                        duration_ms: dur_ms,
+                                        cost_usd: 0.0,
+                                        reason: None,
+                                    });
+                                    results.push(format!("{active_line} (ok; verified)"));
+                                    if policy.reset_on_verified_success && !is_draw_or_say_line(&active_line) {
+                                        self.reset_actor_escalation(&actor_id);
+                                    }
+                                } else {
+                                    all_ok = false;
+                                    last_landed = false;
+                                    let reason = format!("expected_text not verified: {exp_text}");
+                                    attempts.push(AttemptReceipt {
+                                        tier_or_rung: rung_label.to_string(),
+                                        structured: resolved_handle.is_some(),
+                                        ok: false,
+                                        duration_ms: dur_ms,
+                                        cost_usd: 0.0,
+                                        reason: Some(reason.clone()),
+                                    });
+                                    results.push(format!("{active_line} (unverified: {exp_text})"));
+                                    if !is_draw_or_say_line(&active_line) {
+                                        if let Some(esc) = self.record_actor_strike_at(
+                                            &actor_id,
+                                            &active_line,
+                                            Some(exp_text),
+                                            step_expected_role,
+                                            Some(false),
+                                            matched_text.as_deref(),
+                                            &reason,
+                                            step_started_at_ms,
+                                            now_epoch_ms(),
+                                            &results,
+                                        ) {
+                                            return Ok(esc);
+                                        }
+                                    }
+                                }
+                            } else {
+                                let explicit_landed = reply
+                                    .get("landed")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(true);
+                                last_landed = explicit_landed;
+                                attempts.push(AttemptReceipt {
+                                    tier_or_rung: rung_label.to_string(),
+                                    structured: resolved_handle.is_some(),
+                                    ok: explicit_landed,
+                                    duration_ms: dur_ms,
+                                    cost_usd: 0.0,
+                                    reason: if explicit_landed {
+                                        None
+                                    } else {
+                                        Some("command_ok_but_not_landed".to_string())
+                                    },
+                                });
+                                results.push(format!("{active_line} (ok)"));
+                                if policy.reset_on_verified_success && explicit_landed && !is_draw_or_say_line(&active_line) {
+                                    self.reset_actor_escalation(&actor_id);
+                                }
+                            }
+                        } else {
+                            all_ok = false;
+                            last_landed = false;
+                            attempts.push(AttemptReceipt {
+                                tier_or_rung: rung_label.to_string(),
+                                structured: resolved_handle.is_some(),
+                                ok: false,
+                                duration_ms: dur_ms,
+                                cost_usd: 0.0,
+                                reason: Some(err_str.to_string()),
+                            });
+                            results.push(format!("{active_line} (error: {err_str})"));
+                            if !is_draw_or_say_line(&active_line) {
+                                if let Some(esc) = self.record_actor_strike_at(
+                                    &actor_id,
+                                    &active_line,
+                                    step_expected_text,
+                                    step_expected_role,
+                                    verified,
+                                    matched_text.as_deref(),
+                                    err_str,
+                                    step_started_at_ms,
+                                    now_epoch_ms(),
+                                    &results,
+                                ) {
+                                    return Ok(esc);
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if let Ok(mut g) = self.inner.lock() {
+                            g.pending_cmd_waiters.remove(&cmd_id);
+                        }
+                        all_ok = false;
+                        last_landed = false;
+                        attempts.push(AttemptReceipt {
+                            tier_or_rung: if resolved_handle.is_some() { "os_ax" } else { "screen_pixel" }.to_string(),
+                            structured: resolved_handle.is_some(),
+                            ok: false,
+                            duration_ms: send_t0.elapsed().as_secs_f64() * 1000.0,
+                            cost_usd: 0.0,
+                            reason: Some("no acknowledgement".to_string()),
+                        });
+                        results.push(format!("{active_line} (error: no acknowledgement)"));
+                        if !is_draw_or_say_line(&active_line) {
+                            if let Some(esc) = self.record_actor_strike_at(
+                                &actor_id,
+                                &active_line,
+                                step_expected_text,
+                                step_expected_role,
+                                step_expected_text.map(|_| false),
+                                None,
+                                "no acknowledgement",
+                                step_started_at_ms,
+                                now_epoch_ms(),
+                                &results,
+                            ) {
+                                return Ok(esc);
+                            }
+                        }
+                    }
+                }
+                break 'stale_loop;
+            }
+        }
+
+        if detailed_response {
+            let strikes = self
+                .inner
+                .lock()
+                .ok()
+                .and_then(|g| g.actor_escalations.get(&actor_id).map(|s| s.consecutive_strikes))
+                .unwrap_or(0);
+            let used_screen = attempts.iter().any(|a| !a.structured && a.ok);
+            return Ok(json!({
+                "ok": all_ok,
+                "landed": all_ok && last_landed,
+                "via": last_via,
+                "executed_rung_id": ladder_res.selected_rung_id,
+                "used_fallback_to_screen": used_screen,
+                "fallback_reasons": fallback_reasons,
+                "verified": last_verified,
+                "matched_text": last_matched_text,
+                "verify_ms": last_verify_ms,
+                "evidence": {
+                    "matched_text": last_matched_text,
+                    "verify_ms": last_verify_ms,
+                },
+                "attempts": attempts,
+                "escalated": false,
+                "paused": false,
+                "actor_id": actor_id,
+                "strikes": strikes,
+                "strike_limit": policy.strike_limit,
+                "results": results,
+            }));
+        }
+
+        Ok(Value::Array(
+            results.into_iter().map(Value::String).collect(),
+        ))
+    }
+
+    /// `elements`: Query live Accessibility UI elements over `/v1/session` `ax.query` (or Pattern 108 cache/delta).
+    pub fn op_elements(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let timeout_ms = req
+            .get("timeout_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(2000)
+            .clamp(50, 15_000);
+        let mode = req
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("snapshot")
+            .trim()
+            .to_ascii_lowercase();
+        let role_filter = req.get("role").and_then(|v| v.as_str()).map(String::from);
+        let text_filter = req
+            .get("query")
+            .or_else(|| req.get("text"))
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let redact = load_target_resolver_policy().redact_secure_roles;
+
+        let (session_opt, cached_elements, table_id, frame_seq, truncated, delta_opt) = {
+            let g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+            let tbl = g.element_store.latest();
+            (
+                g.active_session
+                    .as_ref()
+                    .map(|s| (s.session_id.clone(), s.outbound_tx.clone())),
+                g.element_store.latest_elements_safe_json(500, &redact),
+                tbl.map(|t| t.table_id.clone()),
+                g.element_store.latest_frame_seq(),
+                tbl.map(|t| t.truncated).unwrap_or(false),
+                g.element_store.latest_delta().cloned(),
+            )
+        };
+
+        if mode == "delta" {
+            let unchanged = delta_opt.as_ref().map(|d| d.unchanged).unwrap_or(false);
+            return Ok(json!({
+                "ok": true,
+                "mode": "delta",
+                "table_id": table_id,
+                "frame_seq": frame_seq,
+                "truncated": truncated,
+                "unchanged": unchanged,
+                "delta": delta_opt,
+                "source": "pattern108_store",
+            }));
+        }
+
+        if let Some((session_id, tx)) = session_opt {
+            let qid = format!("ax_{:012}", NEXT_QUERY_SEQ.fetch_add(1, Ordering::Relaxed));
+            let (resp_tx, resp_rx) = mpsc::channel::<Value>();
+            {
+                let mut g = self
+                    .inner
+                    .lock()
+                    .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+                g.pending_ax_waiters.insert(qid.clone(), resp_tx);
+            }
+            let mut query_data = json!({ "query_id": qid });
+            if let Some(ref rf) = role_filter {
+                query_data["role"] = Value::String(rf.clone());
+            }
+            if let Some(ref tf) = text_filter {
+                query_data["query"] = Value::String(tf.clone());
+            }
+            if let Some(app) = req.get("app").and_then(|v| v.as_str()) {
+                query_data["app"] = Value::String(app.to_string());
+            }
+            let env = make_rpc_envelope("ax.query", Some(&session_id), query_data);
+            if tx.send(env).is_ok() {
+                if let Ok(_reply) = resp_rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+                    let (live_elems, live_tid, live_seq, live_trunc) = {
+                        let g = self.inner.lock().map_err(|_| {
+                            DaemonError::Internal("computer_rpc lock poisoned".to_string())
+                        })?;
+                        let t = g.element_store.latest();
+                        (
+                            g.element_store.latest_elements_safe_json(500, &redact),
+                            t.map(|x| x.table_id.clone()),
+                            g.element_store.latest_frame_seq(),
+                            t.map(|x| x.truncated).unwrap_or(false),
+                        )
+                    };
+                    let filtered = filter_elements(
+                        live_elems,
+                        role_filter.as_deref(),
+                        text_filter.as_deref(),
+                    );
+                    let count = filtered.len();
+                    return Ok(json!({
+                        "ok": true,
+                        "mode": "snapshot",
+                        "query_id": qid,
+                        "table_id": live_tid,
+                        "frame_seq": live_seq,
+                        "truncated": live_trunc,
+                        "unchanged": false,
+                        "elements": filtered,
+                        "count": count,
+                        "source": "live_ws",
+                    }));
+                }
+            }
+            if let Ok(mut g) = self.inner.lock() {
+                g.pending_ax_waiters.remove(&qid);
+            }
+        }
+
+        let filtered = filter_elements(
+            cached_elements,
+            role_filter.as_deref(),
+            text_filter.as_deref(),
+        );
+        let count = filtered.len();
+        Ok(json!({
+            "ok": true,
+            "mode": "snapshot",
+            "table_id": table_id,
+            "frame_seq": frame_seq,
+            "truncated": truncated,
+            "unchanged": delta_opt.as_ref().map(|d| d.unchanged).unwrap_or(false),
+            "elements": filtered,
+            "count": count,
+            "source": "cache",
+        }))
+    }
+
+    /// `tasks`: Return list of this session's active, queued, done, and stopped tasks.
+    pub fn op_tasks(&self) -> Result<Value, DaemonError> {
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+        let rows: Vec<Value> = g.tasks.values().map(|t| t.to_mcp_json()).collect();
+        Ok(Value::Array(rows))
+    }
+
+    /// `task_status`: Look up one task by numeric `id` / `task_id`.
+    pub fn op_task_status(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let tid = req
+            .get("id")
+            .or_else(|| req.get("task_id"))
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .ok_or_else(|| DaemonError::BadRequest("task_status requires numeric id".to_string()))?;
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+        let Some(rec) = g.tasks.get(&tid) else {
+            return Err(DaemonError::NotFound(
+                "unknown task: not started in this app session".to_string(),
+            ));
+        };
+        Ok(rec.to_mcp_json())
+    }
+
+    /// `run_task`: Register and start a tracked task in the session.
+    pub fn op_run_task(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let text = req
+            .get("text")
+            .or_else(|| req.get("title"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return Err(DaemonError::BadRequest("run_task requires non-empty text".to_string()));
+        }
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+        let mode = req
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| g.mode.clone());
+        if !SUPPORTED_MODES.contains(&mode.as_str()) {
+            return Err(DaemonError::BadRequest(format!(
+                "unsupported mode: {mode} (expected dry-run, background, drive, or guide)"
+            )));
+        }
+        let tid = NEXT_TASK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let now = now_epoch_ms();
+        let rec = SessionTaskRecord {
+            task_id: tid,
+            state: "active".to_string(),
+            title: text,
+            mode,
+            origin: "mcp".to_string(),
+            outcome: None,
+            notes: Vec::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        let payload = rec.to_mcp_json();
+        g.tasks.insert(tid, rec);
+        if let Some(ref slot) = g.active_session {
+            let env = make_rpc_envelope("task.updated", Some(&slot.session_id), payload.clone());
+            let _ = slot.outbound_tx.send(env);
+        }
+        Ok(payload)
+    }
+
+    /// `mode` / `set_mode`: Get or set session operating mode (`dry-run`, `background`, `drive`, `guide`).
+    pub fn op_mode(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+        if let Some(new_mode) = req.get("mode").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if !SUPPORTED_MODES.contains(&new_mode) {
+                return Err(DaemonError::BadRequest(format!(
+                    "unsupported mode: {new_mode} (expected dry-run, background, drive, or guide)"
+                )));
+            }
+            if new_mode == "drive" && req.get("drive_consent").and_then(|v| v.as_bool()).unwrap_or(false) {
+                g.drive_consent = true;
+            } else if new_mode != "drive" {
+                g.drive_consent = false;
+            }
+            g.mode = new_mode.to_string();
+            if let Some(ref slot) = g.active_session {
+                let env = make_rpc_envelope(
+                    "session.configure",
+                    Some(&slot.session_id),
+                    json!({
+                        "mode": g.mode,
+                        "drive_consent": g.drive_consent,
+                    }),
+                );
+                let _ = slot.outbound_tx.send(env);
+            }
+        }
+        Ok(json!({
+            "mode": g.mode,
+            "drive_consent": g.drive_consent,
+            "label": g.label,
+            "target_app": g.target_app,
+            "capture_mode": g.capture_mode,
+        }))
+    }
+
+    /// `cancel` / `stop`: Cancel active tasks, unblock pending commands, and notify `/v1/session`.
+    pub fn op_cancel(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let target_tid = req
+            .get("task_id")
+            .or_else(|| req.get("id"))
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+
+        let now = now_epoch_ms();
+        g.cancelled_epoch += 1;
+        let mut cancelled_ids: Vec<u64> = Vec::new();
+        for (tid, rec) in g.tasks.iter_mut() {
+            if let Some(only) = target_tid {
+                if *tid != only {
+                    continue;
+                }
+            }
+            if matches!(rec.state.as_str(), "active" | "queued" | "running") {
+                rec.state = "stopped".to_string();
+                rec.outcome = Some("stopped".to_string());
+                rec.updated_at_ms = now;
+                cancelled_ids.push(*tid);
+            }
+        }
+
+        let cancelled_cmds = g.pending_cmd_waiters.len();
+        for (_, tx) in g.pending_cmd_waiters.drain() {
+            let _ = tx.send(json!({ "ok": false, "error": "cancelled" }));
+        }
+        for (_, tx) in g.pending_confirm_waiters.drain() {
+            let _ = tx.send(false);
+        }
+        for (_, tx) in g.pending_ax_waiters.drain() {
+            let _ = tx.send(json!({ "elements": [], "error": "cancelled" }));
+        }
+        g.actor_escalations.clear();
+        g.label = "Listening".to_string();
+
+        if let Some(ref slot) = g.active_session {
+            for &tid in &cancelled_ids {
+                if let Some(rec) = g.tasks.get(&tid) {
+                    let env = make_rpc_envelope(
+                        "task.updated",
+                        Some(&slot.session_id),
+                        rec.to_mcp_json(),
+                    );
+                    let _ = slot.outbound_tx.send(env);
+                }
+            }
+            let env = make_rpc_envelope(
+                "computer.label.updated",
+                Some(&slot.session_id),
+                json!({ "label": "Listening", "detail": "cancelled" }),
+            );
+            let _ = slot.outbound_tx.send(env);
+        }
+
+        Ok(json!({
+            "ok": true,
+            "stopped": true,
+            "cancelled": true,
+            "cancelled_tasks": cancelled_ids,
+            "cancelled_commands": cancelled_cmds,
+            "cancel_epoch": g.cancelled_epoch,
+        }))
+    }
+
+    /// `set_target`: Configure target app capture without stealing focus.
+    pub fn op_set_target(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+        let app_name = req
+            .get("app")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let capture_mode = req
+            .get("capture_mode")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| if app_name.is_some() { "app".to_string() } else { "screen".to_string() });
+        g.target_app = app_name.clone();
+        g.capture_mode = capture_mode.clone();
+        let frame_seq = g.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0);
+        if let Some(ref slot) = g.active_session {
+            let mut cfg_data = json!({
+                "capture_mode": capture_mode,
+                "clear_target_app": app_name.is_none(),
+            });
+            if let Some(ref a) = app_name {
+                cfg_data["target_app"] = Value::String(a.clone());
+            }
+            let env = make_rpc_envelope("session.configure", Some(&slot.session_id), cfg_data);
+            let _ = slot.outbound_tx.send(env);
+        }
+        Ok(json!({
+            "target_app": g.target_app,
+            "capture_mode": g.capture_mode,
+            "mode": g.mode,
+            "frame_seq": frame_seq,
+        }))
+    }
+
+    /// `virtual_display`: Manage off-screen virtual display attachment via `/v1/session`.
+    pub fn op_virtual_display(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let action = req
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("attach")
+            .trim()
+            .to_ascii_lowercase();
+        let actor_id = req
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_string();
+
+        if action == "status" {
+            let g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+            return Ok(json!({
+                "surfaces": g.virtual_surfaces,
+                "mode": g.mode,
+                "target_app": g.target_app,
+            }));
+        }
+
+        if !matches!(action.as_str(), "attach" | "detach" | "place_window") {
+            return Err(DaemonError::BadRequest(format!(
+                "unknown virtual_display action: {action} (use attach, detach, place_window, status)"
+            )));
+        }
+
+        let (tx_opt, session_id, rx_opt, frame_seq) = {
+            let mut g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+            let fseq = g.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0);
+            if action == "detach" {
+                g.target_app = None;
+                g.capture_mode = "screen".to_string();
+                g.virtual_surfaces.remove(&actor_id);
+            } else {
+                let app = req
+                    .get("app")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                g.target_app = app;
+                g.capture_mode = "screen".to_string();
+            }
+            if let Some((out_tx, sid)) = g
+                .active_session
+                .as_ref()
+                .map(|slot| (slot.outbound_tx.clone(), slot.session_id.clone()))
+            {
+                let (wtx, wrx) = mpsc::channel();
+                g.pending_surface_waiters.push(wtx);
+                (Some(out_tx), Some(sid), Some(wrx), fseq)
+            } else {
+                (None, None, None, fseq)
+            }
+        };
+
+        let report = if let (Some(tx), Some(rx)) = (tx_opt, rx_opt) {
+            let cfg_data = if action == "detach" {
+                json!({ "detach_virtual": true, "actor_id": actor_id })
+            } else {
+                let mut d = json!({
+                    "surface": "virtual_display",
+                    "actor_id": actor_id,
+                    "virtual_width": req.get("width").and_then(|v| v.as_u64()).unwrap_or(1280),
+                    "virtual_height": req.get("height").and_then(|v| v.as_u64()).unwrap_or(800),
+                });
+                if let Some(app) = req.get("app").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                    d["place_app_on_virtual"] = Value::String(app.trim().to_string());
+                    d["create_new_window"] = Value::Bool(
+                        req.get("create_new_window")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    );
+                }
+                d
+            };
+            let env = make_rpc_envelope("session.configure", session_id.as_deref(), cfg_data);
+            let _ = tx.send(env);
+            rx.recv_timeout(Duration::from_secs(3))
+                .unwrap_or_else(|_| json!({ "actor_id": actor_id, "status": action }))
+        } else {
+            json!({ "actor_id": actor_id, "status": action, "offline": true })
+        };
+
+        let surfaces = self
+            .inner
+            .lock()
+            .map(|g| g.virtual_surfaces.clone())
+            .unwrap_or_default();
+        Ok(json!({
+            "action": action,
+            "surface": report,
+            "frame_seq": frame_seq,
+            "surfaces": surfaces,
+        }))
+    }
+
+    /// `decide`: Answer structured `predicate` / `choice` / `score` questions about the latest
+    /// screen JPEG without taking any action (exact parity with `5ac881f:session.py:4363-4380`).
+    pub fn op_decide(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let questions = req
+            .get("questions")
+            .and_then(|v| v.as_array())
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("decide requires non-empty questions array".to_string()))?;
+
+        // Validate schema strictly before calling VLM
+        for q in questions {
+            let name = q.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let kind = q.get("kind").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let instr = q.get("instructions").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if name.is_empty() || instr.is_empty() {
+                return Err(DaemonError::BadRequest("each question requires non-empty name and instructions".to_string()));
+            }
+            match kind {
+                "predicate" => {}
+                "choice" => {
+                    let opts_ok = q.get("options").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+                    if !opts_ok {
+                        return Err(DaemonError::BadRequest(format!("choice question '{name}' requires non-empty options")));
+                    }
+                }
+                "score" => {
+                    let levels = q.get("levels").and_then(|v| v.as_u64()).unwrap_or(5);
+                    if !(2..=10).contains(&levels) {
+                        return Err(DaemonError::BadRequest(format!("score question '{name}' requires levels in 2..=10")));
+                    }
+                }
+                other => {
+                    return Err(DaemonError::BadRequest(format!("unsupported question kind: {other} (expected predicate, choice, or score)")));
+                }
+            }
+        }
+
+        let (frame, session_slot) = {
+            let g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+            (
+                g.latest_frame.clone(),
+                g.active_session
+                    .as_ref()
+                    .map(|s| (s.session_id.clone(), s.outbound_tx.clone())),
+            )
+        };
+        let Some(frame) = frame else {
+            return Err(DaemonError::BadRequest("no screen frame".to_string()));
+        };
+
+        if let Some((ref sid, ref tx)) = session_slot {
+            let _ = tx.send(make_rpc_envelope(
+                "computer.label.updated",
+                Some(sid),
+                json!({ "label": "Thinking" }),
+            ));
+        }
+
+        let endpoints = load_multimodal_endpoints();
+        let ep = state.coordinator_runtime().resolve_active_endpoint();
+        let api_key = state
+            .coordinator_runtime()
+            .current_settings()
+            .api_key_env
+            .as_deref()
+            .and_then(|k| std::env::var(k).ok())
+            .filter(|v| !v.trim().is_empty());
+
+        let Some(role_ep) = endpoints
+            .resolve_role(
+                "checker_vision",
+                ep.as_ref().map(|e| e.base_url.as_str()),
+                ep.as_ref().map(|e| e.model.as_str()),
+                api_key.as_deref(),
+                true,
+            )
+            .or_else(|| {
+                endpoints.resolve_role(
+                    "checker_text",
+                    ep.as_ref().map(|e| e.base_url.as_str()),
+                    ep.as_ref().map(|e| e.model.as_str()),
+                    api_key.as_deref(),
+                    false,
+                )
+            })
+        else {
+            if let Some((ref sid, ref tx)) = session_slot {
+                let _ = tx.send(make_rpc_envelope(
+                    "computer.label.updated",
+                    Some(sid),
+                    json!({ "label": "Listening" }),
+                ));
+            }
+            return Err(DaemonError::BadRequest(
+                "no configured multimodal endpoint for decide".to_string(),
+            ));
+        };
+
+        let b64_img = if role_ep.supports_vision {
+            Some(base64_encode(&frame.jpeg_bytes))
+        } else {
+            None
+        };
+        let vlm_res = run_decide_native(&role_ep, questions, b64_img.as_deref());
+
+        if let Some((ref sid, ref tx)) = session_slot {
+            let _ = tx.send(make_rpc_envelope(
+                "computer.label.updated",
+                Some(sid),
+                json!({ "label": "Listening" }),
+            ));
+        }
+
+        match vlm_res {
+            Ok(arr) => Ok(Value::Array(arr)),
+            Err(err) => Err(DaemonError::Internal(format!("decider failed: {err}"))),
+        }
+    }
+}
+
+struct LiveResolverBackend {
+    endpoints: crate::check_verifier::MultimodalEndpointsConfig,
+    active_base_url: Option<String>,
+    active_model: Option<String>,
+    active_api_key: Option<String>,
+    active_supports_vision: bool,
+    frame: Option<FrameSnapshot>,
+}
+
+impl ResolverBackend for LiveResolverBackend {
+    fn choose_ax_candidate(
+        &self,
+        query: &str,
+        choices: &[(usize, String)],
+    ) -> Result<Option<DisambiguateChoice>, String> {
+        let Some(ep) = self.endpoints.resolve_role(
+            "checker_text",
+            self.active_base_url.as_deref(),
+            self.active_model.as_deref(),
+            self.active_api_key.as_deref(),
+            self.active_supports_vision,
+        ) else {
+            return Ok(None);
+        };
+        let list = choices
+            .iter()
+            .map(|(idx, desc)| format!("{idx}. {desc}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = json!({
+            "model": ep.model,
+            "stream": false,
+            "temperature": 0.0,
+            "max_tokens": 64,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "Pick the element index matching the user target. Return ONLY JSON: {\"index\": int, \"probability\": 0.0..1.0}."
+                },
+                {
+                    "role": "user",
+                    "content": format!("Target: {query}\nCandidates:\n{list}")
+                }
+            ]
+        });
+        let (status, resp) = NativeHttpCheckClient::post_chat_json(&ep, &body)?;
+        if !(200..300).contains(&status) {
+            return Err(format!("ax_choice_text HTTP {status}"));
+        }
+        let parsed: Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
+        let content = parsed["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("");
+        if let (Some(s), Some(e)) = (content.find('{'), content.rfind('}')) {
+            if s <= e {
+                let v: Value = serde_json::from_str(&content[s..=e]).map_err(|e| e.to_string())?;
+                if let Some(idx) = v.get("index").and_then(|x| x.as_u64()) {
+                    let prob = v
+                        .get("probability")
+                        .and_then(|x| x.as_f64())
+                        .unwrap_or(0.5);
+                    return Ok(Some(DisambiguateChoice {
+                        index: idx as usize,
+                        probability: prob,
+                        cost_usd: 0.0,
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn ground_visually(&self, query: &str) -> Result<Option<GrounderHit>, String> {
+        let Some(ref frame) = self.frame else {
+            return Ok(None);
+        };
+        let Some(ep): Option<ResolvedRoleEndpoint> = self.endpoints.resolve_role(
+            "grounder",
+            self.active_base_url.as_deref(),
+            self.active_model.as_deref(),
+            self.active_api_key.as_deref(),
+            self.active_supports_vision,
+        ) else {
+            return Ok(None);
+        };
+        let b64 = base64_encode(&frame.jpeg_bytes);
+        let body = json!({
+            "model": ep.model,
+            "stream": false,
+            "temperature": 0.0,
+            "max_tokens": 96,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": format!(
+                        "Locate the requested UI target in the screenshot. Coordinates use space '{}'. Return ONLY JSON: {{\"found\": bool, \"x\": number, \"y\": number, \"confidence\": 0.0..1.0}}.",
+                        ep.coord_space
+                    )
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": format!("Target: {query}") },
+                        { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
+                    ]
+                }
+            ]
+        });
+        let (status, resp) = NativeHttpCheckClient::post_chat_json(&ep, &body)?;
+        if !(200..300).contains(&status) {
+            return Err(format!("grounder HTTP {status}"));
+        }
+        let parsed: Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
+        let content = parsed["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("");
+        let (w, h) = (frame.width.max(1), frame.height.max(1));
+        if let Some((px, py, box_px, conf)) =
+            parse_grounder_response(content, &ep.coord_space, w, h)
+        {
+            let (bw, bh) = box_px.map(|b| (b[2], b[3])).unwrap_or((1, 1));
+            return Ok(Some(GrounderHit {
+                provider_id: ep.provider_id,
+                x: px,
+                y: py,
+                w: bw,
+                h: bh,
+                confidence: conf,
+                frame_seq: frame.seq,
+                cost_usd: 0.002,
+            }));
+        }
+        Ok(None)
+    }
+}
+
+// ------------------------------------------------------------------ Helpers
+
+fn make_rpc_envelope(msg_type: &str, session_id: Option<&str>, data: Value) -> String {
+    let mut obj = Map::new();
+    obj.insert("type".to_string(), Value::String(msg_type.to_string()));
+    obj.insert(
+        "id".to_string(),
+        Value::String(format!("rpc_{:012x}", now_epoch_ms() as u64)),
+    );
+    if let Some(sid) = session_id {
+        obj.insert("session".to_string(), Value::String(sid.to_string()));
+    }
+    obj.insert("ts".to_string(), json!(0.0));
+    obj.insert("data".to_string(), data);
+    serde_json::to_string(&Value::Object(obj)).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn is_draw_or_say_line(line: &str) -> bool {
+    let verb = line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    verb == "say" || DRAW_VERBS.contains(&verb.as_str())
+}
+
+fn build_step_signature(
+    line: &str,
+    expected_text: Option<&str>,
+    expected_role: Option<&str>,
+) -> String {
+    let norm_line = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let exp_t = expected_text
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let exp_r = expected_role
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    format!("{norm_line}|exp={exp_t}|role={exp_r}")
+}
+
+fn extract_say_text(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let rest = trimmed
+        .strip_prefix("say ")
+        .or_else(|| trimmed.strip_prefix("SAY "))?;
+    let t = rest.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        Some(t[1..t.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\"))
+    } else if !t.is_empty() {
+        Some(t.to_string())
+    } else {
+        None
+    }
+}
+
+fn filter_elements(
+    elements: Vec<Value>,
+    role: Option<&str>,
+    query: Option<&str>,
+) -> Vec<Value> {
+    let role_lc = role.map(|s| s.trim().to_ascii_lowercase());
+    let query_lc = query.map(|s| s.trim().to_ascii_lowercase());
+    elements
+        .into_iter()
+        .filter(|el| {
+            if let Some(ref r) = role_lc {
+                let er = el
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !er.contains(r) {
+                    return false;
+                }
+            }
+            if let Some(ref q) = query_lc {
+                let hay = format!(
+                    "{} {} {}",
+                    el.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    el.get("label").and_then(|v| v.as_str()).unwrap_or(""),
+                    el.get("value").and_then(|v| v.as_str()).unwrap_or(""),
+                )
+                .to_ascii_lowercase();
+                if !hay.contains(q) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+/// Minimal JPEG SOF0/SOF2 dimension parser (zero external crate dependencies).
+fn parse_jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 4 < data.len() {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        while i < data.len() && data[i] == 0xFF {
+            i += 1;
+        }
+        if i >= data.len() {
+            break;
+        }
+        let marker = data[i];
+        i += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if i + 2 > data.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([data[i], data[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > data.len() {
+            break;
+        }
+        if matches!(marker, 0xC0 | 0xC1 | 0xC2) && seg_len >= 7 {
+            let h = u16::from_be_bytes([data[i + 3], data[i + 4]]) as u32;
+            let w = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+            return Some((w, h));
+        }
+        i += seg_len;
+    }
+    None
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn parse_act_command_input(line: &str) -> (Value, Option<Value>) {
+    let trimmed = line.trim();
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let verb = parts.next().unwrap_or("").to_ascii_lowercase();
+    let rest = parts.next().unwrap_or("").trim();
+
+    let mut keys: Vec<String> = Vec::new();
+    let mut key: Option<String> = None;
+    let mut text: Option<String> = None;
+    let mut modifier = false;
+    let mut target: Option<Value> = None;
+
+    match verb.as_str() {
+        "press" => {
+            for tok in rest.split(['+', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
+                let norm = match tok.to_ascii_lowercase().as_str() {
+                    "command" | "super" | "meta" | "⌘" => "cmd".to_string(),
+                    "ctrl" | "⌃" => "control".to_string(),
+                    "alt" | "opt" | "⌥" => "option".to_string(),
+                    "⇧" => "shift".to_string(),
+                    "enter" | "ret" => "return".to_string(),
+                    "esc" => "escape".to_string(),
+                    "backspace" | "del" => "delete".to_string(),
+                    other => other.to_string(),
+                };
+                keys.push(norm);
+            }
+        }
+        "hold" | "release" => {
+            let k = rest.to_ascii_lowercase();
+            modifier = matches!(k.as_str(), "cmd" | "control" | "option" | "shift" | "fn");
+            if !k.is_empty() {
+                key = Some(k);
+            }
+        }
+        "type" | "el_type" => {
+            let unquoted = if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
+                rest[1..rest.len() - 1]
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\\"", "\"")
+                    .replace("\\\\", "\\")
+            } else {
+                rest.to_string()
+            };
+            text = Some(unquoted);
+        }
+        "click" | "double" | "right_click" | "move" | "drag" | "scroll" => {
+            let nums: Vec<f64> = rest
+                .split_whitespace()
+                .filter_map(|t| t.parse::<f64>().ok())
+                .collect();
+            if nums.len() >= 2 {
+                target = Some(json!({ "x": nums[0], "y": nums[1], "display": 0 }));
+            }
+        }
+        _ => {}
+    }
+
+    let cmd_input = json!({
+        "verb": verb,
+        "raw": trimmed,
+        "keys": keys,
+        "key": key,
+        "text": text,
+        "modifier": modifier,
+        "element": Value::Null,
+        "has_element": false,
+    });
+    (cmd_input, target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DaemonConfig;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn resolve_surface_report_evicts_actor_on_screen_detach() {
+        let hub = ComputerRpcHub::new();
+        hub.resolve_surface_report(&json!({
+            "actor_id": "alpha",
+            "surface": "virtual_display",
+            "display_id": 42,
+            "width": 1280,
+            "height": 800
+        }));
+        let st = hub.op_virtual_display(json!({"action": "status"}).as_object().unwrap()).unwrap();
+        assert!(st["surfaces"].get("alpha").is_some());
+
+        hub.resolve_surface_report(&json!({
+            "actor_id": "alpha",
+            "surface": "screen",
+            "display_id": 1
+        }));
+        let st2 = hub.op_virtual_display(json!({"action": "status"}).as_object().unwrap()).unwrap();
+        assert!(st2["surfaces"].get("alpha").is_none());
+    }
+
+    #[test]
+    fn op_act_gates_hard_deny_and_confirm_reply_and_allows_draw() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = true;
+        let state = Arc::new(DaemonState::new(cfg));
+        let hub = state.computer_rpc();
+
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        hub.attach_session_owned("test-owner", true, out_tx);
+
+        // 1. Hard deny on `type "sudo rm -rf /"`
+        let deny_req = json!({
+            "lines": ["type \"sudo rm -rf /\""],
+            "confirm_timeout_ms": 300
+        });
+        let deny_res = hub.op_act(&state, deny_req.as_object().unwrap()).unwrap();
+        let deny_line = deny_res[0].as_str().unwrap_or("");
+        assert!(
+            deny_line.contains("blocked:") || deny_line.contains("declined"),
+            "expected blocked/declined for dangerous type, got {deny_res}"
+        );
+        while out_rx.try_recv().is_ok() {}
+
+        // 2. Always-confirm shortcut `press cmd+q` approved via confirm.reply
+        let state_bg = Arc::clone(&state);
+        let responder = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(50)) {
+                    if let Ok(env) = serde_json::from_str::<Value>(&raw) {
+                        match env.get("type").and_then(|v| v.as_str()) {
+                            Some("confirm.request") => {
+                                if let Some(cid) = env["data"]["confirm_id"].as_str() {
+                                    state_bg.computer_rpc().resolve_confirm_reply(cid, true);
+                                }
+                            }
+                            Some("computer.commands") => {
+                                if let Some(cmd_id) = env["data"]["cmds"][0]["cmd_id"].as_str() {
+                                    state_bg.computer_rpc().resolve_command_results(&json!({
+                                        "results": [{ "cmd_id": cmd_id, "ok": true }]
+                                    }));
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        });
+        let cfm_req = json!({
+            "lines": ["press cmd+q"],
+            "confirm_timeout_ms": 2000,
+            "timeout_ms": 2000
+        });
+        let cfm_res = hub.op_act(&state, cfm_req.as_object().unwrap()).unwrap();
+        let _ = responder.join();
+        assert_eq!(cfm_res, json!(["press cmd+q (ok)"]));
+
+        // 3. Safe draw works even offline
+        hub.detach_session("test-owner");
+        let draw_req = json!({ "lines": ["circle 400 300 40", "clear"] });
+        let draw_res = hub.op_act(&state, draw_req.as_object().unwrap()).unwrap();
+        assert_eq!(draw_res, json!(["circle 400 300 40 (ok)", "clear (ok)"]));
+    }
+
+    #[test]
+    fn op_decide_validates_question_schema_strictly() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        let state = DaemonState::new(cfg);
+        let hub = state.computer_rpc();
+
+        let bad_kind = json!({
+            "questions": [{ "name": "q1", "kind": "invalid", "instructions": "check" }]
+        });
+        let err = hub.op_decide(&state, bad_kind.as_object().unwrap()).unwrap_err();
+        assert!(err.message().contains("unsupported question kind"));
+
+        let bad_choice = json!({
+            "questions": [{ "name": "q2", "kind": "choice", "instructions": "pick", "options": [] }]
+        });
+        let err2 = hub.op_decide(&state, bad_choice.as_object().unwrap()).unwrap_err();
+        assert!(err2.message().contains("non-empty options"));
+
+        let bad_score = json!({
+            "questions": [{ "name": "q3", "kind": "score", "instructions": "rate", "levels": 99 }]
+        });
+        let err3 = hub.op_decide(&state, bad_score.as_object().unwrap()).unwrap_err();
+        assert!(err3.message().contains("levels in 2..=10"));
+    }
+
+    #[test]
+    fn escalation_policy_loads_open_data_json() {
+        let pol = load_escalation_policy();
+        assert_eq!(pol.strike_limit, 2);
+        assert_eq!(pol.stall_timeout_ms, 10_000);
+        assert_eq!(pol.verify_timeout_ms, 1_500);
+        assert_eq!(pol.escalate_target, "coordinator");
+        assert!(pol.emit_overlay_on_escalate);
+    }
+
+    #[test]
+    fn op_act_verifies_expected_text_and_escalates_on_n_strikes() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        let state = Arc::new(DaemonState::new(cfg));
+        let hub = state.computer_rpc();
+        hub.sync_confirmations(false);
+
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        hub.attach_session_owned("test-esc-owner", true, out_tx);
+        hub.resolve_ax_result(&json!({
+            "query_id": "seed",
+            "elements": [
+                { "role": "AXButton", "title": "Submit", "label": "Submit order" },
+                { "role": "AXStaticText", "title": "Draft", "value": "Draft" }
+            ]
+        }));
+
+        // 1. Verified success forwards expected_text/expected_role and returns verified: true
+        let state_ok = Arc::clone(&state);
+        let rx_ok = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut saw_expected_text = false;
+            while Instant::now() < deadline {
+                if let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(50)) {
+                    if let Ok(env) = serde_json::from_str::<Value>(&raw) {
+                        if env["type"] == "computer.commands" {
+                            let cmd = &env["data"]["cmds"][0];
+                            saw_expected_text = cmd["expected_text"] == "Saved"
+                                && cmd["expected_role"] == "AXStaticText";
+                            let cmd_id = cmd["cmd_id"].as_str().unwrap().to_string();
+                            state_ok.computer_rpc().resolve_command_results(&json!({
+                                "results": [{
+                                    "cmd_id": cmd_id,
+                                    "ok": true,
+                                    "verified": true,
+                                    "matched_text": "Saved cleanly",
+                                    "verify_ms": 0.9
+                                }]
+                            }));
+                            return (saw_expected_text, out_rx);
+                        }
+                    }
+                }
+            }
+            (saw_expected_text, out_rx)
+        });
+        let ok_res = hub
+            .op_act(
+                &state,
+                json!({
+                    "actor_id": "hands-1",
+                    "lines": ["click 120 220"],
+                    "allow_raw_coords": true,
+                    "expected_text": "Saved",
+                    "expected_role": "AXStaticText",
+                    "timeout_ms": 1500
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        let (saw_expected, out_rx) = rx_ok.join().unwrap();
+        assert!(saw_expected, "expected_text and expected_role must be forwarded");
+        assert_eq!(ok_res["ok"], true);
+        assert_eq!(ok_res["verified"], true);
+        assert_eq!(ok_res["matched_text"], "Saved cleanly");
+        assert_eq!(ok_res["escalated"], false);
+
+        // 2. Two consecutive unverified strikes hit strike_limit=2, pause clicks, emit computer.escalated
+        let state_fail = Arc::clone(&state);
+        let responder = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut escalated_event: Option<Value> = None;
+            let mut commands_handled = 0u32;
+            while Instant::now() < deadline {
+                if let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(50)) {
+                    if let Ok(env) = serde_json::from_str::<Value>(&raw) {
+                        match env["type"].as_str() {
+                            Some("computer.commands") => {
+                                commands_handled += 1;
+                                let cmd_id = env["data"]["cmds"][0]["cmd_id"]
+                                    .as_str()
+                                    .unwrap()
+                                    .to_string();
+                                state_fail.computer_rpc().resolve_command_results(&json!({
+                                    "results": [{
+                                        "cmd_id": cmd_id,
+                                        "ok": true,
+                                        "verified": false,
+                                        "matched_text": Value::Null,
+                                        "verify_ms": 1.1
+                                    }]
+                                }));
+                            }
+                            Some("computer.escalated") => {
+                                escalated_event = Some(env["data"].clone());
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            (commands_handled, escalated_event)
+        });
+
+        // Strike 1 (not escalated yet)
+        let s1 = hub
+            .op_act(
+                &state,
+                json!({
+                    "actor_id": "hands-1",
+                    "lines": ["click 300 400"],
+                    "allow_raw_coords": true,
+                    "expected_text": "Published",
+                    "timeout_ms": 1500
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(s1["ok"], false);
+        assert_eq!(s1["verified"], false);
+        assert_eq!(s1["escalated"], false);
+        assert_eq!(s1["strikes"], 1);
+
+        // Strike 2 -> escalates & pauses remaining commands in batch!
+        let s2 = hub
+            .op_act(
+                &state,
+                json!({
+                    "actor_id": "hands-1",
+                    "lines": ["click 300 400"],
+                    "allow_raw_coords": true,
+                    "expected_text": "Published",
+                    "timeout_ms": 1500
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        let (cmds_handled, esc_ev) = responder.join().unwrap();
+        assert_eq!(cmds_handled, 2);
+        assert_eq!(s2["escalated"], true);
+        assert_eq!(s2["paused"], true);
+        assert_eq!(s2["escalate_target"], "coordinator");
+        assert!(s2["escalation_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("strike_limit_reached"));
+        assert_eq!(s2["last_failed_steps"].as_array().unwrap().len(), 2);
+        assert_eq!(s2["ax_snapshot"].as_array().unwrap().len(), 2);
+        let ev = esc_ev.expect("computer.escalated session event must be emitted");
+        assert_eq!(ev["escalated"], true);
+        assert_eq!(ev["actor_id"], "hands-1");
+
+        // 3. Subsequent click while paused is blocked immediately without touching the session
+        let s3 = hub
+            .op_act(
+                &state,
+                json!({
+                    "actor_id": "hands-1",
+                    "lines": ["click 300 400"],
+                    "timeout_ms": 500
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(s3["escalated"], true);
+        assert_eq!(s3["paused"], true);
+    }
+
+    #[test]
+    fn escalation_triggers_on_stall_timeout_even_below_strike_limit() {
+        let hub = ComputerRpcHub::new();
+        let mut pol = EscalationPolicy::default();
+        pol.strike_limit = 5;
+        pol.stall_timeout_ms = 10_000;
+        hub.set_escalation_policy(pol);
+
+        let first = hub.record_actor_strike_at(
+            "hands-stall",
+            "click 10 20",
+            Some("Done"),
+            None,
+            Some(false),
+            None,
+            "expected_text not verified: Done",
+            Some(1_000),
+            2_000,
+            &[],
+        );
+        assert!(first.is_none());
+
+        let stalled = hub.record_actor_strike_at(
+            "hands-stall",
+            "click 10 20",
+            Some("Done"),
+            None,
+            Some(false),
+            None,
+            "expected_text not verified: Done",
+            None,
+            11_500,
+            &["click 10 20 (unverified: Done)".to_string()],
+        );
+        let esc = stalled.expect("must escalate once elapsed_ms >= stall_timeout_ms");
+        assert_eq!(esc["escalated"], true);
+        assert!(esc["escalation_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("stall_timeout_exceeded"));
+        assert_eq!(esc["last_failed_steps"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn op_act_resolves_semantic_target_emits_el_press_and_retries_once_on_stale_target() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        let state = Arc::new(DaemonState::new(cfg));
+        let hub = state.computer_rpc();
+        hub.sync_confirmations(false);
+
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        hub.attach_session_owned("test-semantic-owner", true, out_tx);
+        hub.resolve_ax_result(&json!({
+            "table": "e1",
+            "frame_seq": 10,
+            "frame": [1728, 1117],
+            "elements": [
+                { "n": 4, "role": "AXButton", "title": "Save Draft", "x": 400, "y": 300, "w": 100, "h": 32 }
+            ]
+        }));
+
+        let state_bg = Arc::clone(&state);
+        let responder = thread::spawn(move || {
+            let mut seen_cmds = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline && seen_cmds.len() < 2 {
+                if let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(50)) {
+                    if let Ok(env) = serde_json::from_str::<Value>(&raw) {
+                        if env["type"] == "computer.commands" {
+                            let cmd = env["data"]["cmds"][0].clone();
+                            let cmd_id = cmd["cmd_id"].as_str().unwrap().to_string();
+                            seen_cmds.push(cmd);
+                            if seen_cmds.len() == 1 {
+                                state_bg.computer_rpc().resolve_ax_result(&json!({
+                                    "table": "e2",
+                                    "frame_seq": 11,
+                                    "frame": [1728, 1117],
+                                    "elements": [
+                                        { "n": 9, "role": "AXButton", "title": "Save Draft", "x": 420, "y": 300, "w": 100, "h": 32 }
+                                    ]
+                                }));
+                                state_bg.computer_rpc().resolve_command_results(&json!({
+                                    "results": [{ "cmd_id": cmd_id, "ok": false, "error": "stale_target" }]
+                                }));
+                            } else {
+                                state_bg.computer_rpc().resolve_command_results(&json!({
+                                    "results": [{ "cmd_id": cmd_id, "ok": true, "landed": true }]
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+            seen_cmds
+        });
+
+        let res = hub
+            .op_act(
+                &state,
+                json!({
+                    "actor_id": "hands-sem",
+                    "lines": ["click @\"Save Draft\""],
+                    "detailed": true,
+                    "timeout_ms": 2000
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        let cmds = responder.join().unwrap();
+        assert_eq!(cmds.len(), 2, "must retry once on stale_target");
+        assert_eq!(cmds[0]["line"], "press #4");
+        assert_eq!(cmds[0]["action"], "el_press");
+        assert_eq!(cmds[0]["element"], json!({ "table": "e1", "n": 4 }));
+        assert_eq!(cmds[1]["line"], "press #9");
+        assert_eq!(cmds[1]["element"], json!({ "table": "e2", "n": 9 }));
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["landed"], true);
+        assert!(!res["attempts"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn taint_firewall_cannot_be_downgraded_when_confirmations_disabled() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = true;
+        let state = Arc::new(DaemonState::new(cfg));
+        let hub = state.computer_rpc();
+        hub.sync_confirmations(false);
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        hub.attach_session_owned("test-taint-owner", true, out_tx);
+
+        // Verify the native policy engine actually emits a `taint_firewall:` reason for tainted actions.
+        let aa = state
+            .evaluate_auto_approve(&json!({
+                "action_kind": "press",
+                "pattern": "press return",
+                "title": "press return",
+                "taint_sources": ["untrusted_web"],
+                "modality": "mcp",
+                "now_ms": now_epoch_ms() as u64,
+            }))
+            .unwrap();
+        let aa_reason = aa.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+        eprintln!("[taint_test] evaluate_auto_approve={aa}");
+        assert!(
+            aa_reason.starts_with("taint_firewall:"),
+            "expected taint_firewall: reason from native policy engine, got {aa}"
+        );
+
+        // Responder denies confirm.request (proving confirm WAS requested despite confirmations=false!)
+        let saw_confirm = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_bg = Arc::clone(&saw_confirm);
+        let state_bg = Arc::clone(&state);
+        let responder = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(40)) {
+                    if let Ok(env) = serde_json::from_str::<Value>(&raw) {
+                        if env["type"] == "confirm.request" {
+                            saw_bg.store(true, Ordering::Release);
+                            let cid = env["data"]["confirm_id"].as_str().unwrap().to_string();
+                            state_bg.computer_rpc().resolve_confirm_reply(&cid, false);
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let res = hub
+            .op_act(
+                &state,
+                json!({
+                    "actor_id": "hands-taint",
+                    "lines": ["press return"],
+                    "taint_sources": ["untrusted_web"],
+                    "confirm_timeout_ms": 1500
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        responder.join().unwrap();
+        assert!(
+            saw_confirm.load(Ordering::Acquire),
+            "taint_firewall MUST force confirm.request even when confirmations=false"
+        );
+        let arr = res.as_array().unwrap();
+        assert!(arr[0].as_str().unwrap().contains("declined"), "got {res}");
+    }
+
+    #[test]
+    fn op_check_diffs_previous_frame_against_current_frame() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        let state = Arc::new(DaemonState::new(cfg));
+        let hub = state.computer_rpc();
+        // Record two genuinely different frames; op_check must NOT compare latest frame to itself.
+        hub.record_jpeg_frame(1, vec![0x11u8; 64]);
+        hub.record_jpeg_frame(2, vec![0xEEu8; 64]);
+        let res = hub
+            .op_check(
+                &state,
+                json!({
+                    "question": "Has the screen changed?",
+                    "supports_vision": false
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(res["via"], "roi_xxh3_diff", "got {res}");
+        assert_eq!(res["answer"], "yes", "got {res}");
+        let diff_frac = res["evidence"]["frame_changed_fraction"]
+            .as_f64()
+            .unwrap_or(0.0);
+        assert!(
+            diff_frac > 0.0,
+            "expected frame_changed_fraction > 0.0 when consecutive frames differ, got {res}"
+        );
+    }
+
+    #[test]
+    fn op_resolve_ladder_accepts_action_and_available_rungs_aliases() {
+        let hub = ComputerRpcHub::new();
+        let res = hub
+            .op_resolve_ladder(
+                json!({
+                    "action": "rename 20 files",
+                    "available_rungs": ["cli", "screen_pixel"]
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        let ordered = res["ordered_rungs"].as_array().unwrap();
+        assert!(!ordered.is_empty(), "expected non-empty ordered_rungs: {res}");
+        assert_eq!(ordered[0], "cli", "got {res}");
+        assert!(
+            ordered.iter().any(|r| r == "screen_pixel"),
+            "expected screen_pixel in {res}"
+        );
+    }
+}

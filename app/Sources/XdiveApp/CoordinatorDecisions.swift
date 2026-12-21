@@ -117,19 +117,14 @@ struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
     }
 
-    private static let resolvedStatuses: Set<String> = [
-        "resolved", "approved", "dismissed", "rejected", "denied",
-        "closed", "done", "completed", "cancelled", "canceled", "expired",
-    ]
-
     /// True when the decision still needs the user's call.
+    /// Any non-empty `chosenID` or any status other than `""`, `"pending"`, or `"open"` is resolved.
     var isPending: Bool {
         if let chosen = chosenID?.trimmingCharacters(in: .whitespacesAndNewlines), !chosen.isEmpty {
             return false
         }
         let norm = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if norm.isEmpty { return true }
-        return !Self.resolvedStatuses.contains(norm)
+        return norm.isEmpty || norm == "pending" || norm == "open"
     }
 
     /// Top 2 concise 1-click actions for zero-scroll inline triage in the menu bar popover.
@@ -285,9 +280,10 @@ enum CoordinatorDecisionCodec {
     }
 }
 
-/// Resolves a clean human-friendly Coordinator name (e.g. `"Neon"`), NEVER leaking raw socket IDs like `t3-neon-5bab9ceb`.
+/// Resolves ONE single canonical Coordinator name, NEVER hardcoded to `"Neon"`, NEVER leaking raw socket IDs,
+/// and NEVER flipping randomly between unrelated agent names.
 enum CoordinatorIdentity {
-    static let defaultName = "Neon"
+    static let defaultName = "Coordinator"
 
     private static let socketIDPatterns: [NSRegularExpression] = {
         let patterns = [
@@ -369,13 +365,12 @@ enum CoordinatorIdentity {
         let visible = ActiveActors.strip(from: actors, connectedNames: connectedNames).visible
         if visible.isEmpty { return nil }
 
-        // 1. Explicit coordinator hint or named on-call seat (e.g. "Neon")
+        // 1. Explicit coordinator actor (by id or working_on)
         if let explicit = visible.first(where: { actor in
             let lowerID = actor.id.lowercased()
             let lowerWork = (actor.working_on ?? "").lowercased()
             return (actor.on_call == true)
-                && (lowerID.contains("coordinator") || lowerWork.contains("coordinat")
-                    || sanitizeDisplayName(actor.name)?.lowercased() == defaultName.lowercased())
+                && (lowerID.contains("coordinator") || lowerWork.contains("coordinat"))
         }) {
             return explicit
         }
@@ -390,16 +385,27 @@ enum CoordinatorIdentity {
             return named
         }
 
-        return visible.first(where: { $0.on_call == true }) ?? visible.first
+        return nil
     }
 
-    /// Friendly display name for the Coordinator bar and menu-bar tooltip (never a raw socket ID).
+    /// Friendly display name for the Coordinator bar, Desk header, and menu-bar tooltip (never a raw socket ID).
     static func friendlyName(
         from actors: [ActorSeen],
         agentNames: [String] = [],
         seatsByAgent: [String: SeatSeen] = [:],
+        canonicalDaemonName: String? = nil,
         fallback: String = defaultName
     ) -> String {
+        if let daemonName = canonicalDaemonName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !daemonName.isEmpty {
+            if daemonName.caseInsensitiveCompare(defaultName) == .orderedSame {
+                return defaultName
+            }
+            if let clean = sanitizeDisplayName(daemonName) {
+                return clean
+            }
+        }
+
         let connected = Set(agentNames).union(seatsByAgent.keys)
         if let actor = coordinatorActor(from: actors, connectedNames: connected),
            let clean = sanitizeDisplayName(actor.name) {
@@ -420,17 +426,99 @@ enum CoordinatorIdentity {
 
         return fallback
     }
+
+    /// External client harnesses that may appear on connected subagent/MCP actors and must NEVER
+    /// hijack the local Coordinator's model provider badge (e.g. Qwen4-35B-A3B).
+    private static let externalClientHarnessProviders: Set<String> = [
+        "antigravity", "agy", "cursor", "cursor-agent", "windsurf",
+        "zed", "t3-code", "opencode", "open-code", "pi", "pi-agent", "aider", "goose",
+    ]
+
+    /// Open-DATA ordered model/provider token rules mapping Coordinator model strings to canonical provider IDs.
+    /// Specific model families (e.g. `qwen` inside `mlx-community/Qwen4-35B-A3B-4bit`) match before generic runtimes (`mlx`).
+    private static let providerResolutionRules: [(tokens: [String], provider: String)] = [
+        (["qwen", "qwen4", "qwen3", "qwen2", "splash"], "qwen"),
+        (["claude", "anthropic", "sonnet", "opus", "haiku"], "claude"),
+        (["gpt", "o1", "o3", "o4", "openai", "chatgpt", "codex"], "openai"),
+        (["gemini", "google"], "gemini"),
+        (["deepseek"], "deepseek"),
+        (["llama", "mistral", "ollama"], "ollama"),
+        (["groq"], "groq"),
+        (["openrouter"], "openrouter"),
+        (["mlx"], "mlx"),
+    ]
+
+    /// Matches a model or provider string against `providerResolutionRules`.
+    static func inferProvider(from raw: String?) -> String? {
+        guard let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !cleaned.isEmpty else {
+            return nil
+        }
+        let tokens = Set(cleaned.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+        for rule in providerResolutionRules {
+            if rule.tokens.contains(where: { tok in
+                tokens.contains(tok) || (tok.count >= 4 && cleaned.contains(tok))
+            }) {
+                return rule.provider
+            }
+        }
+        return nil
+    }
+
+    /// Canonical Coordinator provider resolver used across Popover, Coordinator Desk, and Settings.
+    /// Priority:
+    /// 1. `daemonCoordinatorModel` mapped via open-DATA rules (e.g. `mlx-community/Qwen4-35B-A3B-4bit` -> `"qwen"`).
+    /// 2. `daemonCoordinatorProvider` when it is NOT an external client harness hijack (never `"antigravity"`).
+    /// 3. Optional `fallbackModel` / `fallbackProvider` (filtered against harness hijacks).
+    /// Never reads `coordinatorActor?.provider`, so a connected Antigravity subagent can never override Qwen.
+    static func resolveProvider(
+        model: String?,
+        daemonProvider: String?,
+        fallbackModel: String? = nil,
+        fallbackProvider: String? = nil
+    ) -> String? {
+        if let fromModel = inferProvider(from: model) {
+            return fromModel
+        }
+        if let rawDaemon = daemonProvider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawDaemon.isEmpty,
+           !externalClientHarnessProviders.contains(rawDaemon) {
+            return inferProvider(from: rawDaemon) ?? rawDaemon
+        }
+        if let fromFallbackModel = inferProvider(from: fallbackModel) {
+            return fromFallbackModel
+        }
+        if let rawFallback = fallbackProvider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !rawFallback.isEmpty,
+           !externalClientHarnessProviders.contains(rawFallback) {
+            return inferProvider(from: rawFallback) ?? rawFallback
+        }
+        return nil
+    }
 }
 
 // MARK: - AppState Coordinator Decisions Polling & 1-Click Response
 
 extension AppState {
-    /// Friendly live Coordinator name (e.g. `"Neon"`), never a raw socket ID like `t3-neon-5bab9ceb`.
+    /// Single canonical live Coordinator name synced with `xdive-daemon` (never hardcoded `"Neon"`, never flips).
     var coordinatorDisplayName: String {
         CoordinatorIdentity.friendlyName(
             from: actors,
             agentNames: agentNames,
-            seatsByAgent: seatsByAgent
+            seatsByAgent: seatsByAgent,
+            canonicalDaemonName: daemonCoordinatorName
+        )
+    }
+
+    /// Single canonical Coordinator provider icon key (`"qwen"`, `"claude"`, `"openai"`, `"gemini"`, etc.)
+    /// resolved from `daemonCoordinatorModel` -> `daemonCoordinatorProvider`, NEVER hijacked by a connected
+    /// Antigravity subagent or client actor.
+    var resolvedCoordinatorProvider: String? {
+        CoordinatorIdentity.resolveProvider(
+            model: daemonCoordinatorModel,
+            daemonProvider: daemonCoordinatorProvider,
+            fallbackModel: model,
+            fallbackProvider: provider
         )
     }
 
@@ -470,7 +558,8 @@ extension AppState {
         coordinatorDecisionPollTask = nil
     }
 
-    /// Cheap read of `GET <baseURL>/api/decisions`, updating `pendingDecisions` only on actual diff.
+    /// Cheap read of `GET <baseURL>/api/decisions` + canonical Coordinator identity (`GET /api/coordinator`),
+    /// updating published state only on actual diff.
     @MainActor
     func refreshPendingDecisions() async {
         let url = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/decisions")
@@ -486,11 +575,41 @@ extension AppState {
             }
             let decoded = CoordinatorDecisionCodec.decodePending(from: data)
                 .filter { !respondingDecisionIDs.contains($0.id) }
+            let previousIDs = Set(pendingDecisions.map(\.id))
+            let newlyArrived = decoded.filter { !previousIDs.contains($0.id) }
             if pendingDecisions != decoded {
                 pendingDecisions = decoded
             }
+            if hasCompletedInitialDecisionPoll && !newlyArrived.isEmpty {
+                triggerSoundCue(.decisionNeedsYou)
+            }
+            hasCompletedInitialDecisionPoll = true
         } catch {
             // Daemon may still be starting; stay calm and keep current state with zero noise.
+        }
+
+        // Only poll /api/coordinator when using the live transport (keeps unit tests with single-endpoint mocks untouched).
+        guard decisionsTransport == nil else { return }
+        let coordURL = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/coordinator")
+        var coordReq = URLRequest(url: coordURL)
+        coordReq.httpMethod = "GET"
+        coordReq.timeoutInterval = 1.0
+        coordReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let (cdata, cresp) = try? await performDecisionsRequest(coordReq),
+           let http = cresp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+           let obj = (try? JSONSerialization.jsonObject(with: cdata)) as? [String: Any] {
+            let nextName = (obj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextProvider = (obj["provider"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextModel = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let nextName, !nextName.isEmpty, daemonCoordinatorName != nextName {
+                daemonCoordinatorName = nextName
+            }
+            if daemonCoordinatorProvider != nextProvider {
+                daemonCoordinatorProvider = nextProvider
+            }
+            if daemonCoordinatorModel != nextModel {
+                daemonCoordinatorModel = nextModel
+            }
         }
     }
 

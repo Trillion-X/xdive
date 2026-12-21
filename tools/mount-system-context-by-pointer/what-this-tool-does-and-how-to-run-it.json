@@ -1,0 +1,13 @@
+{
+  "name": "mount-system-context-by-pointer",
+  "what": "Pure-Rust pointer-first system-context mount tool with open-DATA discovery catalog (portable root tokens, zero closed harness enums), Decide-Once stat-tuple + BLAKE3 cache (zero hot-path disk reads), hostile safety guards (non-blocking fstat regular-file checks, size/binary caps, symlink & @include cycle detection, deny_globs, secret redaction, untrusted-workspace taint), L101 deterministic ContextLineageReceipt, on-demand BM25/read_span progressive disclosure, and opt-in transactional harness unification with atomic BackupReceipt and all-or-nothing rollback.",
+  "how_to_run": "cargo test --manifest-path do-work/rust/Cargo.toml ; import crate `mount_system_context_by_pointer` from Rust callers",
+  "storage": "read-data/context-sources.json and read-data/projection-codecs.json (DATA); optional runtime user mounts ({data_dir}/context-mounts.json), legacy {data_dir}/stack-instructions.json, and atomic unify backup receipts ({data_dir}/backups/unify-<txn_id>/manifest.json)",
+  "license": "Apache-2.0",
+  "needs_tools": [
+    "content-identity",
+    "keep-secrets-out-of-answers",
+    "quote-untrusted-words"
+  ],
+  "owner_reason": "Replaces orphaned Python stack_instructions.py, byte-slice UTF-8 panics, repeated disk reads per turn, and closed harness enums with one pure-Rust pointer-first context mounting and transactional unification owner usable across xdive and any Trillion project."
+}

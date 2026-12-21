@@ -1,0 +1,28 @@
+[package]
+name = "surface-bridge-engine"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pixel-locked normalized <-> display <-> tile coordinate algebra, fail-closed ACL & control approval evaluator, overlay draw-line translator, SSE/control framing state machine, and Unix control-socket bridge for share-live-screens-and-surfaces"
+
+[lib]
+name = "surface_bridge_engine"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "surface-bridge-engine"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

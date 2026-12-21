@@ -153,7 +153,7 @@ public struct ActorSurfaceHoverGlancePolicy: Codable, Equatable, Sendable {
 
     public static let defaultPolicy = ActorSurfaceHoverGlancePolicy(
         delayMs: 180,
-        dismissGraceMs: 250,
+        dismissGraceMs: 120,
         thumbnailMaxEdgePx: 320,
         previewAspectRatio: 1.6,
         fallbackProviderID: "activity_canvas",
@@ -162,7 +162,7 @@ public struct ActorSurfaceHoverGlancePolicy: Codable, Equatable, Sendable {
 
     public init(
         delayMs: Int = 180,
-        dismissGraceMs: Int = 250,
+        dismissGraceMs: Int = 120,
         thumbnailMaxEdgePx: Int = 320,
         previewAspectRatio: Double = 1.6,
         fallbackProviderID: String = "activity_canvas",
@@ -992,11 +992,484 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
     }
 }
 
+// MARK: - Canonical Screen Look Tactile Slider (`ScreenLookTactileSlider`)
+
+/// Concentric geometry and pure pointer/keyboard math for `ScreenLookTactileSlider`,
+/// matching `tools/ui/show/slider/Slider.tsx` 1:1 (concentric recessed tonal track,
+/// primary-button-colored active fill, and raised rounded-square tactile handle).
+public enum ScreenLookTactileSliderMetrics {
+    public static let trackHeight: CGFloat = 8
+    public static let trackCornerRadius: CGFloat = 4
+    public static let trackFillInset: CGFloat = 1
+    public static let fillCornerRadius: CGFloat = Theme.Radius.concentricInner(outer: trackCornerRadius, inset: trackFillInset)
+    public static let thumbWidth: CGFloat = 16
+    public static let thumbHeight: CGFloat = 18
+    public static let thumbCornerRadius: CGFloat = 5
+    public static let controlHeight: CGFloat = 22
+
+    public static let compactTrackHeight: CGFloat = 6
+    public static let compactTrackCornerRadius: CGFloat = 3
+    public static let compactTrackFillInset: CGFloat = 1
+    public static let compactFillCornerRadius: CGFloat = Theme.Radius.concentricInner(outer: compactTrackCornerRadius, inset: compactTrackFillInset)
+    public static let compactThumbWidth: CGFloat = 14
+    public static let compactThumbHeight: CGFloat = 16
+    public static let compactThumbCornerRadius: CGFloat = 4
+    public static let compactControlHeight: CGFloat = 20
+
+    public static func normalized(value: Double, in range: ClosedRange<Double>) -> Double {
+        let span = range.upperBound - range.lowerBound
+        guard span.isFinite, span > 0, value.isFinite else { return 0 }
+        return min(1.0, max(0.0, (value - range.lowerBound) / span))
+    }
+
+    public static func clamped(_ value: Double, in range: ClosedRange<Double>) -> Double {
+        guard value.isFinite else { return range.lowerBound }
+        return min(range.upperBound, max(range.lowerBound, value))
+    }
+
+    public static func value(
+        forLocationX x: CGFloat,
+        inWidth width: CGFloat,
+        range: ClosedRange<Double>,
+        thumbWidth: CGFloat,
+        step: Double? = nil
+    ) -> Double {
+        let travel = max(1, width - thumbWidth)
+        let fraction = min(1.0, max(0.0, Double((x - thumbWidth * 0.5) / travel)))
+        let raw = range.lowerBound + fraction * (range.upperBound - range.lowerBound)
+        if let step, step > 0 {
+            let snapped = range.lowerBound + ((raw - range.lowerBound) / step).rounded() * step
+            return clamped(snapped, in: range)
+        }
+        return clamped(raw, in: range)
+    }
+
+    public static func thumbOffsetX(normalized: Double, inWidth width: CGFloat, thumbWidth: CGFloat) -> CGFloat {
+        let travel = max(0, width - thumbWidth)
+        return CGFloat(min(1.0, max(0.0, normalized))) * travel
+    }
+
+    public static func fillWidth(normalized: Double, inWidth width: CGFloat, thumbWidth: CGFloat) -> CGFloat {
+        let clampedNorm = min(1.0, max(0.0, normalized))
+        guard clampedNorm > 0 else { return 0 }
+        let thumbCenter = thumbOffsetX(normalized: clampedNorm, inWidth: width, thumbWidth: thumbWidth) + thumbWidth * 0.5
+        return min(width, max(0, thumbCenter))
+    }
+
+    public static func stepped(value: Double, in range: ClosedRange<Double>, delta: Double) -> Double {
+        clamped(value + delta, in: range)
+    }
+}
+
+/// AppKit pointer-capture view layered over `ScreenLookTactileSlider` so dragging the slider
+/// NEVER triggers `NSWindow.isMovableByWindowBackground` window drags and NEVER steals/traps
+/// macOS keyboard focus rings.
+public final class ScreenLookSliderInteractionNSView: NSView {
+    public var isSliderEnabled: Bool = true
+    public var onDragBegan: ((CGFloat, CGFloat) -> Void)?
+    public var onDragChanged: ((CGFloat, CGFloat) -> Void)?
+    public var onDragEnded: ((CGFloat, CGFloat) -> Void)?
+    public var onHoverChanged: ((Bool) -> Void)?
+
+    private var isTrackingDrag = false
+    private var trackingAreaRef: NSTrackingArea?
+
+    public override var mouseDownCanMoveWindow: Bool { false }
+    public override var acceptsFirstResponder: Bool { false }
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        onHoverChanged?(true)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        onHoverChanged?(false)
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        guard isSliderEnabled else { return }
+        isTrackingDrag = true
+        let localX = convert(event.locationInWindow, from: nil).x
+        onDragBegan?(localX, bounds.width)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard isSliderEnabled, isTrackingDrag else { return }
+        let localX = convert(event.locationInWindow, from: nil).x
+        onDragChanged?(localX, bounds.width)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard isTrackingDrag else { return }
+        isTrackingDrag = false
+        let localX = convert(event.locationInWindow, from: nil).x
+        onDragEnded?(localX, bounds.width)
+    }
+}
+
+private struct ScreenLookSliderInteractionOverlay: NSViewRepresentable {
+    let isEnabled: Bool
+    let onDragBegan: (CGFloat, CGFloat) -> Void
+    let onDragChanged: (CGFloat, CGFloat) -> Void
+    let onDragEnded: (CGFloat, CGFloat) -> Void
+    let onHoverChanged: (Bool) -> Void
+
+    func makeNSView(context: Context) -> ScreenLookSliderInteractionNSView {
+        let view = ScreenLookSliderInteractionNSView(frame: .zero)
+        configure(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: ScreenLookSliderInteractionNSView, context: Context) {
+        configure(nsView)
+    }
+
+    private func configure(_ view: ScreenLookSliderInteractionNSView) {
+        view.isSliderEnabled = isEnabled
+        view.onDragBegan = onDragBegan
+        view.onDragChanged = onDragChanged
+        view.onDragEnded = onDragEnded
+        view.onHoverChanged = onHoverChanged
+    }
+}
+
+/// Canonical native SwiftUI Screen Look Tactile Slider (`tools/ui/show/slider/Slider.tsx` parity):
+/// - Recessed tonal track with concentric continuous corner radius
+/// - Active filled track tinted in primary button color (`Theme.Palette.canopy`) with button sheen
+/// - Crisp rounded-square tactile handle built on `TactileButtonFace` (NEVER a generic stock circle)
+/// - AppKit `mouseDownCanMoveWindow == false` capture so dragging NEVER drags the host window
+/// - Zero stuck macOS accessibility focus ring (`.focusEffectDisabled()` + `acceptsFirstResponder == false`)
+/// - Instant click-to-seek, smooth continuous drag, and VoiceOver adjustable support.
+public struct ScreenLookTactileSlider: View {
+    @Binding public var value: Double
+    public var range: ClosedRange<Double>
+    public var step: Double?
+    public var compact: Bool
+    public var muted: Bool
+    public var accessibilityLabel: String
+    public var onEditingChanged: ((Bool) -> Void)?
+
+    @State private var isDragging = false
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    public init(
+        value: Binding<Double>,
+        in range: ClosedRange<Double> = 0...1,
+        step: Double? = nil,
+        compact: Bool = false,
+        muted: Bool = false,
+        accessibilityLabel: String = "Slider",
+        onEditingChanged: ((Bool) -> Void)? = nil
+    ) {
+        self._value = value
+        self.range = range
+        self.step = step
+        self.compact = compact
+        self.muted = muted
+        self.accessibilityLabel = accessibilityLabel
+        self.onEditingChanged = onEditingChanged
+    }
+
+    private var trackHeight: CGFloat {
+        compact ? ScreenLookTactileSliderMetrics.compactTrackHeight : ScreenLookTactileSliderMetrics.trackHeight
+    }
+
+    private var trackCornerRadius: CGFloat {
+        compact ? ScreenLookTactileSliderMetrics.compactTrackCornerRadius : ScreenLookTactileSliderMetrics.trackCornerRadius
+    }
+
+    private var fillInset: CGFloat {
+        compact ? ScreenLookTactileSliderMetrics.compactTrackFillInset : ScreenLookTactileSliderMetrics.trackFillInset
+    }
+
+    private var fillCornerRadius: CGFloat {
+        compact ? ScreenLookTactileSliderMetrics.compactFillCornerRadius : ScreenLookTactileSliderMetrics.fillCornerRadius
+    }
+
+    private var thumbWidth: CGFloat {
+        compact ? ScreenLookTactileSliderMetrics.compactThumbWidth : ScreenLookTactileSliderMetrics.thumbWidth
+    }
+
+    private var thumbHeight: CGFloat {
+        compact ? ScreenLookTactileSliderMetrics.compactThumbHeight : ScreenLookTactileSliderMetrics.thumbHeight
+    }
+
+    private var thumbCornerRadius: CGFloat {
+        compact ? ScreenLookTactileSliderMetrics.compactThumbCornerRadius : ScreenLookTactileSliderMetrics.thumbCornerRadius
+    }
+
+    private var controlHeight: CGFloat {
+        compact ? ScreenLookTactileSliderMetrics.compactControlHeight : ScreenLookTactileSliderMetrics.controlHeight
+    }
+
+    private var keyboardIncrement: Double {
+        if let step, step > 0 { return step }
+        return max(0.01, (range.upperBound - range.lowerBound) * 0.05)
+    }
+
+    private func applyLocationX(_ locationX: CGFloat, inWidth width: CGFloat) {
+        let effectiveWidth = max(thumbWidth + 4, width)
+        let next = ScreenLookTactileSliderMetrics.value(
+            forLocationX: locationX,
+            inWidth: effectiveWidth,
+            range: range,
+            thumbWidth: thumbWidth,
+            step: step
+        )
+        if abs(next - value) > 0.0001 {
+            value = next
+        }
+    }
+
+    public var body: some View {
+        let isDark = colorScheme == .dark
+        let norm = ScreenLookTactileSliderMetrics.normalized(value: value, in: range)
+        let trackShape = RoundedRectangle(cornerRadius: trackCornerRadius, style: .continuous)
+        let fillShape = RoundedRectangle(cornerRadius: fillCornerRadius, style: .continuous)
+        let trackBg: Color = isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.085)
+        let trackBorder: Color = isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.09)
+        let activeFillColor: Color = (muted || !isEnabled) ? Theme.Palette.ink3.opacity(0.38) : Theme.Palette.canopy
+
+        GeometryReader { geo in
+            let width = max(thumbWidth + 4, geo.size.width)
+            let thumbX = ScreenLookTactileSliderMetrics.thumbOffsetX(normalized: norm, inWidth: width, thumbWidth: thumbWidth)
+            let activeWidth = ScreenLookTactileSliderMetrics.fillWidth(normalized: norm, inWidth: width, thumbWidth: thumbWidth)
+            let innerFillWidth = max(0, activeWidth - fillInset * 2)
+
+            ZStack(alignment: .leading) {
+                // Recessed tonal track with concentric primary-button-colored active fill
+                ZStack(alignment: .leading) {
+                    trackShape.fill(trackBg)
+
+                    if innerFillWidth > 0 {
+                        ZStack {
+                            fillShape.fill(activeFillColor)
+                            if !muted && isEnabled {
+                                fillShape.fill(
+                                    LinearGradient(
+                                        colors: [Theme.Palette.buttonSheenTop, Theme.Palette.buttonSheenBottom],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                            }
+                        }
+                        .frame(width: innerFillWidth, height: max(2, trackHeight - fillInset * 2))
+                        .padding(.leading, fillInset)
+                    }
+
+                    trackShape.strokeBorder(trackBorder, lineWidth: 0.5)
+                }
+                .frame(width: width, height: trackHeight)
+                .clipShape(trackShape)
+
+                // Crisp rounded-square tactile handle matching Screen Look Button face
+                TactileButtonFace(
+                    primary: false,
+                    pressed: isDragging,
+                    cornerRadius: thumbCornerRadius
+                )
+                .frame(width: thumbWidth, height: thumbHeight)
+                .scaleEffect(isDragging ? 0.96 : (isHovered ? 1.03 : 1.0))
+                .animation(.easeOut(duration: 0.12), value: isDragging)
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .offset(x: thumbX)
+            }
+            .frame(width: width, height: controlHeight, alignment: .leading)
+            .contentShape(Rectangle())
+            .overlay {
+                ScreenLookSliderInteractionOverlay(
+                    isEnabled: isEnabled,
+                    onDragBegan: { x, viewWidth in
+                        guard isEnabled else { return }
+                        if !isDragging {
+                            isDragging = true
+                            onEditingChanged?(true)
+                        }
+                        applyLocationX(x, inWidth: viewWidth > 0 ? viewWidth : width)
+                    },
+                    onDragChanged: { x, viewWidth in
+                        guard isEnabled else { return }
+                        applyLocationX(x, inWidth: viewWidth > 0 ? viewWidth : width)
+                    },
+                    onDragEnded: { x, viewWidth in
+                        guard isEnabled else { return }
+                        applyLocationX(x, inWidth: viewWidth > 0 ? viewWidth : width)
+                        if isDragging {
+                            isDragging = false
+                            onEditingChanged?(false)
+                        }
+                    },
+                    onHoverChanged: { over in
+                        isHovered = over
+                    }
+                )
+                .opacity(0.001)
+            }
+        }
+        .frame(height: controlHeight)
+        .opacity(isEnabled ? 1.0 : 0.48)
+        .focusEffectDisabled()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue("\(Int((norm * 100).rounded()))%")
+        .accessibilityAdjustableAction { direction in
+            guard isEnabled else { return }
+            switch direction {
+            case .increment:
+                value = ScreenLookTactileSliderMetrics.stepped(value: value, in: range, delta: keyboardIncrement)
+            case .decrement:
+                value = ScreenLookTactileSliderMetrics.stepped(value: value, in: range, delta: -keyboardIncrement)
+            @unknown default:
+                break
+            }
+        }
+    }
+}
+
+// MARK: - Per-Agent Voice + Sound Effects Mixer Preferences (`ActorAudioPreferencesStore`)
+
+/// Per-agent audio levels persisted by actor ID: separate Voice and Sound Effects volume & mute.
+public struct ActorAudioLevels: Codable, Equatable, Sendable {
+    public var voiceMuted: Bool
+    public var voiceVolume: Double
+    public var sfxMuted: Bool
+    public var sfxVolume: Double
+
+    public static let `default` = ActorAudioLevels(
+        voiceMuted: false,
+        voiceVolume: 1.0,
+        sfxMuted: false,
+        sfxVolume: 0.72
+    )
+
+    public init(
+        voiceMuted: Bool = false,
+        voiceVolume: Double = 1.0,
+        sfxMuted: Bool = false,
+        sfxVolume: Double = 0.72
+    ) {
+        self.voiceMuted = voiceMuted
+        self.voiceVolume = min(1.0, max(0.0, voiceVolume.isFinite ? voiceVolume : 1.0))
+        self.sfxMuted = sfxMuted
+        self.sfxVolume = min(1.0, max(0.0, sfxVolume.isFinite ? sfxVolume : 0.72))
+    }
+
+    public var effectiveVoiceGain: Double { voiceMuted ? 0.0 : voiceVolume }
+    public var effectiveSfxGain: Double { sfxMuted ? 0.0 : sfxVolume }
+    public var isAllMuted: Bool { effectiveVoiceGain <= 0.001 && effectiveSfxGain <= 0.001 }
+    public var isVoiceEffectivelyMuted: Bool { effectiveVoiceGain <= 0.001 }
+    public var isSfxEffectivelyMuted: Bool { effectiveSfxGain <= 0.001 }
+}
+
+/// Plain human copy helpers for per-agent audio controls.
+public enum ActorAudioCopy {
+    public static func speakerTooltip(shortName: String, isMuted: Bool) -> String {
+        isMuted ? "Unmute \(shortName)'s audio" : "\(shortName)'s voice & sound effects"
+    }
+}
+
+/// Plain human copy helpers for per-agent on-screen cursor visibility controls.
+public enum ActorCursorVisibilityCopy {
+    public static func eyeTooltip(shortName: String, isActorHidden: Bool, showAllCursors: Bool) -> String {
+        if !showAllCursors {
+            return "All agent cursors hidden — show all in xdive header"
+        }
+        return isActorHidden ? "Show \(shortName)'s cursor on screen" : "Hide \(shortName)'s cursor on screen"
+    }
+}
+
+/// UserDefaults-backed per-agent Voice + Sound Effects volume & mute store.
+/// Shared across `ActorHoverGlanceCard` (`XdiveClient`) and `AppState` / `SoundFeedbackEngine` (`XdiveApp`).
+public final class ActorAudioPreferencesStore: ObservableObject {
+    public static let shared = ActorAudioPreferencesStore()
+    public static let storageKey = "xdive.actorAudioLevels.v1"
+
+    private let defaults: UserDefaults
+    @Published public private(set) var levelsByActorID: [String: ActorAudioLevels]
+
+    /// Optional live bridge notified whenever any actor's Voice or Sound Effects levels change.
+    public var onActorAudioChanged: ((_ actor: ActorSeen, _ levels: ActorAudioLevels) -> Void)?
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.storageKey),
+           let decoded = try? JSONDecoder().decode([String: ActorAudioLevels].self, from: data) {
+            self.levelsByActorID = decoded
+        } else {
+            self.levelsByActorID = [:]
+        }
+    }
+
+    public static func normalizedKey(for actorID: String) -> String {
+        actorID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    public func levels(for actorID: String, fallbackVoiceMuted: Bool = false) -> ActorAudioLevels {
+        let key = Self.normalizedKey(for: actorID)
+        if var stored = levelsByActorID[key] {
+            if fallbackVoiceMuted && !stored.voiceMuted {
+                stored.voiceMuted = true
+            }
+            return stored
+        }
+        return ActorAudioLevels(voiceMuted: fallbackVoiceMuted)
+    }
+
+    public func setLevels(_ levels: ActorAudioLevels, for actorID: String, actor: ActorSeen? = nil) {
+        let key = Self.normalizedKey(for: actorID)
+        let clamped = ActorAudioLevels(
+            voiceMuted: levels.voiceMuted,
+            voiceVolume: levels.voiceVolume,
+            sfxMuted: levels.sfxMuted,
+            sfxVolume: levels.sfxVolume
+        )
+        levelsByActorID[key] = clamped
+        persist()
+        if let actor {
+            onActorAudioChanged?(actor, clamped)
+        }
+    }
+
+    public func syncVoiceMuted(_ muted: Bool, for actorID: String) {
+        let key = Self.normalizedKey(for: actorID)
+        var current = levelsByActorID[key] ?? .default
+        guard current.voiceMuted != muted else { return }
+        current.voiceMuted = muted
+        levelsByActorID[key] = current
+        persist()
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(levelsByActorID) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+    }
+}
+
 // MARK: - Frameless Native Glass Hover Live-Glance Card
 
 /// Sleek, frameless 0-click hover preview card shown when hovering any actor chip for `>= 180ms`.
 /// Displays the actor's live identity & status, a real live window thumbnail (when available) OR
-/// a clean native Live Activity Projection (never a blank/black rectangle), and a quiet focus hint.
+/// a clean native Live Activity Projection (never a blank/black rectangle), and interactive actions
+/// including a compact inline Voice + Sound Effects mixer.
 public struct ActorHoverGlanceCard: View {
     public static let minWidth: CGFloat = 210
     public static let maxWidth: CGFloat = 300
@@ -1017,19 +1490,39 @@ public struct ActorHoverGlanceCard: View {
     public var installedHarnesses: [InstalledHarnessItem]
     public var loadingHarnesses: Bool
     public var inviteCopied: Bool
+    public var isMuted: Bool
     public var openInPresented: Binding<Bool>?
     public var messageExpanded: Binding<Bool>?
+    public var audioMixerExpanded: Binding<Bool>?
+    public var isDraggingAudioSlider: Binding<Bool>?
     public var onLoadHarnesses: (() -> Void)?
     public var onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)?
     public var onSendMessage: ((ActorSeen, String) async -> Bool)?
+    public var onToggleMute: ((ActorSeen) -> Void)?
+    public var onToggleCursorVisibility: ((ActorSeen) -> Void)?
     public var onInvite: ((ActorSeen) -> Void)?
     public var onLeave: ((ActorSeen) -> Void)?
     public var onRename: ((ActorSeen) -> Void)?
     public var onViewSurface: ((ActorSeen) -> Void)?
 
+    @ObservedObject private var audioStore: ActorAudioPreferencesStore
+    @ObservedObject private var cursorVisibilityStore: AgentCursorVisibilityStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.livingAvatarStatic) private var avatarStatic
     @State private var fallbackOpenIn = false
     @State private var fallbackMessage = false
+    @State private var fallbackAudioMixer = false
+    @State private var fallbackDraggingSlider = false
+    @State private var messageDraft = ""
+    @State private var sending = false
+    @State private var sentNotice = false
+    @State private var openInHovered = false
+    @State private var viewSurfaceHovered = false
+    @State private var msgHovered = false
+    @State private var audioHovered = false
+    @State private var cursorEyeHovered = false
+    @State private var callActionHovered = false
+    @FocusState private var composerFocused: Bool
 
     public init(
         actor: ActorSeen,
@@ -1045,11 +1538,18 @@ public struct ActorHoverGlanceCard: View {
         installedHarnesses: [InstalledHarnessItem] = [],
         loadingHarnesses: Bool = false,
         inviteCopied: Bool = false,
+        isMuted: Bool = false,
         openInPresented: Binding<Bool>? = nil,
         messageExpanded: Binding<Bool>? = nil,
+        audioMixerExpanded: Binding<Bool>? = nil,
+        isDraggingAudioSlider: Binding<Bool>? = nil,
+        audioStore: ActorAudioPreferencesStore = .shared,
+        cursorVisibilityStore: AgentCursorVisibilityStore = .shared,
         onLoadHarnesses: (() -> Void)? = nil,
         onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)? = nil,
         onSendMessage: ((ActorSeen, String) async -> Bool)? = nil,
+        onToggleMute: ((ActorSeen) -> Void)? = nil,
+        onToggleCursorVisibility: ((ActorSeen) -> Void)? = nil,
         onInvite: ((ActorSeen) -> Void)? = nil,
         onLeave: ((ActorSeen) -> Void)? = nil,
         onRename: ((ActorSeen) -> Void)? = nil,
@@ -1068,11 +1568,18 @@ public struct ActorHoverGlanceCard: View {
         self.installedHarnesses = installedHarnesses
         self.loadingHarnesses = loadingHarnesses
         self.inviteCopied = inviteCopied
+        self.isMuted = isMuted
         self.openInPresented = openInPresented
         self.messageExpanded = messageExpanded
+        self.audioMixerExpanded = audioMixerExpanded
+        self.isDraggingAudioSlider = isDraggingAudioSlider
+        self._audioStore = ObservedObject(wrappedValue: audioStore)
+        self._cursorVisibilityStore = ObservedObject(wrappedValue: cursorVisibilityStore)
         self.onLoadHarnesses = onLoadHarnesses
         self.onOpenIn = onOpenIn
         self.onSendMessage = onSendMessage
+        self.onToggleMute = onToggleMute
+        self.onToggleCursorVisibility = onToggleCursorVisibility
         self.onInvite = onInvite
         self.onLeave = onLeave
         self.onRename = onRename
@@ -1080,7 +1587,7 @@ public struct ActorHoverGlanceCard: View {
     }
 
     private var hasInteractiveActions: Bool {
-        onOpenIn != nil || onSendMessage != nil || onInvite != nil || onLeave != nil || onViewSurface != nil
+        onOpenIn != nil || onSendMessage != nil || onToggleMute != nil || onToggleCursorVisibility != nil || onInvite != nil || onLeave != nil || onViewSurface != nil
     }
 
     public var projection: ActorHoverGlanceProjection {
@@ -1141,22 +1648,21 @@ public struct ActorHoverGlanceCard: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
 
+                    // Only show provider / non-redundant subtitle (never repeat "Working" above a live work/preview card)
                     HStack(spacing: 5) {
-                        Circle()
-                            .fill(accent)
-                            .frame(width: 5.5, height: 5.5)
-                            .accessibilityHidden(true)
-
-                        Text(model.statusLabel)
-                            .font(Theme.Typography.caption.weight(.medium))
-                            .foregroundStyle(model.status == .idle && !model.isOnCall ? Theme.Palette.ink3 : accent)
-                            .lineLimit(1)
-
                         if let brand = model.providerDisplayName, !brand.isEmpty {
-                            Text("·")
+                            Text(brand)
                                 .font(Theme.Typography.caption)
                                 .foregroundStyle(Theme.Palette.ink3)
-                            Text(brand)
+                                .lineLimit(1)
+                        }
+                        if thumbnail == nil && workLine == nil {
+                            if model.providerDisplayName != nil {
+                                Text("·")
+                                    .font(Theme.Typography.caption)
+                                    .foregroundStyle(Theme.Palette.ink3)
+                            }
+                            Text(model.isOnCall ? "On call" : "Not working")
                                 .font(Theme.Typography.caption)
                                 .foregroundStyle(Theme.Palette.ink3)
                                 .lineLimit(1)
@@ -1165,20 +1671,24 @@ public struct ActorHoverGlanceCard: View {
                 }
                 .layoutPriority(1)
             }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onViewSurface?(actor)
+            }
 
-            // 2. Adaptive visual surface: real live desktop/window frame ONLY when present;
-            //    for headless AI/subagents, show ONLY a tight, clean live-work line (ZERO dead gray box).
+            // 2. Adaptive visual surface: real live desktop/window frame scaled to FIT (never cropping off
+            //    browser edges), clickable to open the live surface; else clean activity / "Not working" card.
             if let cgImage = thumbnail {
                 ZStack(alignment: .bottomLeading) {
+                    Color.black.opacity(0.92)
                     Image(decorative: cgImage, scale: 1.0)
                         .resizable()
-                        .aspectRatio(contentMode: .fill)
+                        .aspectRatio(contentMode: .fit)
                         .frame(width: Self.previewWidth, height: Self.previewHeight)
-                        .clipped()
 
                     if let caption = model.windowCaption {
                         LinearGradient(
-                            colors: [Color.clear, Color.black.opacity(0.68)],
+                            colors: [Color.clear, Color.black.opacity(0.72)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -1197,83 +1707,478 @@ public struct ActorHoverGlanceCard: View {
                 .frame(width: Self.previewWidth, height: Self.previewHeight)
                 .clipShape(previewShape)
                 .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
-            } else if let workLine {
+                .contentShape(previewShape)
+                .onTapGesture {
+                    onViewSurface?(actor)
+                }
+            } else {
                 HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: model.contextIcon)
+                    Image(systemName: workLine != nil ? model.contextIcon : "moon.zzz")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(accent)
+                        .foregroundStyle(workLine != nil ? accent : Theme.Palette.ink3)
                         .padding(.top, 1.5)
                         .accessibilityHidden(true)
 
-                    Text(workLine)
+                    Text(workLine ?? "Not working")
                         .font(Theme.Typography.callout)
-                        .foregroundStyle(Theme.Palette.ink2)
+                        .foregroundStyle(workLine != nil ? Theme.Palette.ink2 : Theme.Palette.ink3)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(previewShape.fill(Theme.Palette.glassWell))
                 .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
+                .contentShape(previewShape)
+                .onTapGesture {
+                    onViewSurface?(actor)
+                }
             }
 
-            // 3. 0-click canonical action row (Open in / Surface / Message / Kick) directly inside hover popover
+            // 3. 0-click canonical action row (Open in / Surface / Message / Voice+SFX Mixer / Kick)
             if hasInteractiveActions {
-                FocusedActorDetailStrip(
-                    actor: actor,
-                    connectedNames: connectedNames,
-                    installedHarnesses: installedHarnesses,
-                    loadingHarnesses: loadingHarnesses,
-                    inviteCopied: inviteCopied,
-                    openInPresented: openInPresented ?? $fallbackOpenIn,
-                    messageExpanded: messageExpanded ?? $fallbackMessage,
-                    showActorNameInRow: false,
-                    embeddedInCard: true,
-                    onLoadHarnesses: onLoadHarnesses,
-                    onOpenIn: onOpenIn,
-                    onSendMessage: onSendMessage,
-                    onInvite: onInvite,
-                    onLeave: onLeave,
-                    onRename: onRename,
-                    onViewSurface: onViewSurface
-                )
+                hoverActionSection(shortName: model.spokenName, onCall: model.isOnCall)
             }
         }
         .padding(Self.horizontalPadding)
         .frame(minWidth: Self.minWidth, maxWidth: Self.maxWidth, alignment: .leading)
         .fixedSize(horizontal: thumbnail == nil, vertical: true)
         .animation(Theme.Motion.snappy, value: thumbnail != nil)
-        .background {
-            ZStack(alignment: .top) {
-                outerShape.fill(Theme.Palette.popoverGlassBacking)
-                outerShape.fill(
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [Color.white.opacity(0.05), Color.white.opacity(0.015), Color.clear]
-                            : [Color.white.opacity(0.45), Color.white.opacity(0.12), Color.clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                LinearGradient(
-                    stops: [
-                        .init(color: Theme.Palette.glassRim.opacity(colorScheme == .dark ? 0.55 : 0.85), location: 0.0),
-                        .init(color: Theme.Palette.glassRim.opacity(colorScheme == .dark ? 0.18 : 0.35), location: 0.20),
-                        .init(color: Color.clear, location: 0.45),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .allowsHitTesting(false)
-            }
-            .clipShape(outerShape)
-        }
+        .animation(Theme.Motion.snappy, value: (audioMixerExpanded ?? $fallbackAudioMixer).wrappedValue)
+        .background(cardBackground(outerShape: outerShape))
         .clipShape(outerShape)
         .overlay(outerShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75))
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.14), radius: 18, y: 8)
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), radius: 3, y: 1)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(model.spokenName), \(model.statusLabel)")
+    }
+
+    @ViewBuilder
+    private func hoverActionSection(shortName: String, onCall: Bool) -> some View {
+        let openInBinding = openInPresented ?? $fallbackOpenIn
+        let messageBinding = messageExpanded ?? $fallbackMessage
+        let audioBinding = audioMixerExpanded ?? $fallbackAudioMixer
+        let draggingBinding = isDraggingAudioSlider ?? $fallbackDraggingSlider
+        let levels = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
+        let allMuted = levels.isAllMuted
+        let voiceMuted = levels.isVoiceEffectivelyMuted
+        let sfxMuted = levels.isSfxEffectivelyMuted
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                if onOpenIn != nil {
+                    Button {
+                        onLoadHarnesses?()
+                        openInBinding.wrappedValue.toggle()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("Open in")
+                                .font(.system(size: 11, weight: .medium))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .semibold))
+                        }
+                        .foregroundStyle(openInBinding.wrappedValue || openInHovered ? Theme.Palette.ink : Theme.Palette.ink2)
+                        .padding(.horizontal, 7)
+                        .frame(height: 24)
+                        .buttonFace(primary: false, pressed: openInBinding.wrappedValue, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .onHover { openInHovered = $0 }
+                    .popover(isPresented: openInBinding, arrowEdge: .bottom) {
+                        AgentOpenInPopover(
+                            actorName: actor.name,
+                            harnesses: installedHarnesses,
+                            loading: loadingHarnesses,
+                            showArrow: false
+                        ) { chosen in
+                            openInBinding.wrappedValue = false
+                            onOpenIn?(actor, chosen)
+                        }
+                    }
+                    .xdiveTooltip("Open \(shortName) in an installed app or terminal", visibleTriggerLabel: "Open in")
+                    .accessibilityLabel("Open \(shortName) in")
+                }
+
+                if let onViewSurface {
+                    Button {
+                        onViewSurface(actor)
+                    } label: {
+                        Image(systemName: "rectangle.inset.filled.on.rectangle")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(viewSurfaceHovered ? Theme.Palette.ink : Theme.Palette.ink2)
+                            .frame(minWidth: 26, minHeight: 24)
+                            .frame(height: 24)
+                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .onHover { viewSurfaceHovered = $0 }
+                    .xdiveTooltip("View \(shortName)'s live surface")
+                    .accessibilityLabel("View \(shortName) live surface")
+                }
+
+                if onSendMessage != nil {
+                    Button {
+                        withAnimation(Theme.Motion.snappy) {
+                            let next = !messageBinding.wrappedValue
+                            messageBinding.wrappedValue = next
+                            if next { audioBinding.wrappedValue = false }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: sentNotice ? "checkmark" : "bubble.left")
+                                .font(.system(size: 10, weight: .semibold))
+                            if sentNotice {
+                                Text("Sent")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .fixedSize()
+                            }
+                        }
+                        .foregroundStyle(sentNotice ? Theme.Palette.landed : (messageBinding.wrappedValue || msgHovered ? Theme.Palette.ink : Theme.Palette.ink2))
+                        .padding(.horizontal, sentNotice ? 7 : 0)
+                        .frame(minWidth: 26, minHeight: 24)
+                        .frame(height: 24)
+                        .buttonFace(primary: false, pressed: messageBinding.wrappedValue, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .onHover { msgHovered = $0 }
+                    .xdiveTooltip("Message \(shortName)")
+                    .accessibilityLabel("Message \(shortName)")
+                }
+
+                if onToggleMute != nil {
+                    Button {
+                        let next = !audioBinding.wrappedValue
+                        if next {
+                            XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+                        }
+                        withAnimation(Theme.Motion.snappy) {
+                            audioBinding.wrappedValue = next
+                            if next { messageBinding.wrappedValue = false }
+                        }
+                    } label: {
+                        Image(systemName: allMuted ? "speaker.slash.fill" : (voiceMuted || sfxMuted ? "speaker.wave.1.fill" : "speaker.wave.2"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(allMuted ? Theme.Palette.cutaway : (audioBinding.wrappedValue || audioHovered ? Theme.Palette.ink : Theme.Palette.ink2))
+                            .frame(minWidth: 26, minHeight: 24)
+                            .frame(height: 24)
+                            .buttonFace(primary: false, pressed: audioBinding.wrappedValue || allMuted, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .onHover { audioHovered = $0 }
+                    .xdiveTooltip(audioBinding.wrappedValue ? nil : ActorAudioCopy.speakerTooltip(shortName: shortName, isMuted: allMuted))
+                    .accessibilityLabel(ActorAudioCopy.speakerTooltip(shortName: shortName, isMuted: allMuted))
+                }
+
+                // Per-agent on-screen cursor visibility toggle (`eye` / `eye.slash`, persisted per actor ID).
+                let cursorVisible = cursorVisibilityStore.isCursorVisible(for: actor.id)
+                let actorHidden = cursorVisibilityStore.isActorHidden(actor.id)
+                let eyeTooltip = ActorCursorVisibilityCopy.eyeTooltip(
+                    shortName: shortName,
+                    isActorHidden: actorHidden,
+                    showAllCursors: cursorVisibilityStore.showAllCursors
+                )
+                Button {
+                    cursorVisibilityStore.toggleCursorVisibility(for: actor.id)
+                    onToggleCursorVisibility?(actor)
+                } label: {
+                    Image(systemName: cursorVisible ? "eye" : "eye.slash")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(!cursorVisible ? Theme.Palette.cutaway : (cursorEyeHovered ? Theme.Palette.ink : Theme.Palette.ink2))
+                        .frame(minWidth: 26, minHeight: 24)
+                        .frame(height: 24)
+                        .buttonFace(primary: false, pressed: !cursorVisible, cornerRadius: Theme.Radius.chip)
+                }
+                .buttonStyle(TactilePressStyle())
+                .onHover { cursorEyeHovered = $0 }
+                .xdiveTooltip(eyeTooltip)
+                .accessibilityLabel(cursorVisible ? "Hide \(shortName) cursor" : "Show \(shortName) cursor")
+
+                if onCall {
+                    if let onLeave {
+                        Button {
+                            onLeave(actor)
+                        } label: {
+                            Text("Kick")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(callActionHovered ? Theme.Palette.cutaway : Theme.Palette.ink2)
+                                .padding(.horizontal, 7)
+                                .frame(height: 24)
+                                .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                        }
+                        .buttonStyle(TactilePressStyle())
+                        .onHover { callActionHovered = $0 }
+                        .xdiveTooltip("Kick \(shortName) from this live call", visibleTriggerLabel: "Kick")
+                        .accessibilityLabel("Kick \(shortName) from call")
+                    } else if let onRename {
+                        Button("Rename") { onRename(actor) }
+                            .buttonStyle(LinkButton(color: Theme.Palette.ink2))
+                            .xdiveTooltip("Rename \(actor.name)", visibleTriggerLabel: "Rename")
+                    }
+                } else if let onInvite {
+                    Button {
+                        onInvite(actor)
+                    } label: {
+                        Text(inviteCopied ? "Copied invite" : "Invite")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.Palette.ink)
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .xdiveTooltip("Copy 1-line call invite and attach installed harnesses", visibleTriggerLabel: inviteCopied ? "Copied invite" : "Invite")
+                    .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite \(shortName) to call")
+                }
+            }
+            .fixedSize()
+
+            if audioBinding.wrappedValue, onToggleMute != nil {
+                actorAudioMixerPanel(
+                    shortName: shortName,
+                    levels: levels,
+                    draggingBinding: draggingBinding
+                )
+                .clipped()
+                .transition(.opacity)
+            }
+
+            if messageBinding.wrappedValue, onSendMessage != nil {
+                hoverMessageComposer(shortName: shortName, messageBinding: messageBinding)
+                    .clipped()
+                    .transition(.opacity)
+            }
+        }
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func actorAudioMixerPanel(
+        shortName: String,
+        levels: ActorAudioLevels,
+        draggingBinding: Binding<Bool>
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+        let voiceBinding = Binding<Double>(
+            get: { levels.voiceMuted ? 0 : levels.voiceVolume },
+            set: { nextVal in
+                var updated = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
+                let wasMuted = updated.isVoiceEffectivelyMuted
+                updated.voiceVolume = max(0, min(1, nextVal))
+                updated.voiceMuted = nextVal <= 0.001
+                audioStore.setLevels(updated, for: actor.id, actor: actor)
+                if audioStore.onActorAudioChanged == nil, updated.isVoiceEffectivelyMuted != wasMuted {
+                    onToggleMute?(actor)
+                }
+            }
+        )
+        let sfxBinding = Binding<Double>(
+            get: { levels.sfxMuted ? 0 : levels.sfxVolume },
+            set: { nextVal in
+                var updated = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
+                updated.sfxVolume = max(0, min(1, nextVal))
+                updated.sfxMuted = nextVal <= 0.001
+                audioStore.setLevels(updated, for: actor.id, actor: actor)
+            }
+        )
+
+        VStack(alignment: .leading, spacing: 7) {
+            // Voice channel
+            HStack(spacing: 7) {
+                Button {
+                    var updated = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
+                    let nextMuted = !updated.isVoiceEffectivelyMuted
+                    updated.voiceMuted = nextMuted
+                    if !nextMuted && updated.voiceVolume <= 0.01 {
+                        updated.voiceVolume = 1.0
+                    }
+                    audioStore.setLevels(updated, for: actor.id, actor: actor)
+                    if audioStore.onActorAudioChanged == nil {
+                        onToggleMute?(actor)
+                    }
+                } label: {
+                    Image(systemName: levels.isVoiceEffectivelyMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(levels.isVoiceEffectivelyMuted ? Theme.Palette.cutaway : Theme.Palette.ink2)
+                        .frame(width: 22, height: 22)
+                        .buttonFace(primary: false, pressed: levels.isVoiceEffectivelyMuted, cornerRadius: Theme.Radius.chip)
+                }
+                .buttonStyle(TactilePressStyle())
+                .xdiveTooltip(levels.isVoiceEffectivelyMuted ? "Unmute \(shortName)'s voice" : "Mute \(shortName)'s voice")
+                .accessibilityLabel(levels.isVoiceEffectivelyMuted ? "Unmute \(shortName) voice" : "Mute \(shortName) voice")
+
+                Text("Voice")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.Palette.ink2)
+                    .frame(width: 38, alignment: .leading)
+                    .lineLimit(1)
+
+                ScreenLookTactileSlider(
+                    value: voiceBinding,
+                    in: 0...1,
+                    compact: true,
+                    muted: levels.isVoiceEffectivelyMuted,
+                    accessibilityLabel: "\(shortName) voice volume",
+                    onEditingChanged: { dragging in
+                        draggingBinding.wrappedValue = dragging
+                    }
+                )
+
+                Text(levels.isVoiceEffectivelyMuted ? "Off" : "\(Int((levels.voiceVolume * 100).rounded()))%")
+                    .font(Theme.Typography.mono.monospacedDigit())
+                    .foregroundStyle(levels.isVoiceEffectivelyMuted ? Theme.Palette.ink3 : Theme.Palette.ink2)
+                    .frame(width: 32, alignment: .trailing)
+                    .lineLimit(1)
+            }
+
+            // Sound Effects channel
+            HStack(spacing: 7) {
+                Button {
+                    var updated = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
+                    let nextMuted = !updated.isSfxEffectivelyMuted
+                    updated.sfxMuted = nextMuted
+                    if !nextMuted && updated.sfxVolume <= 0.01 {
+                        updated.sfxVolume = 0.72
+                    }
+                    audioStore.setLevels(updated, for: actor.id, actor: actor)
+                } label: {
+                    Image(systemName: levels.isSfxEffectivelyMuted ? "bell.slash.fill" : "bell.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(levels.isSfxEffectivelyMuted ? Theme.Palette.cutaway : Theme.Palette.ink2)
+                        .frame(width: 22, height: 22)
+                        .buttonFace(primary: false, pressed: levels.isSfxEffectivelyMuted, cornerRadius: Theme.Radius.chip)
+                }
+                .buttonStyle(TactilePressStyle())
+                .xdiveTooltip(levels.isSfxEffectivelyMuted ? "Unmute \(shortName)'s sound effects" : "Mute \(shortName)'s sound effects")
+                .accessibilityLabel(levels.isSfxEffectivelyMuted ? "Unmute \(shortName) sound effects" : "Mute \(shortName) sound effects")
+
+                Text("Effects")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.Palette.ink2)
+                    .frame(width: 38, alignment: .leading)
+                    .lineLimit(1)
+
+                ScreenLookTactileSlider(
+                    value: sfxBinding,
+                    in: 0...1,
+                    compact: true,
+                    muted: levels.isSfxEffectivelyMuted,
+                    accessibilityLabel: "\(shortName) sound effects volume",
+                    onEditingChanged: { dragging in
+                        draggingBinding.wrappedValue = dragging
+                    }
+                )
+
+                Text(levels.isSfxEffectivelyMuted ? "Off" : "\(Int((levels.sfxVolume * 100).rounded()))%")
+                    .font(Theme.Typography.mono.monospacedDigit())
+                    .foregroundStyle(levels.isSfxEffectivelyMuted ? Theme.Palette.ink3 : Theme.Palette.ink2)
+                    .frame(width: 32, alignment: .trailing)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background(shape.fill(Theme.Palette.glassWell))
+        .overlay(shape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
+    }
+
+    @ViewBuilder
+    private func hoverMessageComposer(shortName: String, messageBinding: Binding<Bool>) -> some View {
+        let inputFill = colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.04)
+        let submit = {
+            let trimmed = messageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !sending, let onSendMessage else { return }
+            sending = true
+            let target = actor
+            Task { @MainActor in
+                let ok = await onSendMessage(target, trimmed)
+                sending = false
+                if ok {
+                    messageDraft = ""
+                    sentNotice = true
+                    try? await Task.sleep(for: .milliseconds(900))
+                    sentNotice = false
+                    withAnimation(Theme.Motion.snappy) {
+                        messageBinding.wrappedValue = false
+                    }
+                }
+            }
+        }
+
+        HStack(spacing: 6) {
+            Group {
+                if avatarStatic {
+                    let display = messageDraft.isEmpty ? "Message \(shortName)…" : messageDraft
+                    Text(display)
+                        .font(.system(size: 12))
+                        .foregroundStyle(messageDraft.isEmpty ? Theme.Palette.ink3 : Theme.Palette.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    TextField("Message \(shortName)…", text: $messageDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.Palette.ink)
+                        .focused($composerFocused)
+                        .onSubmit(submit)
+                        .disabled(sending)
+                }
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                    .fill(inputFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                    .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
+            )
+
+            Button(action: submit) {
+                Text(sending ? "…" : (sentNotice ? "Sent" : "Send"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.ink)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+            }
+            .buttonStyle(TactilePressStyle())
+            .disabled(sending || messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("Send message to \(shortName)")
+        }
+        .onAppear {
+            DispatchQueue.main.async {
+                composerFocused = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cardBackground(outerShape: RoundedRectangle) -> some View {
+        let sheenColors: [Color] = colorScheme == .dark
+            ? [Color.white.opacity(0.05), Color.white.opacity(0.015), Color.clear]
+            : [Color.white.opacity(0.45), Color.white.opacity(0.12), Color.clear]
+        let rimTop: Double = colorScheme == .dark ? 0.55 : 0.85
+        let rimMid: Double = colorScheme == .dark ? 0.18 : 0.35
+
+        ZStack(alignment: .top) {
+            outerShape.fill(Theme.Palette.popoverGlassBacking)
+            outerShape.fill(LinearGradient(colors: sheenColors, startPoint: .top, endPoint: .bottom))
+            LinearGradient(
+                stops: [
+                    .init(color: Theme.Palette.glassRim.opacity(rimTop), location: 0.0),
+                    .init(color: Theme.Palette.glassRim.opacity(rimMid), location: 0.20),
+                    .init(color: Color.clear, location: 0.45),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+        }
+        .clipShape(outerShape)
     }
 }
 
@@ -1342,6 +2247,25 @@ public struct ActorHoverGlancePlacement: Equatable, Sendable {
             flippedAbove: flipped
         )
     }
+
+    /// Resizes an already-visible hover `NSPanel` cleanly anchored to its TOP edge (`maxY`)
+    /// when placed below the chip (so expanding the audio mixer grows downward with zero jump
+    /// or clipping), or anchored to its bottom edge (`minY`) when flipped above.
+    public static func anchoredFrame(
+        existingPanelFrame: CGRect,
+        newPanelSize: CGSize,
+        flippedAbove: Bool
+    ) -> CGRect {
+        let newY: CGFloat = flippedAbove
+            ? existingPanelFrame.minY
+            : (existingPanelFrame.maxY - newPanelSize.height)
+        return CGRect(
+            x: existingPanelFrame.minX,
+            y: newY,
+            width: newPanelSize.width,
+            height: newPanelSize.height
+        )
+    }
 }
 
 /// Observable state backing `ActorHoverGlanceController`.
@@ -1359,10 +2283,15 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var installedHarnesses: [InstalledHarnessItem] = []
     @Published public var loadingHarnesses: Bool = false
     @Published public var inviteCopied: Bool = false
+    @Published public var mutedActorIDs: Set<String> = []
     @Published public var openInPresented: Bool = false
     @Published public var messageExpanded: Bool = false
+    @Published public var audioMixerExpanded: Bool = false
+    @Published public var isDraggingAudioSlider: Bool = false
 
-    public var isInteracting: Bool { openInPresented || messageExpanded }
+    public var isInteracting: Bool {
+        openInPresented || messageExpanded || audioMixerExpanded || isDraggingAudioSlider
+    }
 
     public init() {}
 
@@ -1378,20 +2307,25 @@ public final class ActorHoverGlanceState: ObservableObject {
         speechLevel = 0
         openInPresented = false
         messageExpanded = false
+        audioMixerExpanded = false
+        isDraggingAudioSlider = false
     }
 }
 
 final class ActorHoverGlancePanel: NSPanel {
     var allowKeyWindow: Bool = false
 
-    init(contentRect: CGRect) {
+    init(
+        contentRect: CGRect,
+        panelLevel: NSWindow.Level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
+    ) {
         super.init(
             contentRect: contentRect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
+        level = panelLevel
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -1410,12 +2344,15 @@ final class ActorHoverGlancePanel: NSPanel {
 private struct ActorHoverGlanceHostView: View {
     @ObservedObject var state: ActorHoverGlanceState
     let registry: ActorSurfaceProviderRegistry
+    let cursorVisibilityStore: AgentCursorVisibilityStore
     let onCardSizeChange: (CGSize) -> Void
     let onCardHoverChanged: (Bool) -> Void
     let onInteractionChanged: (Bool) -> Void
     let onLoadHarnesses: ((ActorSeen) -> Void)?
     let onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)?
     let onSendMessage: ((ActorSeen, String) async -> Bool)?
+    let onToggleMute: ((ActorSeen) -> Void)?
+    let onToggleCursorVisibility: ((ActorSeen) -> Void)?
     let onInvite: ((ActorSeen) -> Void)?
     let onLeave: ((ActorSeen) -> Void)?
     let onRename: ((ActorSeen) -> Void)?
@@ -1438,11 +2375,17 @@ private struct ActorHoverGlanceHostView: View {
                     installedHarnesses: state.installedHarnesses,
                     loadingHarnesses: state.loadingHarnesses,
                     inviteCopied: state.inviteCopied,
+                    isMuted: state.mutedActorIDs.contains(actor.id) || state.mutedActorIDs.contains(actor.name.lowercased()),
                     openInPresented: $state.openInPresented,
                     messageExpanded: $state.messageExpanded,
+                    audioMixerExpanded: $state.audioMixerExpanded,
+                    isDraggingAudioSlider: $state.isDraggingAudioSlider,
+                    cursorVisibilityStore: cursorVisibilityStore,
                     onLoadHarnesses: { onLoadHarnesses?(actor) },
                     onOpenIn: onOpenIn,
                     onSendMessage: onSendMessage,
+                    onToggleMute: onToggleMute,
+                    onToggleCursorVisibility: onToggleCursorVisibility,
                     onInvite: onInvite,
                     onLeave: onLeave,
                     onRename: onRename,
@@ -1455,6 +2398,12 @@ private struct ActorHoverGlanceHostView: View {
                     onInteractionChanged(state.isInteracting)
                 }
                 .onChange(of: state.messageExpanded) { _, _ in
+                    onInteractionChanged(state.isInteracting)
+                }
+                .onChange(of: state.audioMixerExpanded) { _, _ in
+                    onInteractionChanged(state.isInteracting)
+                }
+                .onChange(of: state.isDraggingAudioSlider) { _, _ in
                     onInteractionChanged(state.isInteracting)
                 }
                 .background(GeometryReader { g in
@@ -1486,6 +2435,8 @@ private struct HoverGlanceCardSizeKey: PreferenceKey {
 public final class ActorHoverGlanceController: ObservableObject {
     public let state = ActorHoverGlanceState()
     public let registry: ActorSurfaceProviderRegistry
+    public let cursorVisibilityStore: AgentCursorVisibilityStore
+    public var panelLevel: NSWindow.Level
     public var hoverDelayMs: Int
     public var dismissGraceMs: Int
     /// Injectable thumbnail capturer (defaults to `ActorSurfaceGlanceCapturer.captureThumbnail`).
@@ -1494,29 +2445,44 @@ public final class ActorHoverGlanceController: ObservableObject {
     public var onLoadHarnesses: ((ActorSeen) -> Void)?
     public var onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)?
     public var onSendMessage: ((ActorSeen, String) async -> Bool)?
+    public var onToggleMute: ((ActorSeen) -> Void)?
+    public var onToggleCursorVisibility: ((ActorSeen) -> Void)?
     public var onInvite: ((ActorSeen) -> Void)?
     public var onLeave: ((ActorSeen) -> Void)?
     public var onRename: ((ActorSeen) -> Void)?
     public var onViewSurface: ((ActorSeen) -> Void)?
 
     private var panel: ActorHoverGlancePanel?
+    private weak var hostingViewRef: NSHostingView<ActorHoverGlanceHostView>?
     private var anchorRect: CGRect?
     private var lastCardSize = CGSize(width: ActorHoverGlanceCard.minWidth, height: 100)
+    private var lastFlippedAbove: Bool = false
     private var pendingHoverActorID: String?
     private var isPointerInsideCard: Bool = false
     private var dwellTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
+    private var pointerWatchTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
 
     public var isPresented: Bool { state.isPresented }
+    public var windowNumber: Int? { panel?.windowNumber }
+
+    public func setVisibleToCapture(_ on: Bool) {
+        _ = on
+        panel?.sharingType = .readOnly
+    }
 
     public init(
         registry: ActorSurfaceProviderRegistry = .shared,
+        cursorVisibilityStore: AgentCursorVisibilityStore = .shared,
+        panelLevel: NSWindow.Level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2),
         hoverDelayMs: Int? = nil,
         dismissGraceMs: Int? = nil,
         captureSnapshot: (@Sendable (ActorSeen, Int) async -> ActorGlanceSnapshot?)? = nil
     ) {
         self.registry = registry
+        self.cursorVisibilityStore = cursorVisibilityStore
+        self.panelLevel = panelLevel
         self.hoverDelayMs = hoverDelayMs ?? registry.hoverDelayMs
         self.dismissGraceMs = dismissGraceMs ?? max(450, registry.dismissGraceMs)
         self.captureSnapshot = captureSnapshot ?? { actor, maxEdge in
@@ -1528,6 +2494,41 @@ public final class ActorHoverGlanceController: ObservableObject {
         dwellTask?.cancel()
         dismissTask?.cancel()
         captureTask?.cancel()
+    }
+
+    /// Presents the exact `ActorHoverGlanceCard` immediately (0ms delay) when clicking or right-clicking
+    /// an on-screen persistent agent cursor pill, optionally expanding and focusing the inline message composer.
+    public func presentImmediately(
+        actor: ActorSeen,
+        avatarKey: String? = nil,
+        anchorRect: CGRect?,
+        connectedNames: Set<String> = [],
+        needsAttention: Bool = false,
+        speechLevel: Double = 0,
+        expandMessage: Bool = false,
+        openPanelWindow: Bool = true
+    ) {
+        dismissTask?.cancel()
+        dismissTask = nil
+        dwellTask?.cancel()
+        dwellTask = nil
+        pendingHoverActorID = actor.id
+
+        presentNow(
+            actor: actor,
+            avatarKey: avatarKey,
+            anchorRect: anchorRect,
+            connectedNames: connectedNames,
+            needsAttention: needsAttention,
+            speechLevel: speechLevel,
+            openPanelWindow: openPanelWindow
+        )
+        if expandMessage {
+            state.audioMixerExpanded = false
+            state.openInPresented = false
+            state.messageExpanded = true
+            interactionChanged(true)
+        }
     }
 
     /// Starts the `>= 180ms` hover dwell timer for `actor`. If another hover card is already visible,
@@ -1588,6 +2589,19 @@ public final class ActorHoverGlanceController: ObservableObject {
         }
 
         guard state.isPresented, state.actor?.id == actorID else { return }
+        // Always arm a lightweight real-cursor watchdog so macOS missed `.onHover(false)` events never leave the hover card hanging.
+        startPointerWatchdog()
+        let mouseAppKit = NSEvent.mouseLocation
+        if let p = panel, p.frame.insetBy(dx: -4, dy: -4).contains(mouseAppKit) {
+            return
+        }
+        if let ar = anchorRect {
+            let mainH = CGDisplayBounds(CGMainDisplayID()).height
+            let chipAppKit = CGRect(x: ar.minX, y: mainH - ar.maxY, width: ar.width, height: ar.height)
+            if chipAppKit.insetBy(dx: -4, dy: -4).contains(mouseAppKit) {
+                return
+            }
+        }
         scheduleDismissIfUnfocused()
     }
 
@@ -1605,6 +2619,9 @@ public final class ActorHoverGlanceController: ObservableObject {
 
     public func interactionChanged(_ interacting: Bool) {
         panel?.allowKeyWindow = state.messageExpanded
+        if state.audioMixerExpanded {
+            XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+        }
         if state.messageExpanded {
             panel?.makeKeyAndOrderFront(nil)
         }
@@ -1613,6 +2630,59 @@ public final class ActorHoverGlanceController: ObservableObject {
             dismissTask = nil
         } else if state.isPresented, pendingHoverActorID == nil, !isPointerInsideCard {
             scheduleDismissIfUnfocused()
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshPanelFittingSize()
+        }
+    }
+
+    private func refreshPanelFittingSize() {
+        guard let p = panel, let hosting = hostingViewRef else { return }
+        hosting.layoutSubtreeIfNeeded()
+        let fitted = hosting.fittingSize
+        guard fitted.width > 10, fitted.height > 10 else { return }
+        let measuredCard = CGSize(
+            width: max(ActorHoverGlanceCard.minWidth, ceil(fitted.width - ActorHoverGlancePlacement.shadowHorizontal * 2)),
+            height: max(60, ceil(fitted.height - (ActorHoverGlancePlacement.shadowTop + ActorHoverGlancePlacement.shadowBottom)))
+        )
+        let dw = abs(measuredCard.width - lastCardSize.width)
+        let dh = abs(measuredCard.height - lastCardSize.height)
+        guard dw > 1.0 || dh > 1.0 else { return }
+        lastCardSize = measuredCard
+        let panelSize = CGSize(
+            width: measuredCard.width + ActorHoverGlancePlacement.shadowHorizontal * 2,
+            height: measuredCard.height + ActorHoverGlancePlacement.shadowTop + ActorHoverGlancePlacement.shadowBottom
+        )
+        let anchored = ActorHoverGlancePlacement.anchoredFrame(
+            existingPanelFrame: p.frame,
+            newPanelSize: panelSize,
+            flippedAbove: lastFlippedAbove
+        )
+        p.setFrame(anchored, display: true)
+    }
+
+    private func startPointerWatchdog() {
+        pointerWatchTask?.cancel()
+        pointerWatchTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !Task.isCancelled, self.state.isPresented else { return }
+                if self.state.isInteracting { continue }
+                let mouseAppKit = NSEvent.mouseLocation
+                let inPanel = self.panel.map { $0.frame.insetBy(dx: -4, dy: -4).contains(mouseAppKit) } ?? false
+                var inChip = false
+                if let ar = self.anchorRect {
+                    let mainH = CGDisplayBounds(CGMainDisplayID()).height
+                    let chipAppKit = CGRect(x: ar.minX, y: mainH - ar.maxY, width: ar.width, height: ar.height)
+                    inChip = chipAppKit.insetBy(dx: -4, dy: -4).contains(mouseAppKit)
+                }
+                if !inPanel && !inChip {
+                    self.isPointerInsideCard = false
+                    self.pendingHoverActorID = nil
+                    self.dismissImmediately()
+                    return
+                }
+            }
         }
     }
 
@@ -1640,6 +2710,8 @@ public final class ActorHoverGlanceController: ObservableObject {
         dwellTask = nil
         dismissTask?.cancel()
         dismissTask = nil
+        pointerWatchTask?.cancel()
+        pointerWatchTask = nil
         captureTask?.cancel()
         captureTask = nil
 
@@ -1647,7 +2719,9 @@ public final class ActorHoverGlanceController: ObservableObject {
             p.orderOut(nil)
             panel = nil
         }
+        hostingViewRef = nil
         anchorRect = nil
+        lastFlippedAbove = false
         state.reset()
     }
 
@@ -1674,6 +2748,8 @@ public final class ActorHoverGlanceController: ObservableObject {
             state.hasVirtualDisplay = false
             state.openInPresented = false
             state.messageExpanded = false
+            state.audioMixerExpanded = false
+            state.isDraggingAudioSlider = false
             onLoadHarnesses?(actor)
         }
         state.isPresented = true
@@ -1731,15 +2807,29 @@ public final class ActorHoverGlanceController: ObservableObject {
         )
 
         if let existing = panel {
-            existing.setFrame(placement.panelFrameAppKit, display: true)
+            let panelSize = placement.panelFrameAppKit.size
+            let targetFrame: CGRect
+            if placement.flippedAbove == lastFlippedAbove {
+                targetFrame = ActorHoverGlancePlacement.anchoredFrame(
+                    existingPanelFrame: existing.frame,
+                    newPanelSize: panelSize,
+                    flippedAbove: lastFlippedAbove
+                )
+            } else {
+                lastFlippedAbove = placement.flippedAbove
+                targetFrame = placement.panelFrameAppKit
+            }
+            existing.setFrame(targetFrame, display: true)
             existing.orderFront(nil)
             return
         }
+        lastFlippedAbove = placement.flippedAbove
 
-        let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit)
+        let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
         let hostView = ActorHoverGlanceHostView(
             state: state,
             registry: registry,
+            cursorVisibilityStore: cursorVisibilityStore,
             onCardSizeChange: { [weak self] newSize in
                 self?.reposition(cardSize: newSize)
             },
@@ -1759,6 +2849,12 @@ public final class ActorHoverGlanceController: ObservableObject {
             onSendMessage: { [weak self] actor, text in
                 guard let handler = self?.onSendMessage else { return false }
                 return await handler(actor, text)
+            },
+            onToggleMute: { [weak self] actor in
+                self?.onToggleMute?(actor)
+            },
+            onToggleCursorVisibility: { [weak self] actor in
+                self?.onToggleCursorVisibility?(actor)
             },
             onInvite: { [weak self] actor in
                 self?.onInvite?(actor)
@@ -1781,13 +2877,14 @@ public final class ActorHoverGlanceController: ObservableObject {
         hosting.autoresizingMask = [.width, .height]
         p.contentView = hosting
         p.orderFront(nil)
+        self.hostingViewRef = hosting
         self.panel = p
     }
 
     private func reposition(cardSize: CGSize) {
         let deltaW = abs(cardSize.width - lastCardSize.width)
         let deltaH = abs(cardSize.height - lastCardSize.height)
-        guard deltaW > 0.5 || deltaH > 0.5 else { return }
+        guard deltaW > 1.0 || deltaH > 1.0 else { return }
         lastCardSize = cardSize
         guard let anchorRect, panel != nil else { return }
         showOrUpdatePanel(anchorRect: anchorRect)

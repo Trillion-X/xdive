@@ -97,13 +97,11 @@ enum UpdateCommand {
     }
 
     static func runner(_ args: Args, _ app: URL) -> UpdateCheck.Runner {
+        _ = app
         if let py = args.options["python"] {
             return UpdateCheck.Runner(executable: py, prefix: ["-I"])
         }
-        guard let cmd = try? BrainLaunch.pythonCommand(UpdateCheck.module, install: nil, bundlePath: app.path,
-                                                       uvCandidates: [], exists: { FileManager.default.fileExists(atPath: $0) })
-        else { fail(BrainLaunch.notInstalledMessage) }
-        return UpdateCheck.Runner(command: cmd)
+        fail(BrainLaunch.notInstalledMessage)
     }
 
     static func report(_ step: String, _ o: UpdateCheck.Outcome, _ t: Date) {

@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "about": "Open-DATA grammar, ranking weights, role aliases, ordinals, and Pattern 110 tier waterfall for @\"target\" semantic resolution. Zero hardcoded English sets in Rust.",
+  "ref_prefix": "@",
+  "ref_verbs": [
+    "click",
+    "double",
+    "right_click",
+    "move",
+    "drag",
+    "scroll",
+    "inspect",
+    "press",
+    "type",
+    "focus",
+    "point",
+    "circle",
+    "arrow",
+    "box",
+    "label",
+    "step",
+    "highlight"
+  ],
+  "text_only_second_arg_verbs": [
+    "point"
+  ],
+  "raw_tolerance_px": 16,
+  "require_semantic_target": true,
+  "preserve_ax_handle": true,
+  "stale_target_retry_limit": 1,
+  "min_fuzzy_score": 0.5,
+  "disambiguate_gap": 0.15,
+  "max_disambiguate_choices": 40,
+  "disambiguate_min_prob": 0.4,
+  "ax_retry_window_ms": 1500,
+  "ax_poll_interval_ms": 250,
+  "max_screen_age_ms": 500,
+  "layer_boost_order": [
+    "menu",
+    "popover",
+    "sheet",
+    "dialog"
+  ],
+  "role_aliases": {
+    "field": [
+      "AXTextField",
+      "AXTextArea",
+      "AXSearchField",
+      "AXComboBox"
+    ],
+    "button": [
+      "AXButton",
+      "AXPopUpButton",
+      "AXMenuButton"
+    ],
+    "link": [
+      "AXLink"
+    ],
+    "tab": [
+      "AXRadioButton",
+      "AXTab"
+    ],
+    "checkbox": [
+      "AXCheckBox"
+    ],
+    "toggle": [
+      "AXCheckBox",
+      "AXSwitch"
+    ],
+    "menu_item": [
+      "AXMenuItem"
+    ],
+    "list_item": [
+      "AXRow",
+      "AXCell"
+    ],
+    "text": [
+      "AXStaticText"
+    ]
+  },
+  "ordinals": {
+    "first": 1,
+    "1st": 1,
+    "second": 2,
+    "2nd": 2,
+    "third": 3,
+    "3rd": 3,
+    "fourth": 4,
+    "4th": 4,
+    "fifth": 5,
+    "5th": 5,
+    "last": -1
+  },
+  "stop_words": [
+    "the",
+    "a",
+    "an",
+    "of",
+    "on",
+    "in",
+    "to",
+    "for",
+    "at",
+    "by",
+    "with"
+  ],
+  "weights": {
+    "exact_token": 1.0,
+    "prefix": 0.85,
+    "jaro_winkler": 0.8,
+    "role_match_bonus": 0.3,
+    "role_mismatch_mult": 0.5,
+    "static_text_mult": 0.8,
+    "non_interactive_mult": 0.6
+  },
+  "tiers": [
+    "ax_direct",
+    "ax_fuzzy",
+    "ax_choice_text",
+    "vision_grounder"
+  ],
+  "redact_secure_roles": [
+    "AXSecureTextField"
+  ],
+  "budget": {
+    "max_attempts": 4,
+    "max_cost_usd": 0.02,
+    "max_total_ms": 6000
+  }
+}

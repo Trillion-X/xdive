@@ -15,6 +15,7 @@ import { Text } from '../../../ui/show/text';
 import { NamedIcon } from '../../../ui/show/icon';
 import { MentionPicker, pickMentions, type MentionOption } from '../../../ui/show/mention-picker';
 import type { RecordChipKinds } from '../../../ui/show/record-chip';
+import { DeskThreadsWave, type DeskVoiceSignalChannel } from './DeskThreadsWave.tsx';
 
 export interface DeskComposerMention {
   kind: string;
@@ -51,7 +52,9 @@ export interface DeskComposerProps {
   replying?: DeskComposerReply | null;
   voiceActive: boolean;
   voiceLabel?: string;
-  onToggleVoice: (active: boolean) => void;
+  voiceSignalChannel: DeskVoiceSignalChannel;
+  onToggleVoice: (active: boolean, options?: { cancel?: boolean }) => void;
+  onAttachNative?: () => void;
   placeholder?: string;
   statusLine?: string | null;
   disabled?: boolean;
@@ -77,8 +80,10 @@ export function DeskComposer({
   replying,
   voiceActive,
   voiceLabel,
+  voiceSignalChannel,
   onToggleVoice,
-  placeholder = 'Message Neon or @mention…',
+  onAttachNative,
+  placeholder = 'Message Coordinator or @mention…',
   statusLine,
   disabled = false,
 }: DeskComposerProps) {
@@ -369,18 +374,18 @@ export function DeskComposer({
           </Container>
         ) : null}
 
-        {/* Seamless auto-growing tools/ui Textarea */}
-        <div className="w-full px-3 pt-2.5 pb-1.5">
+        {/* Seamless auto-growing tools/ui Textarea — clean padding, readable 13.5px type, zero scrollbar */}
+        <div className="w-full px-3.5 pt-3 pb-2">
           <Textarea
             ref={textareaRef}
             borderless
             autoGrow
-            maxHeight={104}
+            maxHeight={120}
             rows={1}
             value={text}
             disabled={disabled || busy}
             placeholder={placeholder}
-            aria-label="Message Neon"
+            aria-label={placeholder}
             onChange={(event) => {
               const nextVal = event.target.value;
               setText(nextVal);
@@ -396,95 +401,142 @@ export function DeskComposer({
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            className="min-h-0 px-0 py-0"
+            className="min-h-[22px] w-full resize-none overflow-hidden px-0.5 py-0 text-[13.5px] leading-[1.45]"
           />
         </div>
 
-        {/* Bottom action rail: 100% pure tools/ui Buttons on one unified baseline */}
+        {/* Bottom action rail: canonical Screen Look Threads wavelength ribbon when listening/live */}
         <Container
           layout="horizontal"
           alignItems="center"
           justifyContent="between"
           gap="sm"
           width="full"
-          className="px-2.5 pb-2.5 pt-1"
+          className="px-3 pb-2.5 pt-1"
         >
-          <Container
-            layout="horizontal"
-            alignItems="center"
-            gap="xs"
-            flex={1}
-            minWidth="0"
-            data-slot="desk-composer-tools"
-          >
-            <Button
-              type="button"
-              variant={voiceActive ? 'primary' : 'secondary'}
-              size="icon"
-              aria-label={voiceActive ? 'Stop voice listening' : 'Talk live'}
-              aria-pressed={voiceActive}
-              data-slot="desk-mic-button"
-              onClick={() => onToggleVoice(!voiceActive)}
+          {voiceActive ? (
+            <Container
+              layout="horizontal"
+              alignItems="center"
+              justifyContent="between"
+              gap="sm"
+              width="full"
+              data-slot="desk-live-voice-rail"
             >
-              <NamedIcon
-                name={voiceActive ? 'MicOff' : 'Mic'}
-                size="sm"
-                strokeWidth={2}
-                aria-hidden="true"
+              <Button
+                type="button"
+                variant="secondary"
+                size="icon"
+                aria-label="Cancel voice"
+                data-slot="desk-mic-cancel-button"
+                className="shrink-0 !rounded-lg"
+                onClick={() => onToggleVoice(false, { cancel: true })}
+              >
+                <NamedIcon name="X" size="sm" strokeWidth={2} aria-hidden="true" />
+              </Button>
+
+              <DeskThreadsWave
+                channel={voiceSignalChannel}
+                active={voiceActive}
+                ribbonCount={14}
+                height={36}
+                ariaLabel={voiceLabel ? `Voice active: ${voiceLabel}` : 'Live hands-free voice listening'}
               />
-            </Button>
 
-            <Button
-              type="button"
-              variant="secondary"
-              size="icon"
-              aria-label="Mention a worker"
-              disabled={disabled || busy}
-              data-slot="desk-mention-button"
-              onClick={triggerMentionButton}
-            >
-              <NamedIcon name="AtSign" size="sm" strokeWidth={2} aria-hidden="true" />
-            </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="icon"
+                aria-label="Stop live voice"
+                data-slot="desk-mic-stop-button"
+                className="shrink-0 !rounded-lg"
+                onClick={() => onToggleVoice(false)}
+              >
+                <NamedIcon name="Square" size="xs" strokeWidth={2.2} aria-hidden="true" />
+              </Button>
+            </Container>
+          ) : (
+            <>
+              <Container
+                layout="horizontal"
+                alignItems="center"
+                gap="xs"
+                flex={1}
+                minWidth="0"
+                data-slot="desk-composer-tools"
+              >
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="icon"
+                  aria-label="Mention a worker"
+                  disabled={disabled || busy}
+                  data-slot="desk-mention-button"
+                  className="!rounded-lg"
+                  onClick={triggerMentionButton}
+                >
+                  <NamedIcon name="AtSign" size="sm" strokeWidth={2} aria-hidden="true" />
+                </Button>
 
-            <Button
-              type="button"
-              variant="secondary"
-              size="icon"
-              aria-label="Attach file"
-              disabled={disabled || busy}
-              data-slot="desk-attach-button"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <NamedIcon name="Paperclip" size="sm" strokeWidth={2} aria-hidden="true" />
-            </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="icon"
+                  aria-label="Attach file"
+                  disabled={disabled || busy}
+                  data-slot="desk-attach-button"
+                  className="!rounded-lg"
+                  onClick={() => {
+                    if (onAttachNative) {
+                      onAttachNative();
+                    } else {
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                >
+                  <NamedIcon name="Paperclip" size="sm" strokeWidth={2} aria-hidden="true" />
+                </Button>
 
-            {voiceActive ? (
-              <Badge variant="error" size="sm" className="truncate">
-                {voiceLabel || 'Live mic'}
-              </Badge>
-            ) : statusLine ? (
-              <Text as="span" variant="caption" color="muted" truncate className="pl-1">
-                {statusLine}
-              </Text>
-            ) : null}
-          </Container>
+                {statusLine ? (
+                  <Text as="span" variant="caption" color="muted" truncate className="pl-1 text-[12.5px]">
+                    {statusLine}
+                  </Text>
+                ) : null}
+              </Container>
 
-          <Button
-            type="submit"
-            variant={canSend ? 'primary' : 'secondary'}
-            size="icon"
-            aria-label="Send message"
-            disabled={!canSend}
-            data-slot="desk-send-button"
-            className="shrink-0"
-          >
-            <NamedIcon
-              name="ArrowUp"
-              size="sm"
-              strokeWidth={2.4}
-              aria-hidden="true"
-            />
-          </Button>
+              <Container layout="horizontal" alignItems="center" gap="xs" className="shrink-0">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="icon"
+                  aria-label="Talk live"
+                  aria-pressed={false}
+                  data-slot="desk-mic-button"
+                  className="!rounded-lg"
+                  onClick={() => onToggleVoice(true)}
+                >
+                  <NamedIcon name="Mic" size="sm" strokeWidth={2} aria-hidden="true" />
+                </Button>
+
+                <Button
+                  type="submit"
+                  variant={canSend ? 'primary' : 'secondary'}
+                  size="icon"
+                  aria-label="Send message"
+                  disabled={!canSend}
+                  data-slot="desk-send-button"
+                  className="shrink-0 !rounded-lg"
+                >
+                  <NamedIcon
+                    name="ArrowUp"
+                    size="sm"
+                    strokeWidth={2.4}
+                    aria-hidden="true"
+                  />
+                </Button>
+              </Container>
+            </>
+          )}
         </Container>
       </Card>
     </div>

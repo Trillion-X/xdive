@@ -1,0 +1,819 @@
+{
+  "$schemaVersion": 1,
+  "coordinateSpace": "normalized_0_to_1_top_left_origin",
+  "description": "Normalized eye geometry and sampled eyelid colors for layering natural code-driven eye blinks over Sport Ball Mascots avatars in xdive.",
+  "blinkTiming": {
+    "intervalMinMs": 3000,
+    "intervalMaxMs": 6000,
+    "closeDurationMs": 55,
+    "closedHoldMs": 28,
+    "openDurationMs": 82,
+    "doubleBlinkProbability": 0.14,
+    "doubleBlinkGapMs": 140,
+    "closeEasing": "cubic-bezier(0.4, 0.0, 1.0, 1.0)",
+    "openEasing": "cubic-bezier(0.0, 0.0, 0.2, 1.0)",
+    "respectReducedMotion": true
+  },
+  "overlayRendering": {
+    "method": "top_down_eyelid_clip_plus_closed_lash_arc",
+    "lidPadScaleX": 1.14,
+    "lidPadScaleY": 1.1,
+    "closedArcStrokeRatio": 0.18,
+    "closedArcCurvature": 0.22,
+    "note": "Draw an eyelid capsule/rect in eyelidColor clipped to each eye's padded oval animating top-down during close."
+  },
+  "avatars": {
+    "tennis-ball": {
+      "file": "tennis-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#A7C44F",
+      "leftEye": {
+        "cx": 0.4297,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.3809,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#CEEF22",
+        "creaseColor": "#3D470A"
+      },
+      "rightEye": {
+        "cx": 0.5703,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.5215,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#CEEF25",
+        "creaseColor": "#3D470B"
+      }
+    },
+    "basketball": {
+      "file": "basketball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#E7752D",
+      "leftEye": {
+        "cx": 0.3868,
+        "cy": 0.3567,
+        "rx": 0.0664,
+        "ry": 0.0449,
+        "x": 0.3204,
+        "y": 0.3118,
+        "width": 0.1328,
+        "height": 0.0898,
+        "eyelidColor": "#F1792E",
+        "creaseColor": "#48240D"
+      },
+      "rightEye": {
+        "cx": 0.5374,
+        "cy": 0.3599,
+        "rx": 0.0586,
+        "ry": 0.0449,
+        "x": 0.4788,
+        "y": 0.315,
+        "width": 0.1172,
+        "height": 0.0898,
+        "eyelidColor": "#EB762D",
+        "creaseColor": "#46230D"
+      }
+    },
+    "football": {
+      "file": "football.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#945B3A",
+      "leftEye": {
+        "cx": 0.4558,
+        "cy": 0.486,
+        "rx": 0.0566,
+        "ry": 0.0469,
+        "x": 0.3992,
+        "y": 0.4391,
+        "width": 0.1132,
+        "height": 0.0938,
+        "eyelidColor": "#A35C3A",
+        "creaseColor": "#301B11"
+      },
+      "rightEye": {
+        "cx": 0.6014,
+        "cy": 0.4895,
+        "rx": 0.0527,
+        "ry": 0.0391,
+        "x": 0.5487,
+        "y": 0.4504,
+        "width": 0.1054,
+        "height": 0.0782,
+        "eyelidColor": "#A85B38",
+        "creaseColor": "#321B10"
+      }
+    },
+    "soccer-ball": {
+      "file": "soccer-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#3CB25C",
+      "leftEye": {
+        "cx": 0.4297,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.3809,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#EFEFEE",
+        "creaseColor": "#474747"
+      },
+      "rightEye": {
+        "cx": 0.5703,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.5215,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#F8F8F8",
+        "creaseColor": "#4A4A4A"
+      }
+    },
+    "baseball": {
+      "file": "baseball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#D63E3D",
+      "leftEye": {
+        "cx": 0.4297,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.3809,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#D1D2D2",
+        "creaseColor": "#3E3F3F"
+      },
+      "rightEye": {
+        "cx": 0.5703,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.5215,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#FEFEFD",
+        "creaseColor": "#4C4C4B"
+      }
+    },
+    "golf-ball": {
+      "file": "golf-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#3A9D61",
+      "leftEye": {
+        "cx": 0.4297,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.3809,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#56A073",
+        "creaseColor": "#193022"
+      },
+      "rightEye": {
+        "cx": 0.5703,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.5215,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#7FA28C",
+        "creaseColor": "#26302A"
+      }
+    },
+    "bowling-ball": {
+      "file": "bowling-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#744697",
+      "leftEye": {
+        "cx": 0.4941,
+        "cy": 0.4934,
+        "rx": 0.043,
+        "ry": 0.0488,
+        "x": 0.4511,
+        "y": 0.4446,
+        "width": 0.086,
+        "height": 0.0976,
+        "eyelidColor": "#331E42",
+        "creaseColor": "#0F0913"
+      },
+      "rightEye": {
+        "cx": 0.5781,
+        "cy": 0.4934,
+        "rx": 0.041,
+        "ry": 0.0488,
+        "x": 0.5371,
+        "y": 0.4446,
+        "width": 0.082,
+        "height": 0.0976,
+        "eyelidColor": "#76489B",
+        "creaseColor": "#23152E"
+      }
+    },
+    "volleyball": {
+      "file": "volleyball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#9B7B60",
+      "leftEye": {
+        "cx": 0.4551,
+        "cy": 0.508,
+        "rx": 0.043,
+        "ry": 0.03,
+        "x": 0.4121,
+        "y": 0.478,
+        "width": 0.086,
+        "height": 0.06,
+        "eyelidColor": "#F8CF49",
+        "creaseColor": "#4A3E16"
+      },
+      "rightEye": {
+        "cx": 0.541,
+        "cy": 0.508,
+        "rx": 0.043,
+        "ry": 0.03,
+        "x": 0.498,
+        "y": 0.478,
+        "width": 0.086,
+        "height": 0.06,
+        "eyelidColor": "#F8D04B",
+        "creaseColor": "#4A3E16"
+      }
+    },
+    "hockey-puck": {
+      "file": "hockey-puck.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#D13D3D",
+      "leftEye": {
+        "cx": 0.4473,
+        "cy": 0.5363,
+        "rx": 0.0508,
+        "ry": 0.0488,
+        "x": 0.3965,
+        "y": 0.4875,
+        "width": 0.1016,
+        "height": 0.0976,
+        "eyelidColor": "#4F4F54",
+        "creaseColor": "#171719"
+      },
+      "rightEye": {
+        "cx": 0.5488,
+        "cy": 0.5363,
+        "rx": 0.0508,
+        "ry": 0.0488,
+        "x": 0.498,
+        "y": 0.4875,
+        "width": 0.1016,
+        "height": 0.0976,
+        "eyelidColor": "#4C4D51",
+        "creaseColor": "#161718"
+      }
+    },
+    "rugby-ball": {
+      "file": "rugby-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#F2E3CC",
+      "leftEye": {
+        "cx": 0.4297,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.3809,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#F2E4CB",
+        "creaseColor": "#48443D"
+      },
+      "rightEye": {
+        "cx": 0.5703,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.5215,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#F2E6CE",
+        "creaseColor": "#48453D"
+      }
+    },
+    "ping-pong-ball": {
+      "file": "ping-pong-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#EF8E34",
+      "leftEye": {
+        "cx": 0.4252,
+        "cy": 0.3614,
+        "rx": 0.041,
+        "ry": 0.0645,
+        "x": 0.3842,
+        "y": 0.2969,
+        "width": 0.082,
+        "height": 0.129,
+        "eyelidColor": "#EE9C3B",
+        "creaseColor": "#472E11"
+      },
+      "rightEye": {
+        "cx": 0.5478,
+        "cy": 0.3666,
+        "rx": 0.041,
+        "ry": 0.0605,
+        "x": 0.5068,
+        "y": 0.3061,
+        "width": 0.082,
+        "height": 0.121,
+        "eyelidColor": "#E99E33",
+        "creaseColor": "#452F0F"
+      }
+    },
+    "eight-ball": {
+      "file": "eight-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#343434",
+      "leftEye": {
+        "cx": 0.375,
+        "cy": 0.4044,
+        "rx": 0.0371,
+        "ry": 0.0527,
+        "x": 0.3379,
+        "y": 0.3517,
+        "width": 0.0742,
+        "height": 0.1054,
+        "eyelidColor": "#333333",
+        "creaseColor": "#0F0F0F"
+      },
+      "rightEye": {
+        "cx": 0.6211,
+        "cy": 0.4024,
+        "rx": 0.0371,
+        "ry": 0.0527,
+        "x": 0.584,
+        "y": 0.3497,
+        "width": 0.0742,
+        "height": 0.1054,
+        "eyelidColor": "#333332",
+        "creaseColor": "#0F0F0F"
+      }
+    },
+    "cricket-ball": {
+      "file": "cricket-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#B33534",
+      "leftEye": {
+        "cx": 0.4515,
+        "cy": 0.3928,
+        "rx": 0.041,
+        "ry": 0.0645,
+        "x": 0.4105,
+        "y": 0.3283,
+        "width": 0.082,
+        "height": 0.129,
+        "eyelidColor": "#A53130",
+        "creaseColor": "#310E0E"
+      },
+      "rightEye": {
+        "cx": 0.5826,
+        "cy": 0.3887,
+        "rx": 0.0371,
+        "ry": 0.0605,
+        "x": 0.5455,
+        "y": 0.3282,
+        "width": 0.0742,
+        "height": 0.121,
+        "eyelidColor": "#A33031",
+        "creaseColor": "#300E0E"
+      }
+    },
+    "shuttlecock": {
+      "file": "shuttlecock.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#E44A46",
+      "leftEye": {
+        "cx": 0.4297,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.3809,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#D5D2C9",
+        "creaseColor": "#403F3C"
+      },
+      "rightEye": {
+        "cx": 0.5703,
+        "cy": 0.3789,
+        "rx": 0.0488,
+        "ry": 0.0605,
+        "x": 0.5215,
+        "y": 0.3184,
+        "width": 0.0976,
+        "height": 0.121,
+        "eyelidColor": "#D4D4CE",
+        "creaseColor": "#3F3F3D"
+      }
+    },
+    "kettlebell": {
+      "file": "kettlebell.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#DE4842",
+      "leftEye": {
+        "cx": 0.4229,
+        "cy": 0.477,
+        "rx": 0.043,
+        "ry": 0.0605,
+        "x": 0.3799,
+        "y": 0.4165,
+        "width": 0.086,
+        "height": 0.121,
+        "eyelidColor": "#515C65",
+        "creaseColor": "#181B1E"
+      },
+      "rightEye": {
+        "cx": 0.5679,
+        "cy": 0.4787,
+        "rx": 0.043,
+        "ry": 0.0605,
+        "x": 0.5249,
+        "y": 0.4182,
+        "width": 0.086,
+        "height": 0.121,
+        "eyelidColor": "#4D5860",
+        "creaseColor": "#171A1C"
+      }
+    },
+    "boxing-glove": {
+      "file": "boxing-glove.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#DF4440",
+      "leftEye": {
+        "cx": 0.4346,
+        "cy": 0.3846,
+        "rx": 0.0391,
+        "ry": 0.0488,
+        "x": 0.3955,
+        "y": 0.3358,
+        "width": 0.0782,
+        "height": 0.0976,
+        "eyelidColor": "#BB3330",
+        "creaseColor": "#380F0E"
+      },
+      "rightEye": {
+        "cx": 0.5669,
+        "cy": 0.3847,
+        "rx": 0.0391,
+        "ry": 0.0547,
+        "x": 0.5278,
+        "y": 0.33,
+        "width": 0.0782,
+        "height": 0.1094,
+        "eyelidColor": "#B1302E",
+        "creaseColor": "#350E0D"
+      }
+    },
+    "skate-wheel": {
+      "file": "skate-wheel.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#32A8A9",
+      "leftEye": {
+        "cx": 0.5095,
+        "cy": 0.335,
+        "rx": 0.0391,
+        "ry": 0.0547,
+        "x": 0.4704,
+        "y": 0.2803,
+        "width": 0.0782,
+        "height": 0.1094,
+        "eyelidColor": "#31B9BA",
+        "creaseColor": "#0E3737"
+      },
+      "rightEye": {
+        "cx": 0.6298,
+        "cy": 0.3336,
+        "rx": 0.0312,
+        "ry": 0.0547,
+        "x": 0.5986,
+        "y": 0.2789,
+        "width": 0.0624,
+        "height": 0.1094,
+        "eyelidColor": "#2EA4A5",
+        "creaseColor": "#0D3131"
+      }
+    },
+    "frisbee": {
+      "file": "frisbee.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#FA6962",
+      "leftEye": {
+        "cx": 0.5059,
+        "cy": 0.462,
+        "rx": 0.0391,
+        "ry": 0.0332,
+        "x": 0.4668,
+        "y": 0.4288,
+        "width": 0.0782,
+        "height": 0.0664,
+        "eyelidColor": "#EE665F",
+        "creaseColor": "#471E1C"
+      },
+      "rightEye": {
+        "cx": 0.584,
+        "cy": 0.462,
+        "rx": 0.0391,
+        "ry": 0.0332,
+        "x": 0.5449,
+        "y": 0.4288,
+        "width": 0.0782,
+        "height": 0.0664,
+        "eyelidColor": "#FD7066",
+        "creaseColor": "#4B211E"
+      }
+    },
+    "lacrosse-ball": {
+      "file": "lacrosse-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#DF7F2E",
+      "leftEye": {
+        "cx": 0.4733,
+        "cy": 0.4138,
+        "rx": 0.0312,
+        "ry": 0.0508,
+        "x": 0.4421,
+        "y": 0.363,
+        "width": 0.0624,
+        "height": 0.1016,
+        "eyelidColor": "#D18330",
+        "creaseColor": "#3E270E"
+      },
+      "rightEye": {
+        "cx": 0.6041,
+        "cy": 0.4088,
+        "rx": 0.0391,
+        "ry": 0.0664,
+        "x": 0.565,
+        "y": 0.3424,
+        "width": 0.0782,
+        "height": 0.1328,
+        "eyelidColor": "#4F5C2E",
+        "creaseColor": "#171B0D"
+      }
+    },
+    "dodgeball": {
+      "file": "dodgeball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#DB4441",
+      "leftEye": {
+        "cx": 0.356,
+        "cy": 0.3313,
+        "rx": 0.043,
+        "ry": 0.0664,
+        "x": 0.313,
+        "y": 0.2649,
+        "width": 0.086,
+        "height": 0.1328,
+        "eyelidColor": "#E4524B",
+        "creaseColor": "#441816"
+      },
+      "rightEye": {
+        "cx": 0.5264,
+        "cy": 0.3318,
+        "rx": 0.0469,
+        "ry": 0.0762,
+        "x": 0.4795,
+        "y": 0.2556,
+        "width": 0.0938,
+        "height": 0.1524,
+        "eyelidColor": "#E44743",
+        "creaseColor": "#441514"
+      }
+    },
+    "cue-ball": {
+      "file": "cue-ball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#D2C4A4",
+      "leftEye": {
+        "cx": 0.4395,
+        "cy": 0.4865,
+        "rx": 0.0469,
+        "ry": 0.0352,
+        "x": 0.3926,
+        "y": 0.4513,
+        "width": 0.0938,
+        "height": 0.0704,
+        "eyelidColor": "#F4EEDA",
+        "creaseColor": "#494741"
+      },
+      "rightEye": {
+        "cx": 0.5312,
+        "cy": 0.4865,
+        "rx": 0.0449,
+        "ry": 0.0352,
+        "x": 0.4863,
+        "y": 0.4513,
+        "width": 0.0898,
+        "height": 0.0704,
+        "eyelidColor": "#F5EFDB",
+        "creaseColor": "#494741"
+      }
+    },
+    "softball": {
+      "file": "softball.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#CEC54B",
+      "leftEye": {
+        "cx": 0.4684,
+        "cy": 0.3865,
+        "rx": 0.0332,
+        "ry": 0.0566,
+        "x": 0.4352,
+        "y": 0.3299,
+        "width": 0.0664,
+        "height": 0.1132,
+        "eyelidColor": "#BDB941",
+        "creaseColor": "#383713"
+      },
+      "rightEye": {
+        "cx": 0.5903,
+        "cy": 0.3847,
+        "rx": 0.0293,
+        "ry": 0.0469,
+        "x": 0.561,
+        "y": 0.3378,
+        "width": 0.0586,
+        "height": 0.0938,
+        "eyelidColor": "#E8E552",
+        "creaseColor": "#454418"
+      }
+    },
+    "curling-stone": {
+      "file": "curling-stone.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#D64943",
+      "leftEye": {
+        "cx": 0.4359,
+        "cy": 0.4341,
+        "rx": 0.0371,
+        "ry": 0.0547,
+        "x": 0.3988,
+        "y": 0.3794,
+        "width": 0.0742,
+        "height": 0.1094,
+        "eyelidColor": "#707475",
+        "creaseColor": "#212223"
+      },
+      "rightEye": {
+        "cx": 0.5823,
+        "cy": 0.4377,
+        "rx": 0.041,
+        "ry": 0.0586,
+        "x": 0.5413,
+        "y": 0.3791,
+        "width": 0.082,
+        "height": 0.1172,
+        "eyelidColor": "#737878",
+        "creaseColor": "#222424"
+      }
+    },
+    "trophy-cup": {
+      "file": "trophy-cup.png",
+      "size": [
+        256,
+        256
+      ],
+      "backdropHex": "#00000000",
+      "accentHex": "#EFC141",
+      "leftEye": {
+        "cx": 0.4146,
+        "cy": 0.2891,
+        "rx": 0.041,
+        "ry": 0.0527,
+        "x": 0.3736,
+        "y": 0.2364,
+        "width": 0.082,
+        "height": 0.1054,
+        "eyelidColor": "#F3C53D",
+        "creaseColor": "#483B12"
+      },
+      "rightEye": {
+        "cx": 0.5722,
+        "cy": 0.2868,
+        "rx": 0.0449,
+        "ry": 0.0566,
+        "x": 0.5273,
+        "y": 0.2302,
+        "width": 0.0898,
+        "height": 0.1132,
+        "eyelidColor": "#F5C742",
+        "creaseColor": "#493B13"
+      }
+    }
+  }
+}

@@ -3,7 +3,7 @@ name = "live-audio-dsp"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Anti-aliased polyphase windowed-sinc PCM16 resampling, acoustic preconditioning, and provenance-guarded speaker adaptation DSP"
+description = "Anti-aliased polyphase windowed-sinc PCM16 resampling, acoustic preconditioning, speaker adaptation DSP, procedural chimes, botless meeting recorder, CoreAudio route latency, and open-DATA STT/TTS/early-turn engines"
 
 [lib]
 name = "live_audio_dsp"
@@ -13,6 +13,17 @@ crate-type = ["rlib", "cdylib"]
 [[bin]]
 name = "live-audio-dsp"
 path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+libc = "0.2"
+regex = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+webpki-roots = "1"
 
 [profile.release]
 opt-level = 3

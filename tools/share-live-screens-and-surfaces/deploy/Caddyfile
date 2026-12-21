@@ -1,0 +1,26 @@
+# Turnkey Apache-2.0 Caddy reverse proxy for self-hosting share-live-screens-and-surfaces.
+# Zero Trillion X, Cloudflare, or Tailscale dependency (Free Trillion independent).
+#
+# Required env:
+#   SHARE_DOMAIN=join.example.com
+#   SIGNAL_UPSTREAM=127.0.0.1:8791
+
+{$SHARE_DOMAIN:join.example.com} {
+	encode zstd gzip
+
+	header {
+		Referrer-Policy "no-referrer"
+		Cache-Control "no-store"
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	reverse_proxy {$SIGNAL_UPSTREAM:127.0.0.1:8791} {
+		# Disable response buffering so SSE events deliver immediately (<50 ms)
+		flush_interval -1
+		header_up X-Forwarded-Proto {scheme}
+		header_up Host {host}
+	}
+}

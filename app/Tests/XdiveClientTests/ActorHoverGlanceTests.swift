@@ -386,6 +386,25 @@ import XdiveCore
         )
         #expect(flipped.flippedAbove == true)
         #expect(flipped.cardFrameQuartz.maxY <= bottomAnchor.minY)
+
+        // Expanding audio mixer anchors TOP edge (`maxY`) when placed below chip (grows cleanly downward).
+        let expandedSize = CGSize(width: below.panelFrameAppKit.width, height: below.panelFrameAppKit.height + 76)
+        let anchoredDown = ActorHoverGlancePlacement.anchoredFrame(
+            existingPanelFrame: below.panelFrameAppKit,
+            newPanelSize: expandedSize,
+            flippedAbove: false
+        )
+        #expect(anchoredDown.maxY == below.panelFrameAppKit.maxY)
+        #expect(anchoredDown.minY == below.panelFrameAppKit.minY - 76)
+
+        // When flipped above chip, expansion anchors bottom edge (`minY`) and grows upward.
+        let anchoredUp = ActorHoverGlancePlacement.anchoredFrame(
+            existingPanelFrame: flipped.panelFrameAppKit,
+            newPanelSize: expandedSize,
+            flippedAbove: true
+        )
+        #expect(anchoredUp.minY == flipped.panelFrameAppKit.minY)
+        #expect(anchoredUp.maxY == flipped.panelFrameAppKit.maxY + 76)
     }
 
     @MainActor
@@ -477,6 +496,134 @@ import XdiveCore
             renderer.scale = 2.0
             let img = try #require(renderer.cgImage)
             #expect(img.width > 0 && img.height > 0)
+        }
+    }
+
+    @MainActor
+    @Test func screenLookTactileSliderGeometryMathAndRenderingWorkInLightAndDarkModes() throws {
+        // Concentric track/fill math for normal and compact sizes.
+        #expect(
+            Theme.Radius.isConcentric(
+                outer: ScreenLookTactileSliderMetrics.trackCornerRadius,
+                inner: ScreenLookTactileSliderMetrics.fillCornerRadius,
+                insetX: ScreenLookTactileSliderMetrics.trackFillInset,
+                insetY: ScreenLookTactileSliderMetrics.trackFillInset
+            )
+        )
+        #expect(
+            Theme.Radius.isConcentric(
+                outer: ScreenLookTactileSliderMetrics.compactTrackCornerRadius,
+                inner: ScreenLookTactileSliderMetrics.compactFillCornerRadius,
+                insetX: ScreenLookTactileSliderMetrics.compactTrackFillInset,
+                insetY: ScreenLookTactileSliderMetrics.compactTrackFillInset
+            )
+        )
+
+        // Click-to-seek and drag value computation across arbitrary ranges.
+        let vStart = ScreenLookTactileSliderMetrics.value(forLocationX: 0, inWidth: 160, range: 0...1, thumbWidth: 16)
+        let vMid = ScreenLookTactileSliderMetrics.value(forLocationX: 80, inWidth: 160, range: 0...1, thumbWidth: 16)
+        let vEnd = ScreenLookTactileSliderMetrics.value(forLocationX: 160, inWidth: 160, range: 0...1, thumbWidth: 16)
+        #expect(abs(vStart - 0.0) < 0.001)
+        #expect(abs(vMid - 0.5) < 0.01)
+        #expect(abs(vEnd - 1.0) < 0.001)
+
+        // Stepped snapping and clamping.
+        let snapped = ScreenLookTactileSliderMetrics.value(forLocationX: 110, inWidth: 160, range: 0...100, thumbWidth: 16, step: 10)
+        #expect(snapped.truncatingRemainder(dividingBy: 10) == 0)
+        #expect(ScreenLookTactileSliderMetrics.stepped(value: 0.98, in: 0...1, delta: 0.05) == 1.0)
+        #expect(ScreenLookTactileSliderMetrics.stepped(value: 0.02, in: 0...1, delta: -0.05) == 0.0)
+
+        // Render normal & compact ScreenLookTactileSlider in light & dark modes.
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            for compact in [false, true] {
+                let slider = ScreenLookTactileSlider(
+                    value: .constant(0.65),
+                    in: 0...1,
+                    compact: compact,
+                    accessibilityLabel: "Test volume"
+                )
+                .frame(width: 140)
+                .environment(\.colorScheme, scheme)
+
+                let renderer = ImageRenderer(content: slider)
+                renderer.scale = 2.0
+                let img = try #require(renderer.cgImage)
+                #expect(img.width >= 200 && img.height >= 36)
+            }
+        }
+    }
+
+    @MainActor
+    @Test func hoverCardPerAgentVoiceAndSfxMixerPersistsKeepsHoverOpenAndUsesPlainTooltips() throws {
+        let suite = "ai.xdive.test.actor-audio.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Tooltips clearly cover voice & sound effects — never voice-only "Mute Neon's voice".
+        #expect(ActorAudioCopy.speakerTooltip(shortName: "Neon", isMuted: false) == "Neon's voice & sound effects")
+        #expect(ActorAudioCopy.speakerTooltip(shortName: "Neon", isMuted: true) == "Unmute Neon's audio")
+
+        let neon = ActorSeen(
+            id: "present:mcp_neon",
+            name: "Neon",
+            voice: "am_michael",
+            working_on: "Checking build",
+            speaking: false,
+            provider: "antigravity",
+            on_call: true
+        )
+
+        let store = ActorAudioPreferencesStore(defaults: defaults)
+        var capturedLevels: ActorAudioLevels?
+        store.onActorAudioChanged = { _, levels in
+            capturedLevels = levels
+        }
+
+        // Persist independent Voice vs SFX volumes & mutes per agent ID.
+        let custom = ActorAudioLevels(voiceMuted: false, voiceVolume: 0.85, sfxMuted: true, sfxVolume: 0.40)
+        store.setLevels(custom, for: neon.id, actor: neon)
+        #expect(capturedLevels == custom)
+
+        let reloaded = ActorAudioPreferencesStore(defaults: defaults)
+        let loaded = reloaded.levels(for: neon.id)
+        #expect(loaded.voiceMuted == false)
+        #expect(abs(loaded.voiceVolume - 0.85) < 0.001)
+        #expect(loaded.sfxMuted == true)
+        #expect(abs(loaded.sfxVolume - 0.40) < 0.001)
+        #expect(loaded.effectiveSfxGain == 0.0)
+        #expect(abs(loaded.effectiveVoiceGain - 0.85) < 0.001)
+
+        // Hover-exit watchdog lock: state.isInteracting MUST stay true while mixer open or slider dragging.
+        let hoverState = ActorHoverGlanceState()
+        #expect(hoverState.isInteracting == false)
+        hoverState.audioMixerExpanded = true
+        #expect(hoverState.isInteracting == true)
+        hoverState.audioMixerExpanded = false
+        hoverState.isDraggingAudioSlider = true
+        #expect(hoverState.isInteracting == true)
+        hoverState.reset()
+        #expect(hoverState.audioMixerExpanded == false)
+        #expect(hoverState.isDraggingAudioSlider == false)
+        #expect(hoverState.isInteracting == false)
+
+        // Render ActorHoverGlanceCard with expanded inline Voice + Sound Effects mixer in light & dark modes.
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let card = ActorHoverGlanceCard(
+                actor: neon,
+                connectedNames: ["Neon"],
+                audioMixerExpanded: .constant(true),
+                audioStore: reloaded,
+                onToggleMute: { _ in }
+            )
+            .environment(\.colorScheme, scheme)
+            .environment(\.livingAvatarStatic, true)
+
+            let renderer = ImageRenderer(content: card)
+            renderer.scale = 2.0
+            let img = try #require(renderer.cgImage)
+            #expect(img.width >= Int(ActorHoverGlanceCard.minWidth * 2))
+            #expect(img.height >= 260)
         }
     }
 }

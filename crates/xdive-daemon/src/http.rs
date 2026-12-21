@@ -220,11 +220,14 @@ fn hex_val(b: u8) -> Option<u8> {
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        202 => "Accepted",
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         413 => "Payload Too Large",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
@@ -262,6 +265,32 @@ fn write_raw_response(stream: &mut TcpStream, status: u16, content_type: &str, b
 fn write_cors_preflight(stream: &mut TcpStream) {
     let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn write_custom_raw_response(
+    stream: &mut TcpStream,
+    resp: &crate::screen_pages::RawHttpResponse,
+    is_head: bool,
+) {
+    let mut header = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n",
+        resp.status,
+        reason_phrase(resp.status),
+        resp.content_type,
+        resp.body.len()
+    );
+    for (k, v) in &resp.headers {
+        header.push_str(k);
+        header.push_str(": ");
+        header.push_str(v);
+        header.push_str("\r\n");
+    }
+    header.push_str("Connection: close\r\n\r\n");
+    let _ = stream.write_all(header.as_bytes());
+    if !is_head {
+        let _ = stream.write_all(&resp.body);
+    }
     let _ = stream.flush();
 }
 
@@ -315,6 +344,61 @@ fn handle_desk_sse(
         }
     }
     state.unsubscribe_ws(sub_id);
+}
+
+fn handle_mcp_http_post(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Option<Value>) {
+    if let Some(expected_tok) = state.config().token.as_deref() {
+        let auth_vals: Vec<String> = req
+            .headers
+            .get("authorization")
+            .cloned()
+            .into_iter()
+            .collect();
+        let expected_header = format!("Bearer {expected_tok}");
+        if !crate::mcp_ops::check_bearer_auth(&auth_vals, &expected_header) {
+            return (
+                401,
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32001, "message": "Unauthorized" },
+                })),
+            );
+        }
+    }
+    let msg: Value = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                400,
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") },
+                })),
+            );
+        }
+    };
+    let mcp_cfg = crate::mcp_stdio::McpStdioConfig {
+        socket_path: state.socket_path().to_path_buf(),
+        token: state.config().token.clone(),
+        client_id: format!(
+            "mcp_http_{:x}_{}",
+            crate::state::now_epoch_ms(),
+            std::process::id()
+        ),
+        hold_present: false,
+        voice: std::env::var("XDIVE_VOICE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        where_map: json!({}),
+    };
+    let mut ctx = crate::mcp_stdio::McpSessionContext::new(mcp_cfg);
+    match crate::mcp_stdio::handle_jsonrpc_message(&msg, &mut ctx) {
+        Some(resp) => (200, Some(resp)),
+        None => (202, None),
+    }
 }
 
 fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) {
@@ -411,90 +495,219 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         return;
     }
 
-    let (status, payload) = route_http(&state, &req);
-    if status == 404 {
-        if let Some(ref sl_upstream) = state.config().upstream_screen_layer_http {
-            if proxy_http_to_upstream(sl_upstream, &req, &mut stream) {
-                return;
-            }
+    // Native Level 1 / Level 2 / Level 3 Tool Pages (`/pages/tool:*`, `/pages/level3/*`)
+    // and raw shared HTML / PDF export downloads (`/shared/{token}`, `/api/exports/pdf/{id}`)
+    if matches!(req.method.as_str(), "GET" | "HEAD") {
+        let origin = req
+            .headers
+            .get("host")
+            .map(|h| format!("http://{h}"))
+            .unwrap_or_else(|| state.http_url());
+        if let Some(raw_resp) =
+            crate::screen_pages::try_serve_page(&state, &req.path, &req.raw_target, &origin)
+        {
+            write_custom_raw_response(&mut stream, &raw_resp, req.method == "HEAD");
+            return;
         }
-        if let Some(ref upstream) = state.config().upstream_http {
-            if proxy_http_to_upstream(upstream, &req, &mut stream) {
+        if let Some(raw_resp) =
+            crate::screen_audio_share::try_serve_raw_audio_share(&state, &req.path)
+        {
+            write_custom_raw_response(&mut stream, &raw_resp, req.method == "HEAD");
+            return;
+        }
+        if let Some((status, ctype, bytes)) =
+            crate::stickers_media::try_serve_sticker_asset(&state, &req.path)
+        {
+            if req.method == "HEAD" {
+                let header = format!(
+                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                    status,
+                    if status == 200 { "OK" } else { "Not Found" },
+                    ctype,
+                    bytes.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.flush();
                 return;
             }
+            let header = format!(
+                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                status,
+                if status == 200 { "OK" } else { "Not Found" },
+                ctype,
+                bytes.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&bytes);
+            let _ = stream.flush();
+            return;
+        }
+        if req.path == "/api/devices/qr" || req.path == "/v1/devices/qr" {
+            let raw_q = req
+                .raw_target
+                .split_once('?')
+                .map(|(_, q)| q)
+                .unwrap_or("");
+            let raw_resp = crate::device_sync::handle_get_devices_qr(&state, raw_q);
+            write_custom_raw_response(&mut stream, &raw_resp, req.method == "HEAD");
+            return;
         }
     }
+
+    if req.method == "POST" && req.path == "/mcp" {
+        let (status, maybe_payload) = handle_mcp_http_post(&state, &req);
+        match maybe_payload {
+            Some(payload) => write_json_response(&mut stream, status, &payload),
+            None => write_raw_response(&mut stream, status, "application/json; charset=utf-8", b""),
+        }
+        return;
+    }
+
+    let (status, payload) = route_http(&state, &req);
     write_json_response(&mut stream, status, &payload);
 }
 
-fn proxy_http_to_upstream(upstream_addr: &str, req: &HttpRequest, client: &mut TcpStream) -> bool {
-    let target = upstream_addr
-        .strip_prefix("http://")
-        .unwrap_or(upstream_addr)
-        .trim_end_matches('/');
-    let Ok(mut upstream) = TcpStream::connect(target) else {
-        return false;
-    };
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = upstream.set_write_timeout(Some(IO_TIMEOUT));
-    let _ = upstream.set_nodelay(true);
-
-    let mut head = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
-        req.method,
-        req.raw_target,
-        target,
-        req.body.len()
-    );
-    for (k, v) in &req.headers {
-        if matches!(
-            k.as_str(),
-            "host" | "connection" | "content-length" | "transfer-encoding"
-        ) {
-            continue;
-        }
-        head.push_str(k);
-        head.push_str(": ");
-        head.push_str(v);
-        head.push_str("\r\n");
-    }
-    head.push_str("\r\n");
-    if upstream.write_all(head.as_bytes()).is_err() {
-        return false;
-    }
-    if !req.body.is_empty() && upstream.write_all(&req.body).is_err() {
-        return false;
-    }
-    let _ = upstream.flush();
-
-    let mut buf = [0u8; 8192];
-    let mut forwarded_any = false;
-    loop {
-        match upstream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                forwarded_any = true;
-                if client.write_all(&buf[..n]).is_err() {
-                    break;
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    let _ = client.flush();
-    forwarded_any
-}
-
-fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
+fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => (200, state.health_payload()),
         ("GET", "/status") => (200, state.status_payload()),
         ("GET", "/metrics") => (200, state.metrics_payload()),
         ("GET", "/api/state") => (200, state.http_state_snapshot()),
+        ("GET", "/v1/coordinator") | ("GET", "/api/coordinator") => (200, state.coordinator_status()),
+        ("POST", "/v1/coordinator") | ("POST", "/api/coordinator") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "coordinator config must be an object" }));
+            };
+            (200, state.update_coordinator(obj))
+        }
+        ("GET", "/v1/coordinator/turns") | ("GET", "/api/coordinator/turns") => {
+            (200, state.coordinator_runtime().active_turns_payload())
+        }
+        ("GET", "/v1/coordinator/tools") | ("GET", "/api/coordinator/tools") => {
+            (200, state.coordinator_runtime().catalog_summary_payload())
+        }
+        ("GET", "/v1/coordinator/events") | ("GET", "/api/coordinator/events") => {
+            let after_seq = req
+                .query
+                .get("after_seq")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let turn_id = req.query.get("turn_id").map(String::as_str);
+            (
+                200,
+                state
+                    .coordinator_runtime()
+                    .events_after_payload(after_seq, turn_id),
+            )
+        }
+        ("GET", "/v1/context") | ("GET", "/api/context") => {
+            (200, state.coordinator_runtime().context_status_payload())
+        }
+        ("POST", "/v1/context/refresh") | ("POST", "/api/context/refresh") => {
+            let _ = state.coordinator_runtime().refresh_context();
+            (200, state.coordinator_runtime().context_status_payload())
+        }
+        ("POST", "/v1/context/mount") | ("POST", "/api/context/mount") => {
+            let Ok(spec) = serde_json::from_slice::<
+                coordinate_tools_and_turns::mount_system_context_by_pointer::UserMountSpec,
+            >(&req.body) else {
+                return (
+                    400,
+                    json!({ "ok": false, "error": "invalid UserMountSpec JSON body (requires id and path)" }),
+                );
+            };
+            (200, state.coordinator_runtime().mount_user_pointer(spec))
+        }
+        ("GET", "/v1/coordinator/instructions") | ("GET", "/api/coordinator/instructions") => {
+            match crate::instructions::op_get(&state.data_dir_resolved()) {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("PUT", "/v1/coordinator/instructions")
+        | ("PUT", "/api/coordinator/instructions")
+        | ("POST", "/v1/coordinator/instructions")
+        | ("POST", "/api/coordinator/instructions") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (
+                    400,
+                    json!({ "ok": false, "error": "coordinator instructions payload must be an object with content string" }),
+                );
+            };
+            match crate::instructions::op_set(&state.data_dir_resolved(), obj) {
+                Ok(v) => {
+                    let _ = state.coordinator_runtime().refresh_context();
+                    (200, v)
+                }
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("PATCH", "/v1/coordinator/instructions") | ("PATCH", "/api/coordinator/instructions") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (
+                    400,
+                    json!({ "ok": false, "error": "coordinator instructions patch must be an object" }),
+                );
+            };
+            match crate::instructions::op_patch(&state.data_dir_resolved(), obj) {
+                Ok(v) => {
+                    let _ = state.coordinator_runtime().refresh_context();
+                    (200, v)
+                }
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
         ("GET", "/v1/actors") | ("GET", "/api/actors") => (200, state.list_actors(None)),
         ("GET", "/v1/wake/status") => (200, state.wake_status(req.query.get("chat").map(|s| s.as_str()))),
+        ("GET", "/v1/stickers") | ("GET", "/api/stickers") => (200, state.sticker_catalog()),
+        ("GET", "/v1/stickers/search") | ("GET", "/api/stickers/search") => {
+            let q = req.query.get("q").map(String::as_str).unwrap_or("");
+            let kind = req.query.get("kind").map(String::as_str).unwrap_or("gif");
+            let limit = req
+                .query
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(24);
+            (200, crate::stickers_media::search_media(state, q, kind, limit))
+        }
+        ("GET", "/v1/stickers/trending") | ("GET", "/api/stickers/trending") => {
+            let kind = req.query.get("kind").map(String::as_str).unwrap_or("gif");
+            let limit = req
+                .query
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(24);
+            (200, crate::stickers_media::trending_media(state, kind, limit))
+        }
+        ("POST", "/v1/stickers/place-url") | ("POST", "/api/stickers/place-url") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "sticker payload must be an object" }));
+            };
+            match crate::stickers_media::place_sticker_url(state, obj, "http") {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
         ("GET", "/v1/placed-items") | ("GET", "/api/placed-items") => {
-            (200, state.list_placed_items(&serde_json::Map::new()))
+            let mut filt = serde_json::Map::new();
+            for key in ["item_id", "space", "made_by", "kind", "layer", "persistence"] {
+                if let Some(v) = req.query.get(key).filter(|s| !s.is_empty()) {
+                    filt.insert(key.to_string(), Value::String(v.clone()));
+                }
+            }
+            (200, state.list_placed_items(&filt))
         }
         ("POST", "/v1/placed-items") | ("POST", "/api/placed-items") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
@@ -503,13 +716,54 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
             let Some(obj) = val.as_object() else {
                 return (400, json!({ "ok": false, "error": "placed item payload must be an object" }));
             };
-            match state.put_placed_item(obj, "http") {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            let req_kind = obj
+                .get("item_kind")
+                .or_else(|| obj.get("kind"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if req_kind.eq_ignore_ascii_case("sticker") {
+                match state.place_sticker(obj, "http") {
+                    Ok(v) => (200, v),
+                    Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+                }
+            } else {
+                match state.put_placed_item(obj, "http") {
+                    Ok(v) => {
+                        if let Some(placed) = v.get("placed") {
+                            let board_item = DaemonState::placed_item_to_board_event(placed);
+                            state.broadcast_ws(&json!({ "type": "item:put", "item": board_item }));
+                        }
+                        (200, v)
+                    }
+                    Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+                }
             }
         }
         ("DELETE", "/v1/placed-items") | ("DELETE", "/api/placed-items") => {
-            (200, state.clear_placed_items(&serde_json::Map::new()))
+            let mut filt = serde_json::from_slice::<Value>(&req.body)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            for key in ["item_id", "space", "made_by", "kind", "layer", "persistence"] {
+                if !filt.contains_key(key) {
+                    if let Some(v) = req.query.get(key).filter(|s| !s.is_empty()) {
+                        filt.insert(key.to_string(), Value::String(v.clone()));
+                    }
+                }
+            }
+            let single_id = filt
+                .get("item_id")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let res = state.clear_placed_items(&filt);
+            if let Some(id) = single_id {
+                if res.get("removed").and_then(|v| v.as_u64()).unwrap_or(0) > 0 {
+                    state.broadcast_ws(&json!({ "type": "item:remove", "id": id }));
+                }
+            } else {
+                state.broadcast_ws(&json!({ "type": "items:cleared", "result": res }));
+            }
+            (200, res)
         }
         ("GET", "/v1/desk/events") | ("GET", "/api/desk/events") => {
             let after_seq = req
@@ -533,9 +787,29 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
                 );
             };
             match state.append_or_update_desk_event(obj) {
-                Ok(v) => (200, v),
+                Ok(mut v) => {
+                    let allow_dispatch = obj
+                        .get("dispatch_coordinator")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(true);
+                    let speak_override = obj.get("speak").and_then(|b| b.as_bool());
+                    let dispatched = if allow_dispatch {
+                        v.get("event")
+                            .map(|ev| state.dispatch_coordinator_for_desk_event(ev, Vec::new(), speak_override))
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if let Some(map) = v.as_object_mut() {
+                        map.insert("coordinator_dispatched".to_string(), Value::Bool(dispatched));
+                    }
+                    (200, v)
+                }
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
+        }
+        ("DELETE", "/v1/desk/events") | ("DELETE", "/api/desk/events") => {
+            (200, state.clear_desk_events())
         }
         ("POST", "/v1/desk/send") | ("POST", "/api/desk/send") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
@@ -548,13 +822,42 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
                 );
             };
             match state.send_desk_message(obj) {
-                Ok(v) => (200, v),
+                Ok(mut v) => {
+                    let allow_dispatch = obj
+                        .get("dispatch_coordinator")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(true);
+                    let speak_override = obj.get("speak").and_then(|b| b.as_bool());
+                    let targets: Vec<String> = v
+                        .get("target_actor_ids")
+                        .and_then(|a| a.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let dispatched = if allow_dispatch {
+                        v.get("event")
+                            .map(|ev| state.dispatch_coordinator_for_desk_event(ev, targets, speak_override))
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if let Some(map) = v.as_object_mut() {
+                        map.insert("coordinator_dispatched".to_string(), Value::Bool(dispatched));
+                    }
+                    (200, v)
+                }
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
         ("GET", "/api/decisions") | ("GET", "/v1/decisions") => {
             let status_filter = req.query.get("status").map(|s| s.as_str());
             (200, state.list_decisions(status_filter))
+        }
+        ("DELETE", "/api/decisions") | ("DELETE", "/v1/decisions") => {
+            (200, state.clear_decisions())
         }
         ("POST", "/api/decisions") | ("POST", "/v1/decisions") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
@@ -593,6 +896,7 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
                 .unwrap_or("");
             let choice_id = obj
                 .get("choice_id")
+                .or_else(|| obj.get("choice"))
                 .or_else(|| obj.get("decision"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
@@ -607,6 +911,60 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
                 metadata,
                 Some(obj),
             ) {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", p)
+            if (p.starts_with("/api/decisions/") || p.starts_with("/v1/decisions/"))
+                && p.ends_with("/respond") =>
+        {
+            let trimmed = p
+                .strip_prefix("/api/decisions/")
+                .or_else(|| p.strip_prefix("/v1/decisions/"))
+                .and_then(|s| s.strip_suffix("/respond"))
+                .unwrap_or("");
+            let decision_id = percent_decode(trimmed);
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (
+                    400,
+                    json!({ "ok": false, "error": "invalid JSON body" }),
+                );
+            };
+            let Some(obj) = val.as_object() else {
+                return (
+                    400,
+                    json!({ "ok": false, "error": "decision response must be an object" }),
+                );
+            };
+            let choice_id = obj
+                .get("choice_id")
+                .or_else(|| obj.get("choice"))
+                .or_else(|| obj.get("decision"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let modality = obj.get("modality").and_then(|v| v.as_str());
+            let actor = obj.get("actor").and_then(|v| v.as_str());
+            let metadata = obj.get("metadata").cloned();
+            match state.decision_respond(
+                &decision_id,
+                choice_id,
+                modality,
+                actor,
+                metadata,
+                Some(obj),
+            ) {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("DELETE", p) if p.starts_with("/api/decisions/") || p.starts_with("/v1/decisions/") => {
+            let raw_id = p
+                .strip_prefix("/api/decisions/")
+                .or_else(|| p.strip_prefix("/v1/decisions/"))
+                .unwrap_or("");
+            let decision_id = percent_decode(raw_id);
+            match state.delete_decision(&decision_id) {
                 Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
@@ -1210,6 +1568,10 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
+        ("POST", "/mcp") => {
+            let (status, maybe_payload) = handle_mcp_http_post(state, req);
+            (status, maybe_payload.unwrap_or_else(|| json!({})))
+        }
         ("POST", "/v1/mcp/validate-token") | ("POST", "/api/mcp/validate-token") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
@@ -1267,12 +1629,198 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
                 .unwrap_or_else(|| json!({ "ok": false, "error": "cli_render_doctor_report failed" }));
             (200, resp)
         }
+        // Native Wave A Screen-Layer Modules (Items, Marks, Drafts, RFC 6902 Patches, Safety/A11y, Audio/Share, Open-DATA Flows)
+        ("POST", "/api/marks") | ("POST", "/v1/marks") => {
+            crate::screen_items_ops::handle_post_marks(state, &req.body)
+        }
+        ("POST", "/api/marks/handwriting-to-text") | ("POST", "/v1/marks/handwriting-to-text") => {
+            crate::screen_items_ops::handle_handwriting_to_text(state, &req.body)
+        }
+        ("POST", "/api/burst") | ("POST", "/v1/burst") => {
+            crate::screen_items_ops::handle_global_burst(state, &req.body)
+        }
+        (_, "/api/items") | (_, "/v1/items") => {
+            crate::screen_items_ops::handle_items_collection(state, &req.method, &req.query, &req.body)
+        }
+        (_, p) if p.starts_with("/api/items/") || p.starts_with("/v1/items/") => {
+            let sub = p
+                .strip_prefix("/api/items/")
+                .or_else(|| p.strip_prefix("/v1/items/"))
+                .unwrap_or("");
+            let decoded = percent_decode(sub);
+            match crate::screen_items_ops::dispatch_items_route(
+                state,
+                &req.method,
+                &decoded,
+                &req.query,
+                &req.body,
+            ) {
+                Some(res) => res,
+                None => (
+                    405,
+                    json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
+                ),
+            }
+        }
+        ("POST", "/api/screens/patch") | ("POST", "/v1/screens/patch") => {
+            crate::screen_drafts::handle_screens_patch(state, &req.body)
+        }
+        ("POST", "/api/screens/revert") | ("POST", "/v1/screens/revert") => {
+            crate::screen_drafts::handle_screens_revert(state, &req.body)
+        }
+        ("POST", "/api/undo-by-actor") | ("POST", "/v1/undo-by-actor") => {
+            crate::screen_drafts::handle_undo_by_actor(state, &req.body)
+        }
+        ("POST", "/api/redo-by-actor") | ("POST", "/v1/redo-by-actor") => {
+            crate::screen_drafts::handle_redo_by_actor(state, &req.body)
+        }
+        (_, p) if p.starts_with("/api/drafts/") || p.starts_with("/v1/drafts/") => {
+            let sub = p
+                .strip_prefix("/api/drafts/")
+                .or_else(|| p.strip_prefix("/v1/drafts/"))
+                .unwrap_or("");
+            let decoded = percent_decode(sub);
+            match crate::screen_drafts::dispatch_drafts_route(state, &req.method, &decoded, &req.body) {
+                Some(res) => res,
+                None => (
+                    405,
+                    json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
+                ),
+            }
+        }
+        ("POST", p)
+            if (p.starts_with("/api/jobs/") || p.starts_with("/v1/jobs/"))
+                && p.ends_with("/finish") =>
+        {
+            let jid = p
+                .strip_prefix("/api/jobs/")
+                .or_else(|| p.strip_prefix("/v1/jobs/"))
+                .and_then(|s| s.strip_suffix("/finish"))
+                .unwrap_or("");
+            crate::screen_drafts::handle_job_finish(state, &percent_decode(jid), &req.body)
+        }
+        (_, p)
+            if p.starts_with("/v1/coordinator/turns/")
+                || p.starts_with("/api/coordinator/turns/") =>
+        {
+            let rest = p
+                .strip_prefix("/v1/coordinator/turns/")
+                .or_else(|| p.strip_prefix("/api/coordinator/turns/"))
+                .unwrap_or("");
+            let decoded = percent_decode(rest);
+            let (turn_id, subpath) = match decoded.rsplit_once('/') {
+                Some((tid, sub)) if !tid.is_empty() && !sub.is_empty() => (tid, Some(sub)),
+                _ => (decoded.as_str(), None),
+            };
+            match (req.method.as_str(), subpath) {
+                ("GET", Some("events")) => {
+                    let after_seq = req
+                        .query
+                        .get("after_seq")
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    (
+                        200,
+                        state
+                            .coordinator_runtime()
+                            .events_after_payload(after_seq, Some(turn_id)),
+                    )
+                }
+                ("POST", Some("cancel")) => {
+                    let reason = serde_json::from_slice::<Value>(&req.body)
+                        .ok()
+                        .and_then(|v| v.get("reason").and_then(|r| r.as_str()).map(String::from))
+                        .unwrap_or_else(|| "user_stop".to_string());
+                    let cancelled = state.coordinator_runtime().cancel_turn(turn_id, &reason);
+                    (
+                        200,
+                        json!({
+                            "ok": true,
+                            "turn_id": turn_id,
+                            "cancelled": cancelled,
+                            "reason": reason,
+                        }),
+                    )
+                }
+                ("POST", Some("steer")) => {
+                    let text = serde_json::from_slice::<Value>(&req.body)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("text")
+                                .or_else(|| v.get("message"))
+                                .and_then(|s| s.as_str())
+                                .map(String::from)
+                        })
+                        .unwrap_or_default();
+                    if text.trim().is_empty() {
+                        (400, json!({ "ok": false, "error": "steer requires non-empty text" }))
+                    } else {
+                        let queued = state.coordinator_runtime().steer_turn(turn_id, &text);
+                        (
+                            200,
+                            json!({
+                                "ok": true,
+                                "turn_id": turn_id,
+                                "queued": queued,
+                            }),
+                        )
+                    }
+                }
+                _ => (
+                    405,
+                    json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
+                ),
+            }
+        }
+        ("GET", "/api/flows") | ("GET", "/v1/flows") => {
+            crate::flow_engine::list_flows_http(state)
+        }
+        (_, p) if p.starts_with("/api/flows/") || p.starts_with("/v1/flows/") => {
+            let rest = p
+                .strip_prefix("/api/flows/")
+                .or_else(|| p.strip_prefix("/v1/flows/"))
+                .unwrap_or("");
+            let decoded = percent_decode(rest);
+            let (flow_id, subpath) = match decoded.split_once('/') {
+                Some((fid, sub)) if !sub.is_empty() => (fid, Some(sub)),
+                Some((fid, _)) => (fid, None),
+                None => (decoded.as_str(), None),
+            };
+            let body_val = if req.body.is_empty() {
+                json!({})
+            } else {
+                match serde_json::from_slice::<Value>(&req.body) {
+                    Ok(v) => v,
+                    Err(_) => return (400, json!({ "ok": false, "error": "invalid JSON body" })),
+                }
+            };
+            crate::flow_engine::dispatch_flow_http(state, &req.method, flow_id, subpath, &body_val)
+        }
         (_, "/health")
         | (_, "/status")
         | (_, "/metrics")
         | (_, "/api/state")
+        | (_, "/v1/coordinator")
+        | (_, "/api/coordinator")
+        | (_, "/v1/context")
+        | (_, "/api/context")
+        | (_, "/v1/context/refresh")
+        | (_, "/api/context/refresh")
+        | (_, "/v1/context/mount")
+        | (_, "/api/context/mount")
+        | (_, "/v1/coordinator/instructions")
+        | (_, "/api/coordinator/instructions")
         | (_, "/v1/actors")
         | (_, "/v1/placed-items")
+        | (_, "/api/placed-items")
+        | (_, "/v1/stickers")
+        | (_, "/api/stickers")
+        | (_, "/v1/stickers/search")
+        | (_, "/api/stickers/search")
+        | (_, "/v1/stickers/trending")
+        | (_, "/api/stickers/trending")
+        | (_, "/v1/stickers/place-url")
+        | (_, "/api/stickers/place-url")
         | (_, "/api/decisions")
         | (_, "/v1/decisions")
         | (_, "/api/decisions/respond")
@@ -1376,6 +1924,7 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/moment-tours/publish")
         | (_, "/v1/tours/action")
         | (_, "/api/tours/action")
+        | (_, "/mcp")
         | (_, "/v1/mcp/validate-token")
         | (_, "/api/mcp/validate-token")
         | (_, "/v1/mcp/format-point")
@@ -1393,9 +1942,380 @@ fn route_http(state: &DaemonState, req: &HttpRequest) -> (u16, Value) {
             405,
             json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
         ),
-        _ => (
-            404,
-            json!({ "ok": false, "error": format!("not found: {}", req.path) }),
-        ),
+        ("POST", "/v1/tours/tutor/event") | ("POST", "/api/tours/tutor/event") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let resp = crate::tours_engine::dispatch_tours_op("tours_tutor_event", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_tutor_event failed" }));
+            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
+            (code, resp)
+        }
+        ("POST", "/v1/tours/tutor/guard") | ("POST", "/api/tours/tutor/guard") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let resp = crate::tours_engine::dispatch_tours_op("tours_tutor_guard", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_tutor_guard failed" }));
+            (200, resp)
+        }
+        ("GET", "/v1/moment-tours/tutor/preset") | ("GET", "/api/moment-tours/tutor/preset") => {
+            let resp = crate::moment_tours::dispatch_moment_tours_op("moment_tours_tutor_preset", &json!({}))
+                .unwrap_or_else(|| json!({ "ok": false, "error": "moment_tours_tutor_preset failed" }));
+            (200, resp)
+        }
+        ("POST", "/v1/moment-tours/tutor/compile") | ("POST", "/api/moment-tours/tutor/compile") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let resp = crate::moment_tours::dispatch_moment_tours_op("moment_tours_tutor_compile", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "moment_tours_tutor_compile failed" }));
+            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
+            (code, resp)
+        }
+        ("GET", "/api/devices/sync") | ("GET", "/v1/devices/sync") => {
+            let raw_q = req.raw_target.split_once('?').map(|(_, q)| q).unwrap_or("");
+            crate::device_sync::handle_get_devices_sync(state.device_sync(), state, raw_q)
+        }
+        ("POST", "/api/devices/sync") | ("POST", "/v1/devices/sync") => {
+            crate::device_sync::handle_post_devices_sync(state.device_sync(), state, &req.body)
+        }
+        ("POST", "/api/devices/watch-haptic") | ("POST", "/v1/devices/watch-haptic") => {
+            crate::device_sync::handle_post_devices_watch_haptic(state.device_sync(), state, &req.body)
+        }
+        ("POST", "/api/devices/iphone-mirror") | ("POST", "/v1/devices/iphone-mirror") => {
+            crate::device_sync::handle_post_devices_iphone_mirror(state.device_sync(), state, &req.body)
+        }
+        ("GET", "/api/devices/attention") | ("GET", "/v1/devices/attention") => {
+            crate::device_sync::handle_get_devices_attention(state.device_sync())
+        }
+        ("POST", "/api/devices/attention") | ("POST", "/v1/devices/attention") => {
+            crate::device_sync::handle_post_devices_attention(state.device_sync(), state, &req.body)
+        }
+        ("POST", "/api/devices/route") | ("POST", "/v1/devices/route") => {
+            crate::device_sync::handle_post_devices_route(state.device_sync(), &req.body)
+        }
+        ("GET", "/api/devices/reply-follow") | ("GET", "/v1/devices/reply-follow") => {
+            crate::device_sync::handle_get_devices_reply_follow(state.device_sync())
+        }
+        ("POST", "/api/devices/reply-follow") | ("POST", "/v1/devices/reply-follow") => {
+            crate::device_sync::handle_post_devices_reply_follow(state.device_sync(), &req.body)
+        }
+        _ => {
+            if let Some(res) = crate::screen_safety_a11y::dispatch_safety_a11y_route(
+                state,
+                &req.method,
+                &req.path,
+                &req.query,
+                &req.body,
+            ) {
+                return res;
+            }
+            if let Some(res) = crate::screen_audio_share::dispatch_audio_share_route(
+                state,
+                &req.method,
+                &req.path,
+                &req.body,
+            ) {
+                return res;
+            }
+            if let Some(res) = crate::routines::dispatch_routines_http(
+                &req.method,
+                &req.path,
+                &req.query,
+                &req.body,
+            ) {
+                return res;
+            }
+            (
+                404,
+                json!({ "ok": false, "error": format!("not found: {}", req.path) }),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod context_http_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static HTTP_TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn make_req(method: &str, path: &str, body: Vec<u8>) -> HttpRequest {
+        HttpRequest {
+            method: method.to_string(),
+            raw_target: path.to_string(),
+            path: path.to_string(),
+            query: HashMap::new(),
+            headers: HashMap::new(),
+            body,
+        }
+    }
+
+    #[test]
+    fn http_v1_context_and_coordinator_instructions_get_put_utf8_safe_and_refresh_prefix() {
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-http-ctx-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
+        let state = Arc::new(DaemonState::new(cfg));
+
+        // 1. GET /v1/context returns initial Decide-Once status payload
+        let (code, ctx0) = route_http(&state, &make_req("GET", "/v1/context", Vec::new()));
+        assert_eq!(code, 200);
+        assert_eq!(ctx0["ok"], true);
+        let gen0 = ctx0["generation"].as_u64().unwrap_or(0);
+
+        // 2. PUT /v1/coordinator/instructions with rich multi-byte UTF-8 (`—`, `ö`, emoji) > 400 bytes
+        let long_utf8 = format!(
+            "- Keep replies concise — zero filler 🦀.\n- Handle Unicode safely (über, naïve, 日本語): {}\n",
+            "café—🚀 ".repeat(80)
+        );
+        let put_body = serde_json::to_vec(&json!({ "content": long_utf8 })).unwrap();
+        let (put_code, put_resp) = route_http(
+            &state,
+            &make_req("PUT", "/v1/coordinator/instructions", put_body),
+        );
+        assert_eq!(put_code, 200);
+        assert_eq!(put_resp["ok"], true);
+
+        // 3. GET /v1/coordinator/instructions reads back exact UTF-8 rules
+        let (get_code, get_resp) = route_http(
+            &state,
+            &make_req("GET", "/v1/coordinator/instructions", Vec::new()),
+        );
+        assert_eq!(get_code, 200);
+        assert_eq!(get_resp["ok"], true);
+        assert!(get_resp["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("zero filler 🦀"));
+
+        // 4. GET /v1/context reflects monotonic generation bump + mounted standing rules!
+        let (code2, ctx1) = route_http(&state, &make_req("GET", "/v1/context", Vec::new()));
+        assert_eq!(code2, 200);
+        assert!(
+            ctx1["generation"].as_u64().unwrap_or(0) > gen0,
+            "PUT /v1/coordinator/instructions must Decide-Once refresh CompiledPrefix generation"
+        );
+        let zone0 = state
+            .coordinator_runtime()
+            .harness()
+            .compiled_tier0_prefix("Coordinator");
+        assert!(zone0.contains("zero filler 🦀"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn raw_http_call(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &str,
+    ) -> (u16, String, String) {
+        let mut s = TcpStream::connect(addr).expect("connect daemon http");
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+        let mut hdrs = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            body.len()
+        );
+        for (k, v) in extra_headers {
+            hdrs.push_str(&format!("{k}: {v}\r\n"));
+        }
+        hdrs.push_str("\r\n");
+        s.write_all(hdrs.as_bytes()).unwrap();
+        if !body.is_empty() {
+            s.write_all(body.as_bytes()).unwrap();
+        }
+        s.flush().unwrap();
+        let mut raw = String::new();
+        s.read_to_string(&mut raw).unwrap();
+        let (head, resp_body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let status_line = head.lines().next().unwrap_or("");
+        let code: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        (code, head.to_string(), resp_body.to_string())
+    }
+
+    #[test]
+    fn http_post_mcp_streamable_handles_init_notify_list_and_call() {
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xm-{}-{seq}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.socket_path = dir.join("c.sock");
+        cfg.auto_approve_rules_path = dir.join("rules.json");
+        let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
+        let addr = handle.http_addr();
+
+        // 1. OPTIONS /mcp returns 204 CORS preflight
+        let (opt_code, opt_head, _) = raw_http_call(addr, "OPTIONS", "/mcp", &[], "");
+        assert_eq!(opt_code, 204);
+        assert!(opt_head.to_ascii_lowercase().contains("access-control-allow-methods:"));
+
+        // 2. GET /mcp returns 405 Method Not Allowed
+        let (get_code, _, _) = raw_http_call(addr, "GET", "/mcp", &[], "");
+        assert_eq!(get_code, 405);
+
+        // 3. Invalid JSON returns 400 with JSON-RPC -32700 parse error
+        let (bad_code, _, bad_body) = raw_http_call(addr, "POST", "/mcp", &[], "{not-json");
+        assert_eq!(bad_code, 400);
+        let bad_val: Value = serde_json::from_str(&bad_body).unwrap();
+        assert_eq!(bad_val["jsonrpc"], "2.0");
+        assert_eq!(bad_val["error"]["code"], -32700);
+
+        // 4. initialize returns 200 with protocolVersion and serverInfo
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "clientInfo": { "name": "http-test" },
+                "capabilities": {}
+            }
+        });
+        let (init_code, _, init_body) =
+            raw_http_call(addr, "POST", "/mcp", &[], &init_req.to_string());
+        assert_eq!(init_code, 200);
+        let init_val: Value = serde_json::from_str(&init_body).unwrap();
+        assert_eq!(init_val["id"], 1);
+        assert_eq!(init_val["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(
+            init_val["result"]["serverInfo"]["name"],
+            crate::state::DAEMON_NAME
+        );
+
+        // 5. notifications/initialized (no id) returns 202 Accepted with empty body
+        let notif_req = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        });
+        let (notif_code, _, notif_body) =
+            raw_http_call(addr, "POST", "/mcp", &[], &notif_req.to_string());
+        assert_eq!(notif_code, 202);
+        assert!(notif_body.is_empty(), "notification must return empty 202 body");
+
+        // 6. tools/list returns all 34 pure-Rust MCP tools
+        let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+        let (list_code, _, list_body) =
+            raw_http_call(addr, "POST", "/mcp", &[], &list_req.to_string());
+        assert_eq!(list_code, 200);
+        let list_val: Value = serde_json::from_str(&list_body).unwrap();
+        let tools = list_val["result"]["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 34, "expected all 34 pure-Rust MCP tools");
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for required in [
+            "xdive_observe",
+            "xdive_act",
+            "xdive_run_task",
+            "xdive_point",
+            "xdive_actors",
+            "xdive_decisions",
+            "xdive_surface_share",
+            "xdive_party_status",
+            "xdive_drop_send",
+        ] {
+            assert!(names.contains(&required), "missing tool {required}");
+        }
+
+        // 7. tools/call routes live over the daemon's Unix control socket
+        let call_req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "xdive_actors", "arguments": {} }
+        });
+        let (call_code, _, call_body) =
+            raw_http_call(addr, "POST", "/mcp", &[], &call_req.to_string());
+        assert_eq!(call_code, 200);
+        let call_val: Value = serde_json::from_str(&call_body).unwrap();
+        assert_eq!(call_val["id"], 3);
+        assert_eq!(
+            call_val["result"]["isError"], false,
+            "xdive_actors failed: {call_val}"
+        );
+        let inner_text = call_val["result"]["content"][0]["text"].as_str().unwrap_or("");
+        let inner_val: Value = serde_json::from_str(inner_text).expect("valid JSON tool output");
+        assert_eq!(inner_val["ok"], true);
+
+        // 8. tools/call with bad argument returns structured isError: true
+        let bad_tool_req = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "xdive_point", "arguments": { "instruction": "" } }
+        });
+        let (bt_code, _, bt_body) =
+            raw_http_call(addr, "POST", "/mcp", &[], &bad_tool_req.to_string());
+        assert_eq!(bt_code, 200);
+        let bt_val: Value = serde_json::from_str(&bt_body).unwrap();
+        assert_eq!(bt_val["result"]["isError"], true);
+        let err_msg = bt_val["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(err_msg.contains("instruction"), "unexpected error: {err_msg}");
+
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_post_mcp_enforces_bearer_token_when_daemon_token_configured() {
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xmt-{}-{seq}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.socket_path = dir.join("c.sock");
+        cfg.auto_approve_rules_path = dir.join("rules.json");
+        cfg.token = Some("unit-test-token-value-with-32-plus-chars".to_string());
+        let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
+        let addr = handle.http_addr();
+
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+        let (unauth_code, _, _) = raw_http_call(addr, "POST", "/mcp", &[], &body);
+        assert_eq!(unauth_code, 401);
+
+        let (wrong_code, _, _) = raw_http_call(
+            addr,
+            "POST",
+            "/mcp",
+            &[("Authorization", "Bearer wrong-token")],
+            &body,
+        );
+        assert_eq!(wrong_code, 401);
+
+        let (ok_code, _, ok_body) = raw_http_call(
+            addr,
+            "POST",
+            "/mcp",
+            &[("Authorization", "Bearer unit-test-token-value-with-32-plus-chars")],
+            &body,
+        );
+        assert_eq!(ok_code, 200);
+        let ok_val: Value = serde_json::from_str(&ok_body).unwrap();
+        assert_eq!(ok_val["id"], 1);
+        assert_eq!(ok_val["result"], json!({}));
+
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

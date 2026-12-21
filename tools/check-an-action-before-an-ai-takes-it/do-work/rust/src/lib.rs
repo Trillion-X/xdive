@@ -1,10 +1,20 @@
 //! Native Rust `action-gate`: sub-millisecond DATA-driven deterministic safety gate
 //! for `tools/check-an-action-before-an-ai-takes-it`.
 
+pub mod acting_lock;
 pub mod auto_approve;
+pub mod config;
+pub mod decisions;
+pub mod errors;
+pub mod existing_owner_gate;
+pub mod invented_approval_guard;
 pub mod local;
 pub mod policy;
+pub mod pre_action;
+pub mod rlcd;
+pub mod security_audit;
 pub mod shell;
+pub mod splinter_workflow_guard;
 pub mod tool_policy;
 
 use crate::local::{backs_out, fast_name_ok, normalized_local_risk, plain_line, risky};
@@ -515,6 +525,53 @@ pub fn evaluate_deterministic(req: &GateRequest) -> GateEvalResponse {
         pol,
         &req.extra_agent_names,
     );
+
+    // VeriSafe deterministic pre-action check (runs after Rule 2 hard deny/confirm and before
+    // fast-path / decider, matching SafetyGate.assess in Python).
+    let pre_action_verdict = if req.pre_action_enabled
+        && rule_verdict.is_none()
+        && (req.element_table.is_some() || req.constraints.is_some())
+    {
+        let table = req
+            .element_table
+            .as_ref()
+            .map(pre_action::ObservedElementTable::from_json_value);
+        let constraints = req
+            .constraints
+            .as_ref()
+            .and_then(pre_action::ActionConstraints::from_json_value);
+        let pa_cmd = pre_action::PreActionCommand {
+            verb: req.cmd.verb.clone(),
+            keys: req.cmd.keys.clone(),
+            text: req.cmd.text.clone(),
+            x: req.cmd.x,
+            y: req.cmd.y,
+            n: req.cmd.n,
+            element: req.cmd.element.as_ref().map(|el| pre_action::ObservedElement {
+                info: el.clone(),
+                ..Default::default()
+            }),
+        };
+        let pa_targets: Vec<pre_action::ObservedElement> = req
+            .targets
+            .iter()
+            .map(|el| pre_action::ObservedElement {
+                info: el.clone(),
+                ..Default::default()
+            })
+            .collect();
+        pre_action::pre_action_check(
+            &pa_cmd,
+            table.as_ref(),
+            constraints.as_ref(),
+            req.app.as_deref(),
+            &req.under,
+            &pa_targets,
+        )
+    } else {
+        None
+    };
+
     let needs_risk = needs_risk_check(
         &req.cmd,
         &req.held,
@@ -523,7 +580,11 @@ pub fn evaluate_deterministic(req: &GateRequest) -> GateEvalResponse {
         &req.platform,
         pol,
     );
-    let fast_allow_reason = if rule_verdict.is_none() && needs_risk && req.allow_fast {
+    let fast_allow_reason = if rule_verdict.is_none()
+        && pre_action_verdict.is_none()
+        && needs_risk
+        && req.allow_fast
+    {
         fast_allow(
             &req.cmd,
             &req.held,
@@ -584,7 +645,11 @@ pub fn evaluate_deterministic(req: &GateRequest) -> GateEvalResponse {
         String::new()
     };
 
-    let local_risk = if rule_verdict.is_none() && needs_risk && fast_allow_reason.is_none() {
+    let local_risk = if rule_verdict.is_none()
+        && pre_action_verdict.is_none()
+        && needs_risk
+        && fast_allow_reason.is_none()
+    {
         let what = describe_target(&req.cmd, &req.under, &req.targets);
         let target = if what.is_empty() {
             String::new()
@@ -615,11 +680,16 @@ pub fn evaluate_deterministic(req: &GateRequest) -> GateEvalResponse {
 
     // Compute final assess verdict whenever deterministic or score/fallback is provided.
     let verdict = if let Some(ref rv) = rule_verdict {
-        if rv.action == "deny" {
-            Some(rv.clone())
-        } else {
-            Some(rv.clone())
-        }
+        Some(rv.clone())
+    } else if let Some(ref pav) = pre_action_verdict {
+        Some(Verdict {
+            action: pav.action.clone(),
+            reason: format!("{} [{}]", pav.reason, pav.rule),
+            risk: None,
+            decision_ms: Some(t0.elapsed().as_secs_f64() * 1000.0),
+            backend: "pre_action".to_string(),
+            fast: false,
+        })
     } else if !needs_risk {
         Some(Verdict::new("allow", ""))
     } else if let Some(ref why) = fast_allow_reason {
@@ -692,25 +762,29 @@ pub fn evaluate_deterministic(req: &GateRequest) -> GateEvalResponse {
                         v.fast = false;
                     }
                 }
-                "ask" => {
+                "auto" => {}
+                other => {
+                    // Fail closed for `"ask"` and any custom open DATA decision mode (e.g., `"biometric"`).
                     if v.action == "allow" {
                         v.action = "confirm".to_string();
                         v.reason = if v.reason.is_empty() {
-                            format!("tool policy ask: {}", tp.reason)
+                            format!("tool policy {other}: {}", tp.reason)
                         } else {
-                            format!("{}; tool policy ask: {}", v.reason, tp.reason)
+                            format!("{}; tool policy {other}: {}", v.reason, tp.reason)
                         };
                         v.fast = false;
                     }
                 }
-                _ => {}
             }
             Some(v)
         }
         (None, Some(tp)) => match tp.decision.as_str() {
             "off" => Some(Verdict::new("deny", format!("tool policy off: {}", tp.reason))),
-            "ask" => Some(Verdict::new("confirm", format!("tool policy ask: {}", tp.reason))),
-            _ => None,
+            "auto" => None,
+            other => Some(Verdict::new(
+                "confirm",
+                format!("tool policy {other}: {}", tp.reason),
+            )),
         },
         (v, None) => v,
     };
@@ -752,6 +826,7 @@ pub fn evaluate_deterministic(req: &GateRequest) -> GateEvalResponse {
         verdict,
         confirmation_tier,
         tool_policy: tool_policy_res,
+        pre_action_verdict,
         elapsed_us: t0.elapsed().as_micros() as u64,
     }
 }
@@ -760,8 +835,15 @@ pub fn evaluate_deterministic(req: &GateRequest) -> GateEvalResponse {
 
 fn to_c_string(json: String) -> *mut c_char {
     CString::new(json)
-        .unwrap_or_else(|_| CString::new("{\"error\":\"nul_byte\"}").unwrap())
+        .unwrap_or_else(|_| CString::new("{\"ok\":false,\"error\":\"nul_byte\"}").unwrap())
         .into_raw()
+}
+
+fn ffi_catch<F: FnOnce() -> *mut c_char>(f: F) -> *mut c_char {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(ptr) => ptr,
+        Err(_) => to_c_string("{\"ok\":false,\"error\":\"internal_panic\"}".to_string()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -793,90 +875,101 @@ fn default_macos() -> String {
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn action_gate_eval_json(req_json: *const c_char) -> *mut c_char {
-    if req_json.is_null() {
-        return to_c_string("{\"error\":\"null_input\"}".to_string());
-    }
-    let raw = match CStr::from_ptr(req_json).to_str() {
-        Ok(s) => s,
-        Err(_) => return to_c_string("{\"error\":\"invalid_utf8\"}".to_string()),
-    };
-    match serde_json::from_str::<GateRequest>(raw) {
-        Ok(req) => to_c_string(
-            serde_json::to_string(&evaluate_deterministic(&req)).unwrap_or_else(|_| "{}".to_string()),
-        ),
-        Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
-    }
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<GateRequest>(raw) {
+            Ok(req) => to_c_string(
+                serde_json::to_string(&evaluate_deterministic(&req))
+                    .unwrap_or_else(|_| "{}".to_string()),
+            ),
+            Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
+        }
+    })
 }
 
 /// # Safety
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn action_gate_return_may_send_json(req_json: *const c_char) -> *mut c_char {
-    if req_json.is_null() {
-        return to_c_string("{\"error\":\"null_input\"}".to_string());
-    }
-    let raw = match CStr::from_ptr(req_json).to_str() {
-        Ok(s) => s,
-        Err(_) => return to_c_string("{\"error\":\"invalid_utf8\"}".to_string()),
-    };
-    match serde_json::from_str::<ReturnMaySendReq>(raw) {
-        Ok(req) => {
-            let res = return_may_send(&req.element, req.app.as_deref(), default_policy());
-            to_c_string(
-                serde_json::to_string(&ReturnMaySendResp {
-                    return_may_send: res,
-                })
-                .unwrap_or_else(|_| "{}".to_string()),
-            )
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"error\":\"null_input\"}".to_string());
         }
-        Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
-    }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<ReturnMaySendReq>(raw) {
+            Ok(req) => {
+                let res = return_may_send(&req.element, req.app.as_deref(), default_policy());
+                to_c_string(
+                    serde_json::to_string(&ReturnMaySendResp {
+                        return_may_send: res,
+                    })
+                    .unwrap_or_else(|_| "{}".to_string()),
+                )
+            }
+            Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
+        }
+    })
 }
 
 /// # Safety
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn action_gate_text_rules_json(req_json: *const c_char) -> *mut c_char {
-    if req_json.is_null() {
-        return to_c_string("{\"error\":\"null_input\"}".to_string());
-    }
-    let raw = match CStr::from_ptr(req_json).to_str() {
-        Ok(s) => s,
-        Err(_) => return to_c_string("{\"error\":\"invalid_utf8\"}".to_string()),
-    };
-    match serde_json::from_str::<TextRulesReq>(raw) {
-        Ok(req) => {
-            let verdict = text_rules(&req.text, &req.platform, default_policy(), &req.extra_agent_names);
-            to_c_string(serde_json::json!({ "verdict": verdict }).to_string())
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"error\":\"null_input\"}".to_string());
         }
-        Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
-    }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<TextRulesReq>(raw) {
+            Ok(req) => {
+                let verdict =
+                    text_rules(&req.text, &req.platform, default_policy(), &req.extra_agent_names);
+                to_c_string(serde_json::json!({ "verdict": verdict }).to_string())
+            }
+            Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
+        }
+    })
 }
 
 /// # Safety
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn evaluate_tool_policy_json(req_json: *const c_char) -> *mut c_char {
-    if req_json.is_null() {
-        return to_c_string("{\"error\":\"null_input\"}".to_string());
-    }
-    let raw = match CStr::from_ptr(req_json).to_str() {
-        Ok(s) => s,
-        Err(_) => return to_c_string("{\"error\":\"invalid_utf8\"}".to_string()),
-    };
-    match serde_json::from_str::<ToolPolicyRequest>(raw) {
-        Ok(req) => to_c_string(
-            serde_json::to_string(&evaluate_tool_policy(&req)).unwrap_or_else(|_| "{}".to_string()),
-        ),
-        Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
-    }
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<ToolPolicyRequest>(raw) {
+            Ok(req) => to_c_string(
+                serde_json::to_string(&evaluate_tool_policy(&req))
+                    .unwrap_or_else(|_| "{}".to_string()),
+            ),
+            Err(e) => to_c_string(serde_json::json!({ "error": e.to_string() }).to_string()),
+        }
+    })
 }
 
 /// # Safety
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn action_gate_evaluate_tool_policy_json(req_json: *const c_char) -> *mut c_char {
-    evaluate_tool_policy_json(req_json)
+    ffi_catch(|| evaluate_tool_policy_json(req_json))
 }
 
 /// Compile open DATA auto-approve rules once (Decide-Once) and cache under `policy_id`.
@@ -885,14 +978,16 @@ pub unsafe extern "C" fn action_gate_evaluate_tool_policy_json(req_json: *const 
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn auto_approve_compile_json(req_json: *const c_char) -> *mut c_char {
-    if req_json.is_null() {
-        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
-    }
-    let raw = match CStr::from_ptr(req_json).to_str() {
-        Ok(s) => s,
-        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
-    };
-    to_c_string(auto_approve::compile_rules_json_str(raw).to_string())
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        to_c_string(auto_approve::compile_rules_json_str(raw).to_string())
+    })
 }
 
 /// Evaluate one open `ActionDescriptor` against a cached `policy_id` or inline `rules`.
@@ -901,14 +996,16 @@ pub unsafe extern "C" fn auto_approve_compile_json(req_json: *const c_char) -> *
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn auto_approve_evaluate_json(req_json: *const c_char) -> *mut c_char {
-    if req_json.is_null() {
-        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
-    }
-    let raw = match CStr::from_ptr(req_json).to_str() {
-        Ok(s) => s,
-        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
-    };
-    to_c_string(auto_approve::evaluate_action_json_str(raw).to_string())
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        to_c_string(auto_approve::evaluate_action_json_str(raw).to_string())
+    })
 }
 
 /// Unified Decide-Once auto-approve policy dispatcher (`compile` | `evaluate` | `drop` | `list`).
@@ -917,14 +1014,16 @@ pub unsafe extern "C" fn auto_approve_evaluate_json(req_json: *const c_char) -> 
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn auto_approve_op_json(req_json: *const c_char) -> *mut c_char {
-    if req_json.is_null() {
-        return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
-    }
-    let raw = match CStr::from_ptr(req_json).to_str() {
-        Ok(s) => s,
-        Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
-    };
-    to_c_string(auto_approve::handle_auto_approve_op_json(raw).to_string())
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        to_c_string(auto_approve::handle_auto_approve_op_json(raw).to_string())
+    })
 }
 
 /// Alias for `auto_approve_compile_json` for seamless migration from `libturn_router`.
@@ -933,7 +1032,7 @@ pub unsafe extern "C" fn auto_approve_op_json(req_json: *const c_char) -> *mut c
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn policy_compile_json(req_json: *const c_char) -> *mut c_char {
-    auto_approve_compile_json(req_json)
+    ffi_catch(|| auto_approve_compile_json(req_json))
 }
 
 /// Alias for `auto_approve_evaluate_json` for seamless migration from `libturn_router`.
@@ -942,7 +1041,7 @@ pub unsafe extern "C" fn policy_compile_json(req_json: *const c_char) -> *mut c_
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn policy_evaluate_json(req_json: *const c_char) -> *mut c_char {
-    auto_approve_evaluate_json(req_json)
+    ffi_catch(|| auto_approve_evaluate_json(req_json))
 }
 
 /// Alias for `auto_approve_op_json` for seamless migration from `libturn_router`.
@@ -951,7 +1050,257 @@ pub unsafe extern "C" fn policy_evaluate_json(req_json: *const c_char) -> *mut c
 /// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn policy_op_json(req_json: *const c_char) -> *mut c_char {
-    auto_approve_op_json(req_json)
+    ffi_catch(|| auto_approve_op_json(req_json))
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_pre_action_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<pre_action::PreActionRequest>(raw) {
+            Ok(req) => to_c_string(
+                serde_json::to_string(&pre_action::evaluate_pre_action_request(&req))
+                    .unwrap_or_else(|_| "{}".to_string()),
+            ),
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_rlcd_decide_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<rlcd::RlcdDecideRequest>(raw) {
+            Ok(req) => to_c_string(rlcd::handle_rlcd_decide_request(&req).to_string()),
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_decide_in_order_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<decisions::TryInOrderRequest>(raw) {
+            Ok(req) => {
+                let reg = decisions::DecisionProtocolRegistry::with_builtin_protocols();
+                let transport = decisions::UreqHttpTransport;
+                let res = decisions::try_decide_in_order(&req, &reg, &transport);
+                to_c_string(serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()))
+            }
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_egress_check_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<decisions::EgressCheckRequest>(raw) {
+            Ok(req) => to_c_string(decisions::handle_egress_check(&req).to_string()),
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_existing_owner_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<existing_owner_gate::ExistingOwnerOpRequest>(raw) {
+            Ok(req) => to_c_string(existing_owner_gate::handle_existing_owner_op(&req).to_string()),
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_invented_approval_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<invented_approval_guard::InventedApprovalOpRequest>(raw) {
+            Ok(req) => {
+                to_c_string(invented_approval_guard::handle_invented_approval_op(&req).to_string())
+            }
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_splinter_workflow_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<splinter_workflow_guard::SplinterWorkflowOpRequest>(raw) {
+            Ok(req) => {
+                to_c_string(splinter_workflow_guard::handle_splinter_workflow_op(&req).to_string())
+            }
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_security_audit_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<security_audit::SecurityAuditOpRequest>(raw) {
+            Ok(req) => to_c_string(security_audit::handle_security_audit_op(&req).to_string()),
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_check_app_allowed_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<acting_lock::CheckAppAllowedRequest>(raw) {
+            Ok(req) => {
+                let res = acting_lock::check_app_allowed(
+                    &req.app,
+                    &req.actor,
+                    req.allow_list.as_deref(),
+                    req.killswitch_stopped,
+                    req.policy.as_ref(),
+                );
+                let resp = match res {
+                    Ok(()) => acting_lock::CheckAppAllowedResponse {
+                        ok: true,
+                        allowed: true,
+                        actor: req.actor,
+                        app: req.app,
+                        error: None,
+                    },
+                    Err(err) => acting_lock::CheckAppAllowedResponse {
+                        ok: false,
+                        allowed: false,
+                        actor: req.actor,
+                        app: req.app,
+                        error: Some(err),
+                    },
+                };
+                to_c_string(serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string()))
+            }
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `action_gate_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn action_gate_check_payment_approval_json(req_json: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        if req_json.is_null() {
+            return to_c_string("{\"ok\":false,\"error\":\"null_input\"}".to_string());
+        }
+        let raw = match CStr::from_ptr(req_json).to_str() {
+            Ok(s) => s,
+            Err(_) => return to_c_string("{\"ok\":false,\"error\":\"invalid_utf8\"}".to_string()),
+        };
+        match serde_json::from_str::<tool_policy::PaymentApprovalRequest>(raw) {
+            Ok(req) => to_c_string(
+                serde_json::to_string(&tool_policy::check_payment_approval(&req))
+                    .unwrap_or_else(|_| "{}".to_string()),
+            ),
+            Err(e) => {
+                to_c_string(serde_json::json!({ "ok": false, "error": e.to_string() }).to_string())
+            }
+        }
+    })
 }
 
 /// # Safety
@@ -959,9 +1308,11 @@ pub unsafe extern "C" fn policy_op_json(req_json: *const c_char) -> *mut c_char 
 /// `auto_approve_*_json`, or `policy_*_json` function (or null).
 #[no_mangle]
 pub unsafe extern "C" fn action_gate_free_string(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        let _ = CString::from_raw(ptr);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !ptr.is_null() {
+            let _ = CString::from_raw(ptr);
+        }
+    }));
 }
 
 // ------------------------------------------------------------------ Tests
@@ -995,6 +1346,9 @@ mod tests {
             extra_agent_names: Vec::new(),
             policy: None,
             tool_policy_request: None,
+            element_table: None,
+            constraints: None,
+            pre_action_enabled: true,
         }
     }
 
@@ -1305,5 +1659,141 @@ mod tests {
         let benign_res = evaluate_deterministic(&benign);
         assert_eq!(benign_res.verdict.as_ref().unwrap().action, "confirm");
         assert_eq!(benign_res.confirmation_tier, "standard");
+    }
+
+    #[test]
+    fn pattern_5_safety_config_loads_and_validates_all_read_data() {
+        let cfg = config::SafetyConfig::from_embedded_defaults();
+        cfg.validate().expect("embedded safety config must validate");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../read-data");
+        let from_disk = config::SafetyConfig::load_from_dir(&dir)
+            .expect("read-data directory must load and validate");
+        assert!(from_disk.decision_providers.providers.len() >= 8);
+    }
+
+    #[test]
+    fn c_abi_json_exports_round_trip_pre_action_rlcd_decisions_and_guards() {
+        unsafe {
+            let pa_req = CString::new(
+                serde_json::json!({
+                    "cmd": { "verb": "click", "x": 10.0, "y": 10.0 },
+                    "app": "com.apple.Terminal",
+                    "constraints": ["Do not touch Terminal"]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let p1 = action_gate_pre_action_json(pa_req.as_ptr());
+            let v1: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(p1).to_str().unwrap()).unwrap();
+            action_gate_free_string(p1);
+            assert_eq!(v1["ok"], true);
+            assert_eq!(v1["verdict"]["action"], "deny");
+
+            let rlcd_req = CString::new(
+                serde_json::json!({
+                    "questions": [{
+                        "name": "risk",
+                        "kind": "score",
+                        "instructions": "Classify risk",
+                        "levels": 5
+                    }],
+                    "text": "click Delete permanently"
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let p2 = action_gate_rlcd_decide_json(rlcd_req.as_ptr());
+            let v2: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(p2).to_str().unwrap()).unwrap();
+            action_gate_free_string(p2);
+            assert_eq!(v2["ok"], true);
+            assert!(v2["answers"][0]["score"].as_f64().unwrap() >= 3.5);
+
+            let inv_req = CString::new(
+                serde_json::json!({
+                    "op": "verify",
+                    "text": "Status: awaiting explicit user approval"
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let p3 = action_gate_invented_approval_json(inv_req.as_ptr());
+            let v3: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(p3).to_str().unwrap()).unwrap();
+            action_gate_free_string(p3);
+            assert_eq!(v3["passed"], false);
+
+            // Null input handled safely through catch_unwind wrapper
+            let p_null = action_gate_eval_json(std::ptr::null());
+            let v_null: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(p_null).to_str().unwrap()).unwrap();
+            action_gate_free_string(p_null);
+            assert_eq!(v_null["error"], "null_input");
+            action_gate_free_string(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn evaluate_deterministic_wires_pre_action_check_before_fast_path_and_decider() {
+        let mut req = base_req(CommandInput {
+            verb: "click".to_string(),
+            raw: "click 10 10".to_string(),
+            x: Some(10.0),
+            y: Some(10.0),
+            ..Default::default()
+        });
+        req.app = Some("com.apple.Terminal".to_string());
+        req.constraints = Some(serde_json::json!(["Do not touch Terminal"]));
+        let res = evaluate_deterministic(&req);
+        assert_eq!(
+            res.pre_action_verdict.as_ref().unwrap().rule,
+            "constraint.forbidden_app"
+        );
+        let v = res.verdict.as_ref().unwrap();
+        assert_eq!(v.action, "deny");
+        assert_eq!(v.backend, "pre_action");
+
+        // Element table E1 missing element id blocks fast-path el_press
+        let mut el_req = base_req(CommandInput {
+            verb: "el_press".to_string(),
+            raw: "el_press 99".to_string(),
+            n: Some(99),
+            element: Some(el("AXSearchField", Some("Search"))),
+            has_element: true,
+            ..Default::default()
+        });
+        el_req.element_table = Some(serde_json::json!({
+            "frame": [1000, 800],
+            "elements": [
+                {"n": 1, "role": "AXSearchField", "title": "Search", "x": 10, "y": 10, "w": 100, "h": 30, "enabled": true}
+            ]
+        }));
+        let el_res = evaluate_deterministic(&el_req);
+        assert_eq!(
+            el_res.pre_action_verdict.as_ref().unwrap().rule,
+            "table.missing_element"
+        );
+        assert_eq!(el_res.verdict.as_ref().unwrap().action, "confirm");
+        assert!(el_res.fast_allow_reason.is_none());
+
+        // Disabling pre_action_enabled skips pre_action check
+        let mut disabled = req.clone();
+        disabled.pre_action_enabled = false;
+        let disabled_res = evaluate_deterministic(&disabled);
+        assert!(disabled_res.pre_action_verdict.is_none());
+        assert_eq!(disabled_res.verdict.as_ref().unwrap().action, "allow");
+    }
+
+    #[test]
+    fn ffi_catch_converts_panic_to_json_error() {
+        unsafe {
+            let ptr = ffi_catch(|| panic!("simulated ffi panic"));
+            let v: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(ptr).to_str().unwrap()).unwrap();
+            action_gate_free_string(ptr);
+            assert_eq!(v["ok"], false);
+            assert_eq!(v["error"], "internal_panic");
+        }
     }
 }

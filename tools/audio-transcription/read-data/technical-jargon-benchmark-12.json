@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "policy_id": "generic-technical-jargon-12-clip-benchmark",
+  "about": "Generic multi-domain technical vocabulary dictation benchmark (software, DevOps, medicine, law, finance, science) for auditing ASR rare-token collapse and PersonalLexicon auto-learn WER gain. Zero hardcoded user names.",
+  "clips": [
+    {
+      "clip_id": "tech-01",
+      "domain": "devops",
+      "spoken_prompt": "run cube control rollout restart on the staging cluster",
+      "reference": "run kubectl rollout restart on the staging cluster",
+      "rare_tokens": ["kubectl"]
+    },
+    {
+      "clip_id": "tech-02",
+      "domain": "database",
+      "spoken_prompt": "migrate the schema to post gres sixteen with zero downtime",
+      "reference": "migrate the schema to PostgreSQL sixteen with zero downtime",
+      "rare_tokens": ["PostgreSQL"]
+    },
+    {
+      "clip_id": "tech-03",
+      "domain": "ml_engineering",
+      "spoken_prompt": "export the checkpoint from pie torch to onnx runtime",
+      "reference": "export the checkpoint from PyTorch to ONNXRuntime",
+      "rare_tokens": ["PyTorch", "ONNXRuntime"]
+    },
+    {
+      "clip_id": "tech-04",
+      "domain": "web_backend",
+      "spoken_prompt": "inspect the graph q l resolver inside type script",
+      "reference": "inspect the GraphQL resolver inside TypeScript",
+      "rare_tokens": ["GraphQL", "TypeScript"]
+    },
+    {
+      "clip_id": "tech-05",
+      "domain": "systems",
+      "spoken_prompt": "enable tokio async runtime with serde json deserialization",
+      "reference": "enable tokio async runtime with serde_json deserialization",
+      "rare_tokens": ["tokio", "serde_json"]
+    },
+    {
+      "clip_id": "tech-06",
+      "domain": "medicine",
+      "spoken_prompt": "rule out myocardial ischemia and order an echocardiogram",
+      "reference": "rule out myocardial ischemia and order an echocardiogram",
+      "rare_tokens": ["myocardial", "ischemia", "echocardiogram"]
+    },
+    {
+      "clip_id": "tech-07",
+      "domain": "medicine",
+      "spoken_prompt": "check hemoglobin A1C and prescribe atorvastatin daily",
+      "reference": "check hemoglobin A1c and prescribe atorvastatin daily",
+      "rare_tokens": ["hemoglobin", "A1c", "atorvastatin"]
+    },
+    {
+      "clip_id": "tech-08",
+      "domain": "law",
+      "spoken_prompt": "draft the indemnification clause with force majeure carveout",
+      "reference": "draft the indemnification clause with force majeure carveout",
+      "rare_tokens": ["indemnification", "majeure"]
+    },
+    {
+      "clip_id": "tech-09",
+      "domain": "finance",
+      "spoken_prompt": "reconcile the EBITDA amortization schedule for quarter four",
+      "reference": "reconcile the EBITDA amortization schedule for quarter four",
+      "rare_tokens": ["EBITDA", "amortization"]
+    },
+    {
+      "clip_id": "tech-10",
+      "domain": "science",
+      "spoken_prompt": "sequence the CRISPR ribonucleic acid amplicon library",
+      "reference": "sequence the CRISPR ribonucleic acid amplicon library",
+      "rare_tokens": ["CRISPR", "ribonucleic", "amplicon"]
+    },
+    {
+      "clip_id": "tech-11",
+      "domain": "security",
+      "spoken_prompt": "verify the blake three digest before deploying to kubernetes",
+      "reference": "verify the BLAKE3 digest before deploying to Kubernetes",
+      "rare_tokens": ["BLAKE3", "Kubernetes"]
+    },
+    {
+      "clip_id": "tech-12",
+      "domain": "frontend",
+      "spoken_prompt": "profile the WebGPU shader inside Ghostty and Alacritty",
+      "reference": "profile the WebGPU shader inside Ghostty and Alacritty",
+      "rare_tokens": ["WebGPU", "Ghostty", "Alacritty"]
+    }
+  ]
+}

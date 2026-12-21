@@ -199,6 +199,9 @@ struct OBChoiceCard: View {
     let action: () -> Void
 
     var body: some View {
+        let cardInset: CGFloat = 10
+        let iconRadius = Theme.Radius.chip
+        let cardRadius = Theme.Radius.concentricOuter(inner: iconRadius, inset: cardInset)
         Button(action: action) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
@@ -206,7 +209,7 @@ struct OBChoiceCard: View {
                         .foregroundStyle(selected ? OB.actionText : P.ink)
                         .frame(width: 30, height: 30)
                         .background(
-                            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                            RoundedRectangle(cornerRadius: iconRadius, style: .continuous)
                                 .fill(selected ? P.canopy : P.glassElevated)
                         )
                         .accessibilityHidden(true)
@@ -224,10 +227,10 @@ struct OBChoiceCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(12)
+            .padding(cardInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .obGlassCard(selected: selected, cornerRadius: Theme.Radius.card)
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            .obGlassCard(selected: selected, cornerRadius: cardRadius)
+            .contentShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
             .opacity(enabled ? 1 : 0.6)
         }
         .buttonStyle(TactilePressStyle())
@@ -246,6 +249,8 @@ struct OBSegments<V: Hashable>: View {
     var enabled = true
 
     var body: some View {
+        let trackInset: CGFloat = 3
+        let segmentRadius = Theme.Radius.concentricInner(outer: Theme.Radius.field, inset: trackInset)
         HStack(spacing: 3) {
             ForEach(options.indices, id: \.self) { i in
                 let o = options[i]
@@ -265,10 +270,10 @@ struct OBSegments<V: Hashable>: View {
                     .frame(minHeight: 28)
                     .background {
                         if on {
-                            GlassSurfaceBackground(elevated: true, cornerRadius: Theme.Radius.segment)
+                            GlassSurfaceBackground(elevated: true, cornerRadius: segmentRadius)
                         }
                     }
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.segment, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: segmentRadius, style: .continuous))
                 }
                 .buttonStyle(TactilePressStyle())
                 .obControl("\(label): \(o.title)", hint: "Choose \(o.title) for \(label.lowercased())",
@@ -276,7 +281,7 @@ struct OBSegments<V: Hashable>: View {
                 .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
             }
         }
-        .padding(3)
+        .padding(trackInset)
         .glassControlFace(elevated: false, cornerRadius: Theme.Radius.field)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)

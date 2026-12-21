@@ -36,6 +36,7 @@ import {
   type DeskComposerContextChip,
   type DeskComposerDraft,
 } from './DeskComposer.tsx';
+import { createVoiceSignalChannel, type DeskVoiceSignal } from './DeskThreadsWave.tsx';
 
 export type { DeskSourceRef, DeskDecisionChoice, DeskDecisionRecord };
 
@@ -83,12 +84,25 @@ interface DeskLeadMode {
   leader_actor_id: string | null;
 }
 
+export interface DeskCoordinatorInfo {
+  id: string;
+  name: string;
+  provider?: string | null;
+  model?: string | null;
+  endpoint?: string | null;
+  ready?: boolean;
+  tts_ready?: boolean;
+}
+
 export interface XdiveDeskBridge {
   setState: (snapshot: Record<string, unknown>) => void;
   pushEvent: (event: Partial<DeskEventRecord>) => void;
   setActors: (actors: DeskActorRecord[]) => void;
   setDecisions: (decisions: DeskDecisionRecord[]) => void;
+  setCoordinator?: (coordinator: Partial<DeskCoordinatorInfo>) => void;
   setVoiceState: (voice: DeskVoiceState) => void;
+  setVoiceSignal?: (signal: DeskVoiceSignal) => void;
+  setStatusNotice?: (message: string) => void;
   setTheme: (theme: string | Record<string, unknown>) => void;
   focusWorkerContext: (actorId: string) => void;
 }
@@ -116,7 +130,7 @@ const RAW_HEX_SUFFIX_RE = /[-_:][0-9a-f]{6,}$/i;
 const PURE_HEX_ID_RE = /^[0-9a-f]{8,}$/i;
 const INTERNAL_MCP_SOCKET_RE = /^mcp_[0-9a-f]{8,}$/i;
 
-function humanizeActorLabel(raw: string | null | undefined, fallback = 'Neon'): string {
+function humanizeActorLabel(raw: string | null | undefined, fallback = 'Coordinator'): string {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
   if (!trimmed) return fallback;
   if (PURE_HEX_ID_RE.test(trimmed)) return fallback;
@@ -157,11 +171,11 @@ function normalizeEvent(raw: Partial<DeskEventRecord>): DeskEventRecord | null {
       ? 'user'
       : 'coordinator';
   const actorName = typeof raw.actor_name === 'string' && raw.actor_name.trim()
-    ? humanizeActorLabel(raw.actor_name, mine ? 'You' : 'Neon')
+    ? humanizeActorLabel(raw.actor_name, mine ? 'You' : 'Coordinator')
     : mine
       ? 'You'
-      : actorId === 'coordinator' || actorId === 'assistant'
-        ? 'Neon'
+      : actorId === 'coordinator' || actorId === 'assistant' || actorId === 'coordinator:local'
+        ? 'Coordinator'
         : humanizeActorLabel(actorId, 'Worker');
   return {
     id: typeof raw.id === 'string' && raw.id.trim()
@@ -219,7 +233,7 @@ function normalizeDecisions(raw: unknown): DeskDecisionRecord[] {
       item_id: typeof d.item_id === 'string' ? d.item_id : undefined,
       title: String(d.title ?? 'Decision Required'),
       summary: typeof d.summary === 'string' ? d.summary : '',
-      made_by: typeof d.made_by === 'string' ? humanizeActorLabel(d.made_by, 'Neon') : 'Neon',
+      made_by: typeof d.made_by === 'string' ? humanizeActorLabel(d.made_by, 'Coordinator') : 'Coordinator',
       worker_id: typeof d.worker_id === 'string' ? d.worker_id : null,
       rule_pattern: typeof d.rule_pattern === 'string' ? d.rule_pattern : undefined,
       confidence: typeof d.confidence === 'number' ? d.confidence : undefined,
@@ -295,11 +309,37 @@ function normalizeLeadMode(raw: unknown): DeskLeadMode | null {
   };
 }
 
+function normalizeCoordinator(raw: unknown): DeskCoordinatorInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : null;
+  const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : 'coordinator:local';
+  if (!name) return null;
+  return {
+    id,
+    name: humanizeActorLabel(name, 'Coordinator'),
+    provider: typeof obj.provider === 'string' && obj.provider.trim() ? obj.provider.trim() : null,
+    model: typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : null,
+    endpoint: typeof obj.endpoint === 'string' && obj.endpoint.trim() ? obj.endpoint.trim() : null,
+    ready: typeof obj.ready === 'boolean' ? obj.ready : undefined,
+    tts_ready: typeof obj.tts_ready === 'boolean' ? obj.tts_ready : undefined,
+  };
+}
+
+function shortModelName(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const tail = trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1) : trimmed;
+  return tail.replace(/-MLX-\d+bit$/i, '').replace(/-\d+bit$/i, '');
+}
+
 export function CoordinatorDeskApp() {
   const [events, setEvents] = useState<DeskEventRecord[]>([]);
   const [actors, setActors] = useState<DeskActorRecord[]>([]);
   const [decisions, setDecisions] = useState<DeskDecisionRecord[]>([]);
   const [leadMode, setLeadMode] = useState<DeskLeadMode>({ enabled: false, leader_actor_id: null });
+  const [coordinatorInfo, setCoordinatorInfo] = useState<DeskCoordinatorInfo | null>(null);
   const [voice, setVoice] = useState<DeskVoiceState>({ listening: false, live: false });
   const [targetActorIds, setTargetActorIds] = useState<string[]>([]);
   const [replying, setReplying] = useState<{ id: string; name: string; text: string; decisionId?: string } | null>(null);
@@ -307,9 +347,12 @@ export function CoordinatorDeskApp() {
   const [showResolved, setShowResolved] = useState(false);
 
   const transportRef = useRef<LiveBridgeTransport | null>(null);
-  const autoActivatedRef = useRef(false);
   const statusTimerRef = useRef<number | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const voiceSignalChannel = useMemo(() => createVoiceSignalChannel(), []);
+  const isNativeHost = Boolean(
+    typeof window !== 'undefined' && window.webkit?.messageHandlers?.xdiveLayer?.postMessage,
+  );
 
   const flashStatus = useCallback((message: string, durationMs = 4500) => {
     setOptimisticStatus(message);
@@ -347,6 +390,10 @@ export function CoordinatorDeskApp() {
     if (parsedLead) {
       setLeadMode(parsedLead);
     }
+    const parsedCoordinator = normalizeCoordinator(snapshot.coordinator);
+    if (parsedCoordinator) {
+      setCoordinatorInfo(parsedCoordinator);
+    }
   }, []);
 
   const handleServerMessage = useCallback((message: Record<string, unknown>) => {
@@ -372,6 +419,20 @@ export function CoordinatorDeskApp() {
     if (type === 'lead_mode') {
       const parsedLead = normalizeLeadMode(message.lead_mode ?? message);
       if (parsedLead) setLeadMode(parsedLead);
+      return;
+    }
+    if (type === 'coordinator:updated') {
+      const parsedCoord = normalizeCoordinator(message.coordinator ?? message);
+      if (parsedCoord) setCoordinatorInfo(parsedCoord);
+      if (message.state && typeof message.state === 'object') {
+        applySnapshot(message.state as Record<string, unknown>);
+      }
+      return;
+    }
+    if (type === 'decision:deleted' || type === 'decisions:cleared' || type === 'desk:cleared') {
+      if (message.state && typeof message.state === 'object') {
+        applySnapshot(message.state as Record<string, unknown>);
+      }
       return;
     }
     if (
@@ -441,7 +502,29 @@ export function CoordinatorDeskApp() {
       },
       setActors: (nextActors) => setActors(normalizeActors(nextActors)),
       setDecisions: (nextDecisions) => setDecisions(normalizeDecisions(nextDecisions)),
-      setVoiceState: (nextVoice) => setVoice(nextVoice),
+      setCoordinator: (nextCoord) => {
+        const parsed = normalizeCoordinator(nextCoord);
+        if (parsed) setCoordinatorInfo(parsed);
+      },
+      setVoiceState: (nextVoice) => {
+        setVoice(nextVoice);
+        if (!nextVoice.listening && !nextVoice.live) {
+          voiceSignalChannel.push({ level: 0, bands: [] });
+        }
+      },
+      setVoiceSignal: (nextSignal) => {
+        if (nextSignal && typeof nextSignal === 'object') {
+          voiceSignalChannel.push({
+            level: typeof nextSignal.level === 'number' ? nextSignal.level : 0,
+            bands: Array.isArray(nextSignal.bands) ? nextSignal.bands : [],
+          });
+        }
+      },
+      setStatusNotice: (message) => {
+        if (typeof message === 'string' && message.trim()) {
+          flashStatus(message.trim(), 3200);
+        }
+      },
       setTheme: (theme) => {
         applyScreenLookTheme(theme);
       },
@@ -450,7 +533,7 @@ export function CoordinatorDeskApp() {
     return () => {
       delete window.xdiveDeskBridge;
     };
-  }, [applySnapshot, focusWorker]);
+  }, [applySnapshot, flashStatus, focusWorker, voiceSignalChannel]);
 
   const actorsById = useMemo(() => {
     const map = new Map<string, DeskActorRecord>();
@@ -470,42 +553,55 @@ export function CoordinatorDeskApp() {
     return map;
   }, [events]);
 
+  // Single canonical Coordinator actor/identity — strictly bound to actual Coordinator model/provider
+  // (never hijacked by an Antigravity subagent or generic Swarm name).
   const primaryActor = useMemo(() => {
-    if (actors.length === 0) return null;
-    if (leadMode.enabled && leadMode.leader_actor_id) {
-      const lead = actors.find((a) => a.id === leadMode.leader_actor_id);
-      if (lead) return lead;
+    const externalClientHarnesses = new Set([
+      'antigravity', 'agy', 'cursor', 'cursor-agent', 'windsurf',
+      'zed', 't3-code', 'opencode', 'open-code', 'pi', 'pi-agent', 'aider', 'goose',
+    ]);
+    const modelStr = (coordinatorInfo?.model ?? '').toLowerCase();
+    const inferredModelProvider = modelStr.includes('qwen')
+      ? 'qwen'
+      : modelStr.includes('claude')
+        ? 'claude'
+        : modelStr.includes('gpt') || modelStr.includes('o1') || modelStr.includes('o3')
+          ? 'openai'
+          : modelStr.includes('gemini')
+            ? 'gemini'
+            : modelStr.includes('deepseek')
+              ? 'deepseek'
+              : null;
+    const rawCoordProvider = (coordinatorInfo?.provider ?? '').trim().toLowerCase();
+    const safeCoordProvider =
+      rawCoordProvider && !externalClientHarnesses.has(rawCoordProvider)
+        ? rawCoordProvider
+        : null;
+    if (coordinatorInfo) {
+      const cleanName =
+        coordinatorInfo.name && !/^swarm\b/i.test(coordinatorInfo.name)
+          ? coordinatorInfo.name
+          : 'Coordinator';
+      return {
+        id: coordinatorInfo.id,
+        name: cleanName,
+        provider: inferredModelProvider ?? safeCoordProvider ?? 'qwen',
+        working_on: null,
+        speaking: false,
+        on_call: true,
+        avatar_url: null,
+      } satisfies DeskActorRecord;
     }
-    const speaking = actors.find((a) => a.speaking);
-    if (speaking) return speaking;
-    if (targetActorIds.length > 0) {
-      const targeted = actors.find((a) => a.id === targetActorIds[0]);
-      if (targeted) return targeted;
-    }
-    const neon = actors.find((a) => a.name.toLowerCase() === 'neon');
-    if (neon) return neon;
-    const working = actors.find((a) => Boolean(a.working_on));
-    if (working) return working;
-    return actors[0];
-  }, [actors, leadMode.enabled, leadMode.leader_actor_id, targetActorIds]);
-
-  // L083 Default-On Coordinator Auto-Activation: if a coordinator actor is connected
-  // and lead_mode has not been activated yet, activate it automatically once.
-  useEffect(() => {
-    if (autoActivatedRef.current) return;
-    if (leadMode.enabled) {
-      autoActivatedRef.current = true;
-      return;
-    }
-    const candidate = actors.find((a) => a.name.toLowerCase() === 'neon') ?? primaryActor;
-    if (!candidate) return;
-    autoActivatedRef.current = true;
-    setLeadMode({ enabled: true, leader_actor_id: candidate.id });
-    transportRef.current?.postRest('/v1/space-layers/lead-mode', {
-      enabled: true,
-      leader_actor_id: candidate.id,
-    });
-  }, [actors, leadMode.enabled, primaryActor]);
+    return {
+      id: 'coordinator:local',
+      name: 'Coordinator',
+      provider: inferredModelProvider ?? 'qwen',
+      working_on: null,
+      speaking: false,
+      on_call: true,
+      avatar_url: null,
+    } satisfies DeskActorRecord;
+  }, [coordinatorInfo]);
 
   const pendingDecisions = useMemo(() => {
     const sortOrder = (d: DeskDecisionRecord) => {
@@ -513,13 +609,13 @@ export function CoordinatorDeskApp() {
       return typeof raw === 'number' && Number.isFinite(raw) ? raw : 999;
     };
     return decisions
-      .filter((d) => d.status === 'pending' || d.status === 'open')
+      .filter((d) => !d.chosen_id && (d.status === 'pending' || d.status === 'open'))
       .slice()
       .sort((a, b) => sortOrder(a) - sortOrder(b));
   }, [decisions]);
 
   const resolvedDecisions = useMemo(
-    () => decisions.filter((d) => d.status !== 'pending' && d.status !== 'open'),
+    () => decisions.filter((d) => Boolean(d.chosen_id) || (d.status !== 'pending' && d.status !== 'open')),
     [decisions],
   );
 
@@ -562,10 +658,12 @@ export function CoordinatorDeskApp() {
         ),
       );
 
-      transportRef.current?.postRest('/api/decisions/respond', payload);
-      transportRef.current?.sendWs({ type: 'decision:respond', ...payload });
+      transportRef.current?.postRest(
+        `/api/decisions/${encodeURIComponent(decision.decision_id)}/respond`,
+        payload,
+      );
       transportRef.current?.sendNative({ type: 'decision:respond', payload });
-      flashStatus(`${choice.label} sent`);
+      flashStatus(`${choice.label} running…`);
 
       if (choiceKind === 'jump_to_worker' && decision.worker_id) {
         focusWorker(decision.worker_id, true);
@@ -577,11 +675,11 @@ export function CoordinatorDeskApp() {
   const handleQuickReplyDecision = useCallback((decision: DeskDecisionRecord) => {
     setReplying({
       id: `decision:${decision.decision_id}`,
-      name: decision.made_by || 'Neon',
+      name: decision.made_by || primaryActor?.name || 'Coordinator',
       text: decision.title,
       decisionId: decision.decision_id,
     });
-  }, []);
+  }, [primaryActor?.name]);
 
   const handleSend = useCallback(
     async (draft: DeskComposerDraft): Promise<void> => {
@@ -619,9 +717,9 @@ export function CoordinatorDeskApp() {
 
       const recipientName =
         mergedTargets.length === 1
-          ? actorsById.get(mergedTargets[0]!)?.name ?? primaryActor?.name ?? 'Neon'
-          : primaryActor?.name ?? 'Neon';
-      flashStatus(`Sent to ${recipientName}…`, 6000);
+          ? actorsById.get(mergedTargets[0]!)?.name ?? primaryActor?.name ?? 'Coordinator'
+          : primaryActor?.name ?? 'Coordinator';
+      flashStatus(`Thinking…`, 8000);
 
       const payload: Record<string, unknown> = {
         id: clientEventId,
@@ -634,33 +732,45 @@ export function CoordinatorDeskApp() {
         reply_to: replying && !replying.decisionId ? replying.id : null,
       };
 
-      const hasNativeHost = Boolean(window.webkit?.messageHandlers?.xdiveLayer?.postMessage);
-      if (hasNativeHost) {
-        transportRef.current?.sendNative({ type: 'desk:send', payload });
-      } else {
+      // Always route via REST to pure-Rust xdive-daemon Coordinator runtime when hosted on HTTP,
+      // AND fall back cleanly to native WKWebView bridge (`desk:send`) when running on file:// fallback
+      // so messages NEVER hang silently on "Thinking…"
+      const postedHttp = Boolean(
+        typeof window !== 'undefined' &&
+          (window.location.protocol === 'http:' || window.location.protocol === 'https:'),
+      );
+      if (postedHttp) {
         transportRef.current?.postRest('/v1/desk/send', payload);
-        transportRef.current?.sendWs({ type: 'desk:send', ...payload });
+      }
+      if (isNativeHost && (!postedHttp || mergedTargets.length > 0)) {
+        transportRef.current?.sendNative({ type: 'desk:send', payload });
       }
       setReplying(null);
     },
-    [actorsById, flashStatus, primaryActor?.name, replying, targetActorIds],
+    [actorsById, flashStatus, isNativeHost, primaryActor?.name, replying, targetActorIds],
   );
 
   const mentionOptions = useMemo<MentionOption[]>(() => {
+    const coordLabel = primaryActor?.name ?? 'Coordinator';
     const workers: MentionOption[] = actors.map((actor) => ({
       kind: 'worker',
       value: actor.id,
       label: actor.name,
-      detail: actor.working_on || (actor.speaking ? 'Speaking' : 'Active'),
+      detail: actor.working_on || (actor.speaking ? 'Speaking' : 'Connected'),
     }));
-    const hasNeon = workers.some((w) => w.label.toLowerCase() === 'neon');
-    return hasNeon
+    const hasCoord = workers.some((w) => w.label.toLowerCase() === coordLabel.toLowerCase());
+    return hasCoord
       ? workers
       : [
-          { kind: 'coordinator', value: 'coordinator', label: 'Neon', detail: 'Coordinator' },
+          {
+            kind: 'coordinator',
+            value: primaryActor?.id ?? 'coordinator:local',
+            label: coordLabel,
+            detail: shortModelName(coordinatorInfo?.model) ?? 'Coordinator',
+          },
           ...workers,
         ];
-  }, [actors]);
+  }, [actors, coordinatorInfo?.model, primaryActor?.id, primaryActor?.name]);
 
   const targetContexts = useMemo<DeskComposerContextChip[]>(() => {
     return targetActorIds.map((id) => {
@@ -738,10 +848,17 @@ export function CoordinatorDeskApp() {
 
   const isVoiceActive = Boolean(voice.listening || voice.live);
 
-  const toggleVoice = useCallback((active: boolean) => {
+  const toggleVoice = useCallback((active: boolean, options?: { cancel?: boolean }) => {
+    const cancel = Boolean(options?.cancel);
     setVoice((prev) => ({ ...prev, listening: active, live: active ? prev.live : false }));
-    transportRef.current?.sendNative({ type: 'desk:mic', payload: { active } });
-  }, []);
+    if (!active) {
+      voiceSignalChannel.push({ level: 0, bands: [] });
+    }
+    transportRef.current?.sendNative({
+      type: 'desk:mic',
+      payload: cancel ? { active: false, cancel: true } : { active },
+    });
+  }, [voiceSignalChannel]);
 
   useEffect(() => {
     if (!isVoiceActive) return;
@@ -755,18 +872,16 @@ export function CoordinatorDeskApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isVoiceActive, toggleVoice]);
 
-  const latestVoiceLine = useMemo(() => {
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const ev = events[i];
-      if (ev.modality === 'voice' && ev.text.trim()) {
-        return ev.text.trim();
-      }
-    }
-    return voice.label || (voice.live ? 'Listening live…' : 'Listening…');
-  }, [events, voice.label, voice.live]);
-
-  const activeName = primaryActor?.name ?? 'Neon';
+  const activeName = primaryActor?.name ?? 'Coordinator';
   const activeAvatar = primaryActor?.avatar_url ?? null;
+  const activeModelLabel = shortModelName(coordinatorInfo?.model);
+
+  const sendStarterPrompt = useCallback(
+    (promptText: string) => {
+      void handleSend({ text: promptText, files: [], links: [], mentions: [] });
+    },
+    [handleSend],
+  );
 
   const composerElement = (
     <DeskComposer
@@ -786,8 +901,14 @@ export function CoordinatorDeskApp() {
           : null
       }
       voiceActive={isVoiceActive}
-      voiceLabel={latestVoiceLine}
+      voiceLabel={voice.label}
+      voiceSignalChannel={voiceSignalChannel}
       onToggleVoice={toggleVoice}
+      onAttachNative={
+        isNativeHost
+          ? () => transportRef.current?.sendNative({ type: 'desk:attach', payload: {} })
+          : undefined
+      }
       placeholder={`Message ${activeName} or @mention…`}
       statusLine={optimisticStatus}
     />
@@ -885,50 +1006,43 @@ export function CoordinatorDeskApp() {
         background="none"
         data-slot="coordinator-desk"
       >
-        {/* Dead-minimal top bar: overlapping Character Avatar + Provider AI Icon + name */}
-        <Card
-          variant="surface"
-          padding="sm"
-          layout="row"
-          role="toolbar"
-          aria-label={isVoiceActive ? 'Live voice control' : activeName}
-          data-slot="desk-status-pill"
-          className="w-full shrink-0 justify-between"
-        >
-          <Container layout="horizontal" alignItems="center" gap="sm" flex={1} minWidth="0">
-            <ActorIdentityBadge
-              name={activeName}
-              actorId={primaryActor?.id}
-              provider={primaryActor?.provider}
-              avatarUrl={activeAvatar}
-              size={26}
-              showProvider
-              speaking={isVoiceActive || Boolean(primaryActor?.speaking)}
-            />
-            <Text
-              as="span"
-              variant="heading"
-              weight="semibold"
-              truncate
-            >
-              {activeName}
-            </Text>
-          </Container>
-
-          {isVoiceActive ? (
-            <Container layout="horizontal" alignItems="center" gap="xs" className="shrink-0">
-              <Badge variant="muted-outline" size="sm">esc</Badge>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => toggleVoice(false)}
+        {/* Single unified top bar ONLY when opened standalone in browser (native WKWebView already provides the window bar) */}
+        {!isNativeHost ? (
+          <Card
+            variant="surface"
+            padding="sm"
+            layout="row"
+            role="toolbar"
+            aria-label={activeName}
+            data-slot="desk-status-pill"
+            className="w-full shrink-0 justify-between"
+          >
+            <Container layout="horizontal" alignItems="center" gap="sm" flex={1} minWidth="0">
+              <ActorIdentityBadge
+                name={activeName}
+                actorId={primaryActor?.id}
+                provider={primaryActor?.provider}
+                avatarUrl={activeAvatar}
+                size={24}
+                showProvider
+                speaking={Boolean(primaryActor?.speaking)}
+              />
+              <Text
+                as="span"
+                variant="heading"
+                weight="semibold"
+                truncate
               >
-                End
-              </Button>
+                {activeName}
+              </Text>
+              {activeModelLabel ? (
+                <Text as="span" variant="caption" color="muted" truncate>
+                  {activeModelLabel}
+                </Text>
+              ) : null}
             </Container>
-          ) : null}
-        </Card>
+          </Card>
+        ) : null}
 
         {/* Action Cards + Conversation Stream (single calm scroll, generous spacing) */}
         <div
@@ -948,27 +1062,107 @@ export function CoordinatorDeskApp() {
               />
             </Container>
           ) : pendingDecisions.length === 0 ? (
-            <Container
-              layout="vertical"
-              alignItems="center"
-              justifyContent="center"
-              flex={1}
-              minHeight="0"
-              width="full"
-              gap="sm"
+            <Card
+              variant="surface"
+              padding="sm"
+              layout="column"
+              data-slot="desk-live-overview"
+              className="w-full shrink-0 gap-3"
             >
-              <ActorIdentityBadge
-                name={activeName}
-                actorId={primaryActor?.id}
-                provider={primaryActor?.provider}
-                avatarUrl={activeAvatar}
-                size={34}
-                showProvider
-              />
-              <Text as="span" variant="caption" color="muted">
-                Ask {activeName} anything
-              </Text>
-            </Container>
+              <Container layout="horizontal" alignItems="center" justifyContent="between" gap="sm" width="full">
+                {isNativeHost ? (
+                  <Container layout="horizontal" alignItems="center" gap="sm" flex={1} minWidth="0">
+                    <ActorIdentityBadge
+                      name={activeName}
+                      actorId={primaryActor?.id}
+                      provider={primaryActor?.provider}
+                      avatarUrl={activeAvatar}
+                      size={26}
+                      showProvider
+                    />
+                    <Container layout="vertical" gap="none" flex={1} minWidth="0">
+                      <Text as="span" variant="body" weight="semibold" truncate className="text-[13.5px]">
+                        {activeName}
+                      </Text>
+                      <Text as="span" variant="caption" color="muted" truncate className="text-[12.5px]">
+                        {activeModelLabel
+                          ? `${activeModelLabel} · ${actors.length} ${actors.length === 1 ? 'agent' : 'agents'} connected`
+                          : `${actors.length} ${actors.length === 1 ? 'agent' : 'agents'} connected`}
+                      </Text>
+                    </Container>
+                  </Container>
+                ) : (
+                  <Text as="span" variant="caption" color="muted" truncate className="min-w-0 flex-1">
+                    {`${actors.length} ${actors.length === 1 ? 'agent' : 'agents'} connected`}
+                  </Text>
+                )}
+                <Button
+                  type="button"
+                  variant={isVoiceActive ? 'primary' : 'secondary'}
+                  size="sm"
+                  className="gap-1.5 shrink-0 !rounded-lg"
+                  onClick={() => toggleVoice(!isVoiceActive)}
+                >
+                  <NamedIcon name={isVoiceActive ? 'Square' : 'AudioLines'} size="xs" strokeWidth={2} aria-hidden="true" />
+                  <span>{isVoiceActive ? 'Stop' : 'Talk'}</span>
+                </Button>
+              </Container>
+
+              {actors.length > 0 ? (
+                <Container layout="vertical" gap="xs" width="full" data-slot="desk-connected-agents">
+                  {actors.slice(0, 4).map((actor) => (
+                    <Button
+                      key={actor.id}
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="w-full justify-start gap-2 px-2 !rounded-lg"
+                      onClick={() => focusWorker(actor.id, false)}
+                    >
+                      <ActorIdentityBadge
+                        name={actor.name}
+                        actorId={actor.id}
+                        provider={actor.provider}
+                        avatarUrl={actor.avatar_url}
+                        size={18}
+                        showProvider
+                      />
+                      <Text as="span" variant="body" weight="semibold" truncate className="text-[13px]">
+                        {actor.name}
+                      </Text>
+                      <Text as="span" variant="caption" color="muted" truncate className="min-w-0 flex-1 text-left text-[12.5px]">
+                        {actor.working_on || 'Not working'}
+                      </Text>
+                    </Button>
+                  ))}
+                </Container>
+              ) : (
+                <Text as="p" variant="body" color="muted" className="text-[13.5px] leading-relaxed">
+                  Ask a question, steer an agent with @mention, or tap Talk to speak out loud.
+                </Text>
+              )}
+
+              <Container layout="horizontal" alignItems="center" gap="xs" wrap width="full">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="!rounded-lg"
+                  onClick={() => sendStarterPrompt("What's running across connected agents right now?")}
+                >
+                  Status check
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="!rounded-lg"
+                  onClick={() => sendStarterPrompt('Summarize any pending decisions or blockers.')}
+                >
+                  Pending calls
+                </Button>
+              </Container>
+            </Card>
           ) : null}
         </div>
 

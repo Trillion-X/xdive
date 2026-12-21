@@ -1,0 +1,22 @@
+{
+  "start_here": "Say to your AI: \"Stream my screen and my court camera to /work/stream-part-{part}.mp4; I'll say start, stop, switch to the screen or switch to the court, and turning my head left or right switches cameras.\" It writes the request with your device rows and runs steer-a-stream.py on your computer.",
+  "lists": [],
+  "no_lists_because": "It keeps no list: it reads device rows given in the request, writes the stream where `to` says and prints one line per command.",
+  "workflows": [],
+  "tools": ["tool:steer-a-live-stream-by-voice-or-head", "tool:plan-the-address-a-live-camera-streams-to", "tool:look-at-a-device"],
+  "instructions": [
+    "1. Name the picture devices as rows { id, kind, sense, words, ...facts }; `words` are your names for each (\"screen\", \"court\").",
+    "2. Name the listening row: { kind: mac, sense: sound, microphone_name } for your microphone, or a recording row; and, for head turns, `watch` (the camera that sees you) and `turns` { left, right }.",
+    "3. Set `to`: a file with {part} (one file per live stretch) or the address tool:plan-the-address-a-live-camera-streams-to planned.",
+    "4. The AI runs `python3 -I tools/act-on-what-any-device-sees/do-work/steer-a-stream.py REQUEST.json`; each command prints what was heard, what the stream now shows and command_to_change_ms."
+  ],
+  "worked_examples": [
+    {
+      "title": "Spoken commands switch, stop and start a stream",
+      "ask": "Stream my screen and my court recording; listen for start, stop and switch.",
+      "mcp": { "server": "{cli}", "tool": "do_one_thing_in_my_account", "input": { "method": "tools:list", "input": { "tool": "tool:steer-a-live-stream-by-voice-or-head" } } },
+      "given": "steer-a-stream.py with devices mac-screen (words screen) and court-recording (words court), a recording row of the words \"switch to the screen, switch to the court, stop, start, switch to the screen\", to stream-part-{part}.mp4, fps 5, on an M5 Max, Dec 17 2026 8:17 AM CST.",
+      "hands_back": "{\"answer\": {\"commands\": 6, \"by_words\": 6, \"by_head\": 0, \"command_to_change_ms\": {\"p50\": 298, \"p95\": 592}, \"speech_ms\": {\"p50\": 202.8, \"p95\": 1083.7}, \"frames_sent\": 71, \"rss_mb\": 1457.5, \"load_s\": 2.69, \"parts\": [\"stream-part-1.mp4\", \"stream-part-2.mp4\"]}}"
+    }
+  ]
+}

@@ -142,6 +142,9 @@ fn make_case(cmd: CommandInput, targets: Vec<ElementInfo>, require_known_focus: 
         extra_agent_names: Vec::new(),
         policy: None,
         tool_policy_request: None,
+        element_table: None,
+        constraints: None,
+        pre_action_enabled: true,
     }
 }
 

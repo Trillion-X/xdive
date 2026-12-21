@@ -1,0 +1,10 @@
+{
+  "public": [
+    "do-work/classify.py",
+    "do-work/gestures.py",
+    "do-work/steer-a-stream.py",
+    "do-work/teach.py",
+    "do-work/common.py",
+    "read-data/settings.json"
+  ]
+}

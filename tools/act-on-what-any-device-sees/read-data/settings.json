@@ -1,0 +1,74 @@
+{
+  "_what": "Each use of tool:act-on-what-any-device-sees and the local model or measure it runs. Every frame comes from device rows through tools/look-at-screen/do-work/frames_from_devices.py, masked for secrets before any model here sees it. A model file is kept once in the person's cache folder (`cache_name`) under its BLAKE3 and used only when its bytes are that identity.",
+  "cache_name": "act-on-what-any-device-sees",
+  "classify": {
+    "_what": "Zero-shot labels: an image-and-words model scores each frame against the person's own labels (`prompt` wraps each one). Any open_clip row works.",
+    "model": "ViT-B-32",
+    "pretrained": "laion2b_s34b_b79k",
+    "prompt": "a photo of {label}"
+  },
+  "gestures": {
+    "_what": "Hands and eyes as an input. `models`: MediaPipe's gesture recognizer and face landmarker (Apache-2.0, Google). A gesture acts only when it is one of `deliberate` (the gesture's own name and the action of tool:click-on-this-macs-screen it asks), scored `min_score` or more, held `hold_frames` frames running and, with `look_at_screen`, made while the eyes are on the screen; it acts again only after the hand drops it. Gaze: the iris centre between each eye's corners (`eye_points`, face landmarker indices), and a place nearer than `gaze_edge` to a corner reads as looking that way. The index fingertip (`fingertip_point`) mapped onto `screen` (mirrored for a camera facing the person) is where it acts. `hands` hands are watched and the one making a deliberate gesture is read: with one, a hand holding a microphone hid the other hand's Pointing_Up (Dec 17 2026, a talking-to-camera recording, 0.60 to 0.82 unseen).",
+    "models": {
+      "gesture": { "file": "gesture_recognizer.task", "url": "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task", "blake3": "e757a3d89fc4014bff7b102d72276ad085d8911bec853df2f3981691e9b385cd" },
+      "face": { "file": "face_landmarker.task", "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", "blake3": "e16f5fdaf47967c80661eb18eea54484bc0394fa28201097e5d64a08772c0587" }
+    },
+    "deliberate": [
+      { "gesture": "Pointing_Up", "action": "click" }
+    ],
+    "hands": 2,
+    "min_score": 0.7,
+    "hold_frames": 4,
+    "look_at_screen": true,
+    "mirror": true,
+    "fingertip_point": 8,
+    "gaze_edge": 0.3,
+    "eye_points": {
+      "left": { "inner": 133, "outer": 33, "top": 159, "bottom": 145, "iris": 468 },
+      "right": { "inner": 362, "outer": 263, "top": 386, "bottom": 374, "iris": 473 }
+    },
+    "screen": { "width": 1728, "height": 1117 }
+  },
+  "teach": {
+    "_what": "Teaching from a camera (do-work/teach.py): the straightened view and the target picture are cut into `grid` [rows, cols] cells and compared in CIE Lab; the furthest cell at or past `min_change` is the next step, said as `words.step` with its place (rows and cols, each split in three) and its change; under `min_change` everywhere `words.done` is said. A step is said again only when it changes or `repeat_seconds` pass.",
+    "grid": [6, 6],
+    "min_change": 12,
+    "repeat_seconds": 8,
+    "words": {
+      "rows": ["top", "middle", "bottom"],
+      "cols": ["left", "centre", "right"],
+      "lighter": "lighter", "darker": "darker", "redder": "redder", "greener": "greener", "yellower": "more yellow", "bluer": "more blue",
+      "step": "Next: the {place} needs to be {change}.",
+      "matches": "closer to the picture",
+      "done": "That matches the picture."
+    }
+  },
+  "that_one": {
+    "_what": "Eyes and a word (do-work/look-and-say-that-one.py): the camera's device row, the microphone's sound row (microphone_name is the avfoundation audio index the Mac lists, 1 is the MacBook Pro Microphone), the phrase heard, the speech model, the gaze sampling, and the calibration of the eyes to the screen. The calibration is saved in the cache folder and measured again when the display changes or a request asks.",
+    "camera": { "id": "mac-camera", "kind": "mac", "sense": "camera", "camera_name": "MacBook Pro Camera" },
+    "microphone": { "kind": "mac", "sense": "sound", "microphone_name": "1" },
+    "phrase": "that one",
+    "speech": { "model": "tiny.en" },
+    "heard_seconds": 1.5,
+    "overlap_seconds": 0.75,
+    "fps": 10,
+    "gaze_point_every_seconds": 0.5,
+    "gaze_window_seconds": 1.5,
+    "seconds": 600,
+    "calibration": { "seconds_per_mark": 2.5, "settle_seconds": 0.5, "inset": 0.1, "file": "gaze-calibration.json", "min_samples": 5 }
+  },
+  "steer": {
+    "_what": "Steering a live stream. `speech`: the local speech model (faster-whisper, int8 on the CPU) that hears each `heard_seconds` of the listening row. `commands`: the first row whose `words` are all in what was heard decides; a switch shows the picture device whose own row's `words` (the person's names for it) were heard too. A head turned past `turn_degrees` for `hold_frames` frames switches to the device the request's `turns` names for that side. `encoder`: the one ffmpeg that writes the stream from raw frames ({size}, {to}); an rtmp address from tool:plan-the-address-a-live-camera-streams-to works as `to` with -f flv.",
+    "speech": { "model": "tiny.en" },
+    "heard_seconds": 1.5,
+    "overlap_seconds": 0.75,
+    "commands": [
+      { "words": ["stop"], "command": "stop" },
+      { "words": ["start"], "command": "start" },
+      { "words": ["switch"], "command": "switch" }
+    ],
+    "turn_degrees": 20,
+    "hold_frames": 3,
+    "encoder": ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "{size}", "-r", "10", "-i", "-", "-c:v", "h264_videotoolbox", "-b:v", "3M", "-pix_fmt", "yuv420p", "-y", "{to}"]
+  }
+}

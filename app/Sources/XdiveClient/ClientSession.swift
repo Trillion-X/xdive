@@ -78,6 +78,9 @@ public struct SessionConfig {
     public var endOnSilenceMs: Int?
     /// The talk mode answers only speech that names a listening agent (TalkMode.addressed_only).
     public var addressedOnly = false
+    /// Active acoustic echo-cancellation backend (`"voice-processing-io"` or `"software-ducking-only"`),
+    /// matching rows in `tools/tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json`.
+    public var vqeBackend: String = VoiceProcessingPolicy.softwareDuckingBackend
     public init() {}
 }
 
@@ -181,6 +184,20 @@ public final class ClientSession {
 
     var queue: [WireCommand] = []
     var inFlight: WireCommand?
+    /// Optional per-command AX post-action verification specs (`expected_text`, `expected_role`, `verify_timeout_ms`).
+    public struct AXVerifyRequest: Equatable, Sendable {
+        public let expectedText: String
+        public let expectedRole: String?
+        public let timeoutMs: Int
+        public init(expectedText: String, expectedRole: String? = nil, timeoutMs: Int = 0) {
+            self.expectedText = expectedText
+            self.expectedRole = expectedRole
+            self.timeoutMs = timeoutMs
+        }
+    }
+    var pendingVerifications: [String: AXVerifyRequest] = [:]
+    /// Injectable AX post-action verifier seam (defaults to live `AXTextVerifier.verify`).
+    public var axVerifier: ((AXVerifyRequest) -> AXVerificationResult)?
     /// Input this session started and has not finished: a command queued or
     /// running, or a key or mouse button still held. Stop clears all of it.
     public var inputUnfinished: Bool { inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
@@ -404,6 +421,7 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            o["vqe_backend"] = .string(config.vqeBackend)
             if let ms = config.endOnSilenceMs { o["end_on_silence_ms"] = .number(Double(ms)) }
             if config.addressedOnly { o["addressed_only"] = .bool(true) }
             if let token = config.ownerToken {
@@ -572,6 +590,10 @@ public final class ClientSession {
 
     /// Poll `CGDisplayBounds` after creating a virtual display so CoreGraphics has time to publish non-zero bounds.
     /// Polls every 50ms up to 1.5s by default until `bounds.width >= 100`.
+    /// IMPORTANT (macOS 26.x / SkyLight): When called on the main thread inside an active AppKit `NSApplication`,
+    /// blocking with `usleep()` freezes the main `CFRunLoop`, preventing CoreGraphics from processing WindowServer's
+    /// display-reconfiguration Mach notification and leaving `CGDisplayBounds(displayID)` stuck at `0×0`.
+    /// Pumping `CFRunLoopRunInMode(.defaultMode, ...)` allows SkyLight to refresh its display table immediately.
     static func waitForDisplayBounds(
         displayID: CGDirectDisplayID,
         maxWaitSeconds: Double = 1.5,
@@ -580,13 +602,53 @@ public final class ClientSession {
     ) -> CGRect {
         var bounds = boundsProvider(displayID)
         if bounds.width >= 100 { return bounds }
+        let intervalSec = Double(max(1, pollIntervalUs)) / 1_000_000.0
         let attempts = max(1, Int((maxWaitSeconds * 1_000_000.0) / Double(max(1, pollIntervalUs))))
         for _ in 0..<attempts {
-            usleep(pollIntervalUs)
+            if Thread.isMainThread {
+                CFRunLoopRunInMode(.defaultMode, intervalSec, false)
+            } else {
+                usleep(pollIntervalUs)
+            }
             bounds = boundsProvider(displayID)
             if bounds.width >= 100 { break }
         }
         return bounds
+    }
+
+    /// Non-blocking main-queue poll waiting for CoreGraphics/SkyLight to publish non-zero bounds
+    /// for a freshly created `CGVirtualDisplay` without freezing the main `CFRunLoop`.
+    private func waitForDisplayBoundsAsync(
+        displayID: CGDirectDisplayID,
+        deadline: DispatchTime,
+        pollIntervalMs: Int = 25,
+        completion: @escaping (CGRect) -> Void
+    ) {
+        let bounds = CGDisplayBounds(displayID)
+        if bounds.width >= 100 || DispatchTime.now() >= deadline {
+            completion(bounds)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(pollIntervalMs)) { [weak self] in
+            guard let self else { return }
+            self.waitForDisplayBoundsAsync(
+                displayID: displayID,
+                deadline: deadline,
+                pollIntervalMs: pollIntervalMs,
+                completion: completion
+            )
+        }
+    }
+
+    private func restartCaptureIfNeeded() {
+        guard config.captureEnabled else { return }
+        lastCaptureFailure = nil
+        appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        appObservers.removeAll()
+        capturer?.stop()
+        capturer = nil
+        capturing = false
+        startCapture()
     }
 
     /// Target window frame on a virtual display: inset 32pt below the top menu bar so macOS never clamps/rejects
@@ -801,7 +863,8 @@ public final class ClientSession {
                     width: w,
                     height: h,
                     refreshRate: 60.0,
-                    hiDPI: false
+                    hiDPI: false,
+                    serialNumber: VirtualDisplaySpec.deterministicSerial(for: actorID)
                 )
                 handle = backend.createDisplay(actorID: actorID, spec: spec, onTerminated: { [weak self] in
                     DispatchQueue.main.async {
@@ -817,38 +880,57 @@ public final class ClientSession {
                 }
             }
             if let handle {
-                // Wait up to 1.5s (polling every 50ms) until CoreGraphics publishes valid virtual display bounds.
-                let bounds = Self.waitForDisplayBounds(displayID: handle.displayID, maxWaitSeconds: 1.5, pollIntervalUs: 50_000)
-                activeVirtualDisplayID = handle.displayID
-                activeVirtualActorID = actorID
-                config.capture.displayID = handle.displayID
-                var placedOK: Bool? = nil
-                if let appToPlace = c.place_app_on_virtual?.trimmingCharacters(in: .whitespacesAndNewlines), !appToPlace.isEmpty {
-                    placedOK = placeWindowOnDisplay(
-                        appName: appToPlace,
-                        displayID: handle.displayID,
-                        displayBounds: bounds,
-                        createNewWindow: c.create_new_window == true
-                    )
-                    config.targetApp = appToPlace
-                    config.captureMode = .screen
-                } else {
-                    config.targetApp = c.target_app
-                    config.captureMode = .screen
+                let deadline = DispatchTime.now() + .milliseconds(1500)
+                waitForDisplayBoundsAsync(displayID: handle.displayID, deadline: deadline) { [weak self] rawBounds in
+                    guard let self else { return }
+                    guard self.virtualDisplays[actorID]?.displayID == handle.displayID, handle.isActive else {
+                        return
+                    }
+                    var bounds = rawBounds
+                    if bounds.width < 100, let screen = Displays.screen(for: handle.displayID) {
+                        let mainH = CGDisplayBounds(CGMainDisplayID()).height
+                        bounds = CGRect(
+                            x: screen.frame.origin.x,
+                            y: mainH - screen.frame.origin.y - screen.frame.height,
+                            width: screen.frame.width,
+                            height: screen.frame.height
+                        )
+                    }
+                    self.activeVirtualDisplayID = handle.displayID
+                    self.activeVirtualActorID = actorID
+                    self.config.capture.displayID = handle.displayID
+                    var placedOK: Bool? = nil
+                    if let appToPlace = c.place_app_on_virtual?.trimmingCharacters(in: .whitespacesAndNewlines), !appToPlace.isEmpty {
+                        placedOK = self.placeWindowOnDisplay(
+                            appName: appToPlace,
+                            displayID: handle.displayID,
+                            displayBounds: bounds,
+                            createNewWindow: c.create_new_window == true
+                        )
+                        self.config.targetApp = appToPlace
+                        self.config.captureMode = .screen
+                    } else {
+                        self.config.targetApp = c.target_app
+                        self.config.captureMode = .screen
+                    }
+                    self.executor.targetApp = self.config.targetApp
+                    self.executor.restrictClicksToTarget = self.config.captureMode.restrictsClicks(targetApp: self.config.targetApp)
+                    self.simulation.targetApp = self.config.targetApp
+                    self.restartCaptureIfNeeded()
+                    self.send(EventType.sessionSurface, SessionSurfaceReport(
+                        actor_id: actorID,
+                        surface: "virtual_display",
+                        display_id: handle.displayID,
+                        x: Double(bounds.origin.x),
+                        y: Double(bounds.origin.y),
+                        width: Double(bounds.width),
+                        height: Double(bounds.height),
+                        available: true,
+                        placed_app: c.place_app_on_virtual,
+                        placed_ok: placedOK
+                    ))
                 }
-                captureNeedsRestart = true
-                send(EventType.sessionSurface, SessionSurfaceReport(
-                    actor_id: actorID,
-                    surface: "virtual_display",
-                    display_id: handle.displayID,
-                    x: Double(bounds.origin.x),
-                    y: Double(bounds.origin.y),
-                    width: Double(bounds.width),
-                    height: Double(bounds.height),
-                    available: true,
-                    placed_app: c.place_app_on_virtual,
-                    placed_ok: placedOK
-                ))
+                return
             } else {
                 send(EventType.sessionSurface, SessionSurfaceReport(
                     actor_id: actorID,
@@ -1263,6 +1345,17 @@ public final class ClientSession {
         publishState(force: true)
     }
 
+    /// Report the live acoustic echo-cancellation backend (`"voice-processing-io"` vs `"software-ducking-only"`)
+    /// to the Rust daemon so `echo-suppression.json` selects the exact matching policy row.
+    public func updateVqeBackend(_ backend: String) {
+        let trimmed = backend.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != config.vqeBackend else { return }
+        config.vqeBackend = trimmed
+        guard mayTalk else { return }
+        lastState = nil
+        publishState(force: true)
+    }
+
     func publishState(force: Bool = false) {
         guard mayTalk else { return }
         let front = Apps.frontmost
@@ -1312,6 +1405,7 @@ public final class ClientSession {
         var data = (try? JSONValue.from(s)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            o["vqe_backend"] = .string(config.vqeBackend)
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.clientState, session: sessionID, ts: clock.now(), data: data))
@@ -1373,6 +1467,7 @@ public final class ClientSession {
         case EventType.commands:
             guard !takeoverPending else { return }  // old commands may still be in flight
             if let c = try? env.payload(CommandsEvent.self) {
+                let verifyMap = Self.extractVerifyRequests(from: env.data)
                 // A command delivered again never runs twice; the brain
                 // already has (or will get) the first run's result.
                 let fresh = c.cmds.filter { cmd in
@@ -1380,8 +1475,19 @@ public final class ClientSession {
                     events.log("cmd \(cmd.cmd_id): delivered again, not run")
                     return false
                 }
+                for cmd in fresh {
+                    if let req = verifyMap[cmd.cmd_id] {
+                        pendingVerifications[cmd.cmd_id] = req
+                    }
+                }
                 queue += fresh.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
                 pump()
+            }
+        case "computer.escalated":
+            if case .object(let map) = env.data {
+                let reason = map["escalation_reason"]?.string ?? "Needs review"
+                overlay?.model.setLabel("Needs review", detail: reason)
+                events.log("computer.escalated: \(reason)")
             }
         case EventType.safetyStarted, EventType.safetyFinished:
             if let s = try? env.payload(SafetyEvent.self) {
@@ -1743,13 +1849,24 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
+        let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
+        let targetApp = config.targetApp
+        let boundTarget = config.isPrivate ? capturer?.bound : nil
+        let verifierHook = axVerifier
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             let out = backend.execute(command, mapping: mapping)
+            let verification = Self.runPostActionVerification(
+                out: out,
+                request: verifyReq,
+                targetApp: targetApp,
+                bound: boundTarget,
+                customVerifier: verifierHook
+            )
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
-                self.finish(cmd, out)
+                self.finish(cmd, out, verification: verification)
             }
         }
     }
@@ -1768,11 +1885,22 @@ public final class ClientSession {
         if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
+        let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
+        let targetApp = config.targetApp
+        let boundTarget = config.isPrivate ? capturer?.bound : nil
+        let verifierHook = axVerifier
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
+            let verification = Self.runPostActionVerification(
+                out: out,
+                request: verifyReq,
+                targetApp: targetApp,
+                bound: boundTarget,
+                customVerifier: verifierHook
+            )
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if out.ok, case .screenLayer(let op) = command, let area = out.area {
@@ -1780,26 +1908,107 @@ public final class ClientSession {
                     return
                 }
                 if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
-                self.finish(cmd, out)
+                self.finish(cmd, out, verification: verification)
             }
         }
     }
 
-    func commandResult(_ cmd: WireCommand, _ out: ExecOutcome) -> CommandResult {
+    static func extractVerifyRequests(from data: JSONValue) -> [String: AXVerifyRequest] {
+        guard case .object(let root) = data,
+              case .array(let cmds) = root["cmds"] else { return [:] }
+        var out: [String: AXVerifyRequest] = [:]
+        for item in cmds {
+            guard case .object(let o) = item,
+                  let cmdID = o["cmd_id"]?.string, !cmdID.isEmpty,
+                  let expected = o["expected_text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !expected.isEmpty else { continue }
+            let role = o["expected_role"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let timeoutMs = Int(o["verify_timeout_ms"]?.double ?? 0)
+            out[cmdID] = AXVerifyRequest(
+                expectedText: expected,
+                expectedRole: (role?.isEmpty == false) ? role : nil,
+                timeoutMs: max(0, min(timeoutMs, 15_000))
+            )
+        }
+        return out
+    }
+
+    static func runPostActionVerification(
+        out: ExecOutcome,
+        request: AXVerifyRequest?,
+        targetApp: String?,
+        bound: ProcessIdentity?,
+        customVerifier: ((AXVerifyRequest) -> AXVerificationResult)?
+    ) -> AXVerificationResult? {
+        guard let req = request else { return nil }
+        guard out.ok else {
+            return AXVerificationResult(verified: false, matchedText: nil, matchedRole: nil, elapsedMs: 0, nodesChecked: 0)
+        }
+        if let customVerifier {
+            return customVerifier(req)
+        }
+        let appNode: AXNode?
+        if let running = AXSearch.app(target: targetApp, bound: bound) {
+            appNode = AXNode.application(pid: running.processIdentifier)
+        } else if let front = Apps.frontmost {
+            appNode = AXNode.application(pid: front.processIdentifier)
+        } else {
+            appNode = nil
+        }
+        return AXTextVerifier.verify(
+            app: appNode,
+            expectedText: req.expectedText,
+            expectedRole: req.expectedRole,
+            timeoutMs: req.timeoutMs
+        )
+    }
+
+    func commandResult(_ cmd: WireCommand, _ out: ExecOutcome, verification: AXVerificationResult? = nil) -> CommandResult {
         var obs = out.observedJSON
-        if case .object(var o) = obs, !out.planned.isEmpty, config.mode == .dryRun {
-            o["planned"] = .array(out.planned.prefix(12).map { .string($0.describe) })
+        if case .object(var o) = obs {
+            if !out.planned.isEmpty, config.mode == .dryRun {
+                o["planned"] = .array(out.planned.prefix(12).map { .string($0.describe) })
+            }
+            if let v = verification {
+                o["verified"] = .bool(v.verified)
+                o["matched_text"] = v.matchedText.map { .string($0) } ?? .null
+                o["verify_ms"] = .number(v.elapsedMs)
+            }
             obs = .object(o)
+        } else if let v = verification {
+            obs = .object([
+                "verified": .bool(v.verified),
+                "matched_text": v.matchedText.map { .string($0) } ?? .null,
+                "verify_ms": .number(v.elapsedMs),
+            ])
         }
         return CommandResult(cmdID: cmd.cmd_id, ok: out.ok, at: out.postedAt ?? clock.now(), error: out.error, observed: obs)
     }
 
-    func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
+    func finish(_ cmd: WireCommand, _ out: ExecOutcome, verification: AXVerificationResult? = nil) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
+        pendingVerifications.removeValue(forKey: cmd.cmd_id)
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
-        send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
+        let res = commandResult(cmd, out, verification: verification)
+        if let v = verification,
+           mayTalk,
+           var payload = try? JSONValue.from(CommandResults(results: [res])),
+           case .object(var root) = payload,
+           case .array(var arr) = root["results"],
+           !arr.isEmpty,
+           case .object(var first) = arr[0] {
+            first["verified"] = .bool(v.verified)
+            first["matched_text"] = v.matchedText.map { .string($0) } ?? .null
+            first["verify_ms"] = .number(v.elapsedMs)
+            arr[0] = .object(first)
+            root["results"] = .array(arr)
+            payload = .object(root)
+            connection.send(Envelope(type: EventType.commandResults, session: sessionID, ts: clock.now(), data: payload))
+        } else {
+            send(EventType.commandResults, CommandResults(results: [res]))
+        }
         // The local note may name another app: log and show it, never send it.
         // While the model may see xdive the pill can land in a frame, so
         // it then shows the error without the name.
@@ -1838,6 +2047,7 @@ public final class ClientSession {
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
+        pendingVerifications.removeAll()
         insertPending = false
         if scope == .escape {
             voice.flush()

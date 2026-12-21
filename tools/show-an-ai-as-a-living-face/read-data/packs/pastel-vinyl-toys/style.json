@@ -1,0 +1,41 @@
+{
+  "id": "pastel-vinyl-toys",
+  "name": "Pastel Vinyl Toys",
+  "description": "24 original straight-on soft matte pastel vinyl designer-toy critter bust portraits on transparent backgrounds",
+  "subtitle": "24 pastel vinyl designer toys",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/pastel-vinyl-toys",
+  "avatars": [
+    "avatars/cheerful-bunny.png",
+    "avatars/floppy-pup.png",
+    "avatars/space-axolotl.png",
+    "avatars/rosy-bear.png",
+    "avatars/cheeky-duckling.png",
+    "avatars/tabby-kitten.png",
+    "avatars/red-panda.png",
+    "avatars/pastel-dragon.png",
+    "avatars/bashful-frog.png",
+    "avatars/sleepy-koala.png",
+    "avatars/happy-otter.png",
+    "avatars/curly-lamb.png",
+    "avatars/chubby-penguin.png",
+    "avatars/smiling-fox.png",
+    "avatars/baby-hippo.png",
+    "avatars/playful-raccoon.png",
+    "avatars/fluffy-alpaca.png",
+    "avatars/mint-dinosaur.png",
+    "avatars/sunny-lion.png",
+    "avatars/lavender-elephant.png",
+    "avatars/coral-crab.png",
+    "avatars/butterscotch-corgi.png",
+    "avatars/sky-seal.png",
+    "avatars/peach-squirrel.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Pastel Vinyl Toys 24-character pack, original work of Trillion-X"
+  }
+}

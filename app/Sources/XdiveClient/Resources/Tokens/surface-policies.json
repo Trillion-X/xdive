@@ -1,13 +1,24 @@
 {
-  "_what": "Transport, WebRTC ICE/STUN/TURN, RTCDataChannel, signaling origin, and fail-closed ACL policies for tools/share-live-screens-and-surfaces (V80-22). Zero hardcoded hosts or transport assumptions: change a row here to switch STUN/TURN relays, SFU endpoints, or signaling origins.",
-  "schema_version": "surface-policies-v1",
+  "_what": "Transport, WebRTC ICE/STUN/TURN, RTCDataChannel, security, and fail-closed ACL policies for tools/share-live-screens-and-surfaces. Zero hardcoded local ports or placeholder domains: routes and TURN profiles live in read-data/share-transports.json.",
+  "schema_version": "surface-policies-v2",
+  "transports_manifest": "read-data/share-transports.json",
   "default_transport_way": "webrtc_p2p",
+  "default_local_port": 0,
+  "managed_systemd_port": 8791,
   "surface_kinds": [
     "display",
     "window",
     "virtual_desktop",
     "camera"
   ],
+  "security": {
+    "token_transport": "fragment_bearer",
+    "reject_query_token": true,
+    "e2ee_suite": "sframe_aes_gcm_fragment_v1",
+    "join_url_template": "{origin}/r/{room_id}#t={token}&k={e2ee_key}",
+    "revocation_tombstone_max_entries": 4096,
+    "revocation_tombstone_ttl_seconds": 86400
+  },
   "acl_modes": {
     "view": {
       "can_view_stream": true,
@@ -39,16 +50,19 @@
     }
   },
   "webrtc": {
+    "ice_profile_ref": "managed_goxdive_ice",
     "ice_servers": [
       {
         "urls": [
           "stun:stun.l.google.com:19302",
           "stun:stun1.l.google.com:19302",
-          "stun:stun.cloudflare.com:3478"
+          "stun:stun.cloudflare.com:3478",
+          "stun:turn.goxdive.com:3478"
         ]
       }
     ],
-    "turn_servers": [],
+    "turn_credentials_endpoint": "/rooms/{room_id}/ice-credentials",
+    "ephemeral_turn_ttl_seconds": 600,
     "ice_transport_policy": "all",
     "video_defaults": {
       "max_fps": 60,
@@ -84,7 +98,7 @@
       "turn_fallback_supported": true,
       "requires_vpn": false,
       "requires_same_wifi": false,
-      "description": "FaceTime-simple direct WebRTC P2P over UDP via STUN/ICE hole-punching after a stateless HTTPS/SSE room introduction, with optional TURN relay fallback for strict symmetric NAT."
+      "description": "Direct WebRTC P2P over UDP via STUN/ICE hole-punching after a stateless HTTPS/SSE room introduction, with ephemeral RFC 8489 TURN/TLS-443 fallback for strict NAT and corporate firewalls."
     },
     {
       "id": "webrtc_sfu",
@@ -94,7 +108,7 @@
       "sfu_origin": null,
       "requires_vpn": false,
       "requires_same_wifi": false,
-      "description": "Optional pluggable WebRTC SFU (e.g., self-hosted Apache-2.0 LiveKit) for 1-to-many coaching or multi-participant rooms."
+      "description": "Optional pluggable WebRTC SFU (e.g., self-hosted Apache-2.0 LiveKit) carrying RFC 9605 SFrame ciphertext for multi-participant rooms."
     },
     {
       "id": "lan_direct",
@@ -103,7 +117,7 @@
       "direct_udp_p2p": true,
       "requires_vpn": false,
       "requires_same_wifi": true,
-      "description": "Zero-internet LAN/mDNS host-candidate WebRTC P2P when both Macs share a local network."
+      "description": "Zero-internet LAN/mDNS host-candidate WebRTC P2P when peers share a local Wi-Fi network."
     },
     {
       "id": "frame_relay_fallback",
@@ -112,27 +126,27 @@
       "direct_udp_p2p": false,
       "requires_vpn": false,
       "requires_same_wifi": false,
-      "description": "Headless/native capture and automated test fallback carrying JPEG frames and normalized overlay events over the same room signaling URL when no browser WebRTC peer is attached."
+      "description": "Headless/native capture and degraded-network fallback carrying AES-256-GCM encrypted frames and normalized overlay events over the same signaling room."
     }
   ],
   "signaling_origins": [
     {
-      "id": "local_dev",
-      "url": "http://127.0.0.1:8788",
+      "id": "managed_goxdive_rendezvous",
+      "url": "https://join.goxdive.com",
       "kind": "stateless_http_sse",
-      "description": "Local signaling server for single-machine development, loopback testing, or reverse-proxied self-hosting."
+      "description": "Default managed HTTPS signaling origin used solely for signed room introduction and ICE exchange."
     },
     {
-      "id": "public_https",
-      "url": "https://signal.example.com",
+      "id": "custom_self_hosted_relay",
+      "url": null,
       "kind": "stateless_http_sse",
-      "description": "Any public HTTPS URL running signal_server.mjs used solely for signed room introduction and ICE exchange."
+      "description": "Any self-hosted HTTPS URL running signal_server.mjs behind Caddy or OpenResty."
     },
     {
       "id": "optional_meeting_point",
       "url": null,
       "kind": "optional_signaling_origin",
-      "description": "Optional meeting-point origin configured per deployment for room signaling/introduction only; live 60fps video and cursors still flow direct WebRTC P2P over UDP."
+      "description": "Optional workspace meeting-point origin configured per deployment for room signaling/introduction only."
     }
   ],
   "token_defaults": {

@@ -1,0 +1,34 @@
+[package]
+name = "privacy-telemetry-gate"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Fail-closed frame-privacy guard for scoped single-app capture, open-DATA privacy-class sink gate, and local JSONL telemetry logger with 0700/0600 permissions, atomic append, size rotation, and secret/PII redaction"
+
+[lib]
+name = "privacy_telemetry_gate"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "privacy-telemetry-gate"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

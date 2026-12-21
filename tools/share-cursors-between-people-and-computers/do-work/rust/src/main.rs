@@ -43,22 +43,20 @@ fn run_bench() {
     // 1. 1,000-item lens filter bench
     let mut items: Vec<Map<String, Value>> = Vec::with_capacity(1000);
     for i in 0..1000 {
-        items.push(
-            json!({
-                "item_id": format!("item-{i:04}"),
-                "space_id": "space:live",
-                "layer_id": format!("layer:actor-{}", i % 20),
-                "actor_id": format!("actor-{}", i % 20),
-                "made_by": format!("actor-{}", i % 20),
-                "kind": if i % 2 == 0 { "cursor" } else { "card" },
-                "hidden": i % 15 == 0,
-                "deleted": i % 25 == 0,
-                "expires_at": if i % 12 == 0 { Value::from(90.0) } else { Value::Null }
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
+        let mut row = Map::new();
+        row.insert("item_id".into(), json!(format!("item-{i:04}")));
+        row.insert("space_id".into(), json!("space:live"));
+        row.insert("layer_id".into(), json!(format!("layer:actor-{}", i % 20)));
+        row.insert("actor_id".into(), json!(format!("actor-{}", i % 20)));
+        row.insert("made_by".into(), json!(format!("actor-{}", i % 20)));
+        row.insert("kind".into(), json!(if i % 2 == 0 { "cursor" } else { "card" }));
+        row.insert("hidden".into(), json!(i % 15 == 0));
+        row.insert("deleted".into(), json!(i % 25 == 0));
+        row.insert(
+            "expires_at".into(),
+            if i % 12 == 0 { Value::from(90.0) } else { Value::Null },
         );
+        items.push(row);
     }
     let filter_req = FilterLayersRequest {
         items,
@@ -166,7 +164,9 @@ fn run_bench() {
     let mut algebra_us = Vec::with_capacity(iters);
     for _ in 0..iters {
         let t0 = Instant::now();
-        black_box(eval_layer_algebra(&algebra_req).unwrap());
+        if let Ok(res) = eval_layer_algebra(&algebra_req) {
+            black_box(res);
+        }
         algebra_us.push(t0.elapsed().as_secs_f64() * 1_000_000.0);
     }
     algebra_us.sort_by(|a, b| a.total_cmp(b));

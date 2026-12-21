@@ -38,4 +38,25 @@ import Testing
         #expect(samples.count >= 960)  // at least one 40 ms packet at 24 kHz
         #expect(AudioLevel.rms(samples) > 0.1)
     }
+
+    @Test func voiceProcessingPolicyTriesVpioFirstAndFallsBackCleanly() {
+        let aec = VoiceProcessingPolicy.aec
+        #expect(aec.attempts(hasExplicitDevice: false, isBluetoothRoute: false) == [.voiceProcessingIO, .plainSystemDefault])
+        #expect(aec.attempts(hasExplicitDevice: true, isBluetoothRoute: false) == [.voiceProcessingIO, .plainPinnedDevice, .plainSystemDefault])
+        // Bluetooth routes skip VPIO so macOS never downgrades headphones to HFP/SCO.
+        #expect(aec.attempts(hasExplicitDevice: false, isBluetoothRoute: true) == [.plainSystemDefault])
+        #expect(aec.attempts(hasExplicitDevice: true, isBluetoothRoute: true) == [.plainPinnedDevice, .plainSystemDefault])
+        // Plain policy skips VPIO altogether.
+        #expect(VoiceProcessingPolicy.plain.attempts(hasExplicitDevice: false, isBluetoothRoute: false) == [.plainSystemDefault])
+        // Backend IDs match `tools/tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json` verbatim.
+        #expect(VoiceProcessingPolicy.StartRung.voiceProcessingIO.backendName == "voice-processing-io")
+        #expect(VoiceProcessingPolicy.StartRung.plainSystemDefault.backendName == "software-ducking-only")
+        // Phase 2.4: advancedDucking MUST default to false so Apple VPIO keeps hardware AEC active
+        // without aggressively ducking Kokoro :8179 playback by 10-15 dB while the mic is open.
+        #expect(aec.echoCancel == true)
+        #expect(aec.advancedDucking == false)
+        #expect(aec.agc == true)
+        #expect(aec.bypass == false)
+        #expect(VoiceProcessingPolicy().advancedDucking == false)
+    }
 }

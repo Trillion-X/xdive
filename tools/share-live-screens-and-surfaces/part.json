@@ -1,0 +1,20 @@
+{
+  "public": [
+    "do-work/surface_coords.mjs",
+    "do-work/surface_coords.py",
+    "do-work/surface_room.mjs",
+    "do-work/signal_server.mjs",
+    "do-work/capture_bridge.py",
+    "do-work/reachability_ladder.mjs",
+    "do-work/e2ee_crypto.mjs",
+    "do-work/sframe_worker.mjs",
+    "do-work/turn_credentials.mjs",
+    "read-data/surface-policies.json",
+    "read-data/share-transports.json",
+    "show/viewer.html",
+    "show/viewer.js",
+    "deploy/Caddyfile",
+    "deploy/eturnal.yml",
+    "deploy/README.md"
+  ]
+}

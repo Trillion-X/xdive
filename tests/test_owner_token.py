@@ -75,10 +75,38 @@ def test_the_brain_proves_the_owner_token_only_to_the_app():
     asyncio.run(run())
 
 
-def test_mcp_control_still_reaches_the_apps_session(monkeypatch):
+def test_mcp_control_still_reaches_the_apps_session():
     """MCP reaches the app's brain over the owner-only control channel, not a
     WebSocket session, so closing every other session leaves it working."""
-    from xdive import mcp, server
+    from xdive import server
+    from xdive._budag import rust_daemon_op
+
+    async def control_call(path, op, **extra):
+        if sys.platform == "win32":
+            ep = rust_daemon_op("mcp_read_windows_endpoint", path=str(path))["endpoint"]
+            reader, writer = await asyncio.open_connection("127.0.0.1", int(ep["port"]), limit=16 << 20)
+            token = str(ep["token"])
+        else:
+            reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
+            token = None
+        payload = rust_daemon_op(
+            "mcp_build_control_request",
+            req_op=op,
+            client="mcp_owner_test",
+            kind="pytest",
+            where={},
+            extra=extra,
+            token=token,
+        )["line"].encode()
+        try:
+            writer.write(payload)
+            await writer.drain()
+            raw_reply = (await reader.readline()).decode("utf-8", errors="replace")
+        finally:
+            writer.close()
+        unwrapped = rust_daemon_op("mcp_unwrap_control_response", raw_line=raw_reply, has_token=(token is not None))
+        assert unwrapped["handled"] is True
+        return unwrapped["value"]
 
     async def run():
         hub = Hub(Config(provider="fake", decider="fake"), owner_token=APP_OWNER_TOKEN)
@@ -88,16 +116,13 @@ def test_mcp_control_still_reaches_the_apps_session(monkeypatch):
                 control = await server._start_windows_control(hub, path)
             else:
                 control = await asyncio.start_unix_server(hub.control, str(path))
-            monkeypatch.setattr(mcp, "socket_path", lambda _port: path)
             async with control, ws_connection(hub.websocket, tmp + "/ws") as app:
                 await app.send(json.dumps({"type": "session.create", "data": {"modes": ["dry-run"], **owner_fields()}}))
                 async with asyncio.timeout(3):
                     assert json.loads(await app.recv())["type"] == "session.created"
                 assert (await _create(hub)).code == 1008  # a stranger is refused; the app stays the only session
-                bridge = mcp.Bridge()
-                assert await bridge.call("tasks") == []
-                assert bridge.local is None  # the app's session answered, not a local fallback
-                assert await bridge.call("set_mode", mode="dry-run") == {"mode": "dry-run"}
+                assert await control_call(path, "tasks") == []
+                assert await control_call(path, "set_mode", mode="dry-run") == {"mode": "dry-run"}
                 assert len(hub.sessions) == 1
 
     asyncio.run(run())

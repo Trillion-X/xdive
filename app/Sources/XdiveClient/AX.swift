@@ -183,6 +183,208 @@ public struct AXNode: CustomStringConvertible {
         let name = [title, label, identifier].first(where: { !$0.isEmpty }) ?? ""
         return "\(role)\(name.isEmpty ? "" : " '\(name)'")\(value.map { " value='\($0.prefix(60))'" } ?? "")"
     }
+
+    /// Sub-2ms bounded verification checking `expectedText` (case-insensitive substring match
+    /// against titles, labels, and non-secure values) and optional `expectedRole` across the
+    /// focused element, its parent, and breadth-first over target windows.
+    public func verifyExpectedText(
+        _ expectedText: String,
+        expectedRole: String? = nil,
+        maxNodes: Int = 600,
+        budgetMs: Double = 2.0
+    ) -> AXVerificationResult {
+        let start = CFAbsoluteTimeGetCurrent()
+        let needle = expectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else {
+            return AXVerificationResult(verified: true, matchedText: "", matchedRole: nil, elapsedMs: 0, nodesChecked: 0)
+        }
+        let deadline = start + max(0.0005, budgetMs / 1000.0)
+        var checked = 0
+
+        func checkNode(_ n: AXNode) -> AXVerificationResult? {
+            checked += 1
+            let r = n.role
+            if let reqRole = expectedRole, !reqRole.isEmpty, !AXTextVerifier.roleMatches(actual: r, expected: reqRole) {
+                return nil
+            }
+            let candidates: [String?] = [n.title, n.label, n.isSecure ? nil : n.value]
+            if let matched = AXTextVerifier.matchSubstring(needle: needle, candidates: candidates) {
+                let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+                return AXVerificationResult(
+                    verified: true,
+                    matchedText: matched,
+                    matchedRole: r.isEmpty ? nil : r,
+                    elapsedMs: elapsed,
+                    nodesChecked: checked
+                )
+            }
+            return nil
+        }
+
+        // Fast path 1: focused element & immediate parent (~0.2 ms)
+        if let f = focused {
+            if let hit = checkNode(f) { return hit }
+            if let p = f.parent, let hit = checkNode(p) { return hit }
+        }
+
+        // Fast path 2: breadth-first walk of target windows bounded by maxNodes & budgetMs
+        let roots = role == "AXApplication" ? allWindows : [self]
+        var queue = roots
+        var head = 0
+        while head < queue.count && checked < maxNodes {
+            if checked > 16 && CFAbsoluteTimeGetCurrent() >= deadline { break }
+            let node = queue[head]
+            head += 1
+            if let hit = checkNode(node) { return hit }
+            if queue.count < maxNodes {
+                queue.append(contentsOf: node.children)
+            }
+        }
+
+        let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        return AXVerificationResult(
+            verified: false,
+            matchedText: nil,
+            matchedRole: nil,
+            elapsedMs: elapsed,
+            nodesChecked: checked
+        )
+    }
+}
+
+/// Outcome of a post-action Accessibility `expected_text` verification check.
+public struct AXVerificationResult: Equatable, Sendable {
+    public let verified: Bool
+    public let matchedText: String?
+    public let matchedRole: String?
+    public let elapsedMs: Double
+    public let nodesChecked: Int
+
+    public init(
+        verified: Bool,
+        matchedText: String?,
+        matchedRole: String? = nil,
+        elapsedMs: Double = 0,
+        nodesChecked: Int = 0
+    ) {
+        self.verified = verified
+        self.matchedText = matchedText
+        self.matchedRole = matchedRole
+        self.elapsedMs = elapsedMs
+        self.nodesChecked = nodesChecked
+    }
+}
+
+/// Pure, testable matching & polling helpers for `<2 ms` AX `expected_text` post-click verification.
+public enum AXTextVerifier {
+    public static func roleMatches(actual: String, expected: String) -> Bool {
+        let exp = expected.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !exp.isEmpty else { return true }
+        let act = actual.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if act == exp { return true }
+        let actShort = act.hasPrefix("ax") ? String(act.dropFirst(2)) : act
+        let expShort = exp.hasPrefix("ax") ? String(exp.dropFirst(2)) : exp
+        return actShort == expShort
+    }
+
+    public static func matchSubstring(needle: String, candidates: [String?]) -> String? {
+        let q = needle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return "" }
+        for case let c? in candidates {
+            let trimmed = c.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+                return String(trimmed.prefix(200))
+            }
+        }
+        return nil
+    }
+
+    /// Match against an in-memory snapshot of `(role, title, label, value)` tuples (pure & deterministic for tests).
+    public static func matchSnapshot(
+        expectedText: String,
+        expectedRole: String? = nil,
+        nodes: [(role: String, title: String?, label: String?, value: String?)]
+    ) -> AXVerificationResult {
+        let start = CFAbsoluteTimeGetCurrent()
+        let needle = expectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else {
+            return AXVerificationResult(verified: true, matchedText: "", matchedRole: nil, elapsedMs: 0, nodesChecked: 0)
+        }
+        var checked = 0
+        for n in nodes {
+            checked += 1
+            if let reqRole = expectedRole, !reqRole.isEmpty, !roleMatches(actual: n.role, expected: reqRole) {
+                continue
+            }
+            if let matched = matchSubstring(needle: needle, candidates: [n.title, n.label, n.value]) {
+                let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+                return AXVerificationResult(
+                    verified: true,
+                    matchedText: matched,
+                    matchedRole: n.role.isEmpty ? nil : n.role,
+                    elapsedMs: elapsed,
+                    nodesChecked: checked
+                )
+            }
+        }
+        let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        return AXVerificationResult(
+            verified: false,
+            matchedText: nil,
+            matchedRole: nil,
+            elapsedMs: elapsed,
+            nodesChecked: checked
+        )
+    }
+
+    /// Run an immediate `<2 ms` AX verification pass against `app`, optionally polling up to
+    /// `timeoutMs` if the first pass has not matched yet.
+    public static func verify(
+        app: AXNode?,
+        expectedText: String,
+        expectedRole: String? = nil,
+        timeoutMs: Int = 0,
+        maxNodes: Int = 600
+    ) -> AXVerificationResult {
+        let start = CFAbsoluteTimeGetCurrent()
+        guard let app else {
+            return AXVerificationResult(
+                verified: false,
+                matchedText: nil,
+                matchedRole: nil,
+                elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000.0,
+                nodesChecked: 0
+            )
+        }
+        let first = app.verifyExpectedText(expectedText, expectedRole: expectedRole, maxNodes: maxNodes, budgetMs: 2.0)
+        if first.verified || timeoutMs <= 0 {
+            return first
+        }
+        let deadline = start + Double(timeoutMs) / 1000.0
+        var totalChecked = first.nodesChecked
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            usleep(20_000)
+            let pass = app.verifyExpectedText(expectedText, expectedRole: expectedRole, maxNodes: maxNodes, budgetMs: 2.0)
+            totalChecked += pass.nodesChecked
+            if pass.verified {
+                return AXVerificationResult(
+                    verified: true,
+                    matchedText: pass.matchedText,
+                    matchedRole: pass.matchedRole,
+                    elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000.0,
+                    nodesChecked: totalChecked
+                )
+            }
+        }
+        return AXVerificationResult(
+            verified: false,
+            matchedText: nil,
+            matchedRole: nil,
+            elapsedMs: (CFAbsoluteTimeGetCurrent() - start) * 1000.0,
+            nodesChecked: totalChecked
+        )
+    }
 }
 
 public enum AXPermission {

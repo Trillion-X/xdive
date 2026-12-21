@@ -127,7 +127,7 @@ import XdiveCore
         }
     }
 
-    // MARK: - 2. Universal N x N Granular Sharing (`share-anything` + `surface_*` + `space_layer_*`)
+    // MARK: - 2. Universal N x N Granular Sharing (`share-live-screens-and-surfaces` + `surface_*` + `space_layer_*`)
 
     @MainActor
     @Test func liveSurfaceShareControllerWiresGranularGrantsEndRulesAndStop() async throws {
@@ -143,13 +143,17 @@ import XdiveCore
                     return [
                         "ok": true,
                         "room_id": "room-live-99",
-                        "signal_url": "http://127.0.0.1:49200",
-                        "host_url": "http://127.0.0.1:49200/?room=room-live-99&role=host",
+                        "signal_url": "https://join.goxdive.com",
+                        "public_url": "https://join.goxdive.com/r/room-live-99#t=tok-1&k=preview-key",
+                        "reach_scope": "global",
+                        "allow_default_copy_link": true,
+                        "transport_id": "managed_goxdive_rendezvous",
+                        "host_url": "https://join.goxdive.com/r/room-live-99#t=htok-1&k=preview-key&m=host",
                         "invites": [
                             "link": [
                                 "token": "tok-1",
                                 "acl_mode": "draw",
-                                "join_url": "http://127.0.0.1:49200/?room=room-live-99&token=tok-1",
+                                "join_url": "https://join.goxdive.com/r/room-live-99#t=tok-1&k=preview-key",
                             ],
                         ],
                     ]
@@ -162,23 +166,27 @@ import XdiveCore
                         "actor_id": actor,
                         "acl_mode": acl,
                         "token": "tok-\(actor)",
-                        "join_url": "http://127.0.0.1:49200/?room=room-live-99&token=\(actor)",
+                        "join_url": "https://join.goxdive.com/r/room-live-99#t=\(actor)&k=preview-key",
                     ]
                 case "surface_list":
                     return [
                         "active": true,
                         "room_id": "room-live-99",
-                        "host_url": "http://127.0.0.1:49200/?room=room-live-99&role=host",
+                        "signal_url": "https://join.goxdive.com",
+                        "public_url": "https://join.goxdive.com/r/room-live-99#t=tok-1&k=preview-key",
+                        "reach_scope": "global",
+                        "allow_default_copy_link": true,
+                        "host_url": "https://join.goxdive.com/r/room-live-99#t=htok-1&k=preview-key&m=host",
                         "invites": [
                             "link": [
                                 "acl_mode": "draw",
-                                "join_url": "http://127.0.0.1:49200/?room=room-live-99&token=tok-1",
+                                "join_url": "https://join.goxdive.com/r/room-live-99#t=tok-1&k=preview-key",
                             ],
                         ],
                         "surfaces": [],
                     ]
                 case "surface_stop":
-                    return ["ok": true, "stopped": true]
+                    return ["ok": true, "stopped": true, "revoked": true]
                 default:
                     return ["ok": true]
                 }
@@ -199,7 +207,7 @@ import XdiveCore
         #expect(started)
         #expect(controller.isSharing)
         #expect(controller.roomID == "room-live-99")
-        #expect(controller.shareLink == "http://127.0.0.1:49200/?room=room-live-99&token=tok-1")
+        #expect(controller.shareLink == "https://join.goxdive.com/r/room-live-99#t=tok-1&k=preview-key")
 
         // Add per-actor granular grant with specific scope & 24h end rule
         let maya = await controller.addActorGrant(
@@ -211,7 +219,7 @@ import XdiveCore
         )
         #expect(maya != nil)
         #expect(maya?.principal == "actor:maya")
-        #expect(maya?.joinURL == "http://127.0.0.1:49200/?room=room-live-99&token=actor:maya")
+        #expect(maya?.joinURL == "https://join.goxdive.com/r/room-live-99#t=actor:maya&k=preview-key")
 
         let joinCall = try #require(recordedPayloads.last(where: { ($0["op"] as? String) == "surface_join" }))
         #expect(joinCall["ttl_seconds"] as? Int == 86400)

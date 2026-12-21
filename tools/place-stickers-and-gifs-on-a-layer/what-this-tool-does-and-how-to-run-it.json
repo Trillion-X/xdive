@@ -1,0 +1,12 @@
+{
+  "name": "place-stickers-and-gifs-on-a-layer",
+  "what_it_does": "Open-DATA contract, viral transparent sticker packs (Y2K Chrome 3D + Unhinged Meme Cutouts), live GIF/meme search provider config, and pure placement helpers for transparent stickers, animated GIFs, and memes on any spatial layer.",
+  "entry": "do-work/sticker-contract.mjs",
+  "read_data": [
+    "read-data/media-contract.json",
+    "read-data/media-providers.json",
+    "read-data/sticker-catalog.json",
+    "read-data/stretchy-arm-physics.json"
+  ],
+  "needs_tools": []
+}

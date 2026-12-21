@@ -659,4 +659,108 @@ import WebKit
         #expect(panel.ignoresMouseEvents)
         #expect(!panel.allowKeyFocus)
     }
+
+    @Test func localizedMarkOperationSubtractsVirtualDisplayOriginForVisibleRendering() throws {
+        let virtualDisplay = DisplayGeometry(id: 99, x: -1280, y: -40, widthPt: 1280, heightPt: 800, scale: 1)
+        let mapping = Mapping(shotW: 1280, shotH: 800, display: virtualDisplay)
+
+        // Circle at (300, 240) on the virtual display -> global (-979.5, 200.5) -> localized back to (300.5, 240.5)
+        let circleOp = ScreenLayerOp(kind: "circle", nums: [300, 240, 50], id: "vc1")
+            .bridgeOperationPayload(mapping: mapping)
+        let expectedCenter = mapping.toGlobal(300, 240)
+        let localizedCircle = ScreenLayerHostController.localizedMarkOperation(circleOp, for: virtualDisplay)
+        let center = try #require(localizedCircle["center"] as? [Double])
+        #expect(abs(center[0] - (expectedCenter.x - virtualDisplay.x)) < 0.01)
+        #expect(abs(center[1] - (expectedCenter.y - virtualDisplay.y)) < 0.01)
+        #expect(center[0] > 0 && center[0] < virtualDisplay.widthPt)
+        let circlePts = try #require(localizedCircle["points"] as? [[Double]])
+        #expect(abs(circlePts[0][0] - (expectedCenter.x - 50.0 - virtualDisplay.x)) < 0.01)
+        #expect(abs(circlePts[0][1] - (expectedCenter.y - 50.0 - virtualDisplay.y)) < 0.01)
+
+        // Arrow across virtual display -> localized inside [0..1280, 0..800]
+        let arrowOp = ScreenLayerOp(kind: "arrow", nums: [100, 120, 420, 360], id: "va1")
+            .bridgeOperationPayload(mapping: mapping)
+        let arrowStart = mapping.toGlobal(100, 120)
+        let arrowEnd = mapping.toGlobal(420, 360)
+        let localizedArrow = ScreenLayerHostController.localizedMarkOperation(arrowOp, for: virtualDisplay)
+        let arrowPts = try #require(localizedArrow["points"] as? [[Double]])
+        #expect(abs(arrowPts[0][0] - (arrowStart.x - virtualDisplay.x)) < 0.01)
+        #expect(abs(arrowPts[0][1] - (arrowStart.y - virtualDisplay.y)) < 0.01)
+        #expect(abs(arrowPts[1][0] - (arrowEnd.x - virtualDisplay.x)) < 0.01)
+        #expect(abs(arrowPts[1][1] - (arrowEnd.y - virtualDisplay.y)) < 0.01)
+
+        // Display 1 at (0, 0) preserves raw global coords (outside Display 1 viewport)
+        let mainDisplay = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)
+        let onMain = ScreenLayerHostController.localizedMarkOperation(arrowOp, for: mainDisplay)
+        let mainPts = try #require(onMain["points"] as? [[Double]])
+        #expect(abs(mainPts[0][0] - arrowStart.x) < 0.01)
+        #expect(mainPts[0][0] < 0)
+    }
+
+    @Test func operationTargetsDisplayScopesVirtualDisplayMarksAwayFromDisplay1() throws {
+        let mainDisplay = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1728, heightPt: 1117, scale: 2)
+        let virtualDisplay = DisplayGeometry(id: 27, x: -1920, y: 0, widthPt: 1920, heightPt: 1080, scale: 1)
+        let vdMapping = Mapping(shotW: 1920, shotH: 1080, display: virtualDisplay)
+
+        // Spatial marks on VD at x = -1920 (`circle`, `arrow`, `point`) target ONLY VD and NEVER Display 1
+        let vdCircle = ScreenLayerOp(kind: "circle", nums: [640, 360, 120], id: "c-vd")
+            .bridgeOperationPayload(mapping: vdMapping)
+        let vdArrow = ScreenLayerOp(kind: "arrow", nums: [300, 240, 600, 340], id: "a-vd")
+            .bridgeOperationPayload(mapping: vdMapping)
+        let vdPoint = ScreenLayerOp(kind: "point", nums: [640, 360], text: "LIVE XDIVE POINTER", id: "p-vd")
+            .bridgeOperationPayload(mapping: vdMapping)
+
+        for op in [vdCircle, vdArrow, vdPoint] {
+            #expect(ScreenLayerHostController.operationTargetsDisplay(op, display: virtualDisplay))
+            #expect(!ScreenLayerHostController.operationTargetsDisplay(op, display: mainDisplay))
+            let localized = ScreenLayerHostController.localizedMarkOperation(op, for: virtualDisplay)
+            let pts = try #require(localized["points"] as? [[Double]])
+            #expect(pts[0][0] >= 0 && pts[0][0] < virtualDisplay.widthPt)
+            #expect(pts[0][1] >= 0 && pts[0][1] < virtualDisplay.heightPt)
+        }
+
+        // Explicit display_id strictly routes only to that display
+        var scoped = vdPoint
+        scoped["display_id"] = virtualDisplay.id
+        #expect(ScreenLayerHostController.operationTargetsDisplay(scoped, display: virtualDisplay))
+        #expect(!ScreenLayerHostController.operationTargetsDisplay(scoped, display: mainDisplay))
+
+        // Non-spatial global clear targets all displays
+        let clearOp: [String: Any] = ["op": "clear", "kind": "clear", "made_by": "agent:xdive"]
+        #expect(ScreenLayerHostController.operationTargetsDisplay(clearOp, display: mainDisplay))
+        #expect(ScreenLayerHostController.operationTargetsDisplay(clearOp, display: virtualDisplay))
+    }
+
+    @Test func urlWithDisplayIDAppendsAndReplacesDisplayAndVirtualParamsCleanly() {
+        let base = URL(string: "http://127.0.0.1:8765/")!
+        let virtualScoped = ScreenLayerHostController.urlWithDisplayID(base, displayID: 77, isVirtual: true)
+        #expect(virtualScoped.absoluteString == "http://127.0.0.1:8765/?display_id=77&is_virtual=true")
+
+        let mainScoped = ScreenLayerHostController.urlWithDisplayID(virtualScoped, displayID: 1, isVirtual: false)
+        #expect(mainScoped.absoluteString == "http://127.0.0.1:8765/?display_id=1&is_virtual=false")
+
+        let mainDisplay = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1728, heightPt: 1117, scale: 2)
+        let virtualDisplay = DisplayGeometry(id: 27, x: -1920, y: 0, widthPt: 1920, heightPt: 1080, scale: 1)
+        #expect(!ScreenLayerHostController.isVirtualDisplay(mainDisplay, mainDisplayID: 1))
+        #expect(ScreenLayerHostController.isVirtualDisplay(virtualDisplay, mainDisplayID: 1))
+    }
+
+    @Test func virtualDisplayOffscreenOriginNeverTouchesDisplay1() {
+        let spec = VirtualDisplaySpec(name: "xdive · Worker", width: 1920, height: 1080)
+        let origin = CoreGraphicsVirtualDisplayBackend.offscreenOrigin(for: spec)
+        #expect(origin.x == -1920)
+        #expect(origin.y == 0)
+        #expect(Int64(origin.x) + Int64(spec.width) <= 0)
+
+        // Second virtual display stacks strictly left of the first (`right_edge <= -1920 <= 0`)
+        let existing = [
+            CGRect(x: 0, y: 0, width: 1728, height: 1117),
+            CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+        ]
+        let secondSpec = VirtualDisplaySpec(name: "xdive · Worker 2", width: 1280, height: 800)
+        let secondOrigin = CoreGraphicsVirtualDisplayBackend.offscreenOrigin(for: secondSpec, existingBounds: existing)
+        #expect(secondOrigin.x == -3200)
+        #expect(secondOrigin.y == 0)
+        #expect(Int64(secondOrigin.x) + Int64(secondSpec.width) <= -1920)
+    }
 }

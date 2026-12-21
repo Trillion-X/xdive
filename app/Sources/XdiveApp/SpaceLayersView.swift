@@ -45,6 +45,188 @@ final class SpaceLayersController: ObservableObject {
         self.customTransport = transport
         if let appState {
             self.activeLayerID = appState.activeSpaceLayerID
+            ensureDirectStickerOverlayActive()
+        }
+    }
+
+    /// Ensures the transparent direct-manipulation `StickerOverlayWindow` is active so users can hover,
+    /// drag-move, resize, or click `✕` on any placed sticker/meme WITHOUT entering Draw Mode.
+    func ensureDirectStickerOverlayActive() {
+        guard let appState else { return }
+        let direct = StickerDirectOverlayController.shared
+        direct.configure(
+            daemonBaseURL: appState.daemonHTTPOrigin,
+            actorID: localActorID,
+            isDrawModeActive: { [weak appState] in
+                appState?.overlay.screenLayer.isInteractive ?? false
+            },
+            onLocalRemove: { [weak appState] itemID in
+                appState?.overlay.screenLayer.removeItem(id: itemID)
+            },
+            onLocalMove: { [weak appState] itemID, origin in
+                guard let appState else { return }
+                let existing = StickerDirectOverlayController.shared.stickers.first(where: { $0.id == itemID })
+                if let existing {
+                    appState.overlay.screenLayer.putItem([
+                        "id": existing.id,
+                        "kind": "sticker",
+                        "title": existing.title,
+                        "layer_path": existing.layer,
+                        "made_by": existing.madeBy,
+                        "x": Double(origin.x),
+                        "y": Double(origin.y),
+                        "width": Double(existing.size.width),
+                        "height": Double(existing.size.height),
+                        "rotation_deg": existing.rotationDegrees,
+                        "data": [
+                            "src": existing.src,
+                            "title": existing.title,
+                            "width": Double(existing.size.width),
+                            "height": Double(existing.size.height),
+                            "transparent": true,
+                        ],
+                    ])
+                }
+            },
+            onLocalResize: { [weak appState] itemID, size in
+                guard let appState else { return }
+                let existing = StickerDirectOverlayController.shared.stickers.first(where: { $0.id == itemID })
+                if let existing {
+                    appState.overlay.screenLayer.putItem([
+                        "id": existing.id,
+                        "kind": "sticker",
+                        "title": existing.title,
+                        "layer_path": existing.layer,
+                        "made_by": existing.madeBy,
+                        "x": Double(existing.origin.x),
+                        "y": Double(existing.origin.y),
+                        "width": Double(size.width),
+                        "height": Double(size.height),
+                        "rotation_deg": existing.rotationDegrees,
+                        "data": [
+                            "src": existing.src,
+                            "title": existing.title,
+                            "width": Double(size.width),
+                            "height": Double(size.height),
+                            "transparent": true,
+                        ],
+                    ])
+                }
+            }
+        )
+        direct.start()
+    }
+
+    /// Silences the unwanted default synthetic chirp/pop when clicking a meme or sticker in the Media Picker,
+    /// while respecting any custom audio file explicitly chosen by the user for `sticker.placed`.
+    func silenceUnexpectedMediaPickerSound() {
+        let engine = SoundFeedbackEngine.shared
+        let hasCustomFile = !(engine.customEventFiles[SoundCueEventID.stickerPlaced.rawValue]?.isEmpty ?? true)
+        if !hasCustomFile {
+            engine.setRuleSelection(.explicit(.off), for: .stickerPlaced)
+        }
+    }
+
+    /// Drops a catalog sticker onto the active layer with ZERO odd synthetic click sound and registers it
+    /// immediately in `StickerDirectOverlayController` for direct hover-delete/drag without Draw Mode.
+    @discardableResult
+    func placeMediaPickerSticker(_ entry: StickerCatalogEntry, at point: CGPoint? = nil) -> StickerPlacement? {
+        guard let appState else { return nil }
+        silenceUnexpectedMediaPickerSound()
+        ensureDirectStickerOverlayActive()
+
+        let layer = appState.activeSpaceLayerID ?? "overlay"
+        let actorID = localActorID
+        let origin = point ?? CGPoint(x: 220, y: 180)
+        let resolvedSrc = entry.resolvedPlacementSrc(daemonOrigin: appState.daemonHTTPOrigin)
+        let placement = StickerPlacement(
+            title: entry.label,
+            src: resolvedSrc,
+            layer: layer,
+            madeBy: actorID,
+            origin: origin,
+            size: entry.size,
+            stickerID: entry.id,
+            mime: entry.mime ?? "image/png"
+        )
+        appState.overlay.screenLayer.placeSticker(placement.toBridgePayload())
+        StickerDirectOverlayController.shared.upsertLocalSticker(placement)
+        let socketPayload = placement.toSocketPlacePayload()
+        let path = appState.controlSocketPath
+        Task { [weak appState] in
+            guard let appState else { return }
+            _ = try? await appState.controlSocketSend(path, socketPayload, 4.0)
+        }
+        statusNote = "Dropped \"\(entry.label)\""
+        return placement
+    }
+
+    /// Drops a live GIF or viral meme onto the active layer with ZERO odd synthetic click sound, preserving
+    /// the daemon's canonical `item_id` so direct hover `✕` (`DELETE /api/items/:id`) removes it everywhere.
+    func placeMediaPickerRemoteMedia(_ media: StickerSearchResult, at point: CGPoint? = nil) {
+        guard let appState else { return }
+        silenceUnexpectedMediaPickerSound()
+        ensureDirectStickerOverlayActive()
+
+        let layer = appState.activeSpaceLayerID ?? "overlay"
+        let actorID = localActorID
+        let origin = point ?? CGPoint(x: 240, y: 180)
+        let sz = media.fittedSize
+        let targetURL = media.url.isEmpty ? media.previewURL : media.url
+        let httpOrigin = appState.daemonHTTPOrigin
+        statusNote = "Dropped \"\(media.title)\""
+
+        Task { [weak appState] in
+            guard let appState else { return }
+            var placedSrc = targetURL
+            var placedID = "sticker-\(UUID().uuidString.prefix(8).lowercased())"
+            if let endpoint = URL(string: "\(httpOrigin)/api/stickers/place-url") {
+                var req = URLRequest(url: endpoint, timeoutInterval: 15)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                let body: [String: Any] = [
+                    "url": targetURL,
+                    "title": media.title,
+                    "media_kind": media.kind,
+                    "animated": media.isAnimated,
+                    "layer": layer,
+                    "made_by": actorID,
+                    "x": Double(origin.x),
+                    "y": Double(origin.y),
+                    "width": Double(sz.width),
+                    "height": Double(sz.height),
+                ]
+                req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let placed = json["placed"] as? [String: Any] {
+                    if let daemonID = (placed["item_id"] as? String) ?? (placed["id"] as? String), !daemonID.isEmpty {
+                        placedID = daemonID
+                    }
+                    if let payload = placed["payload"] as? [String: Any],
+                       let cachedSrc = payload["src"] as? String,
+                       !cachedSrc.isEmpty {
+                        placedSrc = cachedSrc
+                    }
+                }
+            }
+            await MainActor.run { [weak appState] in
+                guard let appState else { return }
+                let placement = StickerPlacement(
+                    id: placedID,
+                    title: media.title,
+                    src: placedSrc,
+                    layer: layer,
+                    madeBy: actorID,
+                    origin: origin,
+                    size: sz,
+                    mime: media.isAnimated ? "image/gif" : "image/jpeg"
+                )
+                appState.overlay.screenLayer.placeSticker(placement.toBridgePayload())
+                StickerDirectOverlayController.shared.upsertLocalSticker(placement)
+            }
         }
     }
 
@@ -622,6 +804,7 @@ struct SpaceLayersView: View {
             offlineEmptyCard
         } else {
             workspaceControlsSection
+            stickersAndPointerSection
             stackedLayersSection
         }
     }
@@ -688,6 +871,16 @@ struct SpaceLayersView: View {
                     }
 
                     ScreenLookTactileButton(
+                        title: "GIFs & Stickers",
+                        symbol: "face.smiling",
+                        variant: .secondary,
+                        tooltip: "Open live overlay toolbar to drop GIFs, memes & stickers",
+                        accessibilityLabelText: "Open GIFs and Stickers toolbar"
+                    ) {
+                        controller.openDrawingToolbar()
+                    }
+
+                    ScreenLookTactileButton(
                         title: "Drawing tools",
                         symbol: "pencil.and.outline",
                         shortcut: "⌘⇧D",
@@ -703,6 +896,59 @@ struct SpaceLayersView: View {
             if controller.isAddingLayer {
                 newLayerFormRow
             }
+        }
+    }
+
+    private static let stickersHelp = SettingHelpContent(
+        id: "settings.space-stickers",
+        title: "GIFs, Memes & Stickers",
+        summary: "Search live animated GIFs and viral memes, or drop 48 crisp Y2K 3D & Unhinged die-cut stickers in 1 click. You can also drag any .gif, .png, or .webp onto the active layer, or press ⌘V to paste."
+    )
+
+    private var stickersAndPointerSection: some View {
+        SettingsSection(title: "GIFs, Memes & Stickers") {
+            ScreenLookSettingsRow(
+                title: "Media picker",
+                subtitle: "Live GIFs & memes · 48 transparent stickers · ⌘V paste",
+                help: Self.stickersHelp,
+                preventTitleTruncation: true
+            ) {
+                HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                    ScreenLookTactileButton(
+                        title: "Paste image",
+                        symbol: "doc.on.clipboard",
+                        shortcut: "⌘V",
+                        variant: .secondary,
+                        tooltip: "Paste clipboard image or GIF as a transparent sticker",
+                        accessibilityLabelText: "Paste clipboard image as sticker"
+                    ) {
+                        controller.silenceUnexpectedMediaPickerSound()
+                        controller.ensureDirectStickerOverlayActive()
+                        if let pasted = state.pasteStickerFromClipboard() {
+                            StickerDirectOverlayController.shared.upsertLocalSticker(pasted)
+                            controller.statusNote = "Pasted transparent sticker"
+                        } else {
+                            controller.statusNote = "Copy an image or GIF first to paste"
+                        }
+                    }
+                }
+            }
+
+            StickerGifMemePickerView(
+                daemonBaseURL: state.daemonHTTPOrigin,
+                onSelectSticker: { entry in
+                    _ = controller.placeMediaPickerSticker(entry)
+                },
+                onSelectRemoteMedia: { media in
+                    controller.placeMediaPickerRemoteMedia(media)
+                }
+            )
+            .onAppear {
+                controller.silenceUnexpectedMediaPickerSound()
+                controller.ensureDirectStickerOverlayActive()
+            }
+            .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+            .padding(.bottom, ScreenLookMetrics.rowVerticalPadding)
         }
     }
 

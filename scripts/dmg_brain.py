@@ -741,13 +741,54 @@ NATIVE_ENGINE_DYLIBS = (
     ("tools/talk-to-my-ais-by-voice/do-work/rust", "libturn_router.dylib"),
     ("tools/share-cursors-between-people-and-computers/do-work/rust", "libspace_layer_engine.dylib"),
     ("tools/keep-and-wake-ai-sessions-on-this-computer/do-work/rust", "libwake_hearing_engine.dylib"),
+    ("tools/addressed-marks/do-work/rust", "libmarks_engine.dylib"),
+    ("tools/capture-and-play-live-audio/do-work/rust", "liblive_audio_dsp.dylib"),
+    ("tools/know-who-is-in-this/do-work/rust", "libspeaker_attribution.dylib"),
+    ("tools/give-each-ai-a-name-and-voice/do-work/rust", "libseat_assigner.dylib"),
+    ("tools/actor-rows-from-ai-sessions/do-work/rust", "libactor_discovery.dylib"),
+    ("tools/act-on-what-any-device-sees/do-work/rust", "libdevice_vision_engine.dylib"),
+    ("tools/capture-the-screen/do-work/rust", "libframe_diff_engine.dylib"),
+    ("tools/decide-when-a-person-finished-talking/do-work/rust", "libturn_detector.dylib"),
+    ("tools/gate-telemetry-by-privacy/do-work/rust", "libprivacy_telemetry_gate.dylib"),
+    ("tools/keep-a-space-board/do-work/rust", "libspace_board_engine.dylib"),
+    ("tools/keep-a-step-log/do-work/rust", "libstep_log_engine.dylib"),
+    ("tools/operate-a-computer-screen/do-work/rust", "libscreen_ops_gate.dylib"),
+    ("tools/person-profile/do-work/rust", "libperson_profile.dylib"),
+    ("tools/read-silently-mouthed-words-from-headphone-motion/do-work/rust", "libsilent_speech_engine.dylib"),
+    ("tools/read-what-is-on-screen/do-work/rust", "libread_what_is_on_screen.dylib"),
+    ("tools/route-model-calls/do-work/rust", "libmodel_router.dylib"),
+    ("tools/serve-a-page-on-this-computer-with-a-token/do-work/rust", "libtoken_gated_room.dylib"),
+    ("tools/share-live-screens-and-surfaces/do-work/rust", "libsurface_bridge_engine.dylib"),
+    ("tools/show-an-ai-as-a-living-face/do-work/rust", "libliving_face_catalog.dylib"),
+    ("tools/stop-everything-an-ai-is-doing/do-work/rust", "libstop_ai_engine.dylib"),
+    ("tools/voice-local-server/do-work/rust", "libvoice_local_client.dylib"),
 )
 
 
+def _find_onnxruntime_dylib() -> Path | None:
+    env_path = os.environ.get("ORT_DYLIB_PATH", "").strip()
+    if env_path and Path(env_path).is_file():
+        return Path(env_path)
+    candidates = [
+        Path("/opt/homebrew/lib/libonnxruntime.dylib"),
+        Path("/usr/local/lib/libonnxruntime.dylib"),
+    ]
+    for root_glob in (
+        Path("/opt/homebrew/anaconda3/lib"),
+        Path.home() / ".xdive" / "lib",
+    ):
+        if root_glob.is_dir():
+            candidates.extend(sorted(root_glob.rglob("libonnxruntime*.dylib")))
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def stage_native_engines(app: Path, root: Path = ROOT) -> list[str]:
-    """Build (when cargo is available) and stage all 4 native arm64 Rust engine dylibs
-    (+ libxdive_daemon.dylib) into APP/Contents/Frameworks/ with @rpath install names and
-    zero build/home path leaks, plus xdive-daemon into APP/Contents/MacOS/xdive-daemon."""
+    """Build (when cargo is available) and stage all 9 native arm64 Rust engine dylibs
+    (+ libxdive_daemon.dylib + libonnxruntime.dylib) into APP/Contents/Frameworks/ with @rpath
+    install names and zero build/home path leaks, plus xdive-daemon into APP/Contents/MacOS/xdive-daemon."""
     build_script = root / "scripts" / "build_native_engines.sh"
     if build_script.is_file() and shutil.which("cargo"):
         subprocess.run([str(build_script), "--stage", str(app)], check=True)
@@ -768,6 +809,12 @@ def stage_native_engines(app: Path, root: Path = ROOT) -> list[str]:
             dst = frameworks / "libxdive_daemon.dylib"
             shutil.copy2(daemon_dylib, dst)
             subprocess.run(["install_name_tool", "-id", "@rpath/libxdive_daemon.dylib", str(dst)], check=True)
+        ort_dylib = _find_onnxruntime_dylib()
+        if ort_dylib is not None:
+            dst = frameworks / "libonnxruntime.dylib"
+            shutil.copy2(ort_dylib, dst)
+            os.chmod(dst, 0o755)
+            subprocess.run(["install_name_tool", "-id", "@rpath/libonnxruntime.dylib", str(dst)], check=False)
         daemon_bin = root / "crates" / "xdive-daemon" / "target" / "release" / "xdive-daemon"
         if daemon_bin.is_file():
             dst = macos / "xdive-daemon"

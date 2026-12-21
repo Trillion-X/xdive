@@ -88,8 +88,9 @@ struct ModeSegments: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
+        let trackInset: CGFloat = 2
         let trackShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-        let segmentRadius: CGFloat = Theme.Radius.button - 2
+        let segmentRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: trackInset)
 
         HStack(spacing: 2) {
             ForEach(modes, id: \.self) { m in
@@ -124,7 +125,7 @@ struct ModeSegments: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(2)
+        .padding(trackInset)
         .frame(height: TactileButtonStyle.height)
         .background(
             trackShape.fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
@@ -296,9 +297,113 @@ struct SecondaryButton: ButtonStyle {
     }
 }
 
+/// 3D tactile destructive-red Liquid Glass button face using the exact same 5-layer
+/// `one-button-face` anatomy as `TactileButtonFace` (base fill, top-to-bottom specular sheen,
+/// 1pt inset top highlight bevel, crisp 1pt outer edge, and contact + drop shadows).
+struct TactileDestructiveButtonFace: View {
+    var hovered: Bool = false
+    var pressed: Bool = false
+    var cornerRadius: CGFloat = Theme.Radius.button
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = colorScheme == .dark
+
+        let fillColor: Color = {
+            if pressed {
+                return Color(.sRGB, red: 0.76, green: 0.14, blue: 0.13)
+            }
+            if hovered {
+                return isDark
+                    ? Color(.sRGB, red: 0.96, green: 0.25, blue: 0.22)
+                    : Color(.sRGB, red: 0.93, green: 0.20, blue: 0.17)
+            }
+            return isDark
+                ? Color(.sRGB, red: 0.89, green: 0.20, blue: 0.18)
+                : Color(.sRGB, red: 0.86, green: 0.17, blue: 0.15)
+        }()
+
+        let sheenTop = Color.white.opacity(pressed ? 0.08 : 0.20)
+        let sheenBottom = Color.black.opacity(0.14)
+        let insetHighlight = Color.white.opacity(pressed ? 0.12 : 0.36)
+        let outerEdge = Color.black.opacity(isDark ? 0.48 : 0.20)
+        let contactShadow = isDark ? Color.black.opacity(0.45) : P.buttonContact
+        let dropShadow = isDark ? Color.black.opacity(0.32) : P.buttonShadow
+
+        ZStack {
+            shape.fill(fillColor)
+                .shadow(color: contactShadow, radius: 0.5, y: 1)
+                .shadow(color: dropShadow, radius: 4, y: 3)
+            shape.fill(LinearGradient(colors: [sheenTop, sheenBottom], startPoint: .top, endPoint: .bottom))
+            shape.inset(by: 0.5).stroke(insetHighlight, lineWidth: 1)
+                .offset(y: 1)
+                .mask(shape)
+            shape.strokeBorder(outerEdge, lineWidth: 1)
+        }
+    }
+}
+
+/// Borderless tonal Liquid Glass recessed well for inline composers, chat bubbles, and working rows.
+/// Zero flat `strokeBorder` outlines — conveys depth strictly through calibrated tonal contrast
+/// and a whisper-soft inner optical catchlight.
+struct BorderlessTonalGlassWell: View {
+    var cornerRadius: CGFloat = Theme.Radius.card
+    var focused: Bool = false
+    var lifted: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = colorScheme == .dark
+        let baseFill: Color = {
+            if lifted {
+                return isDark ? Color.white.opacity(0.115) : Color.black.opacity(0.072)
+            }
+            if isDark {
+                return Color.black.opacity(focused ? 0.30 : 0.23)
+            }
+            return Color.black.opacity(focused ? 0.058 : 0.042)
+        }()
+        let catchlightTop: Color = isDark
+            ? Color.white.opacity(lifted ? 0.06 : 0.025)
+            : Color.white.opacity(lifted ? 0.30 : 0.0)
+        let catchlightBottom: Color = isDark
+            ? Color.white.opacity(lifted ? 0.0 : 0.035)
+            : Color.black.opacity(lifted ? 0.015 : 0.01)
+
+        ZStack {
+            shape.fill(baseFill)
+            shape.fill(
+                LinearGradient(
+                    colors: [catchlightTop, Color.clear, catchlightBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+    }
+}
+
+extension View {
+    func destructiveButtonFace(
+        hovered: Bool = false,
+        pressed: Bool = false,
+        cornerRadius: CGFloat = Theme.Radius.button
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return self
+            .background(TactileDestructiveButtonFace(hovered: hovered, pressed: pressed, cornerRadius: cornerRadius))
+            .contentShape(shape)
+    }
+}
+
 /// Canonical divider-free Liquid Glass card container for stacked `UnifiedActionRow` lists
 /// (shared by Settings > Profiles and Onboarding > Pick your agent).
 struct UnifiedActionCard<Content: View>: View {
+    static var contentInset: CGFloat { 4 }
     var spacing: CGFloat = 4
     var showBorder: Bool = false
     @ViewBuilder let content: () -> Content
@@ -308,7 +413,7 @@ struct UnifiedActionCard<Content: View>: View {
         VStack(spacing: spacing) {
             content()
         }
-        .padding(6)
+        .padding(Self.contentInset)
         .background {
             if showBorder {
                 ZStack {
@@ -405,7 +510,12 @@ struct UnifiedActionRow<Icon: View, Trailing: View>: View {
     var body: some View {
         let isDark = colorScheme == .dark
         let tileSize: CGFloat = 34
-        let tileShape = RoundedRectangle(cornerRadius: round(tileSize * 0.27), style: .continuous)
+        let rowRadius = Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: UnifiedActionCard<EmptyView>.contentInset)
+        let cornerInset = min(horizontalPadding, verticalPadding)
+        let tileCorner = hoverHighlight
+            ? Theme.Radius.concentricInner(outer: rowRadius, inset: cornerInset, minimum: 4)
+            : SettingsSidebarIconTile.cornerRadius(for: tileSize)
+        let tileShape = RoundedRectangle(cornerRadius: tileCorner, style: .continuous)
         let tileFill: Color = isDark
             ? Color.white.opacity(selected ? 0.16 : 0.09)
             : Color.white
@@ -463,13 +573,14 @@ struct UnifiedActionRow<Icon: View, Trailing: View>: View {
 
             trailing()
         }
-        .padding(.horizontal, horizontalPadding)
-        .padding(.vertical, verticalPadding)
+        .padding(.leading, hoverHighlight ? cornerInset : horizontalPadding)
+        .padding(.trailing, horizontalPadding)
+        .padding(.vertical, hoverHighlight ? cornerInset : verticalPadding)
         .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+            RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
                 .fill(hoverHighlight && hovered ? P.glassHover : Color.clear)
         )
-        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: rowRadius, style: .continuous))
         .onHover { if hoverHighlight { hovered = $0 } }
     }
 }
@@ -602,8 +713,8 @@ struct CanopySwitch: ToggleStyle {
     static let trackCornerRadius: CGFloat = 7
     static let thumbWidth: CGFloat = 22
     static let thumbHeight: CGFloat = 18
-    static let thumbCornerRadius: CGFloat = 5
     static let trackInset: CGFloat = 2
+    static let thumbCornerRadius: CGFloat = Theme.Radius.concentricInner(outer: trackCornerRadius, inset: trackInset)
     static let gradientScale: CGFloat = 2.8
     static let offBorderWidth: CGFloat = 0.5
     static let onDuration: Double = 0.25

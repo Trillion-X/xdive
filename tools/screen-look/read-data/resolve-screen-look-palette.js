@@ -258,15 +258,32 @@
 
   // Nested corners. A rounded thing sitting `gap` in from a rounded holder's edge takes the holder's corner less the
   // gap, never below zero, so the two curves run parallel; a holder whose corner follows what it holds takes the held
-  // corner plus the gap. tools/screen-look/show/nested-corners.css is the same rule as CSS variables (--corner-in,
-  // --corner-out), scripts/make-device-looks.mjs writes it into every compiled device palette, and
-  // scripts/check-narrow-widths.mjs measures every screen against it (corners-not-concentric).
+  // corner plus the gap. Prerequisite: equal corner inset (`insetX == insetY == inset`) at the nested corner.
+  // tools/screen-look/show/nested-corners.css is the same rule as CSS variables (--sl-radius-inner / --corner-in,
+  // --sl-radius-outer-computed / --corner-out), scripts/make-device-looks.mjs writes it into every compiled device
+  // palette, and do-work/check-concentric-radii.mjs + scripts/check-narrow-widths.mjs enforce it across repos.
+  function concentricInnerRadius(outer, inset, minimum) {
+    var floor = typeof minimum === 'number' && Number.isFinite(minimum) ? Math.max(0, minimum) : 0;
+    return Math.max(floor, outer - Math.max(0, inset));
+  }
+
+  function concentricOuterRadius(inner, inset) {
+    return Math.max(0, inner) + Math.max(0, inset);
+  }
+
+  function isConcentricCorner(outer, inner, insetX, insetY, tolerance) {
+    var tol = typeof tolerance === 'number' && Number.isFinite(tolerance) ? tolerance : 0.5;
+    if (Math.abs(insetX - insetY) > tol) return false;
+    var inset = (insetX + insetY) / 2;
+    return Math.abs(inner - concentricInnerRadius(outer, inset)) <= tol;
+  }
+
   function nestedCorner(outer, gap) {
-    return Math.max(0, outer - gap);
+    return concentricInnerRadius(outer, gap, 0);
   }
 
   function holdingCorner(held, gap) {
-    return held + gap;
+    return concentricOuterRadius(held, gap);
   }
 
   // Spacing rhythm: every gap is a whole number of one base step (the look's `spacingBase`, 4px when it names none),
@@ -860,6 +877,9 @@ var ScreenLookPalette = {
   resolveScreenLookSpacing: resolveScreenLookSpacing,
   resolveScreenLookTypeRoles: resolveScreenLookTypeRoles,
   MOTION: MOTION,
+  concentricInnerRadius: concentricInnerRadius,
+  concentricOuterRadius: concentricOuterRadius,
+  isConcentricCorner: isConcentricCorner,
   nestedCorner: nestedCorner,
   holdingCorner: holdingCorner,
   screenLookFontFamily: screenLookFontFamily,
@@ -876,7 +896,10 @@ if (typeof globalThis !== 'undefined') {
 export {
   MOTION,
   TYPE_ROLES,
+  concentricInnerRadius,
+  concentricOuterRadius,
   holdingCorner,
+  isConcentricCorner,
   nestedCorner,
   parseHexColor,
   readableTextFor,

@@ -1,0 +1,20 @@
+[package]
+name = "coordinate-tools-and-turns"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Generic pure-Rust multi-step Coordinator harness with 4-zone KV-cache-safe non-blocking compaction, pointer-mounted system context, <2 ms WAL checkpoint recovery, SQLite FTS5 cold recall, and monotonic Instant clocks"
+
+[lib]
+name = "coordinate_tools_and_turns"
+path = "src/lib.rs"
+
+[dependencies]
+blake3 = "1"
+mount-system-context-by-pointer = { path = "../../../mount-system-context-by-pointer/do-work/rust" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+rustls-pki-types = "1"

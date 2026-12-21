@@ -1,0 +1,34 @@
+{
+  "_what": "Open DATA contract for placing transparent stickers, animated GIFs, and memes on any spatial layer. Consumed by hosts and daemons without hardcoded format lists.",
+  "schema": "trillion.sticker-media-contract.v1",
+  "placed_item_kind": "sticker",
+  "supported_media_kinds": ["sticker", "gif", "meme"],
+  "supported_extensions": [".png", ".webp", ".gif", ".jpg", ".jpeg", ".svg"],
+  "supported_mime_types": [
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/jpeg",
+    "image/svg+xml"
+  ],
+  "animated_mime_types": ["image/gif", "image/webp"],
+  "max_byte_size": 12582912,
+  "size_bounds": {
+    "min_edge": 48,
+    "max_edge": 960,
+    "default_max_drop_edge": 180
+  },
+  "payload_fields": {
+    "src": "Required safe image/GIF URI (data:image/*, http(s)://, blob:, or /)",
+    "title": "Human-readable sticker/GIF/meme title",
+    "media_kind": "sticker | gif | meme",
+    "animated": "Boolean indicating animated GIF/WebP playback",
+    "transparent": "Boolean indicating frameless transparent rendering",
+    "width": "Clamped world width in points",
+    "height": "Clamped world height in points",
+    "rotation_deg": "Optional rotation in degrees",
+    "meme_top": "Optional top meme caption string",
+    "meme_bottom": "Optional bottom meme caption string",
+    "sticker_id": "Optional catalog entry id or slug"
+  }
+}

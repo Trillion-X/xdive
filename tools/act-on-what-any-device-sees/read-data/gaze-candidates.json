@@ -1,0 +1,73 @@
+{
+  "_what": "Tier-1 commercial-clean (MIT / Apache-2.0 / BSD-3) gaze & multimodal perception stack selection for tools/act-on-what-any-device-sees. Strict policy: ZERO GPL, ZERO CC-BY-NC weights, ZERO unlicensed code.",
+  "decision": "MediaPipe FaceLandmarker (Apache-2.0) + ItsMeCodyy 34-feature JSON-only Ridge calibrator (MIT) + jarvis isotropic vector 1-Euro (MIT) + nod 1.5s targetHistory 80ms pre-onset rollback (MIT) + kalidokit wink stabilization (MIT) + project-gameface 52-blendshape triggers (Apache-2.0) + AirCursor Decide-Once ClickableProbe (MIT)",
+  "measured": true,
+  "candidates": [
+    {
+      "repo": "google-ai-edge/mediapipe",
+      "license": "Apache-2.0",
+      "status": "adopted",
+      "note": "FaceLandmarker (478 landmarks, 10 iris pts, 52 ARKit blendshapes, 4x4 metric head transform); code and face_landmarker.task weights both Apache-2.0."
+    },
+    {
+      "repo": "ItsMeCodyy__Eye-Tracker",
+      "license": "MIT",
+      "status": "adopted",
+      "note": "34-feature binocular iris + 16-pt eyelid arc + blendshape-gaze + 6-DoF head features and strict JSON-only weighted Ridge LOGO-CV calibrator."
+    },
+    {
+      "repo": "paarth-r__jarvis",
+      "license": "MIT",
+      "status": "adopted",
+      "note": "Single-threaded Metal-safe perception worker, isotropic 2D vector-speed 1-Euro filter, jump-on-trigger toggleable cursor."
+    },
+    {
+      "repo": "ydisli__nod",
+      "license": "MIT",
+      "status": "adopted",
+      "note": "1.5s targetHistory 80ms pre-onset rollback, 200ms post-click freeze, yield-to-mouse, and 2.5s stuck-drag watchdog."
+    },
+    {
+      "repo": "m-afham__AirCursor",
+      "license": "MIT",
+      "status": "adopted",
+      "note": "Off-main-thread ClickableProbe with 0.15s AX timeout, own-PID skip, compact Electron container filter, and cross-axis head gesture rejection."
+    },
+    {
+      "repo": "yeemachine/kalidokit",
+      "license": "MIT",
+      "status": "adopted",
+      "note": "Yaw-compensated differential eye-openness wink stabilization."
+    },
+    {
+      "repo": "google/project-gameface",
+      "license": "Apache-2.0",
+      "status": "adopted",
+      "note": "Continuous [0..1] ARKit blendshape threshold, hysteresis, and hold-duration gesture triggers."
+    },
+    {
+      "repo": "wolfmanstout__talon-gaze-ocr",
+      "license": "Apache-2.0",
+      "status": "adopted",
+      "note": "Coarse gaze + nearest AX/OCR target snapping and ambiguity margin guard."
+    },
+    {
+      "repo": "ck-zhang__eyetrax",
+      "license": "MIT",
+      "status": "patterns_only",
+      "note": "5-pt/9-pt/Lissajous calibration patterns only; pickle saver explicitly rejected."
+    },
+    {
+      "repo": "GanchengZhu__GazeFollower",
+      "license": "CC-BY-NC-SA-4.0",
+      "status": "rejected",
+      "note": "Non-commercial license disqualifier."
+    },
+    {
+      "repo": "devcxl__gaze-control",
+      "license": "UNLICENSED",
+      "status": "rejected",
+      "note": "No LICENSE file in repository."
+    }
+  ]
+}

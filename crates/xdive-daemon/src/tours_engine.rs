@@ -149,11 +149,17 @@ pub fn step_tour(
     let tour_obj = validate_tour(tour)?;
     let steps = tour_obj["steps"].as_array().unwrap();
     let entry_step = tour_obj["entry_step"].as_str().unwrap();
+    let tutor_mode = is_tutor_tour(tour);
 
     if !matches!(action, "start" | "restart" | "advance" | "back" | "jump") {
         return Err(format!(
             "action must be start, restart, advance, back or jump, not {action}."
         ));
+    }
+    if tutor_mode && action == "jump" {
+        return Err(
+            "tutor mode enforces one_step_at_a_time=true: cannot jump across steps.".to_string(),
+        );
     }
 
     let needs_cursor = !matches!(action, "start" | "restart");
@@ -238,11 +244,26 @@ pub fn step_tour(
 
     let finished = next_cursor.status == "complete";
     let step_val = current_step(steps, &next_cursor);
-    Ok(json!({
-        "cursor": next_cursor.to_json(),
-        "step": step_val,
-        "finished": finished,
-    }))
+    if tutor_mode {
+        Ok(json!({
+            "cursor": next_cursor.to_json(),
+            "step": step_val,
+            "finished": finished,
+            "tutor_guard": {
+                "input_mode": "guide",
+                "click_allowed": false,
+                "steal_cursor": false,
+                "one_step_at_a_time": true,
+                "max_visible_highlights": 1,
+            },
+        }))
+    } else {
+        Ok(json!({
+            "cursor": next_cursor.to_json(),
+            "step": step_val,
+            "finished": finished,
+        }))
+    }
 }
 
 // ------------------------------------------------------------------ Advance Conditions
@@ -316,6 +337,83 @@ fn readback_satisfied(args: &Map<String, Value>, signals: &Map<String, Value>) -
             .all(|r| readback_value_satisfied(readbacks.get(*r), args))
 }
 
+fn ci_eq_nonempty(a: &str, b: &str) -> bool {
+    let at = a.trim();
+    let bt = b.trim();
+    !at.is_empty() && !bt.is_empty() && at.eq_ignore_ascii_case(bt)
+}
+
+fn target_matches_args(args: &Map<String, Value>, target: &Map<String, Value>) -> bool {
+    if let Some(want_ax) = args.get("ax_id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        let got_ax = target
+            .get("ax_id")
+            .or_else(|| target.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if got_ax.trim() != want_ax.trim() {
+            return false;
+        }
+    }
+    if let Some(want_label) = args
+        .get("target_label")
+        .or_else(|| args.get("label"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        let got_label = target
+            .get("target_label")
+            .or_else(|| target.get("label"))
+            .or_else(|| target.get("title"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !ci_eq_nonempty(want_label, got_label) {
+            return false;
+        }
+    }
+    if let Some(want_role) = args
+        .get("target_role")
+        .or_else(|| args.get("role"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        let got_role = target
+            .get("target_role")
+            .or_else(|| target.get("role"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !ci_eq_nonempty(want_role, got_role) {
+            return false;
+        }
+    }
+    true
+}
+
+fn ax_change_matches_args(args: &Map<String, Value>, change: &Map<String, Value>) -> bool {
+    if !target_matches_args(args, change) {
+        return false;
+    }
+    if let Some(want_attr) = args
+        .get("attribute")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        let got_attr = change.get("attribute").and_then(|v| v.as_str()).unwrap_or("");
+        if !ci_eq_nonempty(want_attr, got_attr) {
+            return false;
+        }
+    }
+    if let Some(want_val) = args.get("expected_value").filter(|v| !v.is_null()) {
+        let got_val = change
+            .get("value")
+            .or_else(|| change.get("new_value"))
+            .or_else(|| change.get("expected_value"));
+        if got_val != Some(want_val) {
+            return false;
+        }
+    }
+    true
+}
+
 fn eval_condition(condition: &Value, signals: &Map<String, Value>) -> bool {
     let Some(cond_obj) = condition.as_object() else {
         return false;
@@ -332,7 +430,53 @@ fn eval_condition(condition: &Value, signals: &Map<String, Value>) -> bool {
     match op {
         "tap-next" => signals.get("next_tapped").and_then(|v| v.as_bool()) == Some(true),
         "target-interacted" => {
-            signals.get("target_interacted").and_then(|v| v.as_bool()) == Some(true)
+            let has_specific_target = ["target_label", "target_role", "ax_id", "label", "role"]
+                .iter()
+                .any(|k| {
+                    args.get(*k)
+                        .and_then(|v| v.as_str())
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
+                });
+            if !has_specific_target {
+                return signals.get("target_interacted").and_then(|v| v.as_bool()) == Some(true);
+            }
+            if signals.get("target_interacted").and_then(|v| v.as_bool()) == Some(false) {
+                return false;
+            }
+            if let Some(clicked) = signals
+                .get("clicked_target")
+                .or_else(|| signals.get("interacted_target"))
+                .and_then(|v| v.as_object())
+            {
+                return target_matches_args(args, clicked);
+            }
+            // Fallback: top-level target fields on signals when target_interacted or kind == click
+            let is_interaction = signals.get("target_interacted").and_then(|v| v.as_bool())
+                == Some(true)
+                || signals
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .map(|k| matches!(k, "click" | "user_click" | "target_interacted" | "ax_action"))
+                    .unwrap_or(false);
+            is_interaction && target_matches_args(args, signals)
+        }
+        "ax-state-changed" => {
+            if let Some(changes) = signals.get("ax_changes").and_then(|v| v.as_array()) {
+                return changes
+                    .iter()
+                    .filter_map(|v| v.as_object())
+                    .any(|chg| ax_change_matches_args(args, chg));
+            }
+            let flagged = signals.get("ax_state_changed").and_then(|v| v.as_bool()) == Some(true)
+                || signals.get("kind").and_then(|v| v.as_str()) == Some("ax_state_changed");
+            if !flagged {
+                return false;
+            }
+            if let Some(chg) = signals.get("ax_change").and_then(|v| v.as_object()) {
+                return ax_change_matches_args(args, chg);
+            }
+            ax_change_matches_args(args, signals)
         }
         "answer-given" => signals
             .get("answer")
@@ -658,6 +802,28 @@ pub fn tours_voice_control(spoken: &str, has_active_tour: bool, tours: &[Value])
 
 /// Build the execution plan for `Hub._run_tour_demo(step)`.
 pub fn tours_demo_plan(step: &Value) -> Value {
+    // Tutor / guide-only steps NEVER execute clicks or steal the cursor.
+    let is_guide_only = step.get("click_allowed").and_then(|v| v.as_bool()) == Some(false)
+        || step.get("input_mode").and_then(|v| v.as_str()) == Some("guide");
+    if is_guide_only {
+        if let Some(target) = step.get("target_control").filter(|v| v.is_object()) {
+            return json!({
+                "action": "circle_control",
+                "input_mode": "guide",
+                "click_allowed": false,
+                "steal_cursor": false,
+                "one_step_at_a_time": true,
+                "highlight_style": target.get("highlight").and_then(|v| v.as_str()).unwrap_or("circle"),
+                "target_control": target,
+                "why": step.get("why").or_else(|| step.get("body")).cloned().unwrap_or(Value::Null),
+            });
+        }
+        return json!({
+            "action": "none",
+            "input_mode": "guide",
+            "click_allowed": false,
+        });
+    }
     let Some(demo) = step.get("demonstrate").and_then(|v| v.as_object()) else {
         return json!({ "action": "none" });
     };
@@ -737,6 +903,307 @@ pub fn tours_demo_plan(step: &Value) -> Value {
         }
         _ => json!({ "action": "none" }),
     }
+}
+
+// ------------------------------------------------------------------ Live Private Software Tutor Runtime
+
+const TUTOR_FORBIDDEN_INPUT_VERBS: &[&str] = &[
+    "click", "double", "drag", "type", "el_press", "el_type", "el_focus", "press", "hold",
+    "scroll", "open",
+];
+
+const TUTOR_ALLOWED_OVERLAY_VERBS: &[&str] = &[
+    "circle", "highlight", "callout", "label", "clear", "say", "mark", "spotlight",
+];
+
+pub fn is_tutor_tour(tour: &Value) -> bool {
+    let Some(obj) = tour.as_object() else {
+        return false;
+    };
+    obj.get("mode").and_then(|v| v.as_str()) == Some("tutor")
+        || obj.get("category").and_then(|v| v.as_str()) == Some("tutor")
+        || (obj.get("input_mode").and_then(|v| v.as_str()) == Some("guide")
+            && obj.get("click_allowed").and_then(|v| v.as_bool()) == Some(false))
+}
+
+/// Zero-click tutor guard: blocks any cursor/input-stealing verb in tutor mode.
+pub fn tutor_enforce_no_click(tour: &Value, proposed_verb: &str) -> Value {
+    let verb = proposed_verb.trim().to_ascii_lowercase();
+    if !is_tutor_tour(tour) {
+        return json!({
+            "tutor_mode": false,
+            "allowed": true,
+            "verb": verb,
+        });
+    }
+    if TUTOR_ALLOWED_OVERLAY_VERBS.contains(&verb.as_str()) {
+        return json!({
+            "tutor_mode": true,
+            "allowed": true,
+            "input_mode": "guide",
+            "click_allowed": false,
+            "steal_cursor": false,
+            "verb": verb,
+        });
+    }
+    let reason = if TUTOR_FORBIDDEN_INPUT_VERBS.contains(&verb.as_str()) {
+        format!(
+            "tutor mode forbids \"{verb}\" (input_mode=\"guide\", click_allowed=false — never steals cursor)"
+        )
+    } else {
+        format!(
+            "tutor mode only permits guide overlay verbs ({}), refused \"{verb}\"",
+            TUTOR_ALLOWED_OVERLAY_VERBS.join(", ")
+        )
+    };
+    json!({
+        "tutor_mode": true,
+        "allowed": false,
+        "click_blocked": true,
+        "input_mode": "guide",
+        "click_allowed": false,
+        "steal_cursor": false,
+        "verb": verb,
+        "reason": reason,
+    })
+}
+
+fn build_tutor_visible_overlay(step: &Value) -> Value {
+    let target = step.get("target_control").cloned().unwrap_or(Value::Null);
+    let why = step
+        .get("why")
+        .or_else(|| step.get("body"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    json!({
+        "step_id": step.get("id").cloned().unwrap_or(Value::Null),
+        "title": step.get("title").cloned().unwrap_or(Value::Null),
+        "why": why,
+        "highlight_style": target.get("highlight").and_then(|v| v.as_str()).unwrap_or("circle"),
+        "target_control": target,
+    })
+}
+
+fn build_wrong_click_undo_hint(step: &Value, clicked_label: &str) -> String {
+    let target_label = step
+        .get("target_control")
+        .and_then(|t| t.get("label"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("the circled control");
+    let shortcut = step
+        .get("undo_shortcut")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Cmd+Z");
+    let clicked = clicked_label.trim();
+    let hint = if !clicked.is_empty() {
+        format!("Undo ({shortcut}) — you clicked \"{clicked}\". Try \"{target_label}\" instead.")
+    } else if let Some(custom) = step
+        .get("undo_hint")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        custom.to_string()
+    } else {
+        format!("Undo ({shortcut}) and try \"{target_label}\" instead.")
+    };
+    hint.replace(['\n', '\r'], " ").trim().chars().take(160).collect()
+}
+
+/// Evaluate a live user event against a Tutor Mode walkthrough:
+/// - Enforces `input_mode: "guide"`, `click_allowed: false`, `one_step_at_a_time: true`
+/// - Blocks any AI click/input attempt
+/// - Circles strictly ONE control with its 1-sentence `why` note
+/// - Advances by strictly 1 step ONLY when the user performs the target click or AX state change
+/// - Emits an instant 1-line `"undo and try here"` guidance hint if the user clicks the wrong element
+pub fn tutor_evaluate_event(
+    tour: &Value,
+    cursor_in: Option<&Value>,
+    event: &Value,
+) -> Result<Value, String> {
+    let tour_obj = validate_tour(tour)?;
+    let steps = tour_obj["steps"].as_array().unwrap();
+    let entry_step = tour_obj["entry_step"].as_str().unwrap();
+
+    let cursor = match cursor_in {
+        Some(c) => read_cursor(c)?,
+        None => Cursor {
+            current_step_id: entry_step.to_string(),
+            history: Vec::new(),
+            status: "active".to_string(),
+        },
+    };
+    let step = current_step(steps, &cursor);
+    if step.is_null() {
+        return Err(format!("unknown tutor step {}", cursor.current_step_id));
+    }
+
+    let empty_map = Map::new();
+    let ev_obj = event.as_object().unwrap_or(&empty_map);
+    let ev_kind = ev_obj
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let actor = ev_obj
+        .get("actor")
+        .and_then(|v| v.as_str())
+        .unwrap_or("human")
+        .trim()
+        .to_ascii_lowercase();
+    let verb = ev_obj
+        .get("verb")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    // Hard block any AI attempt to click or steal the cursor
+    if ev_kind == "ai_click_attempt"
+        || (actor != "human"
+            && actor != "person"
+            && !actor.is_empty()
+            && (TUTOR_FORBIDDEN_INPUT_VERBS.contains(&verb.as_str())
+                || matches!(ev_kind.as_str(), "click" | "type" | "press" | "drag")))
+    {
+        return Ok(json!({
+            "advanced": false,
+            "finished": cursor.status == "complete",
+            "click_blocked": true,
+            "wrong_click": false,
+            "undo_hint": Value::Null,
+            "error": "tutor mode forbids AI clicks (input_mode=\"guide\", click_allowed=false)",
+            "input_mode": "guide",
+            "click_allowed": false,
+            "steal_cursor": false,
+            "one_step_at_a_time": true,
+            "visible_step_count": 1,
+            "visible_control": build_tutor_visible_overlay(&step),
+            "cursor": cursor.to_json(),
+            "step": step,
+        }));
+    }
+
+    if cursor.status == "complete" {
+        return Ok(json!({
+            "advanced": false,
+            "finished": true,
+            "click_blocked": false,
+            "wrong_click": false,
+            "undo_hint": Value::Null,
+            "input_mode": "guide",
+            "click_allowed": false,
+            "steal_cursor": false,
+            "one_step_at_a_time": true,
+            "visible_step_count": 0,
+            "visible_control": Value::Null,
+            "cursor": cursor.to_json(),
+            "step": step,
+        }));
+    }
+
+    // Build effective condition: step's advance_condition, or default target-interacted from target_control
+    let default_cond = if let Some(tc) = step.get("target_control").and_then(|v| v.as_object()) {
+        let mut args = Map::new();
+        if let Some(l) = tc.get("label").and_then(|v| v.as_str()) {
+            args.insert("target_label".to_string(), Value::String(l.to_string()));
+        }
+        if let Some(r) = tc.get("role").and_then(|v| v.as_str()) {
+            args.insert("target_role".to_string(), Value::String(r.to_string()));
+        }
+        if let Some(ax) = tc.get("ax_id").and_then(|v| v.as_str()) {
+            args.insert("ax_id".to_string(), Value::String(ax.to_string()));
+        }
+        json!({ "op": "target-interacted", "args": Value::Object(args) })
+    } else {
+        json!({ "op": "target-interacted", "args": {} })
+    };
+    let cond = step.get("advance_condition").unwrap_or(&default_cond);
+
+    // Evaluate whether the user performed the target click or AX state change
+    let matched = eval_condition(cond, ev_obj);
+    if matched {
+        let next = step_tour(tour, "advance", Some(&cursor.to_json()), None, None)?;
+        let next_step = next["step"].clone();
+        let finished = next["finished"].as_bool().unwrap_or(false);
+        return Ok(json!({
+            "advanced": true,
+            "finished": finished,
+            "click_blocked": false,
+            "wrong_click": false,
+            "undo_hint": Value::Null,
+            "input_mode": "guide",
+            "click_allowed": false,
+            "steal_cursor": false,
+            "one_step_at_a_time": true,
+            "visible_step_count": if finished { 0 } else { 1 },
+            "visible_control": if finished { Value::Null } else { build_tutor_visible_overlay(&next_step) },
+            "cursor": next["cursor"],
+            "step": next_step,
+        }));
+    }
+
+    // Check if the user clicked a DIFFERENT element -> instant 1-line "undo and try here" hint
+    let is_click_event = matches!(ev_kind.as_str(), "click" | "user_click" | "wrong_click")
+        || ev_obj.get("clicked_target").and_then(|v| v.as_object()).is_some();
+    if is_click_event {
+        let clicked_label = ev_obj
+            .get("clicked_target")
+            .and_then(|v| v.as_object())
+            .and_then(|m| {
+                m.get("label")
+                    .or_else(|| m.get("target_label"))
+                    .or_else(|| m.get("title"))
+                    .and_then(|v| v.as_str())
+            })
+            .or_else(|| {
+                ev_obj
+                    .get("target_label")
+                    .or_else(|| ev_obj.get("label"))
+                    .and_then(|v| v.as_str())
+            })
+            .unwrap_or("");
+        let hint = build_wrong_click_undo_hint(&step, clicked_label);
+        let shortcut = step
+            .get("undo_shortcut")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Cmd+Z");
+        return Ok(json!({
+            "advanced": false,
+            "finished": false,
+            "click_blocked": false,
+            "wrong_click": true,
+            "undo_hint": hint,
+            "undo_shortcut": shortcut,
+            "retry_target": step.get("target_control").cloned().unwrap_or(Value::Null),
+            "input_mode": "guide",
+            "click_allowed": false,
+            "steal_cursor": false,
+            "one_step_at_a_time": true,
+            "visible_step_count": 1,
+            "visible_control": build_tutor_visible_overlay(&step),
+            "cursor": cursor.to_json(),
+            "step": step,
+        }));
+    }
+
+    // Non-matching passive/other AX event: keep waiting on the single current control
+    Ok(json!({
+        "advanced": false,
+        "finished": false,
+        "click_blocked": false,
+        "wrong_click": false,
+        "undo_hint": Value::Null,
+        "input_mode": "guide",
+        "click_allowed": false,
+        "steal_cursor": false,
+        "one_step_at_a_time": true,
+        "visible_step_count": 1,
+        "visible_control": build_tutor_visible_overlay(&step),
+        "cursor": cursor.to_json(),
+        "step": step,
+    }))
 }
 
 // ------------------------------------------------------------------ Proactive Next-Step Pure Gates
@@ -894,6 +1361,27 @@ pub fn dispatch_tours_op(op: &str, req: &Value) -> Option<Value> {
             let step = req.get("step").unwrap_or(&Value::Null);
             Some(json!({ "ok": true, "plan": tours_demo_plan(step) }))
         }
+        "tours_tutor_event" => {
+            let tour = req.get("tour").unwrap_or(&Value::Null);
+            let cursor = req.get("cursor").filter(|v| !v.is_null());
+            let event = req.get("event").unwrap_or(&Value::Null);
+            match tutor_evaluate_event(tour, cursor, event) {
+                Ok(res) => Some(json!({ "ok": true, "result": res })),
+                Err(e) => Some(json!({ "ok": false, "error": e })),
+            }
+        }
+        "tours_tutor_guard" => {
+            let tour = req.get("tour").unwrap_or(&Value::Null);
+            let verb = req
+                .get("verb")
+                .or_else(|| req.get("action"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Some(json!({
+                "ok": true,
+                "result": tutor_enforce_no_click(tour, verb),
+            }))
+        }
         "proactive_decide_suggestion" => {
             let suggestion = req.get("suggestion").unwrap_or(&Value::Null);
             let verdict = req.get("verdict").and_then(|v| v.as_str()).unwrap_or("");
@@ -1009,5 +1497,162 @@ mod tests {
         let put_req = proactive_build_put_request(&sug, "ai:proactive", None, None, None).unwrap();
         assert_eq!(put_req["item_id"], "sug:1");
         assert_eq!(put_req["payload"]["requires_approval"], true);
+    }
+
+    #[test]
+    fn tutor_mode_enforces_zero_click_single_step_advance_and_wrong_click_undo_hint() {
+        let tutor_tour = json!({
+            "kind": "walkthrough-definition",
+            "id": "tutor:export-pdf",
+            "mode": "tutor",
+            "input_mode": "guide",
+            "click_allowed": false,
+            "steal_cursor": false,
+            "one_step_at_a_time": true,
+            "entry_step": "s1",
+            "steps": [
+                {
+                    "id": "s1",
+                    "title": "Open File menu",
+                    "why": "This reveals the Export options for your document.",
+                    "input_mode": "guide",
+                    "click_allowed": false,
+                    "target_control": {
+                        "label": "File",
+                        "role": "AXMenuBarItem",
+                        "ax_id": "menu_file",
+                        "highlight": "circle"
+                    },
+                    "undo_shortcut": "Cmd+Z",
+                    "advance_condition": {
+                        "op": "target-interacted",
+                        "args": { "target_label": "File", "target_role": "AXMenuBarItem" }
+                    }
+                },
+                {
+                    "id": "s2",
+                    "title": "Enable High Resolution",
+                    "why": "This keeps charts razor-sharp in the saved PDF.",
+                    "input_mode": "guide",
+                    "click_allowed": false,
+                    "target_control": {
+                        "label": "High Resolution",
+                        "role": "AXCheckBox",
+                        "ax_id": "chk_hi_res",
+                        "highlight": "circle"
+                    },
+                    "undo_shortcut": "Cmd+Z",
+                    "advance_condition": {
+                        "op": "ax-state-changed",
+                        "args": { "ax_id": "chk_hi_res", "attribute": "AXValue", "expected_value": true }
+                    }
+                }
+            ]
+        });
+
+        // 1. Zero-click enforcement: clicks/types/presses are strictly blocked; circle overlay allowed
+        let click_guard = tutor_enforce_no_click(&tutor_tour, "click");
+        assert_eq!(click_guard["allowed"], false);
+        assert_eq!(click_guard["click_allowed"], false);
+        assert_eq!(click_guard["input_mode"], "guide");
+        assert_eq!(click_guard["click_blocked"], true);
+
+        let circle_guard = tutor_enforce_no_click(&tutor_tour, "circle");
+        assert_eq!(circle_guard["allowed"], true);
+        assert_eq!(circle_guard["click_allowed"], false);
+
+        let demo_plan = tours_demo_plan(&tutor_tour["steps"][0]);
+        assert_eq!(demo_plan["action"], "circle_control");
+        assert_eq!(demo_plan["click_allowed"], false);
+        assert_eq!(demo_plan["input_mode"], "guide");
+
+        // AI click attempt during evaluation is blocked without advancing
+        let ai_attempt = tutor_evaluate_event(
+            &tutor_tour,
+            None,
+            &json!({ "kind": "ai_click_attempt", "actor": "ai", "verb": "click" }),
+        )
+        .unwrap();
+        assert_eq!(ai_attempt["advanced"], false);
+        assert_eq!(ai_attempt["click_blocked"], true);
+        assert_eq!(ai_attempt["click_allowed"], false);
+        assert_eq!(ai_attempt["step"]["id"], "s1");
+
+        // 2. One-step-at-a-time: jump across steps is refused
+        let started = step_tour(&tutor_tour, "start", None, None, None).unwrap();
+        assert_eq!(started["tutor_guard"]["click_allowed"], false);
+        assert_eq!(started["tutor_guard"]["one_step_at_a_time"], true);
+        assert!(step_tour(&tutor_tour, "jump", Some(&started["cursor"]), None, Some("s2")).is_err());
+
+        // 3. Wrong click stays on s1 and emits instant 1-line "undo and try here" hint
+        let wrong = tutor_evaluate_event(
+            &tutor_tour,
+            Some(&started["cursor"]),
+            &json!({
+                "kind": "click",
+                "actor": "human",
+                "clicked_target": { "label": "Edit", "role": "AXMenuBarItem" }
+            }),
+        )
+        .unwrap();
+        assert_eq!(wrong["advanced"], false);
+        assert_eq!(wrong["wrong_click"], true);
+        assert_eq!(wrong["step"]["id"], "s1");
+        assert_eq!(wrong["visible_step_count"], 1);
+        let hint = wrong["undo_hint"].as_str().unwrap();
+        assert!(hint.contains("Undo (Cmd+Z)"));
+        assert!(hint.contains("Edit"));
+        assert!(hint.contains("File"));
+        assert!(!hint.contains('\n'));
+        assert_eq!(wrong["retry_target"]["label"], "File");
+
+        // 4. Correct user target click advances by strictly ONE step (s1 -> s2)
+        let adv1 = tutor_evaluate_event(
+            &tutor_tour,
+            Some(&started["cursor"]),
+            &json!({
+                "kind": "click",
+                "actor": "human",
+                "clicked_target": { "label": "File", "role": "AXMenuBarItem" }
+            }),
+        )
+        .unwrap();
+        assert_eq!(adv1["advanced"], true);
+        assert_eq!(adv1["wrong_click"], false);
+        assert_eq!(adv1["finished"], false);
+        assert_eq!(adv1["step"]["id"], "s2");
+        assert_eq!(adv1["visible_step_count"], 1);
+        assert_eq!(adv1["visible_control"]["target_control"]["label"], "High Resolution");
+        assert_eq!(adv1["click_allowed"], false);
+
+        // 5. Step 2 advances ONLY on matching AX state change (wrong value does not advance)
+        let not_yet = tutor_evaluate_event(
+            &tutor_tour,
+            Some(&adv1["cursor"]),
+            &json!({
+                "kind": "ax_state_changed",
+                "ax_id": "chk_hi_res",
+                "attribute": "AXValue",
+                "value": false
+            }),
+        )
+        .unwrap();
+        assert_eq!(not_yet["advanced"], false);
+        assert_eq!(not_yet["step"]["id"], "s2");
+
+        let done = tutor_evaluate_event(
+            &tutor_tour,
+            Some(&adv1["cursor"]),
+            &json!({
+                "kind": "ax_state_changed",
+                "ax_id": "chk_hi_res",
+                "attribute": "AXValue",
+                "value": true
+            }),
+        )
+        .unwrap();
+        assert_eq!(done["advanced"], true);
+        assert_eq!(done["finished"], true);
+        assert_eq!(done["click_allowed"], false);
     }
 }

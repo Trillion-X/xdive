@@ -4,9 +4,12 @@ import CoreGraphics
 import CoreImage
 import CoreMedia
 import CoreVideo
+import CryptoKit
 import Foundation
+import ImageIO
 import ObjectiveC.runtime
 import ScreenCaptureKit
+import UniformTypeIdentifiers
 import XdiveCore
 
 // MARK: - Off-Screen Virtual Display Specification & Runtime Bridge (Phase S2)
@@ -199,12 +202,67 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
             return nil
         }
 
+        // Explicitly position the virtual display off-screen to the left of Display 1 (`right_edge <= 0`)
+        // without overlapping any existing virtual display so windows placed on it can NEVER touch Display 1.
+        let existingBounds = Self.onlineDisplayBounds(excluding: displayID)
+        let origin = Self.offscreenOrigin(for: spec, existingBounds: existingBounds)
+        _ = Self.positionDisplayOffscreen(displayID: displayID, originX: origin.x, originY: origin.y)
+
         return VirtualDisplayHandle(
             actorID: actorID,
             displayID: displayID,
             spec: spec,
             retainedObject: display
         )
+    }
+
+    /// Deterministic off-screen origin placing a virtual display strictly to the left of Display 1
+    /// (`right_edge = originX + width <= 0`) so windows placed on it can never touch Display 1.
+    public static func offscreenOrigin(for spec: VirtualDisplaySpec) -> (x: Int32, y: Int32) {
+        offscreenOrigin(for: spec, existingBounds: [])
+    }
+
+    /// Deterministic off-screen origin stacking additional virtual displays strictly to the left of
+    /// both Display 1 (`x = 0`) and any existing negative-origin virtual displays (`right_edge <= 0`).
+    public static func offscreenOrigin(
+        for spec: VirtualDisplaySpec,
+        existingBounds: [CGRect]
+    ) -> (x: Int32, y: Int32) {
+        let leftmost = existingBounds.reduce(CGFloat(0)) { acc, rect in
+            min(acc, rect.minX)
+        }
+        let anchorX = Int32(floor(leftmost))
+        return (anchorX - Int32(spec.width), 0)
+    }
+
+    private static func onlineDisplayBounds(excluding displayID: CGDirectDisplayID) -> [CGRect] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 32)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else {
+            return []
+        }
+        return ids.prefix(Int(count))
+            .filter { $0 != displayID }
+            .map { CGDisplayBounds($0) }
+    }
+
+    /// Configures `displayID`'s Quartz origin via `CGConfigureDisplayOrigin` without stealing focus.
+    @discardableResult
+    public static func positionDisplayOffscreen(
+        displayID: CGDirectDisplayID,
+        originX: Int32,
+        originY: Int32 = 0
+    ) -> Bool {
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let cfg = config else {
+            return false
+        }
+        let err = CGConfigureDisplayOrigin(cfg, displayID, originX, originY)
+        guard err == .success else {
+            CGCancelDisplayConfiguration(cfg)
+            return false
+        }
+        return CGCompleteDisplayConfiguration(cfg, .forSession) == .success
     }
 
     public func destroyDisplay(_ handle: VirtualDisplayHandle) {
@@ -1454,5 +1512,535 @@ public final class ActorSurfaceStreamHub: ObservableObject {
             attachmentLabel: nil,
             isIsolatedDesktop: false
         )
+    }
+}
+
+// MARK: - Zero-Knowledge E2EE Frame Crypto (`k_data` AES-256-GCM, 100% Parity with `e2ee_crypto.mjs`)
+
+public enum LiveShareE2EEError: Error, Equatable, Sendable {
+    case invalidRootKey
+    case invalidRoomID
+    case malformedEnvelope
+    case decryptFailed
+}
+
+/// Zero-dependency Apple CryptoKit implementation matching `tools/share-live-screens-and-surfaces/do-work/e2ee_crypto.mjs`:
+/// - `k_data = HKDF-SHA256(ikm: rootKey, salt: UTF-8(room_id), info: "xdive-data-aead-v1", len: 32)`
+/// - 12-byte IV = 4 CSPRNG bytes + 8-byte big-endian monotonic `seq`
+/// - AAD = UTF-8(`"\(room_id)|\(surface_id)|\(actor_id)|\(seq)"`)
+/// - Ciphertext = `sealed.ciphertext + sealed.tag` (matches WebCrypto AES-GCM output byte-for-byte).
+public enum LiveShareE2EECrypto {
+    public static let infoData = "xdive-data-aead-v1"
+
+    public static func base64URLEncode(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    public static func base64URLDecode(_ raw: String) throws -> Data {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw LiveShareE2EEError.invalidRootKey }
+        var b64 = trimmed
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem > 0 {
+            b64.append(String(repeating: "=", count: 4 - rem))
+        }
+        guard let decoded = Data(base64Encoded: b64) else {
+            throw LiveShareE2EEError.invalidRootKey
+        }
+        return decoded
+    }
+
+    public static func generateRootKey() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return base64URLEncode(Data(bytes))
+    }
+
+    public static func deriveDataKey(rootKeyB64Url: String, roomID: String) throws -> SymmetricKey {
+        let trimmedRoom = roomID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRoom.isEmpty else { throw LiveShareE2EEError.invalidRoomID }
+        let rootBytes = try base64URLDecode(rootKeyB64Url)
+        guard rootBytes.count == 32 else { throw LiveShareE2EEError.invalidRootKey }
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: rootBytes),
+            salt: Data(trimmedRoom.utf8),
+            info: Data(infoData.utf8),
+            outputByteCount: 32
+        )
+    }
+
+    public static func encryptFrameEnvelope(
+        rootKeyB64Url: String,
+        roomID: String,
+        surfaceID: String,
+        actorID: String,
+        seq: UInt64,
+        plaintext: Data,
+        contentType: String = "image/jpeg"
+    ) throws -> [String: Any] {
+        let key = try deriveDataKey(rootKeyB64Url: rootKeyB64Url, roomID: roomID)
+        var ivBytes = [UInt8](repeating: 0, count: 12)
+        _ = SecRandomCopyBytes(kSecRandomDefault, 4, &ivBytes)
+        var beSeq = seq.bigEndian
+        withUnsafeBytes(of: &beSeq) { seqBuf in
+            for i in 0..<8 {
+                ivBytes[4 + i] = seqBuf[i]
+            }
+        }
+        let ivData = Data(ivBytes)
+        let nonce = try AES.GCM.Nonce(data: ivData)
+        let aad = Data("\(roomID.trimmingCharacters(in: .whitespacesAndNewlines))|\(surfaceID)|\(actorID)|\(seq)".utf8)
+        let sealed = try AES.GCM.seal(plaintext, using: key, nonce: nonce, authenticating: aad)
+        var combined = Data(capacity: sealed.ciphertext.count + sealed.tag.count)
+        combined.append(sealed.ciphertext)
+        combined.append(sealed.tag)
+
+        return [
+            "v": 1,
+            "alg": "A256GCM",
+            "room_id": roomID.trimmingCharacters(in: .whitespacesAndNewlines),
+            "surface_id": surfaceID,
+            "actor_id": actorID,
+            "seq": seq,
+            "content_type": contentType,
+            "iv_b64": base64URLEncode(ivData),
+            "ct_b64": base64URLEncode(combined),
+        ]
+    }
+
+    public static func decryptFrameEnvelope(
+        rootKeyB64Url: String,
+        roomID: String,
+        envelope: [String: Any]
+    ) throws -> Data {
+        guard (envelope["v"] as? NSNumber)?.intValue == 1,
+              (envelope["alg"] as? String) == "A256GCM",
+              let envRoom = envelope["room_id"] as? String,
+              envRoom == roomID.trimmingCharacters(in: .whitespacesAndNewlines),
+              let surfaceID = envelope["surface_id"] as? String,
+              let actorID = envelope["actor_id"] as? String,
+              let seqNum = (envelope["seq"] as? NSNumber)?.uint64Value,
+              let ivStr = envelope["iv_b64"] as? String,
+              let ctStr = envelope["ct_b64"] as? String else {
+            throw LiveShareE2EEError.malformedEnvelope
+        }
+        let key = try deriveDataKey(rootKeyB64Url: rootKeyB64Url, roomID: roomID)
+        let ivData = try base64URLDecode(ivStr)
+        let combined = try base64URLDecode(ctStr)
+        guard ivData.count == 12, combined.count >= 16 else {
+            throw LiveShareE2EEError.malformedEnvelope
+        }
+        let ctLen = combined.count - 16
+        let ciphertext = combined.prefix(ctLen)
+        let tag = combined.suffix(16)
+        let nonce = try AES.GCM.Nonce(data: ivData)
+        let aad = Data("\(envRoom)|\(surfaceID)|\(actorID)|\(seqNum)".utf8)
+        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+        do {
+            return try AES.GCM.open(box, using: key, authenticating: aad)
+        } catch {
+            throw LiveShareE2EEError.decryptFailed
+        }
+    }
+}
+
+// MARK: - Live Encrypted Frame Producer (`ScreenCaptureKitSurfaceBackend` + `CGDisplayCreateImage` Fallback)
+
+public protocol LiveShareFrameUploader: Sendable {
+    func uploadEncryptedFrame(
+        signalOrigin: URL,
+        roomID: String,
+        surfaceID: String,
+        hostToken: String,
+        payloadJSON: Data
+    ) async throws
+}
+
+public final class URLSessionLiveShareFrameUploader: LiveShareFrameUploader, @unchecked Sendable {
+    private let session: URLSession
+
+    public init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    public func uploadEncryptedFrame(
+        signalOrigin: URL,
+        roomID: String,
+        surfaceID: String,
+        hostToken: String,
+        payloadJSON: Data
+    ) async throws {
+        let url = signalOrigin
+            .appendingPathComponent("rooms")
+            .appendingPathComponent(roomID)
+            .appendingPathComponent("frames")
+            .appendingPathComponent(surfaceID)
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5.0
+        req.setValue("application/vnd.xdive.e2ee-frame+json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("A256GCM", forHTTPHeaderField: "X-Xdive-E2EE")
+        req.httpBody = payloadJSON
+        let (_, response) = try await session.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw NSError(
+                domain: "xdive.live-share.producer",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "Frame upload rejected with HTTP \(http.statusCode)"]
+            )
+        }
+    }
+}
+
+/// Captures the user's selected screen/display/app/layer via `ScreenCaptureKitSurfaceBackend`
+/// (with `CGDisplayCreateImage` fallback when headless/testing), encodes JPEG frames,
+/// encrypts each frame with `k_data` (AES-256-GCM), and publishes to `POST /rooms/:id/frames/:surfaceId`.
+public final class LiveShareFrameProducer: @unchecked Sendable {
+    public struct PublishTarget: Sendable {
+        public let signalOrigin: URL
+        public let roomID: String
+        public let surfaceID: String
+        public let actorID: String
+        public let hostToken: String
+        public let e2eeRootKey: String
+        public let scopeID: String
+        public let scopeTarget: String?
+        public let displayID: CGDirectDisplayID
+        public let maxEdgePx: Int
+        public let maxFPS: Int
+
+        public init(
+            signalOrigin: URL,
+            roomID: String,
+            surfaceID: String,
+            actorID: String,
+            hostToken: String,
+            e2eeRootKey: String,
+            scopeID: String = "entire_screen",
+            scopeTarget: String? = nil,
+            displayID: CGDirectDisplayID = CGMainDisplayID(),
+            maxEdgePx: Int = 1280,
+            maxFPS: Int = 4
+        ) {
+            self.signalOrigin = signalOrigin
+            self.roomID = roomID
+            self.surfaceID = surfaceID
+            self.actorID = actorID
+            self.hostToken = hostToken
+            self.e2eeRootKey = e2eeRootKey
+            self.scopeID = scopeID
+            self.scopeTarget = scopeTarget
+            self.displayID = displayID
+            self.maxEdgePx = max(320, maxEdgePx)
+            self.maxFPS = max(1, min(15, maxFPS))
+        }
+    }
+
+    public typealias DisplayFallbackCapture = @Sendable (CGDirectDisplayID) -> CGImage?
+
+    private let captureBackend: any ActorSurfaceCaptureBackend
+    private let uploader: any LiveShareFrameUploader
+    private let fallbackCapture: DisplayFallbackCapture
+
+    private let lock = NSLock()
+    private var activeTarget: PublishTarget?
+    private var streamToken: ActorSurfaceStreamToken?
+    private var fallbackTask: Task<Void, Never>?
+    private var seqCounter: UInt64 = 0
+    private var uploadInFlight: Bool = false
+    private var _publishedFrameCount: Int = 0
+    private var _isRunning: Bool = false
+    private var _usingFallback: Bool = false
+
+    public var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _isRunning
+    }
+
+    public var publishedFrameCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _publishedFrameCount
+    }
+
+    public var usingFallbackCapture: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _usingFallback
+    }
+
+    public init(
+        captureBackend: any ActorSurfaceCaptureBackend = ScreenCaptureKitSurfaceBackend.shared,
+        uploader: any LiveShareFrameUploader = URLSessionLiveShareFrameUploader(),
+        fallbackCapture: @escaping DisplayFallbackCapture = { displayID in
+            CGDisplayCreateImage(displayID)
+        }
+    ) {
+        self.captureBackend = captureBackend
+        self.uploader = uploader
+        self.fallbackCapture = fallbackCapture
+    }
+
+    /// Starts live capture and encrypted frame publication for `target`.
+    /// Tries `ScreenCaptureKitSurfaceBackend` first; seamlessly falls back to `CGDisplayCreateImage`
+    /// polling in headless/CI environments so remote viewers always receive real live pixels.
+    @discardableResult
+    public func start(
+        target: PublishTarget,
+        onFramePublished: (@Sendable (Int) -> Void)? = nil
+    ) async -> Bool {
+        stop()
+
+        lock.lock()
+        activeTarget = target
+        seqCounter = 0
+        uploadInFlight = false
+        _publishedFrameCount = 0
+        _isRunning = true
+        _usingFallback = false
+        lock.unlock()
+
+        let resolvedDisplayID = Self.resolveDisplayID(scopeID: target.scopeID, scopeTarget: target.scopeTarget, defaultDisplayID: target.displayID)
+        let label = target.scopeTarget ?? "Shared Screen"
+
+        var token: ActorSurfaceStreamToken?
+        if target.scopeID == "window",
+           let wantedApp = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !wantedApp.isEmpty {
+            let candidates = await captureBackend.listWindowCandidates()
+            if let matched = candidates.first(where: {
+                $0.appName.localizedCaseInsensitiveContains(wantedApp)
+                    || $0.title.localizedCaseInsensitiveContains(wantedApp)
+            }) {
+                token = await captureBackend.startWindowStream(
+                    actorID: target.actorID,
+                    candidate: matched,
+                    maxEdgePx: target.maxEdgePx,
+                    maxFPS: target.maxFPS,
+                    onFrame: { [weak self] frame in
+                        self?.handleCapturedImage(frame.image, onFramePublished: onFramePublished)
+                    },
+                    onEnded: { [weak self] _ in
+                        self?.startFallbackPolling(displayID: resolvedDisplayID, onFramePublished: onFramePublished)
+                    }
+                )
+            }
+        }
+
+        if token == nil {
+            token = await captureBackend.startDisplayStream(
+                actorID: target.actorID,
+                displayID: resolvedDisplayID,
+                label: label,
+                maxEdgePx: target.maxEdgePx,
+                maxFPS: target.maxFPS,
+                onFrame: { [weak self] frame in
+                    self?.handleCapturedImage(frame.image, onFramePublished: onFramePublished)
+                },
+                onEnded: { [weak self] _ in
+                    self?.startFallbackPolling(displayID: resolvedDisplayID, onFramePublished: onFramePublished)
+                }
+            )
+        }
+
+        // Check if stop() was called while awaiting startStream
+        lock.lock()
+        let stillRunning = _isRunning
+        if stillRunning {
+            streamToken = token
+        }
+        lock.unlock()
+
+        if !stillRunning {
+            token?.stop()
+            return false
+        }
+
+        if token == nil {
+            startFallbackPolling(displayID: resolvedDisplayID, onFramePublished: onFramePublished)
+        }
+        return true
+    }
+
+    /// Immediately stops capture, cancels fallback polling, and wipes in-memory target secrets.
+    public func stop() {
+        lock.lock()
+        _isRunning = false
+        _usingFallback = false
+        let token = streamToken
+        streamToken = nil
+        let task = fallbackTask
+        fallbackTask = nil
+        activeTarget = nil
+        uploadInFlight = false
+        lock.unlock()
+
+        task?.cancel()
+        token?.stop()
+    }
+
+    private func startFallbackPolling(
+        displayID: CGDirectDisplayID,
+        onFramePublished: (@Sendable (Int) -> Void)?
+    ) {
+        lock.lock()
+        guard _isRunning else {
+            lock.unlock()
+            return
+        }
+        let targetFPS = activeTarget?.maxFPS ?? 2
+        _usingFallback = true
+        fallbackTask?.cancel()
+        let intervalMs = max(120, 1000 / max(1, targetFPS))
+        let captureFn = fallbackCapture
+        let task = Task.detached(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isRunning else { break }
+                if let img = captureFn(displayID) {
+                    self.handleCapturedImage(img, onFramePublished: onFramePublished)
+                }
+                try? await Task.sleep(for: .milliseconds(intervalMs))
+            }
+        }
+        fallbackTask = task
+        lock.unlock()
+    }
+
+    private func handleCapturedImage(
+        _ image: CGImage,
+        onFramePublished: (@Sendable (Int) -> Void)?
+    ) {
+        lock.lock()
+        guard _isRunning, let target = activeTarget, !uploadInFlight else {
+            lock.unlock()
+            return
+        }
+        uploadInFlight = true
+        seqCounter += 1
+        let seq = seqCounter
+        lock.unlock()
+
+        let uploaderRef = uploader
+        Task.detached(priority: .utility) { [weak self] in
+            defer {
+                if let self {
+                    self.lock.lock()
+                    self.uploadInFlight = false
+                    self.lock.unlock()
+                }
+            }
+            guard let jpeg = Self.encodeJPEG(image, maxEdgePx: target.maxEdgePx, quality: 0.72) else {
+                return
+            }
+            guard let envelope = try? LiveShareE2EECrypto.encryptFrameEnvelope(
+                rootKeyB64Url: target.e2eeRootKey,
+                roomID: target.roomID,
+                surfaceID: target.surfaceID,
+                actorID: target.actorID,
+                seq: seq,
+                plaintext: jpeg,
+                contentType: "image/jpeg"
+            ) else {
+                return
+            }
+            let body: [String: Any] = [
+                "encrypted": true,
+                "envelope": envelope,
+            ]
+            guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else {
+                return
+            }
+            do {
+                try await uploaderRef.uploadEncryptedFrame(
+                    signalOrigin: target.signalOrigin,
+                    roomID: target.roomID,
+                    surfaceID: target.surfaceID,
+                    hostToken: target.hostToken,
+                    payloadJSON: jsonData
+                )
+                if let self {
+                    self.lock.lock()
+                    let stillActive = self._isRunning
+                    if stillActive {
+                        self._publishedFrameCount += 1
+                    }
+                    let count = self._publishedFrameCount
+                    self.lock.unlock()
+                    if stillActive {
+                        onFramePublished?(count)
+                    }
+                }
+            } catch {
+                // Transient upload failure; next captured frame retries cleanly.
+            }
+        }
+    }
+
+    public static func encodeJPEG(_ image: CGImage, maxEdgePx: Int = 1280, quality: CGFloat = 0.72) -> Data? {
+        let srcW = image.width
+        let srcH = image.height
+        guard srcW > 0, srcH > 0 else { return nil }
+
+        let targetImage: CGImage
+        let longest = max(srcW, srcH)
+        if longest > maxEdgePx {
+            let scale = CGFloat(maxEdgePx) / CGFloat(longest)
+            let dstW = max(2, Int((CGFloat(srcW) * scale).rounded()))
+            let dstH = max(2, Int((CGFloat(srcH) * scale).rounded()))
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            if let ctx = CGContext(
+                data: nil,
+                width: dstW,
+                height: dstH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.interpolationQuality = .medium
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
+                targetImage = ctx.makeImage() ?? image
+            } else {
+                targetImage = image
+            }
+        } else {
+            targetImage = image
+        }
+
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(mutableData, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: quality,
+        ]
+        CGImageDestinationAddImage(dest, targetImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return mutableData as Data
+    }
+
+    private static func resolveDisplayID(
+        scopeID: String,
+        scopeTarget: String?,
+        defaultDisplayID: CGDirectDisplayID
+    ) -> CGDirectDisplayID {
+        guard scopeID == "display",
+              let wanted = scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !wanted.isEmpty else {
+            return defaultDisplayID
+        }
+        for screen in NSScreen.screens where screen.localizedName.localizedCaseInsensitiveCompare(wanted) == .orderedSame {
+            if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                return CGDirectDisplayID(num.uint32Value)
+            }
+        }
+        return defaultDisplayID
     }
 }

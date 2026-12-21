@@ -334,4 +334,54 @@ import Testing
             #expect(stackCG.width >= 52 && stackCG.height >= 52)
         }
     }
+
+    @MainActor
+    @Test func actorIdentityStackRendersQwenPurpleOverlappingSecondCircleWithIdenticalGeometry() throws {
+        // Explicit "qwen" and Qwen4 MLX model IDs must resolve the supplemental Qwen badge
+        // with the exact same 2-circle overlapping width as Claude/Antigravity/OpenAI.
+        let qwenStack = ActorIdentityStack(actorId: "Coordinator", size: 22, status: .idle, provider: "qwen")
+        #expect(qwenStack.resolvedSupplementalBrand == .qwen)
+        #expect(qwenStack.hasProviderBadge == true)
+        #expect(qwenStack.totalWidth == 37)
+
+        let qwenModelStack = ActorIdentityStack(
+            actorId: "Coordinator",
+            size: 26,
+            status: .speaking,
+            speechLevel: 0.5,
+            provider: "mlx-community/Qwen4-35B-A3B-4bit"
+        )
+        #expect(qwenModelStack.resolvedSupplementalBrand == .qwen)
+        #expect(qwenModelStack.hasProviderBadge == true)
+        #expect(qwenModelStack.totalWidth == 44)
+
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let view = ActorIdentityStack(actorId: "Coordinator", size: 22, status: .idle, provider: "qwen")
+                .environment(\.colorScheme, scheme)
+                .environment(\.livingAvatarStatic, true)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let cg = try #require(renderer.cgImage, "failed to render Qwen ActorIdentityStack in \(scheme)")
+            // 37pt @2x = 74px wide (two overlapping 22pt circles, NOT single 22pt = 44px circle!)
+            #expect(cg.width >= 72, "expected 2-circle width (~74px @2x), got \(cg.width)")
+            #expect(cg.height >= 44)
+
+            // Verify Qwen purple (#615CED) pixels actually render inside the right overlapping circle
+            let rep = NSBitmapImageRep(cgImage: cg)
+            var purplePixels = 0
+            for y in 0..<cg.height {
+                for x in (cg.width / 2)..<cg.width {
+                    if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                       c.alphaComponent > 0.7,
+                       c.blueComponent > 0.72,
+                       c.redComponent > 0.25,
+                       c.redComponent < 0.62,
+                       c.greenComponent < 0.55 {
+                        purplePixels += 1
+                    }
+                }
+            }
+            #expect(purplePixels >= 12, "expected visible Qwen purple mark pixels in right circle (\(scheme)), found \(purplePixels)")
+        }
+    }
 }

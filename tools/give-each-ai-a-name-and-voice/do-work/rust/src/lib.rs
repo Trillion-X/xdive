@@ -8,8 +8,6 @@
 //! - Least-used live voice balancing with BLAKE2b (digest_size=4) tie-breaker
 //! - Atomic JSON persistence
 
-use blake2::digest::{Update, VariableOutput};
-use blake2::Blake2bVar;
 use indexmap::IndexMap;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -97,12 +95,12 @@ fn non_alnum_split_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"[^A-Za-z0-9]+").unwrap())
 }
 
-// ------------------------------------------------------------------ BLAKE2b Helpers
+// ------------------------------------------------------------------ BLAKE3 Helpers
 
 fn blake2b_var(data: &[u8], out: &mut [u8]) {
-    let mut hasher = Blake2bVar::new(out.len()).expect("valid blake2b output size");
+    let mut hasher = blake3::Hasher::new();
     hasher.update(data);
-    hasher.finalize_variable(out).expect("blake2b finalize");
+    hasher.finalize_xof().fill(out);
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

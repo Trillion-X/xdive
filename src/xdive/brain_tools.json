@@ -40,6 +40,8 @@
     },
     "screens": {
       "files": [
+        "what-this-tool-does-and-how-to-run-it.json",
+        "read-data/screen-flows/*",
         "show/built/screen-layer-host.html",
         "show/built/screen-layer-host.js",
         "show/built/screen-layer-host.css",
@@ -48,7 +50,9 @@
         "show/built/coordinator-desk.css",
         "show/placeable-surface-host/PlaceableSurfaceHost.tsx",
         "show/a2ui-messages.mjs",
+        "show/a2ui.ts",
         "show/load-screen.mjs",
+        "show/project-pages.mjs",
         "show/saved-screen.mjs",
         "kits/screens.json"
       ]
@@ -64,24 +68,25 @@
         "read-data/declared-props.json"
       ]
     },
-    "share-anything": {
+    "share-live-screens-and-surfaces": {
+      "from": "registry",
       "files": [
-        "do-work/share-anything.mjs",
-        "do-work/end-shares-whose-condition-failed.mjs",
-        "do-work/share_runtime.py",
-        "do-work/surface_coords.py",
-        "do-work/surface_coords.mjs",
-        "do-work/surface_room.mjs",
-        "do-work/signal_server.mjs",
         "do-work/capture_bridge.py",
-        "do-work/python/share_anything/*.py",
-        "read-data/share-anything.json",
-        "read-data/share-label.mjs",
+        "do-work/e2ee_crypto.mjs",
+        "do-work/reachability_ladder.mjs",
+        "do-work/sframe_worker.mjs",
+        "do-work/signal_server.mjs",
+        "do-work/surface_coords.mjs",
+        "do-work/surface_coords.py",
+        "do-work/surface_room.mjs",
+        "do-work/turn_credentials.mjs",
+        "read-data/share-transports.json",
         "read-data/surface-policies.json",
-        "read-data/party-policies.json",
-        "read-data/drop-channels.json",
         "show/viewer.html",
-        "kits/*.json",
+        "show/viewer.js",
+        "deploy/Caddyfile",
+        "deploy/eturnal.yml",
+        "part.json",
         "what-this-tool-does-and-how-to-run-it.json"
       ]
     },
@@ -446,6 +451,14 @@
     "quote-untrusted-words": {
       "files": [
         "read-data/*.mjs"
+      ]
+    },
+    "bootstrap-a-workspace-in-one-step": {
+      "files": [
+        "read-data/bootstrap-manifest.json",
+        "read-data/ai-clients.json",
+        "read-data/dmg-window-layout.json",
+        "what-this-tool-does-and-how-to-run-it.json"
       ]
     }
   }

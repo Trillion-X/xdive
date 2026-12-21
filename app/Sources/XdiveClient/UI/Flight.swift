@@ -55,17 +55,143 @@ public struct Flight: Equatable, Sendable {
         return (point(e), tilt, 1 + 0.12 * w)
     }
 
-    /// Trail samples behind the Drop: (point, diameter, opacity), newest first.
-    public func trail(at time: Double) -> [(CGPoint, CGFloat, Double)] {
-        guard !finished(at: time) else { return [] }
-        var out: [(CGPoint, CGFloat, Double)] = []
-        let n = Theme.Buddy.trailSamples
-        for i in 1...n {
-            let t = time - Double(i) * Theme.Buddy.trailStep
-            guard t > startTime else { break }
-            let k = Double(i - 1) / Double(n - 1)
-            out.append((point(Self.easeInOutCubic(progress(at: t))), CGFloat(7 - 6 * k), 0.45 * (1 - k)))
+    /// Subtle, crisp cursor press scale bounce on click arrival (`1.0 -> 0.86 -> 1.0`).
+    /// Replaces the retired legacy red water-droplet ripple ring with tactile pointer feedback.
+    public static let clickPressDuration: Double = 0.22
+
+    public static func clickPressScale(
+        elapsed: Double,
+        duration: Double = clickPressDuration,
+        reduceMotion: Bool = Theme.Motion.reduce
+    ) -> CGFloat {
+        guard !reduceMotion,
+              elapsed.isFinite,
+              duration.isFinite,
+              duration > 0,
+              elapsed >= 0,
+              elapsed < duration else {
+            return 1.0
         }
-        return out
+        let u = elapsed / duration
+        // Fast crisp press down over the first 30%, smooth spring release over the remaining 70%.
+        let shaped: Double
+        if u < 0.30 {
+            shaped = u / 0.30
+        } else {
+            let release = (u - 0.30) / 0.70
+            shaped = 1.0 - easeInOutCubic(release)
+        }
+        return CGFloat(1.0 - 0.14 * shaped)
+    }
+}
+
+/// Persistent smooth-gliding state for one on-screen multiplayer cursor.
+/// Glides smoothly to target coordinates via cubic Bezier / critically-damped interpolation,
+/// performs a crisp pointer press bounce on click arrival, and stays visibly parked on screen.
+public struct CursorGlideState: Equatable, Sendable {
+    public var current: CGPoint
+    public var target: CGPoint
+    public var velocity: CGPoint = .zero
+    public var flight: Flight?
+    public var triggerPressOnArrival: Bool = false
+    public var pressStart: Double?
+
+    public init(initialPoint: CGPoint) {
+        self.current = initialPoint
+        self.target = initialPoint
+    }
+
+    /// Starts a smooth glide toward `destination`, parking permanently at `destination` upon arrival.
+    public mutating func glide(
+        to destination: CGPoint,
+        at time: Double,
+        triggerPressOnArrival: Bool = false,
+        reduceMotion: Bool = Theme.Motion.reduce
+    ) {
+        guard destination.x.isFinite, destination.y.isFinite else { return }
+        target = destination
+        let dist = hypot(destination.x - current.x, destination.y - current.y)
+        if reduceMotion || dist < 1.5 {
+            current = destination
+            velocity = .zero
+            flight = nil
+            self.triggerPressOnArrival = false
+            if triggerPressOnArrival {
+                pressStart = time
+            }
+            return
+        }
+        self.triggerPressOnArrival = triggerPressOnArrival
+        velocity = .zero
+        flight = Flight.plan(from: current, to: destination, at: time)
+    }
+
+    /// Triggers an immediate crisp pointer press scale bounce at the cursor's current location.
+    public mutating func triggerPress(at time: Double) {
+        pressStart = time
+    }
+
+    /// Advances the cursor glide & click press bounce by `dt` seconds at `time`.
+    /// Returns the rendered point, pointer press scale, and whether another animation frame is needed.
+    public mutating func advance(
+        dt: Double,
+        now time: Double,
+        reduceMotion: Bool = Theme.Motion.reduce
+    ) -> (point: CGPoint, pressScale: CGFloat, animating: Bool) {
+        var animating = false
+
+        if let f = flight {
+            let pz = f.pose(at: time)
+            current = pz.point
+            if f.finished(at: time) {
+                current = f.end
+                target = f.end
+                flight = nil
+                velocity = .zero
+                if triggerPressOnArrival {
+                    triggerPressOnArrival = false
+                    pressStart = time
+                    animating = !reduceMotion
+                }
+            } else {
+                animating = true
+            }
+        } else {
+            let dx = target.x - current.x
+            let dy = target.y - current.y
+            let dist = hypot(dx, dy)
+            if dist > 0.35 {
+                if reduceMotion || dt <= 0 || !dt.isFinite {
+                    current = target
+                    velocity = .zero
+                } else {
+                    let step = min(0.05, dt)
+                    let k = 180.0
+                    let damp = 2.0 * sqrt(k) * 0.92
+                    let ax = k * Double(dx) - damp * Double(velocity.x)
+                    let ay = k * Double(dy) - damp * Double(velocity.y)
+                    velocity = CGPoint(x: Double(velocity.x) + ax * step, y: Double(velocity.y) + ay * step)
+                    current = CGPoint(x: Double(current.x) + Double(velocity.x) * step, y: Double(current.y) + Double(velocity.y) * step)
+                    animating = true
+                }
+            } else if dist > 0 {
+                current = target
+                velocity = .zero
+            }
+        }
+
+        var scale: CGFloat = 1.0
+        if let start = pressStart {
+            let elapsed = time - start
+            if elapsed >= Flight.clickPressDuration || reduceMotion {
+                pressStart = nil
+                scale = 1.0
+            } else {
+                scale = Flight.clickPressScale(elapsed: elapsed, reduceMotion: reduceMotion)
+                animating = true
+            }
+        }
+
+        return (current, scale, animating)
     }
 }

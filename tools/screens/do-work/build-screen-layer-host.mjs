@@ -280,30 +280,22 @@ export async function buildCoordinatorDesk() {
 export async function buildScreenLayerHost() {
   mkdirSync(OUT_DIR, { recursive: true });
   const uiCatalog = generateUiCatalog();
-  const esbuildBin = resolveEsbuildBin();
+  const esbuild = loadEsbuildApi();
   const nodePaths = candidateNodeModulesDirs();
 
-  execFileSync(
-    esbuildBin,
-    [
-      ENTRY_TS,
-      '--bundle',
-      '--format=iife',
-      '--platform=browser',
-      '--target=es2022',
-      '--jsx=automatic',
-      '--define:process.env.NODE_ENV="production"',
-      '--minify',
-      `--outfile=${OUT_JS}`,
-    ],
-    {
-      stdio: 'inherit',
-      env: {
-        ...process.env,
-        NODE_PATH: nodePaths.join(':'),
-      },
-    },
-  );
+  await esbuild.build({
+    entryPoints: [ENTRY_TS],
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: 'es2022',
+    jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    minify: true,
+    outfile: OUT_JS,
+    nodePaths,
+    plugins: [makeCoordinatorDeskPlugin()],
+  });
 
   // Compose built CSS directly from canonical tools/screen-look tokens + component stylesheet.
   const tokenCss = buildOverlayThemeStylesheet();

@@ -1,0 +1,1273 @@
+{
+  "_what": "Open-DATA viral sticker packs (Y2K Chrome 3D + Unhinged Meme Cutouts). Pure 512x512 alpha=0 PNG files served cleanly via /api/stickers/asset/<pack>/<file> and bundled in Resources/Stickers/.",
+  "schema": "trillion.sticker-catalog.v2",
+  "pack_id": "viral-stickers-v2",
+  "packs": [
+    {
+      "pack_id": "y2k-chrome-3d",
+      "name": "Y2K Chrome & Glossy 3D",
+      "short_label": "Y2K 3D",
+      "description": "24 hyper-glossy Y2K 3D chrome, holographic, and iridescent floating object cutouts with pure alpha=0 transparency.",
+      "media_kind": "sticker",
+      "count": 24
+    },
+    {
+      "pack_id": "unhinged-meme-stickers",
+      "name": "Unhinged Meme Cutouts",
+      "short_label": "Unhinged",
+      "description": "24 chaotic internet-culture die-cut vinyl reaction stickers with crisp white borders on pure alpha=0 backgrounds.",
+      "media_kind": "meme",
+      "count": 24
+    }
+  ],
+  "count": 48,
+  "stickers": [
+    {
+      "id": "y2k-chrome-3d:y2k-soap-bubble",
+      "slug": "y2k-soap-bubble",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Iridescent Bubble",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "bubble",
+        "iridescent",
+        "y2k",
+        "glossy",
+        "soap"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-soap-bubble.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-jellyfish",
+      "slug": "y2k-jellyfish",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Holo Jellyfish",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "jellyfish",
+        "holographic",
+        "glass",
+        "ocean",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-jellyfish.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-jellyfish.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-balloon-dog",
+      "slug": "y2k-balloon-dog",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Pink Balloon Dog",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "balloon",
+        "dog",
+        "pink",
+        "glossy",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-balloon-dog.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-balloon-dog.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-glossy-lips",
+      "slug": "y2k-glossy-lips",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Glossy Lips",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "lips",
+        "kiss",
+        "coral",
+        "glossy",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-glossy-lips.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-glossy-lips.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-vinyl-bow",
+      "slug": "y2k-vinyl-bow",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Vinyl Ribbon Bow",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "bow",
+        "ribbon",
+        "pink",
+        "vinyl",
+        "coquette"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-vinyl-bow.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-vinyl-bow.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-chrome-daisy",
+      "slug": "y2k-chrome-daisy",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Chrome Smiley Daisy",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "daisy",
+        "flower",
+        "smiley",
+        "chrome",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-chrome-daisy.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-daisy.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-disco-heart",
+      "slug": "y2k-disco-heart",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Disco Ball Heart",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "disco",
+        "heart",
+        "pink",
+        "mirror",
+        "party"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-disco-heart.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-disco-heart.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-marble-bust",
+      "slug": "y2k-marble-bust",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Holo Marble Bust",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "statue",
+        "bust",
+        "marble",
+        "vaporwave",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-marble-bust.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-marble-bust.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-therapist-phone",
+      "slug": "y2k-therapist-phone",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Therapist Phone",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "phone",
+        "retro",
+        "therapist",
+        "pink",
+        "y2k",
+        "meme"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-therapist-phone.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-therapist-phone.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-chrome-star",
+      "slug": "y2k-chrome-star",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Chrome 5-Star",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "star",
+        "chrome",
+        "iridescent",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-chrome-star.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-star.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-crystal-butterfly",
+      "slug": "y2k-crystal-butterfly",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Crystal Butterfly",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "butterfly",
+        "crystal",
+        "holographic",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-crystal-butterfly.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-crystal-butterfly.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-chrome-cherries",
+      "slug": "y2k-chrome-cherries",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Chrome Cherries",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "cherries",
+        "cherry",
+        "red",
+        "chrome",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-chrome-cherries.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-cherries.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-puffy-heart",
+      "slug": "y2k-puffy-heart",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Puffy Pink Heart",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "heart",
+        "pink",
+        "puffy",
+        "love",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-puffy-heart.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-puffy-heart.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-holo-music-note",
+      "slug": "y2k-holo-music-note",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Holo Music Note",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "music",
+        "note",
+        "holographic",
+        "audio",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-holo-music-note.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-holo-music-note.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-chrome-headphones",
+      "slug": "y2k-chrome-headphones",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Chrome Headphones",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "headphones",
+        "music",
+        "chrome",
+        "silver",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-chrome-headphones.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-headphones.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-rainbow-cd",
+      "slug": "y2k-rainbow-cd",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Iridescent CD",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "cd",
+        "disc",
+        "rainbow",
+        "retro",
+        "music",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-rainbow-cd.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-rainbow-cd.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-chrome-lightning",
+      "slug": "y2k-chrome-lightning",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Chrome Lightning",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "lightning",
+        "bolt",
+        "chrome",
+        "energy",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-chrome-lightning.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-lightning.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-melting-smiley",
+      "slug": "y2k-melting-smiley",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Melting Smiley",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "smiley",
+        "melting",
+        "chrome",
+        "yellow",
+        "trippy"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-melting-smiley.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-melting-smiley.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-lava-lamp",
+      "slug": "y2k-lava-lamp",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Pink Lava Lamp",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "lava",
+        "lamp",
+        "pink",
+        "retro",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-lava-lamp.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-lava-lamp.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-holo-dice",
+      "slug": "y2k-holo-dice",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Holo Fuzzy Dice",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "dice",
+        "luck",
+        "holographic",
+        "pink",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-holo-dice.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-holo-dice.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-chrome-wings",
+      "slug": "y2k-chrome-wings",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Chrome Angel Wings",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "wings",
+        "angel",
+        "chrome",
+        "silver",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-chrome-wings.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-wings.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-sparkle-star",
+      "slug": "y2k-sparkle-star",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Iridescent Sparkle",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "sparkle",
+        "star",
+        "4-point",
+        "iridescent",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-sparkle-star.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-sparkle-star.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-chrome-strawberry",
+      "slug": "y2k-chrome-strawberry",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Chrome Strawberry",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "strawberry",
+        "chrome",
+        "drizzle",
+        "red",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-chrome-strawberry.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-strawberry.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "y2k-chrome-3d:y2k-chrome-cursor",
+      "slug": "y2k-chrome-cursor",
+      "pack_id": "y2k-chrome-3d",
+      "label": "Chrome Pixel Cursor",
+      "category": "y2k-chrome-3d",
+      "tags": [
+        "cursor",
+        "arrow",
+        "pixel",
+        "chrome",
+        "retro",
+        "y2k"
+      ],
+      "media_kind": "sticker",
+      "animated": false,
+      "file": "y2k-chrome-3d/y2k-chrome-cursor.png",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-cursor.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-knife-chick",
+      "slug": "meme-knife-chick",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "Plush Chick Knife",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "chick",
+        "duck",
+        "knife",
+        "plush",
+        "chaos",
+        "threat"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-knife-chick.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-knife-chick.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-goofy-chihuahua",
+      "slug": "meme-goofy-chihuahua",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "Goofy Chihuahua",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "chihuahua",
+        "dog",
+        "teeth",
+        "awkward",
+        "grin"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-goofy-chihuahua.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-goofy-chihuahua.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-need-this-brain",
+      "slug": "meme-need-this-brain",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "I Think You Need This",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "brain",
+        "stickman",
+        "smart",
+        "roast",
+        "meme"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-need-this-brain.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-need-this-brain.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-skill-issue-cat",
+      "slug": "meme-skill-issue-cat",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "Skill Issue Cat",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "skill issue",
+        "cat",
+        "doodle",
+        "sign",
+        "roast"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-skill-issue-cat.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-skill-issue-cat.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-bs-repellent",
+      "slug": "meme-bs-repellent",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "BS Repellent",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "bs",
+        "repellent",
+        "spray",
+        "extra strength",
+        "sarcasm"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-bs-repellent.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-bs-repellent.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-admit-one-chaos",
+      "slug": "meme-admit-one-chaos",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "Admit One: Chaos",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "chaos",
+        "ticket",
+        "admit one",
+        "vintage"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-admit-one-chaos.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-admit-one-chaos.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-excujme-cat",
+      "slug": "meme-excujme-cat",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "EXCUJME? Cat",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "excujme",
+        "cat",
+        "squint",
+        "judgmental",
+        "confused"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-excujme-cat.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-excujme-cat.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-peace-hamster",
+      "slug": "meme-peace-hamster",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "Peace Sign Hamster",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "hamster",
+        "peace",
+        "cute",
+        "sparkle",
+        "wholesome"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-peace-hamster.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-peace-hamster.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-sass-goose-no",
+      "slug": "meme-sass-goose-no",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "NO. Goose",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "no",
+        "goose",
+        "sassy",
+        "glare",
+        "refuse"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-sass-goose-no.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-sass-goose-no.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-my-code-raccoon",
+      "slug": "meme-my-code-raccoon",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "MY CODE Raccoon",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "my code",
+        "raccoon",
+        "laptop",
+        "dev",
+        "coding"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-my-code-raccoon.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-my-code-raccoon.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-im-fine-kitten",
+      "slug": "meme-im-fine-kitten",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "I'M FINE Kitten",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "im fine",
+        "crying",
+        "kitten",
+        "cat",
+        "thumbs up"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-im-fine-kitten.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-im-fine-kitten.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-deal-with-it-duck",
+      "slug": "meme-deal-with-it-duck",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "DEAL WITH IT Duck",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "deal with it",
+        "duck",
+        "sunglasses",
+        "cool"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-deal-with-it-duck.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-deal-with-it-duck.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-screaming-opossum",
+      "slug": "meme-screaming-opossum",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "AAAAAA Opossum",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "aaaaaa",
+        "scream",
+        "opossum",
+        "panic",
+        "chaos"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-screaming-opossum.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-screaming-opossum.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-let-him-cook",
+      "slug": "meme-let-him-cook",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "LET HIM COOK",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "let him cook",
+        "cat",
+        "chef",
+        "cooking",
+        "fire"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-let-him-cook.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-let-him-cook.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-this-is-fine-mug",
+      "slug": "meme-this-is-fine-mug",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "THIS IS FINE Mug",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "this is fine",
+        "coffee",
+        "mug",
+        "fire",
+        "calm"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-this-is-fine-mug.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-this-is-fine-mug.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-404-brain",
+      "slug": "meme-404-brain",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "404 Brain Not Found",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "404",
+        "brain",
+        "error",
+        "mac",
+        "retro",
+        "dialog"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-404-brain.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-404-brain.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-galaxy-brain",
+      "slug": "meme-galaxy-brain",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "Galaxy Brain",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "galaxy brain",
+        "genius",
+        "rainbow",
+        "enlightened"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-galaxy-brain.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-galaxy-brain.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-certified-yapper",
+      "slug": "meme-certified-yapper",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "Certified Yapper",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "certified yapper",
+        "yapper",
+        "medal",
+        "ribbon",
+        "gold"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-certified-yapper.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-certified-yapper.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-side-eye-llama",
+      "slug": "meme-side-eye-llama",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "Side-Eye Llama",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "llama",
+        "side eye",
+        "unimpressed",
+        "grass",
+        "judging"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-side-eye-llama.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-side-eye-llama.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-howdy-frog",
+      "slug": "meme-howdy-frog",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "HOWDY Frog",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "howdy",
+        "frog",
+        "cowboy",
+        "hat",
+        "greeting"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-howdy-frog.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-howdy-frog.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-touch-grass",
+      "slug": "meme-touch-grass",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "TOUCH GRASS",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "touch grass",
+        "leaf",
+        "outside",
+        "roast"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-touch-grass.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-touch-grass.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-locked-in-squirrel",
+      "slug": "meme-locked-in-squirrel",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "LOCKED IN Squirrel",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "locked in",
+        "squirrel",
+        "espresso",
+        "coffee",
+        "caffeine"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-locked-in-squirrel.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-locked-in-squirrel.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-still-waiting",
+      "slug": "meme-still-waiting",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "STILL WAITING",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "still waiting",
+        "skeleton",
+        "desk",
+        "waiting",
+        "slow"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-still-waiting.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-still-waiting.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    },
+    {
+      "id": "unhinged-meme-stickers:meme-ship-it-shiba",
+      "slug": "meme-ship-it-shiba",
+      "pack_id": "unhinged-meme-stickers",
+      "label": "SHIP IT ANYWAY",
+      "category": "unhinged-meme-stickers",
+      "tags": [
+        "ship it anyway",
+        "shiba",
+        "dog",
+        "button",
+        "launch"
+      ],
+      "media_kind": "meme",
+      "animated": false,
+      "file": "unhinged-meme-stickers/meme-ship-it-shiba.png",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-ship-it-shiba.png",
+      "mime": "image/png",
+      "transparent": true,
+      "width": 512,
+      "height": 512,
+      "default_size": {
+        "width": 168,
+        "height": 168
+      }
+    }
+  ]
+}

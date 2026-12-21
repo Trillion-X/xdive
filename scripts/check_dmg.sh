@@ -30,9 +30,23 @@ echo "== mount $DMG (read-only)"
 hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$DMG"
 trap 'hdiutil detach -quiet "$MNT" 2>/dev/null || hdiutil detach -quiet -force "$MNT" 2>/dev/null || true' EXIT INT TERM
 APP="$MNT/xdive.app"
+HELPER_APP="$MNT/Copy AI Setup Prompt.app"
+PROMPT_TXT="$MNT/AI Setup Prompt.txt"
 PY="$APP/Contents/Resources/brain/python/bin/python3"
 [ -x "$PY" ] || fail "no bundled brain at $PY"
 codesign --verify --strict --deep "$APP" || fail "the app's signature does not verify"
+
+echo "== verify Tahoe-clean 2-step DMG contents (zero .command/.sh/.webloc)"
+if find "$MNT" -maxdepth 2 \( -name '*.command' -o -name '*.sh' -o -name '*.webloc' \) | grep -q .; then
+  fail "forbidden .command/.sh/.webloc file found in mounted DMG"
+fi
+[ -d "$HELPER_APP" ] || fail "missing Step 2 helper app: Copy AI Setup Prompt.app"
+[ -f "$PROMPT_TXT" ] || fail "missing Step 2 fallback file: AI Setup Prompt.txt"
+codesign --verify --strict --deep "$HELPER_APP" || fail "Copy AI Setup Prompt.app signature does not verify"
+HELPER_PROMPT="$("$HELPER_APP/Contents/MacOS/CopySetupPromptApp" --print-prompt)"
+[ -n "$HELPER_PROMPT" ] || fail "Copy AI Setup Prompt.app returned empty prompt"
+grep -q -F "$HELPER_PROMPT" "$PROMPT_TXT" || fail "AI Setup Prompt.txt does not match Copy AI Setup Prompt.app prompt"
+echo "   2-step DMG ok (Copy AI Setup Prompt.app + AI Setup Prompt.txt verified)"
 echo "   signature ok: $(codesign -dv "$APP" 2>&1 | grep -E '^(Authority|Signature)=' | head -1)"
 echo "   runtime flags: $(codesign -dv "$APP" 2>&1 | grep -o 'flags=[^ ]*' | head -1)"
 if spctl --assess --type execute "$APP" 2>/dev/null; then

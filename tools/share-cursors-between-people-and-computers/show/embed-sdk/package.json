@@ -1,0 +1,16 @@
+{
+  "name": "@trillion/xdive-embed",
+  "version": "0.1.0",
+  "description": "Zero-dependency drop-in B2B embeddable xdive live actor overlay SDK with Tailscale P2P and optional Cloud Sync transports.",
+  "type": "module",
+  "main": "./xdive-embed.mjs",
+  "types": "./xdive-embed.d.ts",
+  "exports": {
+    ".": {
+      "types": "./xdive-embed.d.ts",
+      "import": "./xdive-embed.mjs"
+    },
+    "./examples/ethos-live-coaching": "./examples/ethos-live-coaching.mjs"
+  },
+  "dependencies": {}
+}

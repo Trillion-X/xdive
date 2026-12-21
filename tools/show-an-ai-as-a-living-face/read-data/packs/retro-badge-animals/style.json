@@ -1,0 +1,41 @@
+{
+  "id": "retro-badge-animals",
+  "name": "Retro Screenprint Critters",
+  "description": "24 front-facing mid-century vintage screenprint animal portraits with uniform black ink outlines",
+  "subtitle": "24 retro screenprint critters",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/retro-badge-animals",
+  "avatars": [
+    "avatars/alligator.png",
+    "avatars/bear.png",
+    "avatars/tiger.png",
+    "avatars/fox.png",
+    "avatars/wolf.png",
+    "avatars/pelican.png",
+    "avatars/raccoon.png",
+    "avatars/bulldog.png",
+    "avatars/owl.png",
+    "avatars/rhino.png",
+    "avatars/duck.png",
+    "avatars/frog.png",
+    "avatars/shark.png",
+    "avatars/sloth.png",
+    "avatars/eagle.png",
+    "avatars/panda.png",
+    "avatars/otter.png",
+    "avatars/moose.png",
+    "avatars/bison.png",
+    "avatars/panther.png",
+    "avatars/monkey.png",
+    "avatars/flamingo.png",
+    "avatars/toucan.png",
+    "avatars/walrus.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Retro Screenprint Critters 24-character pack, original work of Trillion-X"
+  }
+}

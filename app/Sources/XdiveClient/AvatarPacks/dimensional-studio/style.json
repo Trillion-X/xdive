@@ -1,0 +1,41 @@
+{
+  "id": "dimensional-studio",
+  "name": "Dimensional",
+  "description": "24 studio 3D portraits",
+  "subtitle": "24 studio 3D portraits",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/dimensional-studio",
+  "avatars": [
+    "avatars/coordinator.png",
+    "avatars/lisa.png",
+    "avatars/cassandra.png",
+    "avatars/jennifer.png",
+    "avatars/robbie.png",
+    "avatars/alec.png",
+    "avatars/maya.png",
+    "avatars/marcus.png",
+    "avatars/priya.png",
+    "avatars/oliver.png",
+    "avatars/sofia.png",
+    "avatars/kenji.png",
+    "avatars/amara.png",
+    "avatars/lucas.png",
+    "avatars/hana.png",
+    "avatars/tariq.png",
+    "avatars/chloe.png",
+    "avatars/devon.png",
+    "avatars/elena.png",
+    "avatars/mateo.png",
+    "avatars/zoe.png",
+    "avatars/arthur.png",
+    "avatars/nadia.png",
+    "avatars/kai.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Dimensional Studio 24-character pack, original work of Trillion-X"
+  }
+}

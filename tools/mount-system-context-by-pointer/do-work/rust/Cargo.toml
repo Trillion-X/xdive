@@ -1,0 +1,20 @@
+[package]
+name = "mount-system-context-by-pointer"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure-Rust pointer-first system-context mounting, Decide-Once BLAKE3 cache, untrusted taint guard, progressive disclosure index, and atomic harness unification"
+
+[lib]
+name = "mount_system_context_by_pointer"
+path = "src/lib.rs"
+
+[dependencies]
+blake3 = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[test]]
+name = "adversarial_gate_tests"
+path = "../../test/adversarial_gate_tests.rs"

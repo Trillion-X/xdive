@@ -162,8 +162,10 @@ export function DecisionActionCard({
   onQuickReply,
   onFocusWorker,
 }: DecisionActionCardProps) {
-  const isResolved = decision.status !== 'pending' && decision.status !== 'open';
-  const maker = decision.made_by?.trim() || 'Neon';
+  const isResolved =
+    Boolean(decision.chosen_id) ||
+    (decision.status !== 'pending' && decision.status !== 'open');
+  const maker = decision.made_by?.trim() || 'Coordinator';
   const choices = decision.choices && decision.choices.length > 0 ? decision.choices : fallbackChoices();
   const proofRefs = (decision.source_refs ?? []).filter((r) => Boolean(r.url || r.path));
   const hasExplicitOpenChoice = choices.some(isOpenChoice);
@@ -253,7 +255,7 @@ export function DecisionActionCard({
                     size="sm"
                     disabled={Boolean(choice.disabled)}
                     data-choice-id={choice.id}
-                    className="gap-1.5"
+                    className="gap-1.5 !rounded-lg"
                     onClick={() => {
                       if (openAction && openUrl) {
                         onOpenProof(decision, {
@@ -281,7 +283,7 @@ export function DecisionActionCard({
                   variant="secondary"
                   size="sm"
                   data-slot="desk-card-proof-btn"
-                  className="gap-1.5"
+                  className="gap-1.5 !rounded-lg"
                   onClick={() => onOpenProof(decision, inlineProofRef)}
                 >
                   <NamedIcon name="ExternalLink" size="xs" strokeWidth={2} aria-hidden="true" />
@@ -307,6 +309,7 @@ export function DecisionActionCard({
               aria-label={`View ${maker} surface`}
               title={`View ${maker} surface`}
               data-slot="desk-card-surface-btn"
+              className="!rounded-lg"
               onClick={() => onFocusWorker(decision.worker_id as string)}
             >
               <Icon icon={SurfaceWindowsIcon} size="sm" strokeWidth={1.9} aria-hidden="true" />
@@ -319,6 +322,7 @@ export function DecisionActionCard({
             aria-label={`Message ${maker} about ${decision.title}`}
             title={`Message ${maker}`}
             data-slot="desk-card-reply-btn"
+            className="!rounded-lg"
             onClick={() => onQuickReply(decision)}
           >
             <NamedIcon name="MessageSquare" size="sm" strokeWidth={1.9} aria-hidden="true" />

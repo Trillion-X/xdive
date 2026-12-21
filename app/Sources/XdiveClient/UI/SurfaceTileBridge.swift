@@ -21,7 +21,7 @@ public enum WebRTCPeerSignalingState: String, Codable, Equatable, Sendable {
 }
 
 /// Host surface geometry used for pixel-locked normalized `(u, v)` -> target coordinate mapping.
-/// Mirrors `tools/share-anything/do-work/surface_coords.py#SurfaceBounds`.
+/// Mirrors `tools/share-live-screens-and-surfaces/do-work/surface_coords.py#SurfaceBounds`.
 public struct SurfaceCoordBounds: Codable, Equatable, Sendable {
     public let originX: CGFloat
     public let originY: CGFloat
@@ -243,7 +243,7 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
 // MARK: - Interactive Input Routing (Normalized `(u, v)` -> Target Coords, Zero Focus Stealing)
 
 /// Contained video rectangle inside an aspect-fit viewer container.
-/// 100% numeric parity with `tools/share-anything/do-work/surface_coords.py#ContainedRect`.
+/// 100% numeric parity with `tools/share-live-screens-and-surfaces/do-work/surface_coords.py#ContainedRect`.
 public struct SurfaceContainedRect: Equatable, Sendable {
     public let offsetX: CGFloat
     public let offsetY: CGFloat
@@ -267,7 +267,7 @@ public struct SurfaceMappedPoint: Equatable, Sendable {
     public let insideVideo: Bool
 }
 
-/// Pure deterministic coordinate projection matching `tools/share-anything/do-work/surface_coords.py`.
+/// Pure deterministic coordinate projection matching `tools/share-live-screens-and-surfaces/do-work/surface_coords.py`.
 public enum SurfaceInputCoordMath {
     public static func clamp01(_ value: CGFloat) -> CGFloat {
         guard value.isFinite else { return 0 }
@@ -427,7 +427,7 @@ public struct SurfaceInputEvent: Equatable, Sendable {
     }
 }
 
-/// Explicit, time-bounded, revocable per-session host control approval matching `share-anything`.
+/// Explicit, time-bounded, revocable per-session host control approval matching `share-live-screens-and-surfaces`.
 public struct SurfaceInputControlApproval: Equatable, Sendable {
     public let actorID: String
     public let approvedBy: String
@@ -613,7 +613,7 @@ public final class SurfaceInputRouter: @unchecked Sendable {
             throw SurfaceInputAccessError.unsupportedInputTarget(providerID: tile.providerID)
         }
 
-        // Fail-closed ACL check mirroring `share-anything/do-work/capture_bridge.py#evaluate_acl`
+        // Fail-closed ACL check mirroring `share-live-screens-and-surfaces/do-work/capture_bridge.py#evaluate_acl`
         let rank: [String: Int] = ["view": 1, "draw": 2, "control": 3]
         let peerRank = rank[peerACLMode.lowercased()] ?? 0
         let surfaceRank = rank[tile.aclMode.lowercased()] ?? 0
@@ -791,7 +791,7 @@ public protocol RemoteSurfaceSignalingTransport: Sendable {
     func sendInputEvent(signalURL: URL, roomID: String, token: String, routed: SurfaceRoutedInput) async throws
 }
 
-/// Production `URLSession` transport speaking the exact `tools/share-anything/do-work/signal_server.mjs` contract.
+/// Production `URLSession` transport speaking the exact `tools/share-live-screens-and-surfaces/do-work/signal_server.mjs` contract.
 public final class URLSessionRemoteSurfaceSignalingTransport: RemoteSurfaceSignalingTransport, @unchecked Sendable {
     private let session: URLSession
 

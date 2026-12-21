@@ -1,0 +1,849 @@
+#!/usr/bin/env node
+// tools/share-live-screens-and-surfaces/do-work/signal_server.mjs
+//
+// Stateless, zero-dependency, zero-knowledge HTTP + SSE WebRTC Signaling Room server
+// for live shared screens and surfaces.
+//
+// Security & Reliability Invariants (Phase 4D / Gates H1–H10):
+// - Default PORT=0 locally (ephemeral OS-assigned port — NEVER collides with :8788);
+//   explicit PORT=8791 (or XDIVE_SIGNAL_PORT) for managed systemd deployments.
+// - Fragment-only secrets (`/r/<room_id>#t=<cap>&k=<e2ee>`): `?token=` or `?k=` query
+//   parameters are REJECTED fail-closed with HTTP 400 `TOKEN_QUERY_FORBIDDEN`.
+// - Zero-knowledge relay: `#k` never crosses HTTP, never appears in logs, and encrypted
+//   frames / SDP DTLS fingerprint MACs (`sdp_mac`) pass through opaquely.
+// - Instant revocation (`DELETE /rooms/:id`): returns 200, emits `room.revoked`, closes
+//   all SSE streams immediately, and tombstones the room (`410 Gone` on every subsequent
+//   read/join/event/ICE request in <500 ms).
+// - Strict security headers on every response: Referrer-Policy: no-referrer,
+//   Cache-Control: no-store, X-Frame-Options: DENY, X-Content-Type-Options: nosniff,
+//   and strict Content-Security-Policy (`script-src 'self'`).
+
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_POLICIES,
+  SurfaceAccessError,
+  SurfaceRoom,
+  SurfaceValidationError,
+} from './surface_room.mjs';
+import { DEFAULT_SHARE_TRANSPORTS } from './reachability_ladder.mjs';
+import { resolveRoomIceCredentials } from './turn_credentials.mjs';
+
+const VIEWER_HTML_PATH = new URL('../show/viewer.html', import.meta.url);
+const VIEWER_JS_PATH = new URL('../show/viewer.js', import.meta.url);
+const E2EE_JS_PATH = new URL('./e2ee_crypto.mjs', import.meta.url);
+const SFRAME_WORKER_PATH = new URL('./sframe_worker.mjs', import.meta.url);
+
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
+const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+
+const STRICT_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "connect-src 'self' https: wss:",
+  "img-src 'self' blob: data:",
+  "media-src 'self' blob:",
+  "worker-src 'self' blob:",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+
+const BASE_SECURITY_HEADERS = {
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+  'x-content-type-options': 'nosniff',
+  'content-security-policy': STRICT_CSP,
+  'access-control-allow-origin': '*',
+  'access-control-allow-headers': 'content-type, authorization, x-xdive-e2ee',
+  'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+};
+
+const REVOKED_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>xdive Live Share — Ended</title>
+  <style>
+    html, body { margin:0; height:100%; background:#0b0e14; color:#f4f7fb; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif; display:grid; place-items:center; }
+    .card { padding:28px 32px; border-radius:18px; background:rgba(20,25,36,.82); border:1px solid rgba(255,255,255,.14); text-align:center; max-width:420px; }
+    h1 { margin:0 0 8px; font-size:18px; font-weight:600; }
+    p { margin:0; font-size:13px; color:rgba(244,247,251,.68); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>This share has ended</h1>
+    <p>The host stopped sharing or revoked this link.</p>
+  </div>
+</body>
+</html>`;
+
+function readBody(req, maxBytes = MAX_JSON_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new SurfaceValidationError(`request body exceeded ${maxBytes} bytes`, 'BODY_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(req) {
+  const buf = await readBody(req, MAX_JSON_BYTES);
+  if (buf.length === 0) return {};
+  try {
+    return JSON.parse(buf.toString('utf8'));
+  } catch {
+    throw new SurfaceValidationError('request body must be valid JSON', 'INVALID_JSON');
+  }
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    ...BASE_SECURITY_HEADERS,
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function sendHtml(res, status, html) {
+  res.writeHead(status, {
+    ...BASE_SECURITY_HEADERS,
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(html);
+}
+
+function sendJs(res, jsText) {
+  res.writeHead(200, {
+    ...BASE_SECURITY_HEADERS,
+    'content-type': 'application/javascript; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(jsText);
+}
+
+/**
+ * Extract capability token ONLY from Authorization: Bearer header (or JSON body fallback).
+ * Query-string tokens (`?token=`) are explicitly forbidden (Gate H4).
+ */
+function extractToken(req, body = null) {
+  const auth = req.headers.authorization || '';
+  if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim();
+  if (body && typeof body.token === 'string') return body.token.trim();
+  return '';
+}
+
+export function createSignalServer({
+  publicUrl = null,
+  policy = DEFAULT_POLICIES,
+  transports = DEFAULT_SHARE_TRANSPORTS,
+  turnServers = [],
+  extraIceServers = [],
+  turnSecret = null,
+  turnUrls = null,
+  env = process.env,
+  fetchImpl = fetch,
+  onRequestLog = null,
+  viewerHtmlProvider = () => readFileSync(VIEWER_HTML_PATH, 'utf8'),
+  viewerJsProvider = () => readFileSync(VIEWER_JS_PATH, 'utf8'),
+  e2eeJsProvider = () => readFileSync(E2EE_JS_PATH, 'utf8'),
+  sframeWorkerProvider = () => readFileSync(SFRAME_WORKER_PATH, 'utf8'),
+} = {}) {
+  /** @type {Map<string, SurfaceRoom>} */
+  const rooms = new Map();
+  /** @type {Map<string, { revoked_at: number, revoked_by: string }>} */
+  const revokedRooms = new Map();
+  /** @type {Map<string, Set<{ res: http.ServerResponse, actor_id: string, is_host: boolean, keepalive: NodeJS.Timeout }>>} */
+  const sseClients = new Map();
+
+  const maxTombstones = Number(policy?.security?.revocation_tombstone_max_entries ?? 4096);
+  const tombstoneTtlMs = Number(policy?.security?.revocation_tombstone_ttl_seconds ?? 86400) * 1000;
+
+  function pruneTombstones(nowMs = Date.now()) {
+    for (const [id, rec] of revokedRooms.entries()) {
+      if (nowMs - rec.revoked_at > tombstoneTtlMs) {
+        revokedRooms.delete(id);
+      }
+    }
+    while (revokedRooms.size > maxTombstones) {
+      const oldest = revokedRooms.keys().next().value;
+      revokedRooms.delete(oldest);
+    }
+  }
+
+  function isRoomRevoked(roomId, nowMs = Date.now()) {
+    const rec = revokedRooms.get(roomId);
+    if (!rec) return false;
+    if (nowMs - rec.revoked_at > tombstoneTtlMs) {
+      revokedRooms.delete(roomId);
+      return false;
+    }
+    return true;
+  }
+
+  function emitRoomEvent(roomId, eventName, data, { targetActorId = null, excludeActorId = null } = {}) {
+    const clients = sseClients.get(roomId);
+    if (!clients || clients.size === 0) return 0;
+    const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+    let delivered = 0;
+    for (const client of [...clients]) {
+      if (targetActorId && client.actor_id !== targetActorId) continue;
+      if (excludeActorId && client.actor_id === excludeActorId) continue;
+      try {
+        client.res.write(payload);
+        delivered += 1;
+      } catch {
+        clearInterval(client.keepalive);
+        clients.delete(client);
+      }
+    }
+    return delivered;
+  }
+
+  function revokeRoomById(roomId, { revokedBy = 'host', nowMs = Date.now() } = {}) {
+    const room = rooms.get(roomId);
+    if (!room) return null;
+    const revInfo = {
+      room_id: roomId,
+      revoked: true,
+      revoked_at: nowMs,
+      revoked_by: revokedBy,
+      reason: 'host_stopped',
+    };
+    // Broadcast room.revoked and close every open SSE stream immediately (<500 ms Gate H7)
+    emitRoomEvent(roomId, 'room.revoked', revInfo);
+    const clients = sseClients.get(roomId);
+    if (clients) {
+      for (const client of [...clients]) {
+        clearInterval(client.keepalive);
+        try {
+          client.res.end();
+        } catch {}
+      }
+      clients.clear();
+      sseClients.delete(roomId);
+    }
+    room.revoke({ revoked_by: revokedBy, now_ms: nowMs });
+    rooms.delete(roomId);
+    revokedRooms.set(roomId, { revoked_at: nowMs, revoked_by: revokedBy });
+    pruneTombstones(nowMs);
+    return revInfo;
+  }
+
+  function effectiveOrigin(req) {
+    if (publicUrl) return String(publicUrl).replace(/\/+$/g, '');
+    const proto = req.headers['x-forwarded-proto'] || 'http';
+    const host = req.headers.host || '127.0.0.1';
+    return `${proto}://${host}`;
+  }
+
+  function createRoomRecord(spec = {}, origin = 'https://join.goxdive.com') {
+    const room = new SurfaceRoom({
+      room_id: spec.room_id || `room-${crypto.randomBytes(6).toString('hex')}`,
+      host_actor: spec.host_actor || 'host',
+      host_actor_kind: spec.host_actor_kind || 'person',
+      host_computer_id: spec.host_computer_id || 'host-mac',
+      secret: spec.secret || crypto.randomBytes(32).toString('hex'),
+      transport_way: spec.transport_way || policy.default_transport_way,
+      signaling_origin: spec.signaling_origin || origin,
+      turn_servers: [...turnServers, ...(spec.turn_servers || [])],
+      extra_ice_servers: [...extraIceServers, ...(spec.extra_ice_servers || [])],
+      policy,
+    });
+    revokedRooms.delete(room.room_id);
+    rooms.set(room.room_id, room);
+    sseClients.set(room.room_id, new Set());
+    const hostMint = room.mintToken({
+      actor_id: room.host_actor,
+      actor_kind: room.host_actor_kind,
+      computer_id: room.host_computer_id,
+      acl_mode: 'control',
+      is_host: true,
+    });
+    return {
+      room,
+      host_token: hostMint.token,
+      // Zero-knowledge server: emits `#t=...` only; host appends its locally minted `&k=<e2ee_key>`
+      host_url: room.buildJoinUrl(hostMint.token, { origin: room.transport.signaling_origin, mode: 'host' }),
+    };
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const reqStart = Date.now();
+    const rawUrl = req.url || '/';
+    let loggedPath = rawUrl;
+    const logFinish = (statusCode) => {
+      if (typeof onRequestLog === 'function') {
+        // Zero-knowledge log: NEVER records Authorization headers, tokens, or #k fragments
+        onRequestLog({
+          method: req.method,
+          path: loggedPath,
+          status: statusCode,
+          duration_ms: Date.now() - reqStart,
+        });
+      }
+    };
+
+    try {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, BASE_SECURITY_HEADERS);
+        res.end();
+        logFinish(204);
+        return;
+      }
+
+      const url = new URL(rawUrl, effectiveOrigin(req));
+      const path = url.pathname;
+      loggedPath = path;
+
+      // Gate H4: Fail-closed rejection of `?token=` or `?k=` query parameters everywhere
+      if (url.searchParams.has('token') || url.searchParams.has('k')) {
+        sendJson(res, 400, {
+          error: 'capability tokens and encryption keys are forbidden in query strings; use Authorization: Bearer and URL #fragment',
+          code: 'TOKEN_QUERY_FORBIDDEN',
+        });
+        logFinish(400);
+        return;
+      }
+
+      if (req.method === 'GET' && (path === '/healthz' || path === '/health')) {
+        const addr = server.address();
+        sendJson(res, 200, {
+          ok: true,
+          schema_version: policy.schema_version,
+          default_transport_way: policy.default_transport_way,
+          rooms: rooms.size,
+          revoked_rooms: revokedRooms.size,
+          port: typeof addr === 'object' && addr ? addr.port : null,
+        });
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'GET' && path === '/policies') {
+        sendJson(res, 200, policy);
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'GET' && path === '/transports') {
+        sendJson(res, 200, transports);
+        logFinish(200);
+        return;
+      }
+
+      // Static JS assets served with strict `script-src 'self'` CSP
+      if (req.method === 'GET' && path === '/assets/viewer.js') {
+        sendJs(res, viewerJsProvider());
+        logFinish(200);
+        return;
+      }
+      if (req.method === 'GET' && path === '/assets/e2ee_crypto.mjs') {
+        sendJs(res, e2eeJsProvider());
+        logFinish(200);
+        return;
+      }
+      if (req.method === 'GET' && path === '/assets/sframe_worker.mjs') {
+        sendJs(res, sframeWorkerProvider());
+        logFinish(200);
+        return;
+      }
+
+      // Fragment-based viewer route: GET /r/:roomId
+      const shortRoomMatch = path.match(/^\/r\/([^/]+)$/);
+      if (req.method === 'GET' && shortRoomMatch) {
+        const roomId = decodeURIComponent(shortRoomMatch[1]);
+        if (isRoomRevoked(roomId)) {
+          const accept = String(req.headers.accept || '');
+          if (accept.includes('application/json')) {
+            sendJson(res, 410, { error: 'This share has ended', code: 'ROOM_REVOKED', room_id: roomId });
+          } else {
+            sendHtml(res, 410, REVOKED_HTML);
+          }
+          logFinish(410);
+          return;
+        }
+        sendHtml(res, 200, viewerHtmlProvider());
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'GET' && (path === '/' || path === '/viewer' || path === '/host')) {
+        sendHtml(res, 200, viewerHtmlProvider());
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'POST' && path === '/rooms') {
+        const body = await readJson(req);
+        const created = createRoomRecord(body, effectiveOrigin(req));
+        const invites = {};
+        if (Array.isArray(body.invites)) {
+          for (const inv of body.invites) {
+            const minted = created.room.mintToken(inv);
+            invites[minted.claims.actor_id] = {
+              token: minted.token,
+              acl_mode: minted.claims.acl_mode,
+              join_url: created.room.buildJoinUrl(minted.token, { origin: created.room.transport.signaling_origin }),
+            };
+          }
+        }
+        sendJson(res, 201, {
+          room_id: created.room.room_id,
+          host_actor: created.room.host_actor,
+          host_token: created.host_token,
+          host_url: created.host_url,
+          reach_scope: created.room.reach_scope,
+          allow_default_copy_link: created.room.allow_default_copy_link,
+          transport: created.room.transport,
+          invites,
+        });
+        logFinish(201);
+        return;
+      }
+
+      // Gate H7: DELETE /rooms/:id — instant host revocation & 410 Gone tombstone
+      const roomRootMatch = path.match(/^\/rooms\/([^/]+)$/);
+      if (req.method === 'DELETE' && roomRootMatch) {
+        const roomId = decodeURIComponent(roomRootMatch[1]);
+        if (isRoomRevoked(roomId)) {
+          sendJson(res, 410, { error: 'This share has ended', code: 'ROOM_REVOKED', room_id: roomId });
+          logFinish(410);
+          return;
+        }
+        const room = rooms.get(roomId);
+        if (!room) {
+          sendJson(res, 404, { error: `room ${roomId} not found`, code: 'ROOM_NOT_FOUND' });
+          logFinish(404);
+          return;
+        }
+        const token = extractToken(req);
+        const claims = room.verifyToken(token);
+        if (!claims.is_host && claims.actor_id !== room.host_actor) {
+          throw new SurfaceAccessError('only the room host may stop and revoke the room', 'ACL_HOST_REQUIRED');
+        }
+        const revoked = revokeRoomById(roomId, { revokedBy: claims.actor_id });
+        sendJson(res, 200, { ok: true, ...revoked });
+        logFinish(200);
+        return;
+      }
+
+      const match = path.match(/^\/rooms\/([^/]+)\/(.+)$/);
+      if (!match) {
+        sendJson(res, 404, { error: 'not found' });
+        logFinish(404);
+        return;
+      }
+      const roomId = decodeURIComponent(match[1]);
+      const subPath = match[2];
+
+      if (isRoomRevoked(roomId)) {
+        sendJson(res, 410, { error: 'This share has ended', code: 'ROOM_REVOKED', room_id: roomId });
+        logFinish(410);
+        return;
+      }
+
+      const room = rooms.get(roomId);
+      if (!room) {
+        sendJson(res, 404, { error: `room ${roomId} not found`, code: 'ROOM_NOT_FOUND' });
+        logFinish(404);
+        return;
+      }
+
+      // SSE room event stream: GET /rooms/:id/events (Authorization: Bearer ONLY)
+      if (req.method === 'GET' && subPath === 'events') {
+        const token = extractToken(req);
+        const claims = room.verifyToken(token);
+        res.writeHead(200, {
+          ...BASE_SECURITY_HEADERS,
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+        });
+        const set = sseClients.get(roomId);
+        const client = {
+          res,
+          actor_id: claims.actor_id,
+          is_host: claims.is_host || claims.actor_id === room.host_actor,
+          keepalive: null,
+        };
+        set.add(client);
+        res.write(`event: room.snapshot\ndata: ${JSON.stringify(room.getSnapshotFor(claims))}\n\n`);
+        client.keepalive = setInterval(() => {
+          try {
+            res.write(': keepalive\n\n');
+          } catch {
+            clearInterval(client.keepalive);
+            set.delete(client);
+          }
+        }, 15000);
+        req.on('close', () => {
+          clearInterval(client.keepalive);
+          set.delete(client);
+        });
+        logFinish(200);
+        return;
+      }
+
+      // Ephemeral 600s ICE / TURN credentials: GET /rooms/:id/ice-credentials
+      if (req.method === 'GET' && subPath === 'ice-credentials') {
+        const token = extractToken(req);
+        const claims = room.verifyToken(token);
+        const creds = await resolveRoomIceCredentials({
+          roomId,
+          actorId: claims.actor_id,
+          profileId: room.transport.ice_profile_ref || 'managed_goxdive_ice',
+          transports,
+          env,
+          turnSecret,
+          turnUrls,
+          extraIceServers,
+          fetchImpl,
+        });
+        sendJson(res, 200, { ok: true, ...creds });
+        logFinish(200);
+        return;
+      }
+
+      // Room snapshot: GET /rooms/:id/snapshot (merged from share-anything)
+      if (req.method === 'GET' && subPath === 'snapshot') {
+        const token = extractToken(req);
+        const claims = room.verifyToken(token);
+        sendJson(res, 200, { ok: true, snapshot: room.getSnapshotFor(claims) });
+        logFinish(200);
+        return;
+      }
+
+      // Latest frame GET /rooms/:id/frames/:surfaceId (Authorization: Bearer ONLY)
+      const frameMatch = subPath.match(/^frames\/([^/]+)$/);
+      if (req.method === 'GET' && frameMatch) {
+        const surfaceId = decodeURIComponent(frameMatch[1]);
+        const token = extractToken(req);
+        room.verifyToken(token, { surface_id: surfaceId });
+        const frame = room.latest_frames.get(surfaceId);
+        if (!frame) {
+          sendJson(res, 404, { error: 'no frame yet for surface', surface_id: surfaceId });
+          logFinish(404);
+          return;
+        }
+        if (frame.encrypted && frame.envelope) {
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              encrypted: true,
+              surface_id: surfaceId,
+              seq: frame.seq,
+              updated_at: frame.updated_at,
+              envelope: frame.envelope,
+            },
+            { 'x-surface-seq': String(frame.seq), 'x-xdive-e2ee': 'A256GCM' },
+          );
+          logFinish(200);
+          return;
+        }
+        res.writeHead(200, {
+          ...BASE_SECURITY_HEADERS,
+          'content-type': frame.content_type,
+          'cache-control': 'no-store',
+          'x-surface-seq': String(frame.seq),
+        });
+        res.end(frame.bytes);
+        logFinish(200);
+        return;
+      }
+
+      // Frame upload POST /rooms/:id/frames/:surfaceId (raw JPEG/PNG, base64 JSON, or AES-256-GCM envelope)
+      if (req.method === 'POST' && frameMatch) {
+        const surfaceId = decodeURIComponent(frameMatch[1]);
+        const ct = String(req.headers['content-type'] || '').toLowerCase();
+        let token = extractToken(req);
+        let bytes;
+        let frameType = 'image/jpeg';
+        let encrypted = false;
+        let envelope = null;
+        if (ct.includes('application/json') || ct.includes('application/vnd.xdive.e2ee-frame+json')) {
+          const body = await readJson(req);
+          token = token || body.token || '';
+          if (body.encrypted && body.envelope && typeof body.envelope === 'object') {
+            encrypted = true;
+            envelope = body.envelope;
+            frameType = 'application/vnd.xdive.e2ee-frame+json';
+            bytes = Buffer.from(JSON.stringify(body.envelope), 'utf8');
+          } else {
+            frameType = body.content_type || 'image/jpeg';
+            bytes = Buffer.from(String(body.data_b64 || ''), 'base64');
+          }
+        } else {
+          frameType = ct.split(';')[0] || 'image/jpeg';
+          encrypted = String(req.headers['x-xdive-e2ee'] || '').length > 0;
+          bytes = await readBody(req, MAX_FRAME_BYTES);
+        }
+        const meta = room.putFrame(token, surfaceId, bytes, { content_type: frameType, encrypted, envelope });
+        emitRoomEvent(roomId, 'frame.updated', meta);
+        sendJson(res, 200, meta);
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'POST' && subPath === 'invite') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const claims = room.verifyToken(token);
+        if (!claims.is_host && claims.actor_id !== room.host_actor) {
+          throw new SurfaceAccessError('only the room host can mint invite links', 'ACL_HOST_REQUIRED');
+        }
+        const minted = room.mintToken(body);
+        const join_url = room.buildJoinUrl(minted.token, { origin: effectiveOrigin(req) });
+        sendJson(res, 201, {
+          room_id: roomId,
+          token: minted.token,
+          claims: minted.claims,
+          join_url,
+        });
+        logFinish(201);
+        return;
+      }
+
+      if (req.method === 'POST' && subPath === 'join') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const joined = room.joinPeer(token);
+        emitRoomEvent(roomId, 'peer.joined', { peer: joined.peer }, { excludeActorId: joined.peer.actor_id });
+        sendJson(res, 200, {
+          ok: true,
+          peer: joined.peer,
+          snapshot: joined.snapshot,
+        });
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'POST' && subPath === 'surfaces') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const surface = room.publishSurface(token, body);
+        emitRoomEvent(roomId, 'surface.published', { surface });
+        sendJson(res, 201, { ok: true, surface });
+        logFinish(201);
+        return;
+      }
+
+      const deleteSurfaceMatch = subPath.match(/^surfaces\/([^/]+)$/);
+      if (req.method === 'DELETE' && deleteSurfaceMatch) {
+        const surfaceId = decodeURIComponent(deleteSurfaceMatch[1]);
+        const token = extractToken(req);
+        const removed = room.removeSurface(token, surfaceId);
+        if (removed) emitRoomEvent(roomId, 'surface.removed', { surface_id: surfaceId });
+        sendJson(res, 200, { ok: true, removed, surface_id: surfaceId });
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'POST' && subPath === 'switch') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const switched = room.switchSurface(token, body.surface_id, {
+          broadcast_room: Boolean(body.broadcast_room),
+        });
+        emitRoomEvent(roomId, 'surface.switched', {
+          actor_id: switched.actor_id,
+          surface_id: switched.surface_id,
+          broadcast_room: Boolean(body.broadcast_room),
+        });
+        sendJson(res, 200, { ok: true, ...switched });
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'POST' && (subPath === 'offer' || subPath === 'answer' || subPath === 'ice')) {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const claims = room.verifyToken(token);
+        const targetActorId = body.to_actor || null;
+        const payload = {
+          room_id: roomId,
+          from_actor: claims.actor_id,
+          to_actor: targetActorId,
+          surface_id: body.surface_id || room.active_surface_id,
+          sdp: body.sdp,
+          sdp_mac: body.sdp_mac || null,
+          e2ee_suite: body.e2ee_suite || null,
+          candidate: body.candidate,
+          ts: Date.now(),
+        };
+        const delivered = emitRoomEvent(roomId, `webrtc.${subPath}`, payload, {
+          targetActorId,
+          excludeActorId: targetActorId ? null : claims.actor_id,
+        });
+        sendJson(res, 200, { ok: true, signal: subPath, delivered });
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'POST' && subPath === 'draw') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const enriched = room.applyOverlayEvent(token, body);
+        emitRoomEvent(roomId, 'overlay.event', enriched);
+        sendJson(res, 200, { ok: true, event: enriched });
+        logFinish(200);
+        return;
+      }
+
+      // Remote interactive input: POST /rooms/:id/input (merged from share-anything)
+      if (req.method === 'POST' && subPath === 'input') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const routed = room.applyInputEvent(token, body);
+        const delivered = emitRoomEvent(roomId, 'input.event', routed, {
+          targetActorId: routed.target_actor_id || room.host_actor,
+        });
+        sendJson(res, 200, { ok: true, event: routed, delivered });
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'POST' && subPath === 'acl') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const updated = room.updatePeerAcl(token, body);
+        emitRoomEvent(roomId, 'acl.updated', updated);
+        sendJson(res, 200, { ok: true, ...updated });
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'POST' && subPath === 'layer-visibility') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const updated = room.setLayerVisibility(token, body);
+        emitRoomEvent(roomId, 'layer.visibility', updated);
+        sendJson(res, 200, { ok: true, ...updated });
+        logFinish(200);
+        return;
+      }
+
+      sendJson(res, 404, { error: `unknown room endpoint: ${subPath}` });
+      logFinish(404);
+    } catch (err) {
+      if (err instanceof SurfaceAccessError) {
+        const code = err.code === 'ROOM_REVOKED' ? 410 : 403;
+        sendJson(res, code, { error: err.message, code: err.code });
+        logFinish(code);
+        return;
+      }
+      if (err instanceof SurfaceValidationError) {
+        sendJson(res, 400, { error: err.message, code: err.code });
+        logFinish(400);
+        return;
+      }
+      sendJson(res, 500, { error: err?.message || 'internal error', code: 'INTERNAL_ERROR' });
+      logFinish(500);
+    }
+  });
+
+  return {
+    server,
+    rooms,
+    revokedRooms,
+    sseClients,
+    createRoom: createRoomRecord,
+    revokeRoom: revokeRoomById,
+    async listen({ host = '127.0.0.1', port = 0 } = {}) {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, host, () => {
+          server.removeListener('error', reject);
+          resolve();
+        });
+      });
+      const addr = server.address();
+      return {
+        host: addr.address,
+        port: addr.port,
+        url: publicUrl || `http://${addr.address === '0.0.0.0' ? '127.0.0.1' : addr.address}:${addr.port}`,
+      };
+    },
+    async close() {
+      for (const set of sseClients.values()) {
+        for (const client of set) {
+          clearInterval(client.keepalive);
+          try {
+            client.res.end();
+          } catch {}
+        }
+        set.clear();
+      }
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+export async function runCLI(argv = process.argv.slice(2)) {
+  const arg = (flag, fallback = null) => {
+    const idx = argv.indexOf(flag);
+    return idx >= 0 && idx + 1 < argv.length ? argv[idx + 1] : fallback;
+  };
+  const host = arg('--host', process.env.XDIVE_SIGNAL_HOST || '127.0.0.1');
+  // Default PORT=0 locally (never collides with :8788); managed systemd sets XDIVE_SIGNAL_PORT=8791 or PORT=8791
+  const defaultPort = process.env.XDIVE_SIGNAL_PORT ?? process.env.PORT ?? '0';
+  const port = Number(arg('--port', defaultPort));
+  const publicUrl = arg('--public-url', process.env.XDIVE_SIGNAL_PUBLIC_URL || null);
+  const createRoomFlag = argv.includes('--create-room');
+  const hostActor = arg('--host-actor', 'host');
+  const peerActor = arg('--peer-actor', 'guest');
+  const peerAcl = arg('--peer-acl', 'draw');
+
+  const signal = createSignalServer({ publicUrl });
+  const listening = await signal.listen({ host, port });
+
+  const info = {
+    ok: true,
+    listening,
+    viewer_ui: `${listening.url}/`,
+  };
+
+  if (createRoomFlag) {
+    const created = signal.createRoom({ host_actor: hostActor, signaling_origin: listening.url }, listening.url);
+    const peerMint = created.room.mintToken({ actor_id: peerActor, acl_mode: peerAcl });
+    info.room_id = created.room.room_id;
+    info.host_token = created.host_token;
+    info.host_url = created.host_url;
+    info.peer_actor = peerActor;
+    info.peer_acl = peerAcl;
+    info.peer_token = peerMint.token;
+    info.peer_join_url = created.room.buildJoinUrl(peerMint.token, { origin: listening.url, mode: 'viewer' });
+  }
+
+  process.stdout.write(`${JSON.stringify(info, null, 2)}\n`);
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.once(sig, async () => {
+      await signal.close();
+      process.exit(0);
+    });
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  await runCLI();
+}

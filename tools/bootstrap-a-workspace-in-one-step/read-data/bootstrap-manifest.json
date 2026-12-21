@@ -1,0 +1,166 @@
+{
+  "schema": "trillion.bootstrap-manifest.v1",
+  "version": "1.0.0",
+  "_what": "Single source of truth for the AI setup prompt, CLI shim target, native 34-tool pure-Rust MCP server entry, read-only pointer context auto-discovery, DMG helper text, and web deep-links.",
+  "app": {
+    "name": "xdive",
+    "bundle_id": "ai.xdive.app",
+    "setup_url": "https://goxdive.com/setup.md",
+    "skill_url": "https://goxdive.com/skill.md",
+    "repo_url": "https://github.com/Trillion-X/xdive",
+    "releases_api_url": "https://api.github.com/repos/Trillion-X/xdive/releases/latest",
+    "dmg_download_url": "https://github.com/Trillion-X/xdive/releases/latest/download/xdive-latest-arm64.dmg",
+    "install_paths": [
+      "/Applications/xdive.app",
+      "{home}/Applications/xdive.app"
+    ],
+    "daemon_relpath": "Contents/MacOS/xdive-daemon"
+  },
+  "ai_setup_prompt": "Set up xdive from https://goxdive.com/setup.md — verify the signed app, run xdive bootstrap --apply to wire native 34-tool Rust MCP and pointer-mount my existing rules/skills without copying, launch xdive, join my screen, and say hi out loud.",
+  "cli_shim": {
+    "install_path": "{home}/.local/bin/xdive",
+    "target_candidates": [
+      "/Applications/xdive.app/Contents/MacOS/xdive-daemon",
+      "{home}/Applications/xdive.app/Contents/MacOS/xdive-daemon"
+    ],
+    "fallback_command": "xdive",
+    "mode": "0755"
+  },
+  "mcp": {
+    "server_name": "xdive",
+    "transport": "stdio",
+    "command_candidates": [
+      "/Applications/xdive.app/Contents/MacOS/xdive-daemon",
+      "{home}/Applications/xdive.app/Contents/MacOS/xdive-daemon"
+    ],
+    "fallback_command": "xdive",
+    "args": [
+      "mcp"
+    ],
+    "tool_count_min": 34,
+    "forbid_legacy_substrings": [
+      "-m xdive.cli mcp",
+      "xdive.cli"
+    ]
+  },
+  "context_discovery": {
+    "mode": "pointer_only",
+    "unify_harnesses_by_default": false,
+    "per_harness_opt_in_only": true,
+    "max_discovery_ms": 80,
+    "max_dir_depth": 4,
+    "max_source_bytes": 262144,
+    "deny_globs": [
+      ".env*",
+      "*.pem",
+      "*.key",
+      "*id_rsa*",
+      "*credentials*",
+      "*secret*"
+    ],
+    "sources": [
+      {
+        "id": "xdive-coordinator-instructions",
+        "kind": "rules_file",
+        "path": "{data_dir}/coordinator-instructions.md",
+        "trust_tier": "owner_trusted"
+      },
+      {
+        "id": "claude-global-rules",
+        "kind": "rules_file",
+        "path": "{home}/.claude/CLAUDE.md",
+        "trust_tier": "owner_trusted"
+      },
+      {
+        "id": "codex-global-rules",
+        "kind": "rules_file",
+        "path": "{home}/.codex/AGENTS.md",
+        "trust_tier": "owner_trusted"
+      },
+      {
+        "id": "gemini-global-rules",
+        "kind": "rules_file",
+        "path": "{home}/.gemini/GEMINI.md",
+        "trust_tier": "owner_trusted"
+      },
+      {
+        "id": "hermes-global-memory",
+        "kind": "rules_file",
+        "path": "{home}/.hermes/MEMORY.md",
+        "trust_tier": "owner_trusted"
+      },
+      {
+        "id": "hermes-global-user",
+        "kind": "rules_file",
+        "path": "{home}/.hermes/USER.md",
+        "trust_tier": "owner_trusted"
+      },
+      {
+        "id": "agents-global-skills",
+        "kind": "skills_dir",
+        "path": "{home}/.agents/skills",
+        "trust_tier": "owner_trusted"
+      },
+      {
+        "id": "claude-global-skills",
+        "kind": "skills_dir",
+        "path": "{home}/.claude/skills",
+        "trust_tier": "owner_trusted"
+      },
+      {
+        "id": "hermes-global-skills",
+        "kind": "skills_dir",
+        "path": "{home}/.hermes/skills",
+        "trust_tier": "owner_trusted"
+      },
+      {
+        "id": "workspace-agents-md",
+        "kind": "rules_file",
+        "path": "{workspace}/AGENTS.md",
+        "trust_tier": "workspace_untrusted"
+      },
+      {
+        "id": "workspace-claude-md",
+        "kind": "rules_file",
+        "path": "{workspace}/CLAUDE.md",
+        "trust_tier": "workspace_untrusted"
+      },
+      {
+        "id": "workspace-gemini-md",
+        "kind": "rules_file",
+        "path": "{workspace}/GEMINI.md",
+        "trust_tier": "workspace_untrusted"
+      },
+      {
+        "id": "workspace-cursor-rules",
+        "kind": "skills_dir",
+        "path": "{workspace}/.cursor/rules",
+        "trust_tier": "workspace_untrusted"
+      },
+      {
+        "id": "workspace-agents-skills",
+        "kind": "skills_dir",
+        "path": "{workspace}/.agents/skills",
+        "trust_tier": "workspace_untrusted"
+      }
+    ]
+  },
+  "receipt": {
+    "schema": "trillion.bootstrap-receipt.v1",
+    "path": "{data_dir}/bootstrap-receipt.json",
+    "backups_dir": "{data_dir}/backups"
+  },
+  "verification": {
+    "checksum_file": "SHA256SUMS",
+    "require_codesign_verify": true,
+    "require_spctl_assess": true,
+    "allow_quarantine_bypass": false
+  },
+  "express_onboarding": {
+    "cta_title": "Lock in my stack & connect",
+    "handoff_badge": "Already linked by your AI",
+    "disclosure_summary": "Each AI harness keeps its own rules and config untouched. Existing rules and skills stay in place and are mounted read-only by live pointer — unifying harnesses is strictly opt-in."
+  },
+  "web_deep_links_ref": "read-data/ai-clients.json",
+  "dmg_layout_ref": "read-data/dmg-window-layout.json"
+}

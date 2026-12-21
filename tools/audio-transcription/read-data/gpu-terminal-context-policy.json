@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "policy_id": "gpu-terminal-context-vocab-harvest.v1",
+  "about": "Open DATA policy for extracting active technical identifiers from Accessibility text or focused-window Vision OCR fallback (for GPU-rendered terminals where AXUIElement returns empty text). Zero closed app enums in code.",
+  "ax_min_chars_before_ocr_fallback": 24,
+  "gpu_rendered_terminal_bundles": [
+    "com.mitchellh.ghostty",
+    "org.alacritty",
+    "net.kovidgoyal.kitty",
+    "com.github.wez.wezterm",
+    "com.raphaelamorim.rio",
+    "dev.warp.Warp-Stable",
+    "co.zeit.hyper"
+  ],
+  "gpu_rendered_app_name_hints": [
+    "ghostty",
+    "alacritty",
+    "kitty",
+    "wezterm",
+    "rio",
+    "warp",
+    "foot",
+    "contour"
+  ],
+  "ocr_fallback": {
+    "enabled": true,
+    "recognition_level": "accurate",
+    "uses_language_correction": false,
+    "timeout_seconds": 4.0,
+    "max_output_chars": 20000
+  },
+  "identifier_extraction": {
+    "max_terms": 128,
+    "min_token_length": 2,
+    "max_token_length": 80,
+    "exclude_pure_hex_min_length": 16,
+    "exclude_stopwords": [
+      "the", "and", "for", "with", "from", "that", "this", "into", "your",
+      "have", "will", "been", "were", "what", "when", "where", "which",
+      "about", "after", "before", "under", "over", "between", "through",
+      "true", "false", "null", "none", "return", "const", "print", "echo",
+      "removed", "error", "warning", "info", "debug", "line", "file",
+      "status", "total", "exit", "code", "bash", "zsh", "fish", "root",
+      "user", "home", "desktop", "downloads", "documents"
+    ]
+  }
+}

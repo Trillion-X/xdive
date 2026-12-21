@@ -1,0 +1,518 @@
+//! Native Pure-Rust JSON-RPC 2.0 Stdio MCP Server (`xdive-daemon mcp`).
+//!
+//! Exposes the full `xdive_*` tool surface (`xdive_observe`, `xdive_act`, `xdive_elements`,
+//! `xdive_tasks`, `xdive_mode`, `xdive_cancel`, `xdive_say`, `xdive_listen`, `xdive_actors`,
+//! `xdive_steer`, `xdive_decisions`, `xdive_surface_*`, `xdive_share_*`, `xdive_party_*`,
+//! `xdive_drop_*`) directly over the live Unix control socket (`~/.xdive/control-8765.sock`)
+//! with zero Python runtime dependency.
+
+use crate::mcp_ops::{
+    build_control_request, format_listen_result, sanitize_client_kind, unwrap_control_response,
+};
+use crate::state::{now_epoch_ms, DAEMON_NAME, DAEMON_VERSION};
+use serde_json::{json, Map, Value};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+#[derive(Debug, Clone)]
+pub struct McpStdioConfig {
+    pub socket_path: PathBuf,
+    pub token: Option<String>,
+    pub client_id: String,
+    pub hold_present: bool,
+    pub voice: Option<String>,
+    pub where_map: Value,
+}
+
+impl McpStdioConfig {
+    pub fn default_from_env() -> Self {
+        let port: u16 = std::env::var("XDIVE_PORT")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(8765);
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let voice = std::env::var("XDIVE_VOICE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let env_map: Map<String, Value> = std::env::vars()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect();
+        let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+        let where_map = Value::Object(crate::wake::where_of(&env_map, &rules, &catalog));
+        Self {
+            socket_path: home.join(".xdive").join(format!("control-{port}.sock")),
+            token: None,
+            client_id: format!("mcp_rust_{:x}_{}", now_epoch_ms(), std::process::id()),
+            hold_present: true,
+            voice,
+            where_map,
+        }
+    }
+}
+
+pub struct McpSessionContext {
+    pub config: McpStdioConfig,
+    pub client_kind: Option<String>,
+}
+
+impl McpSessionContext {
+    pub fn new(config: McpStdioConfig) -> Self {
+        Self {
+            config,
+            client_kind: None,
+        }
+    }
+
+    pub fn call_control(&self, op: &str, extra: &Map<String, Value>) -> Result<Value, String> {
+        call_unix_control_socket(
+            &self.config.socket_path,
+            op,
+            &self.config.client_id,
+            self.client_kind.as_deref(),
+            &self.config.where_map,
+            extra,
+            self.config.token.as_deref(),
+        )
+    }
+}
+
+pub fn call_unix_control_socket(
+    socket_path: &Path,
+    op: &str,
+    client: &str,
+    kind: Option<&str>,
+    where_map: &Value,
+    extra: &Map<String, Value>,
+    token: Option<&str>,
+) -> Result<Value, String> {
+    let mut stream = UnixStream::connect(socket_path).map_err(|e| {
+        format!(
+            "xdive control socket unreachable ({}): {e}",
+            socket_path.display()
+        )
+    })?;
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let timeout = if op == "listen" {
+        let req_s = extra
+            .get("timeout_s")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(30.0)
+            .clamp(1.0, 60.0);
+        Duration::from_secs_f64(req_s + 5.0)
+    } else {
+        Duration::from_secs(30)
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+
+    let line = build_control_request(op, client, kind, where_map, Some(extra), token);
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|e| format!("control write failed: {e}"))?;
+    stream
+        .flush()
+        .map_err(|e| format!("control flush failed: {e}"))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut reply = String::new();
+    let n = reader
+        .read_line(&mut reply)
+        .map_err(|e| format!("control read failed: {e}"))?;
+    if n == 0 {
+        return Err("empty response from control socket".to_string());
+    }
+    let unwrapped = unwrap_control_response(&reply, token.is_some())?;
+    if unwrapped.get("handled").and_then(|v| v.as_bool()) == Some(true) {
+        Ok(unwrapped.get("value").cloned().unwrap_or(Value::Null))
+    } else {
+        Err("control request was not handled by daemon".to_string())
+    }
+}
+
+/// Entrypoint for `xdive-daemon mcp` CLI subcommand.
+pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let present_handle = if config.hold_present {
+        let sock = config.socket_path.clone();
+        let client_id = config.client_id.clone();
+        let tok = config.token.clone();
+        let where_bg = config.where_map.clone();
+        let stop = Arc::clone(&stop_flag);
+        thread::Builder::new()
+            .name("xdive-mcp-present".to_string())
+            .spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    if let Ok(mut s) = UnixStream::connect(&sock) {
+                        let req = build_control_request(
+                            "present",
+                            &client_id,
+                            Some("mcp-stdio"),
+                            &where_bg,
+                            None,
+                            tok.as_deref(),
+                        );
+                        if s.write_all(req.as_bytes()).is_ok() && s.flush().is_ok() {
+                            let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                            let mut buf = [0u8; 256];
+                            while !stop.load(Ordering::Acquire) {
+                                use std::io::Read;
+                                match s.read(&mut buf) {
+                                    Ok(0) => break,
+                                    Ok(_) => continue,
+                                    Err(ref e)
+                                        if e.kind() == io::ErrorKind::WouldBlock
+                                            || e.kind() == io::ErrorKind::TimedOut =>
+                                    {
+                                        continue;
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                    }
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+            })
+            .ok()
+    } else {
+        None
+    };
+
+    let mut ctx = McpSessionContext::new(config);
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out_lock = stdout.lock();
+
+    for line_res in stdin.lock().lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_resp = jsonrpc_error(Value::Null, -32700, &format!("Parse error: {e}"));
+                let _ = write_jsonrpc_line(&mut out_lock, &err_resp);
+                continue;
+            }
+        };
+        if let Some(resp) = handle_jsonrpc_message(&parsed, &mut ctx) {
+            write_jsonrpc_line(&mut out_lock, &resp)?;
+        }
+    }
+
+    stop_flag.store(true, Ordering::Release);
+    if let Some(h) = present_handle {
+        let _ = h.join();
+    }
+    Ok(())
+}
+
+fn write_jsonrpc_line<W: Write>(w: &mut W, msg: &Value) -> io::Result<()> {
+    let encoded = serde_json::to_string(msg)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    w.write_all(encoded.as_bytes())?;
+    w.write_all(b"\n")?;
+    w.flush()
+}
+
+fn jsonrpc_ok(id: Value, result: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    })
+}
+
+fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message,
+        }
+    })
+}
+
+/// Process a single JSON-RPC 2.0 MCP message. Returns `None` for notifications (no `id`).
+pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Option<Value> {
+    let id = msg.get("id").cloned();
+    let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    // Notifications (no id) require no response per JSON-RPC 2.0
+    if id.is_none() || method.starts_with("notifications/") {
+        return None;
+    }
+    let req_id = id.unwrap();
+
+    match method {
+        "initialize" => {
+            let client_name = params
+                .get("clientInfo")
+                .and_then(|c| c.get("name"))
+                .and_then(|n| n.as_str());
+            ctx.client_kind = sanitize_client_kind(client_name);
+            let requested_ver = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or(MCP_PROTOCOL_VERSION);
+            let negotiated = if requested_ver.starts_with("2025-") || requested_ver == "2024-11-05"
+            {
+                requested_ver
+            } else {
+                MCP_PROTOCOL_VERSION
+            };
+            Some(jsonrpc_ok(
+                req_id,
+                json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": {
+                        "tools": { "listChanged": false },
+                        "resources": { "subscribe": false, "listChanged": false },
+                    },
+                    "serverInfo": {
+                        "name": DAEMON_NAME,
+                        "version": DAEMON_VERSION,
+                    },
+                }),
+            ))
+        }
+        "ping" => Some(jsonrpc_ok(req_id, json!({}))),
+        "tools/list" => Some(jsonrpc_ok(req_id, json!({ "tools": tool_definitions() }))),
+        "resources/list" => Some(jsonrpc_ok(
+            req_id,
+            json!({
+                "resources": [
+                    {
+                        "uri": "xdive://agent",
+                        "name": "xdive_agent",
+                        "description": "Who you are to the user: {id, name, given, kind}.",
+                        "mimeType": "application/json"
+                    }
+                ]
+            }),
+        )),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+            if uri != "xdive://agent" {
+                return Some(jsonrpc_error(
+                    req_id,
+                    -32602,
+                    &format!("unknown resource uri: {uri}"),
+                ));
+            }
+            match ctx.call_control("whoami", &Map::new()) {
+                Ok(val) => Some(jsonrpc_ok(
+                    req_id,
+                    json!({
+                        "contents": [{
+                            "uri": "xdive://agent",
+                            "mimeType": "application/json",
+                            "text": serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string()),
+                        }]
+                    }),
+                )),
+                Err(e) => Some(jsonrpc_error(req_id, -32000, &e)),
+            }
+        }
+        "tools/call" => {
+            let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            let result = dispatch_tool_call(ctx, tool_name, &args);
+            Some(jsonrpc_ok(req_id, result))
+        }
+        other => Some(jsonrpc_error(
+            req_id,
+            -32601,
+            &format!("Method not found: {other}"),
+        )),
+    }
+}
+
+fn dispatch_tool_call(
+    ctx: &McpSessionContext,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Value {
+    let call_res: Result<Value, String> = match tool_name {
+        "xdive_observe" => {
+            return match ctx.call_control("observe", args) {
+                Ok(mut val) => {
+                    let jpeg = val
+                        .as_object_mut()
+                        .and_then(|o| o.remove("jpeg"))
+                        .and_then(|v| v.as_str().map(String::from));
+                    let mut content = vec![json!({
+                        "type": "text",
+                        "text": serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string()),
+                    })];
+                    if let Some(j) = jpeg {
+                        content.push(json!({
+                            "type": "image",
+                            "data": j,
+                            "mimeType": "image/jpeg",
+                        }));
+                    }
+                    json!({ "content": content, "isError": false })
+                }
+                Err(e) => tool_error_result(&e),
+            };
+        }
+        "xdive_act" | "screen__act" => ctx.call_control("act", args),
+        "xdive_find" | "screen__find" => ctx.call_control("find", args),
+        "xdive_check" | "screen__check" => ctx.call_control("check", args),
+        "xdive_resolve_ladder" | "action__resolve_ladder" => {
+            ctx.call_control("resolve_ladder", args)
+        }
+        "xdive_elements" | "screen__elements" => ctx.call_control("elements", args),
+        "xdive_tasks" => ctx.call_control("tasks", args),
+        "xdive_run_task" => {
+            let mut extra = args.clone();
+            if !extra.contains_key("voice") {
+                if let Some(ref v) = ctx.config.voice {
+                    extra.insert("voice".to_string(), Value::String(v.clone()));
+                }
+            }
+            ctx.call_control("run_task", &extra)
+        }
+        "xdive_task_status" => ctx.call_control("task_status", args),
+        "xdive_point" => {
+            let instruction = args
+                .get("instruction")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            match crate::mcp_ops::format_point_line(instruction) {
+                Ok(line) => {
+                    let mut extra = Map::new();
+                    extra.insert("lines".to_string(), json!([line]));
+                    if let Some(ref v) = ctx.config.voice {
+                        extra.insert("voice".to_string(), Value::String(v.clone()));
+                    }
+                    ctx.call_control("act", &extra)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "xdive_decide" => ctx.call_control("decide", args),
+        "xdive_set_target" => ctx.call_control("set_target", args),
+        "xdive_virtual_display" => ctx.call_control("virtual_display", args),
+        "xdive_mode" | "xdive_set_mode" => ctx.call_control("mode", args),
+        "xdive_cancel" | "xdive_stop" => ctx.call_control("cancel", args),
+        "xdive_say" => ctx.call_control("say", args),
+        "xdive_listen" => {
+            let background = args
+                .get("background")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            ctx.call_control("listen", args)
+                .map(|heard| format_listen_result(if heard.is_null() { None } else { Some(&heard) }, background))
+        }
+        "xdive_actors" => ctx.call_control("actors", args),
+        "xdive_steer" => ctx.call_control("actor_steer", args),
+        "xdive_decisions" => {
+            if args.contains_key("decision_id") && (args.contains_key("choice_id") || args.contains_key("decision")) {
+                ctx.call_control("decision_respond", args)
+            } else if args.contains_key("title") || args.contains_key("options") || args.contains_key("question") {
+                ctx.call_control("decision_put", args)
+            } else {
+                ctx.call_control("decisions_list", args)
+            }
+        }
+        "xdive_surface_share" => ctx.call_control("surface_share", args),
+        "xdive_surface_list" => ctx.call_control("surface_list", args),
+        "xdive_surface_stop" => ctx.call_control("surface_stop", args),
+        "xdive_surface_publish" => ctx.call_control("surface_publish", args),
+        "xdive_surface_join" => ctx.call_control("surface_join", args),
+        "xdive_surface_draw" => ctx.call_control("surface_draw", args),
+        "xdive_share_grant" => ctx.call_control("share_grant", args),
+        "xdive_share_revoke" => ctx.call_control("share_revoke", args),
+        "xdive_share_access" => ctx.call_control("share_access", args),
+        "xdive_share_list" => ctx.call_control("share_list", args),
+        "xdive_party_status" => ctx.call_control("party_status", args),
+        "xdive_party_set_mode" => ctx.call_control("party_set_mode", args),
+        "xdive_party_knock" => ctx.call_control("party_knock", args),
+        "xdive_party_respond" => ctx.call_control("party_respond", args),
+        "xdive_drop_send" => ctx.call_control("drop_send", args),
+        "xdive_drop_list" => ctx.call_control("drop_list", args),
+        "xdive_drop_ack" => ctx.call_control("drop_ack", args),
+        other => Err(format!("unknown tool: {other}")),
+    };
+
+    match call_res {
+        Ok(val) => json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string(&val).unwrap_or_else(|_| "null".to_string()),
+            }],
+            "isError": false,
+        }),
+        Err(e) => tool_error_result(&e),
+    }
+}
+
+fn tool_error_result(msg: &str) -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": msg,
+        }],
+        "isError": true,
+    })
+}
+
+/// Single DATA authority for all 34 MCP tool schemas (`read-data/daemon-tools.json`),
+/// shared verbatim with `coordinate-tools-and-turns::ToolCatalog`. Zero schema duplication.
+pub fn tool_definitions() -> Vec<Value> {
+    let cfg = coordinate_tools_and_turns::HarnessConfig::default();
+    let catalog = coordinate_tools_and_turns::ToolCatalog::from_embedded_defaults(
+        cfg.bm25,
+        cfg.tier0_tool_ids,
+    );
+    catalog.mcp_tool_definitions()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn tool_definitions_expose_all_six_pass2_mcp_tools() {
+        let names: HashSet<String> = tool_definitions()
+            .into_iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        for required in [
+            "xdive_run_task",
+            "xdive_task_status",
+            "xdive_point",
+            "xdive_decide",
+            "xdive_set_target",
+            "xdive_virtual_display",
+        ] {
+            assert!(names.contains(required), "missing MCP tool definition: {required}");
+        }
+    }
+}

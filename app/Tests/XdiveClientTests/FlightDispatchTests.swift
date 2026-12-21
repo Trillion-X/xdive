@@ -102,11 +102,11 @@ import Testing
         return (s, overlay, CGPoint(x: g.x, y: g.y))
     }
 
-    /// Counts click ripples (a ripple can be set and cleared in one frame step).
+    /// Counts click press bounces (a press can be set and cleared in one frame step).
     final class Ripples {
         var points: [CGPoint] = []
         var watch: AnyCancellable?
-        init(_ m: BuddyModel) { watch = m.$ripple.sink { [weak self] r in if let r { self?.points.append(r.point) } } }
+        init(_ m: BuddyModel) { watch = m.$clickPress.sink { [weak self] r in if let r { self?.points.append(r.point) } } }
     }
 
     /// Run the frame step well past any flight.

@@ -3,23 +3,49 @@ import XdiveClient
 import XdiveCore
 import SwiftUI
 
-/// First run: five steps (Welcome, Agent, Permissions, Voice, Personalize), then an optional
-/// practice run. XdiveCore `OnboardingFlow` holds the order and the gates.
-/// 720 x 700, hidden title bar. The agent, voice, and personalize pages live in
-/// OnboardingAgentStep.swift, OnboardingVoiceStep.swift, and OnboardingPersonalizeStep.swift.
-///
-/// Gates kept from before: nothing is captured or sent before the disclosure
-/// is accepted for everyone who would receive data (`AppState.connect()`
-/// still refuses on its own), nothing passes the disclosure or permissions
-/// gates improperly, and the only thing that can send (a dry run on your own
-/// screen) needs the consent at that moment. A first run that is closed or
-/// relaunched resumes on the page it left (`OnboardingFlow.resume`).
+/// Exact concentric Screen Look corner geometry for the 1-screen `<12s` Express Onboarding surface.
+/// Every nested container obeys `R_outer - inset == R_inner` with equal corner inset (`px == py`).
+enum ExpressOnboardingMetrics {
+    static let cardRadius: CGFloat = Theme.Radius.card // 12pt
+    static let cardInset: CGFloat = 4
+    static let rowRadius: CGFloat = Theme.Radius.concentricInner(outer: cardRadius, inset: cardInset) // 8pt
+    static let badgeInset: CGFloat = 6
+    static let badgeRadius: CGFloat = Theme.Radius.concentricInner(outer: cardRadius, inset: badgeInset) // 6pt
+    static let buttonRadius: CGFloat = Theme.Radius.button // 8pt
+}
+
+/// Optional granular customization tabs inside the Express Onboarding `"Customize"` drawer.
+enum ExpressCustomizeSection: String, CaseIterable, Hashable {
+    case permissions
+    case voice
+    case personalize
+
+    var title: String {
+        switch self {
+        case .permissions: return "Permissions"
+        case .voice: return "Voice"
+        case .personalize: return "Personalize"
+        }
+    }
+}
+
+/// First run: single-screen `<12s` / 0-click Screen Look Express Setup by default, with an optional
+/// `"Customize"` drawer for granular permissions, voice, and avatar/profile settings.
+/// Legacy step-by-step `OnboardingFlow` pages remain available when explicitly opened by step
+/// (tests, screenshots, or deep-linked custom flows).
 struct OnboardingView: View {
     @ObservedObject var state: AppState
     @StateObject var perms = PermissionsModel()
     @StateObject var mic = MicrophonePermission()
     @StateObject var speech: SpeechModels
     @StateObject var profileSetup: ProfileSetupController
+    @ViewState var presentationMode: OnboardingPresentationMode
+    @ViewState var expressSnapshot: ExpressOnboardingSnapshot
+    @ViewState var expressCustomizeOpen: Bool
+    @ViewState var expressCustomizeSection: ExpressCustomizeSection = .permissions
+    @ViewState var expressApplying: Bool = false
+    @ViewState var expressCopiedPrompt: Bool = false
+    @ViewState var expressApplyNote: String? = nil
     @ViewState var flow: OnboardingFlow
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyCheck: KeyCheckPhase = .idle
@@ -50,17 +76,27 @@ struct OnboardingView: View {
     var previewGrants: [Bool]?
     /// Optional injected harnesses for deterministic static preview renders.
     var previewHarnesses: [HarnessStatus]?
+    /// Optional injected express snapshot for deterministic static previews & unit tests.
+    var previewExpressSnapshot: ExpressOnboardingSnapshot?
     var finish: () -> Void
 
     static let size = CGSize(width: 720, height: 700)
 
-    init(state: AppState, flow: OnboardingFlow = OnboardingFlow(),
+    init(state: AppState, flow: OnboardingFlow? = nil,
+         presentationMode: OnboardingPresentationMode? = nil,
+         previewExpressSnapshot: ExpressOnboardingSnapshot? = nil,
+         initialCustomizeOpen: Bool = false,
          previewGrants: [Bool]? = nil, speechPreview: SpeechInstall? = nil, keyCheck: KeyCheckPhase = .idle,
          manualOpen: Bool? = nil, previewHarnesses: [HarnessStatus]? = nil,
          previewConnectingAgentIDs: Set<String> = [],
          profilePreview: ProfileSetupController? = nil, finish: @escaping () -> Void = {}) {
         self.state = state
-        _flow = State(initialValue: flow)
+        let resolvedMode: OnboardingPresentationMode = presentationMode ?? (flow != nil ? .customizeWizard : .express)
+        _presentationMode = State(initialValue: resolvedMode)
+        _flow = State(initialValue: flow ?? OnboardingFlow())
+        let initialExpress = previewExpressSnapshot ?? (resolvedMode == .express ? ExpressOnboardingEngine.discover() : ExpressOnboardingSnapshot())
+        _expressSnapshot = State(initialValue: initialExpress)
+        _expressCustomizeOpen = State(initialValue: initialCustomizeOpen)
         _speech = StateObject(wrappedValue: SpeechModels(preview: speechPreview))
         _profileSetup = StateObject(wrappedValue: profilePreview ?? ProfileSetupController(appState: state))
         _keyCheck = State(initialValue: keyCheck)
@@ -82,6 +118,7 @@ struct OnboardingView: View {
         _personalizeNameHydratedFromSystem = State(initialValue: savedParts.isEmpty && !resolvedParts.isEmpty)
         self.previewGrants = previewGrants
         self.previewHarnesses = previewHarnesses
+        self.previewExpressSnapshot = previewExpressSnapshot
         self.finish = finish
     }
 
@@ -96,9 +133,13 @@ struct OnboardingView: View {
             prismaticEdgeRefraction
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-            stepPage
-                .id(flow.step)
-                .transition(pageTransition)
+            if presentationMode == .express {
+                expressSetupPage
+            } else {
+                stepPage
+                    .id(flow.step)
+                    .transition(pageTransition)
+            }
         }
         .frame(minWidth: Self.size.width, maxWidth: .infinity, minHeight: Self.size.height, maxHeight: .infinity)
         .background(OB.surface.ignoresSafeArea())
@@ -107,6 +148,9 @@ struct OnboardingView: View {
             mic.refresh()
             apps = SettingsView.appChoices(state.privateApp)
             if !isStatic {
+                if presentationMode == .express && previewExpressSnapshot == nil {
+                    expressSnapshot = ExpressOnboardingEngine.discover()
+                }
                 remember(flow.step)
                 syncPermissionFastPolling(for: flow.step)
             }
@@ -322,6 +366,7 @@ struct OnboardingView: View {
     func tabPill(_ tab: OnboardingTab) -> some View {
         let current = flow.step.tab == tab
         let done = flow.step.tab.map { tab.rawValue < $0.rawValue } ?? true
+        let pillRadius = Theme.Radius.concentricInner(outer: Theme.Radius.field, inset: 3)
         return HStack(spacing: 6) {
             if done && !current {
                 Image(systemName: "checkmark")
@@ -340,7 +385,7 @@ struct OnboardingView: View {
         .frame(minHeight: 28)
         .background {
             if current {
-                GlassSurfaceBackground(elevated: true, cornerRadius: Theme.Radius.segment)
+                GlassSurfaceBackground(elevated: true, cornerRadius: pillRadius)
             }
         }
     }
@@ -640,10 +685,13 @@ struct OnboardingView: View {
         let p = Self.permissionInfo[i]
         let isMic = i == 2
         let button = isMic && mic.status == .notDetermined ? "Allow" : "Open Settings"
+        let cardInset: CGFloat = 10
+        let iconRadius = Theme.Radius.chip
+        let cardRadius = Theme.Radius.concentricOuter(inner: iconRadius, inset: cardInset)
         return HStack(spacing: 14) {
             Image(systemName: p.icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(P.ink)
                 .frame(width: 38, height: 38)
-                .glassControlFace(elevated: true, cornerRadius: Theme.Radius.button)
+                .glassControlFace(elevated: true, cornerRadius: iconRadius)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(p.name).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(P.ink)
@@ -679,8 +727,8 @@ struct OnboardingView: View {
             .obControl(button == "Allow" ? "Allow \(p.name)" : "Open System Settings for \(p.name)",
                        hint: button == "Allow" ? "macOS asks you once" : "Opens Privacy & Security > \(p.name). Turn on xdive there.")
         }
-        .padding(14)
-        .obGlassCard(selected: current, cornerRadius: Theme.Radius.card)
+        .padding(cardInset)
+        .obGlassCard(selected: current, cornerRadius: cardRadius)
     }
 
     var micNote: String? {
@@ -773,6 +821,521 @@ struct OnboardingView: View {
             }
             .padding(.horizontal, 48)
             Spacer(minLength: 68)
+        }
+    }
+
+    // MARK: - 1-Screen <12s / 0-Click Screen Look Express Setup
+
+    private var expressSetupPage: some View {
+        VStack(spacing: 0) {
+            expressTopBar
+                .padding(.horizontal, 36)
+                .padding(.top, 24)
+                .padding(.bottom, 12)
+
+            scrolling {
+                VStack(alignment: .leading, spacing: 14) {
+                    if expressSnapshot.isZeroClickHandoffReady {
+                        expressZeroClickHandoffBanner
+                    } else {
+                        expressHeader
+                    }
+
+                    expressContextPointersCard
+                    expressHarnessesCard
+                    expressInlineDisclosureBox
+
+                    if expressCustomizeOpen {
+                        expressCustomizeDrawer
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+                .padding(.horizontal, 36)
+                .padding(.top, 6)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Rectangle().fill(P.hairline).frame(height: 1).accessibilityHidden(true)
+
+            expressFooter
+                .padding(.horizontal, 36)
+                .padding(.vertical, 16)
+                .background(OB.surface)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(Theme.Motion.snappy, value: expressCustomizeOpen)
+    }
+
+    private var expressTopBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                XdiveMark(size: 24)
+                Text("xdive")
+                    .font(.system(size: 16, weight: .semibold))
+                    .tracking(-0.3)
+                    .foregroundStyle(P.ink)
+            }
+            .accessibilityHidden(true)
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(expressSnapshot.isZeroClickHandoffReady ? P.landed : P.canopy)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(expressSnapshot.isZeroClickHandoffReady
+                     ? "Already locked in"
+                     : "Ready in \(max(1, expressSnapshot.discoveryMs)) ms")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(P.ink2)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(
+                BorderlessTonalGlassWell(cornerRadius: ExpressOnboardingMetrics.badgeRadius, lifted: true)
+            )
+            .accessibilityElement(children: .ignore)
+            .obLabel(expressSnapshot.isZeroClickHandoffReady ? "Already locked in by your AI" : "Express setup ready")
+
+            Button {
+                withAnimation(Theme.Motion.snappy) {
+                    expressCustomizeOpen.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(expressCustomizeOpen ? "Hide customize" : "Customize")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(P.ink)
+                .padding(.horizontal, 11)
+                .frame(height: 28)
+                .background(
+                    TactileButtonFace(primary: false, pressed: false, cornerRadius: ExpressOnboardingMetrics.buttonRadius)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: ExpressOnboardingMetrics.buttonRadius, style: .continuous))
+            }
+            .buttonStyle(TactilePressStyle())
+            .obControl(
+                expressCustomizeOpen ? "Hide customize" : "Customize",
+                hint: "Opens optional permissions, voice, and avatar settings."
+            )
+        }
+    }
+
+    private var expressZeroClickHandoffBanner: some View {
+        let connectedCount = expressSnapshot.receipt?.connectedHarnessIDs.count ?? expressSnapshot.harnesses.filter(\.alreadyConnected).count
+        let pointerCount = expressSnapshot.contextPointers.count
+        let summaryParts: [String] = [
+            connectedCount > 0 ? "\(connectedCount) \(connectedCount == 1 ? "AI app" : "AI apps") wired" : nil,
+            pointerCount > 0 ? "\(pointerCount) read-only \(pointerCount == 1 ? "pointer" : "pointers") mounted" : nil,
+        ].compactMap { $0 }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: ExpressOnboardingMetrics.rowRadius, style: .continuous)
+                        .fill(P.landedSoft)
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(P.landed)
+                }
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(ExpressOnboardingSnapshot.readyHandoffTitle)
+                        .font(.system(size: 16, weight: .bold))
+                        .tracking(-0.3)
+                        .foregroundStyle(P.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .obLabel(ExpressOnboardingSnapshot.readyHandoffTitle)
+                        .accessibilityAddTraits(.isHeader)
+
+                    if !summaryParts.isEmpty {
+                        Text(summaryParts.joined(separator: " · "))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(P.ink2)
+                    }
+                }
+                Spacer(minLength: 8)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassControlFace(elevated: true, cornerRadius: ExpressOnboardingMetrics.cardRadius)
+    }
+
+    private var expressHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Lock in your stack")
+                .font(.system(size: titleSize, weight: .bold))
+                .tracking(-0.55)
+                .foregroundStyle(OB.ink)
+                .obLabel("Lock in your stack")
+                .accessibilityAddTraits(.isHeader)
+            Text("Existing rules and skills stay untouched by read-only pointer. Pick which AI apps to connect.")
+                .font(.system(size: subtitleSize))
+                .foregroundStyle(OB.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var expressContextPointersCard: some View {
+        let pointers = expressSnapshot.contextPointers
+        let cardInset = ExpressOnboardingMetrics.cardInset
+        let rowRadius = ExpressOnboardingMetrics.rowRadius
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("System context")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                Spacer(minLength: 4)
+                Text("Read-only by pointer · zero copy drift")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(P.ink2)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+
+            if pointers.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(P.ink3)
+                        .accessibilityHidden(true)
+                    Text("No local AGENTS.md, CLAUDE.md, or skills detected yet — add pointers anytime in Settings.")
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+            } else {
+                VStack(spacing: 4) {
+                    ForEach(pointers.prefix(6)) { pointer in
+                        HStack(spacing: 9) {
+                            Image(systemName: pointer.isSkillsDirectory ? "folder.fill" : "doc.text.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(P.ink2)
+                                .frame(width: 22, height: 22)
+                                .background(
+                                    BorderlessTonalGlassWell(cornerRadius: ExpressOnboardingMetrics.badgeRadius, lifted: true)
+                                )
+                                .accessibilityHidden(true)
+
+                            Text(pointer.displayName)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(P.ink)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            Spacer(minLength: 6)
+
+                            if let count = pointer.itemCount, pointer.isSkillsDirectory {
+                                Text("\(count) \(count == 1 ? "skill" : "skills")")
+                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(P.ink3)
+                            }
+
+                            Text("Pointer")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(P.landed)
+                                .padding(.horizontal, 7)
+                                .frame(height: 20)
+                                .background(
+                                    RoundedRectangle(cornerRadius: ExpressOnboardingMetrics.badgeRadius, style: .continuous)
+                                        .fill(P.landedSoft)
+                                )
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            BorderlessTonalGlassWell(cornerRadius: rowRadius, lifted: true)
+                        )
+                        .accessibilityElement(children: .ignore)
+                        .obLabel("\(pointer.displayName): read-only pointer")
+                    }
+                    if pointers.count > 6 {
+                        Text("+\(pointers.count - 6) more pointers detected")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(P.ink3)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 2)
+                    }
+                }
+                .padding(cardInset)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassControlFace(elevated: false, cornerRadius: ExpressOnboardingMetrics.cardRadius)
+    }
+
+    private var expressHarnessesCard: some View {
+        let harnesses = expressSnapshot.harnesses
+        let cardInset = ExpressOnboardingMetrics.cardInset
+        let rowRadius = ExpressOnboardingMetrics.rowRadius
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Detected AI apps")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                Spacer(minLength: 4)
+                Text("\(expressSnapshot.selectedHarnessIDs.count) of \(harnesses.count) selected")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(P.ink2)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+
+            if harnesses.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(P.ink3)
+                        .accessibilityHidden(true)
+                    Text("No local AI apps detected yet. Copy the setup prompt below to connect any AI.")
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+            } else {
+                VStack(spacing: 4) {
+                    ForEach(harnesses) { harness in
+                        let isSelected = expressSnapshot.selectedHarnessIDs.contains(harness.id)
+                        Button {
+                            expressSnapshot.toggleHarness(harness.id)
+                        } label: {
+                            HStack(spacing: 10) {
+                                ProviderLogoView(provider: harness.providerKey, size: 18)
+                                    .accessibilityHidden(true)
+
+                                Text(harness.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(P.ink)
+                                    .lineLimit(1)
+
+                                if harness.alreadyConnected {
+                                    Text("Connected")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(P.landed)
+                                        .padding(.horizontal, 7)
+                                        .frame(height: 20)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: ExpressOnboardingMetrics.badgeRadius, style: .continuous)
+                                                .fill(P.landedSoft)
+                                        )
+                                }
+
+                                Spacer(minLength: 6)
+
+                                CanopySwitchTrack(isOn: isSelected)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(
+                                BorderlessTonalGlassWell(cornerRadius: rowRadius, lifted: isSelected)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: rowRadius, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .ignore)
+                        .obControl(
+                            "Connect \(harness.name)",
+                            hint: "Toggles native xdive connection for \(harness.name) independently.",
+                            value: isSelected ? "On" : "Off"
+                        )
+                    }
+                }
+                .padding(.horizontal, cardInset)
+            }
+
+            Rectangle()
+                .fill(P.hairline)
+                .frame(height: 0.5)
+                .padding(.horizontal, 10)
+
+            OBSwitch(
+                title: ExpressOnboardingSnapshot.unifyRulesLabel,
+                detail: ExpressOnboardingSnapshot.unifyRollbackNote,
+                isOn: $expressSnapshot.unifyHarnesses,
+                hint: "Optional. Off by default so every AI app keeps its own rules untouched."
+            )
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassControlFace(elevated: false, cornerRadius: ExpressOnboardingMetrics.cardRadius)
+    }
+
+    private var expressInlineDisclosureBox: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(state.disclosureText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(P.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .obLabel(state.disclosureText)
+            if !expressSnapshot.disclosureSummary.isEmpty {
+                Text(expressSnapshot.disclosureSummary)
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            BorderlessTonalGlassWell(cornerRadius: ExpressOnboardingMetrics.cardRadius, lifted: false)
+        )
+    }
+
+    private var expressCustomizeDrawer: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Text("Customize")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                Spacer()
+                OBSegments(
+                    label: "Customize section",
+                    options: ExpressCustomizeSection.allCases.map { ($0, $0.title) },
+                    selection: $expressCustomizeSection
+                )
+            }
+
+            switch expressCustomizeSection {
+            case .permissions:
+                permissionsStep
+            case .voice:
+                voiceStep
+            case .personalize:
+                personalizeStep
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassControlFace(elevated: true, cornerRadius: ExpressOnboardingMetrics.cardRadius)
+    }
+
+    private var expressFooter: some View {
+        let primaryLabel = expressSnapshot.isZeroClickHandoffReady
+            ? "Open xdive"
+            : ExpressOnboardingSnapshot.primaryConnectCTA
+        let promptAvailable = !expressSnapshot.aiSetupPrompt.isEmpty
+
+        return HStack(spacing: 12) {
+            Button {
+                copyCanonicalSetupPrompt()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: expressCopiedPrompt ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(expressCopiedPrompt ? "Copied prompt" : ExpressOnboardingSnapshot.copyPromptCTA)
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .foregroundStyle(expressCopiedPrompt ? P.landed : P.ink)
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(
+                    TactileButtonFace(primary: false, pressed: false, cornerRadius: ExpressOnboardingMetrics.buttonRadius)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: ExpressOnboardingMetrics.buttonRadius, style: .continuous))
+            }
+            .buttonStyle(TactilePressStyle())
+            .disabled(!promptAvailable)
+            .obControl(
+                ExpressOnboardingSnapshot.copyPromptCTA,
+                hint: "Copies the canonical setup prompt from bootstrap-manifest.json so your AI can set up xdive."
+            )
+
+            Spacer(minLength: 8)
+
+            if let note = expressApplyNote {
+                Text(note)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(P.ink2)
+                    .lineLimit(1)
+            }
+
+            Button {
+                applyExpressSetupAndFinish()
+            } label: {
+                HStack(spacing: 7) {
+                    if expressApplying {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.75)
+                    }
+                    Text(expressApplying ? "Connecting…" : primaryLabel)
+                        .font(.system(size: 13.5, weight: .semibold))
+                }
+                .foregroundStyle(OB.actionText)
+                .padding(.horizontal, 18)
+                .frame(height: 36)
+                .background(
+                    TactileButtonFace(primary: true, pressed: false, cornerRadius: ExpressOnboardingMetrics.buttonRadius)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: ExpressOnboardingMetrics.buttonRadius, style: .continuous))
+            }
+            .buttonStyle(TactilePressStyle())
+            .keyboardShortcut(.defaultAction)
+            .disabled(expressApplying)
+            .obControl(
+                primaryLabel,
+                hint: expressSnapshot.isZeroClickHandoffReady
+                    ? "Enters xdive immediately using your verified setup."
+                    : "Accepts disclosure, connects selected AI apps non-destructively, and locks in your read-only stack pointers."
+            )
+        }
+    }
+
+    private func copyCanonicalSetupPrompt() {
+        let prompt = expressSnapshot.aiSetupPrompt.isEmpty
+            ? (BootstrapManifestLoader.canonicalSetupPrompt() ?? "")
+            : expressSnapshot.aiSetupPrompt
+        guard !prompt.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(prompt, forType: .string)
+        withAnimation(Theme.Motion.snappy) {
+            expressCopiedPrompt = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1600))
+            withAnimation(Theme.Motion.snappy) {
+                expressCopiedPrompt = false
+            }
+        }
+    }
+
+    private func applyExpressSetupAndFinish() {
+        state.acceptDisclosure()
+        if expressSnapshot.isZeroClickHandoffReady {
+            complete()
+            return
+        }
+        let snapshot = expressSnapshot
+        expressApplying = true
+        expressApplyNote = nil
+        Task.detached(priority: .userInitiated) {
+            let outcome = ExpressOnboardingEngine.apply(snapshot: snapshot)
+            if snapshot.unifyHarnesses {
+                // Opt-in only: invoke daemon transactional unification (keeps pre-state backup for rollback).
+                let socketPath = await MainActor.run { state.controlSocketPath }
+                let send = await MainActor.run { state.controlSocketSend }
+                _ = try? await send(socketPath, ["op": "context_unify_apply", "harnesses": snapshot.sortedSelectedHarnesses], 6.0)
+            }
+            await MainActor.run {
+                expressApplying = false
+                expressApplyNote = outcome.note
+                complete()
+            }
         }
     }
 

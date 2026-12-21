@@ -14,6 +14,7 @@ final class CursorCompanion {
     // Persistent per-actor state (survives idle fade-outs and visibility hides)
     private var lastPositions: [String: NSPoint] = [:]
     private var actorGroups: [String: Set<String>] = [:]
+    private var actorCursorKinds: [String: String] = [:]
     private var actorSkinSpecs: [String: CursorSkinSpec] = [:]
     private var actorTints: [String: CursorTint] = [:]
     private var actorPersist: [String: Bool] = [:]
@@ -44,6 +45,7 @@ final class CursorCompanion {
         skin: CursorSkinSpec? = nil,
         colourHex: String? = nil,
         groups: [String]? = nil,
+        cursorKind: String? = nil,
         persist: Bool? = nil,
         idleTimeout: Double? = nil,
         duration: Double? = nil
@@ -57,6 +59,9 @@ final class CursorCompanion {
         }
         if let groups {
             actorGroups[id] = normalizedGroups(groups)
+        }
+        if let cursorKind {
+            actorCursorKinds[id] = cursorKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
         if let persist {
             actorPersist[id] = persist
@@ -151,10 +156,24 @@ final class CursorCompanion {
         reconcileVisibility(for: id)
     }
 
-    /// Applies an N×N visibility rule (`all`, `none`, `only`, `hide`, `show`), optionally time-windowed via `until`.
-    func setVisibility(mode: VisibilityMode, actors: [String]?, groups: [String]?, until: TimeInterval?) {
+    /// Applies an open-DATA N x N visibility rule (`all`, `none`, `only`, `hide`, `show`),
+    /// optionally filtering by `cursorKinds` (e.g. `["gaze"]`) and time-windowed via `until`.
+    func setVisibility(
+        mode: VisibilityMode,
+        actors: [String]?,
+        groups: [String]?,
+        cursorKinds: [String]? = nil,
+        until: TimeInterval?
+    ) {
         let now = Date().timeIntervalSince1970
-        let nextExpiry = visibility.update(mode: mode, actors: actors, groups: groups, until: until, now: now)
+        let nextExpiry = visibility.update(
+            mode: mode,
+            actors: actors,
+            groups: groups,
+            cursorKinds: cursorKinds,
+            until: until,
+            now: now
+        )
         scheduleVisibilityExpiry(nextExpiry, now: now)
         reconcileAllVisibility()
     }
@@ -223,11 +242,12 @@ final class CursorCompanion {
 
     private func isActorVisible(id: String) -> Bool {
         let groups = actorGroups[id] ?? []
-        if !visibility.isVisible(actor: id, groups: groups) {
+        let kind = actorCursorKinds[id]
+        if !visibility.isVisible(actor: id, groups: groups, cursorKind: kind) {
             return false
         }
         if let actorName = actorDisplayNames[id], actorName != id {
-            return visibility.isVisible(actor: actorName, groups: groups)
+            return visibility.isVisible(actor: actorName, groups: groups, cursorKind: kind)
         }
         return true
     }

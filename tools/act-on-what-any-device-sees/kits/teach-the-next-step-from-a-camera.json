@@ -1,0 +1,22 @@
+{
+  "start_here": "Say to your AI: \"Watch my canvas through my MacBook camera for a minute and tell me the next thing to change so it looks like this picture.\" It writes the request with your camera row and the picture, and runs teach.py on your computer.",
+  "lists": [],
+  "no_lists_because": "It keeps no list: it reads the camera row and the target picture given in the request and prints each step.",
+  "workflows": [],
+  "tools": ["tool:teach-the-next-step-from-a-camera", "tool:calibrate-a-camera-frame", "tool:look-at-a-device"],
+  "instructions": [
+    "1. Name the camera as a row { id, kind: mac, sense: camera, camera_name: \"MacBook Pro Camera\" }; it opens through the app's camera relay, so the app must be open and allowed to use the camera.",
+    "2. Give the picture you are working toward as target; give corners (from tool:calibrate-a-camera-frame) when the work fills only part of the frame.",
+    "3. The AI runs `python3 -I tools/act-on-what-any-device-sees/do-work/teach.py REQUEST.json`; each step prints as one line and the last line is the answer.",
+    "4. The grid, how big a change must be and the words said are read-data/settings.json teach rows."
+  ],
+  "worked_examples": [
+    {
+      "title": "A live camera against a sky-over-sand picture",
+      "ask": "Watch my MacBook camera for 20 seconds and tell me the next step toward this picture.",
+      "mcp": { "server": "{cli}", "tool": "do_one_thing_in_my_account", "input": { "method": "tools:list", "input": { "tool": "tool:teach-the-next-step-from-a-camera" } } },
+      "given": "teach.py with the MacBook Pro Camera row through the app's camera relay and a 640x480 target, blue over sand, on an M5 Max, Dec 17 2026 10:51 AM CST.",
+      "hands_back": "{\"step\": \"Next: the bottom centre needs to be lighter.\", \"cell\": [5, 2], \"gap\": 225.6, \"match\": 0.628, \"frame_to_step_ms\": 153} ... {\"answer\": {\"frames\": 41, \"steps_said\": 3, \"frame_to_step_ms\": {\"p50\": 153.5, \"p95\": 214.5}, \"rss_mb\": 259.2, \"last_match\": 0.627}}"
+    }
+  ]
+}

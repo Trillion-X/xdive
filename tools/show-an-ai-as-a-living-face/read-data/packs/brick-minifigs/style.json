@@ -1,0 +1,41 @@
+{
+  "id": "brick-minifigs",
+  "name": "Brick Minifigs",
+  "description": "24 glossy toy brick-figure portraits",
+  "subtitle": "24 glossy toy brick-figure portraits",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/brick-minifigs",
+  "avatars": [
+    "avatars/painter.png",
+    "avatars/shades.png",
+    "avatars/dj-helmet.png",
+    "avatars/streetwear.png",
+    "avatars/barista.png",
+    "avatars/coder.png",
+    "avatars/astronaut.png",
+    "avatars/chef.png",
+    "avatars/skater.png",
+    "avatars/gardener.png",
+    "avatars/detective.png",
+    "avatars/scientist.png",
+    "avatars/pilot.png",
+    "avatars/musician.png",
+    "avatars/biker.png",
+    "avatars/wizard.png",
+    "avatars/hiker.png",
+    "avatars/photographer.png",
+    "avatars/firefighter.png",
+    "avatars/captain.png",
+    "avatars/ninja.png",
+    "avatars/robot.png",
+    "avatars/pirate.png",
+    "avatars/doctor.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Brick Minifigs 24-character pack, original work of Trillion-X"
+  }
+}

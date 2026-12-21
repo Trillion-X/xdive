@@ -7,6 +7,7 @@
     "whats-new",
     "voice-and-gestures",
     "multiplayer",
+    "tutor",
     "custom"
   ],
   "demo_count_range": {
@@ -31,6 +32,7 @@
     "any-of",
     "all-of",
     "target-interacted",
+    "ax-state-changed",
     "answer-given",
     "media-watched",
     "timeout",

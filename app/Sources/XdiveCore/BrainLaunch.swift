@@ -335,18 +335,8 @@ public enum BrainLaunch {
         public var isRustDaemon = false
     }
 
-    /// The brain shipped inside xdive.app by scripts/build_dmg.sh: a
-    /// relocatable CPython with the pinned brain in its site-packages.
+    /// The resources directory shipped inside xdive.app (`Contents/Resources/brain`).
     public static let bundledBrainDir = "Contents/Resources/brain"
-    public static func bundledPython(bundlePath: String) -> String {
-        bundlePath + "/" + bundledBrainDir + "/python/bin/python3"
-    }
-
-    /// Flags for the bundled interpreter: -I isolates it from the user's
-    /// Python (no PYTHON* variables, user site-packages or current folder on
-    /// the path), -B never writes bytecode into the signed bundle (it ships
-    /// compiled), -u keeps the log unbuffered (-I ignores PYTHONUNBUFFERED).
-    public static let bundledFlags = ["-I", "-B", "-u"]
 
     public enum LaunchError: Error, Equatable {
         case notInstalled
@@ -602,18 +592,14 @@ public enum BrainLaunch {
         return out
     }
 
-    /// Resolves a native arm64 Rust `xdive-daemon` command when available and not disabled
-    /// via `XDIVE_ENGINE=python`. Returns `nil` when no native binary is installed or Python
-    /// fallback was explicitly requested.
+    /// Resolves the native arm64 Rust `xdive-daemon` command when available.
+    /// Returns `nil` when no native binary is installed.
     public static func rustCommand(install: Install?, bundlePath: String,
                                    host: String, port: Int, providerSpec: String,
                                    extraArguments: [String] = [],
                                    environment: [String: String] = ProcessInfo.processInfo.environment,
                                    exists: (String) -> Bool) -> Command? {
-        if let explicit = environment["XDIVE_ENGINE"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           explicit == "python" {
-            return nil
-        }
+        _ = environment
         let candidates = rustDaemonCandidates(install: install, bundlePath: bundlePath)
         guard let bin = candidates.first(where: exists) else { return nil }
         let args = ["serve", "--host", host, "--port", String(port), "--app-provider", providerSpec] + extraArguments
@@ -621,75 +607,51 @@ public enum BrainLaunch {
         return Command(executable: bin, arguments: args, bundled: isBundled, isRustDaemon: true)
     }
 
-    /// Pick the command: native arm64 Rust `xdive-daemon` front-door by default whenever a binary
-    /// is installed (with `XDIVE_ENGINE=python` escape hatch), otherwise Python direct.
+    /// Pick the pure-Rust `xdive-daemon` command. Never falls back to Python or `uv`.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
                                environment: [String: String] = ProcessInfo.processInfo.environment,
                                exists: (String) -> Bool) throws -> Command {
+        _ = uvCandidates
         if let rust = rustCommand(install: install, bundlePath: bundlePath, host: host, port: port,
                                   providerSpec: providerSpec, extraArguments: extraArguments,
                                   environment: environment, exists: exists) {
             return rust
         }
-        let serve = ["-m", "xdive.cli", "serve", "--host", host, "--port", String(port), "--app-provider", providerSpec]
-            + extraArguments
-        return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
-                                 exists: exists)
+        throw LaunchError.notInstalled
     }
 
-    /// Any `xdive-client` subcommand (Settings > Voice runs `speech-model`), with the
-    /// same Python as the brain: the one bundled in the app first.
+    /// Legacy stub kept for callers awaiting pure-Rust subcommand parity.
+    /// Always throws `LaunchError.notInstalled` (embedded Python was removed).
     public static func tool(install: Install?, bundlePath: String, uvCandidates: [String], arguments: [String],
                             exists: (String) -> Bool) throws -> Command {
-        try pythonCommand(["-m", "xdive.cli"] + arguments, install: install, bundlePath: bundlePath,
-                          uvCandidates: uvCandidates, exists: exists)
+        _ = (install, bundlePath, uvCandidates, arguments, exists)
+        throw LaunchError.notInstalled
     }
 
-    /// The same interpreter search for any `python ARGS` (the updater runs
-    /// `-m xdive.cli update ...` with it).
+    /// Legacy stub kept for callers awaiting pure-Rust subcommand parity.
+    /// Always throws `LaunchError.notInstalled` (embedded Python was removed).
     public static func pythonCommand(_ pythonArguments: [String], install: Install?, bundlePath: String,
                                      uvCandidates: [String], exists: (String) -> Bool) throws -> Command {
-        let cli = pythonArguments
-        let bundled = bundledPython(bundlePath: bundlePath)
-        if exists(bundled) {
-            return Command(executable: bundled, arguments: bundledFlags + cli, bundled: true)
-        }
-        let nearRoot = rootNextTo(bundlePath: bundlePath)
-        let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
-        let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
-        if let py = pythons.compactMap({ $0 }).first(where: exists) {
-            return Command(executable: py, arguments: cli)
-        }
-        if let root = roots.first, let uv = uvCandidates.first(where: exists) {
-            return Command(executable: uv, arguments: ["run", "--quiet", "--project", root, "python"] + cli)
-        }
+        _ = (pythonArguments, install, bundlePath, uvCandidates, exists)
         throw LaunchError.notInstalled
     }
 
     public static let notInstalledMessage =
-        "xdive could not find its brain. In the xdive folder, run: make app"
+        "xdive could not find its native brain (xdive-daemon). Download xdive again or build crates/xdive-daemon."
 
     /// Turn the tail of the brain's log into one plain sentence. `bundled`:
-    /// the brain shipped inside the app, so the fix is a fresh download, not
-    /// `make app`.
+    /// the brain shipped inside the app, so the fix is a fresh download.
     public static func explain(logTail: String, port: Int, bundled: Bool = false) -> String {
         let t = logTail
-        if bundled && (t.contains("No module named") || t.contains("ModuleNotFoundError")
-            || t.contains("Library not loaded") || t.contains("code signature")) {
+        if bundled && (t.contains("Library not loaded") || t.contains("code signature")) {
             return "xdive's built-in brain is damaged. Download xdive again and replace the app."
-        }
-        if t.contains("No module named") || t.contains("ModuleNotFoundError") {
-            return "The brain's Python setup is incomplete. In the xdive folder, run: make app"
         }
         if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
             return "Port \(port) is taken by another program. Quit it, or change the brain URL in Settings."
         }
         if t.contains("must be private") {
             return "The folder ~/.xdive is shared with other users. Run: chmod 700 ~/.xdive"
-        }
-        if t.contains("requires a different Python") || t.contains("SyntaxError") {
-            return "The brain needs Python 3.11 or newer. Run: make app"
         }
         let last = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
         if let last, !last.isEmpty {

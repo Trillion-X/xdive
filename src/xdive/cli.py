@@ -599,8 +599,11 @@ async def _run_async(args, cfg: Config) -> int:
         out(f"note: {note}")
     decider_spec = cfg.decider
     if not _vendor_has_key(cfg, decider_spec):
-        out(f"decider {decider_spec}: key missing, using offline 'local' decider")
-        decider_spec = "local"
+        from check_an_action.egress import preferred_local_decider
+
+        fallback = preferred_local_decider()
+        out(f"decider {decider_spec}: key missing, using offline '{fallback}' decider")
+        decider_spec = fallback
     decider = get_decider(decider_spec, cfg)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event(
@@ -1560,10 +1563,37 @@ def cmd_voice_model(args):
     return 0
 
 
-def cmd_mcp(args):
-    from .mcp import run
+def _find_xdive_daemon_bin() -> str:
+    """Locate the native pure-Rust `xdive-daemon` binary."""
+    import shutil
 
-    run(args.http)
+    from . import tools_root
+
+    exe = "xdive-daemon.exe" if sys.platform == "win32" else "xdive-daemon"
+    cands: list[Path] = []
+    if env_p := os.environ.get("XDIVE_DAEMON_BIN"):
+        cands.append(Path(env_p))
+    for base in (Path(sys.executable).resolve(), tools_root.root().resolve(), Path(__file__).resolve()):
+        for anc in list(base.parents)[:6]:
+            cands.append(anc / "Contents" / "MacOS" / exe)
+            cands.append(anc / "crates" / "xdive-daemon" / "target" / "release" / exe)
+            cands.append(anc / "crates" / "xdive-daemon" / "target" / "debug" / exe)
+    for p in cands:
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    found = shutil.which(exe)
+    if found:
+        return found
+    raise RuntimeError("xdive-daemon binary not found; build crates/xdive-daemon or set XDIVE_DAEMON_BIN")
+
+
+def cmd_mcp(args):
+    daemon_bin = _find_xdive_daemon_bin()
+    if args.http:
+        parsed = rust_daemon_op("mcp_parse_http_bind", http=args.http)
+        host, port = str(parsed["host"]), int(parsed["port"])
+        os.execv(daemon_bin, [daemon_bin, "serve", "--http-host", host, "--http-port", str(port)])
+    os.execv(daemon_bin, [daemon_bin, "mcp"])
 
 
 def cmd_attach_all(args) -> int:

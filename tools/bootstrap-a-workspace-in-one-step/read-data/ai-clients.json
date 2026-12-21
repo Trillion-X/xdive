@@ -1,0 +1,110 @@
+{
+  "schema": "trillion.bootstrap-ai-clients.v1",
+  "_what": "Canonical web and local deep-links for pasting the xdive AI setup prompt across ChatGPT Web, Claude Web, Claude Code, Codex, Cursor, Gemini, Grok, and Antigravity.",
+  "clients": [
+    {
+      "id": "claude-web",
+      "label": "Claude Web",
+      "domain": "claude.ai",
+      "surface": "web",
+      "supports_local_stdio_mcp": false,
+      "open_chat": {
+        "href": "https://claude.ai/new?q={prompt}",
+        "bare": "https://claude.ai/new",
+        "paste": false
+      },
+      "cloud_fallback": "Download the signed DMG or paste an xdive share-surface invite link into this chat."
+    },
+    {
+      "id": "chatgpt-web",
+      "label": "ChatGPT Web",
+      "domain": "chatgpt.com",
+      "surface": "web",
+      "supports_local_stdio_mcp": false,
+      "open_chat": {
+        "href": "https://chatgpt.com/?q={prompt}",
+        "bare": "https://chatgpt.com/",
+        "paste": false
+      },
+      "cloud_fallback": "Download the signed DMG, use Codex mode for local stdio MCP, or paste an xdive share-surface invite link."
+    },
+    {
+      "id": "claude-code",
+      "label": "Claude Code",
+      "domain": "claude.ai",
+      "surface": "local_cli",
+      "harness_id": "claude-code",
+      "supports_local_stdio_mcp": true,
+      "open_chat": {
+        "href": "claude-cli://open?q={prompt}",
+        "bare": "claude-cli://open",
+        "max_chars": 600,
+        "paste": false
+      }
+    },
+    {
+      "id": "codex",
+      "label": "Codex",
+      "domain": "openai.com",
+      "surface": "local_cli",
+      "harness_id": "codex",
+      "supports_local_stdio_mcp": true,
+      "open_chat": {
+        "href": "codex://new?prompt={prompt}",
+        "bare": "codex://new",
+        "paste": false
+      }
+    },
+    {
+      "id": "cursor",
+      "label": "Cursor",
+      "domain": "cursor.com",
+      "surface": "local_ide",
+      "harness_id": "cursor",
+      "supports_local_stdio_mcp": true,
+      "open_chat": {
+        "href": "cursor://anysphere.cursor-deeplink/prompt?text={prompt}",
+        "bare": "cursor://",
+        "paste": false
+      }
+    },
+    {
+      "id": "antigravity",
+      "label": "Antigravity",
+      "domain": "antigravity.google",
+      "surface": "local_ide",
+      "harness_id": "antigravity",
+      "supports_local_stdio_mcp": true,
+      "open_chat": {
+        "href": null,
+        "paste": true
+      }
+    },
+    {
+      "id": "gemini-web",
+      "label": "Gemini Web",
+      "domain": "gemini.google.com",
+      "surface": "web",
+      "supports_local_stdio_mcp": false,
+      "open_chat": {
+        "href": "https://gemini.google.com/app",
+        "bare": "https://gemini.google.com/app",
+        "paste": true
+      },
+      "cloud_fallback": "Download the signed DMG or paste an xdive share-surface invite link into this chat."
+    },
+    {
+      "id": "grok-web",
+      "label": "Grok Web",
+      "domain": "grok.com",
+      "surface": "web",
+      "supports_local_stdio_mcp": false,
+      "open_chat": {
+        "href": "https://grok.com/?q={prompt}",
+        "bare": "https://grok.com/",
+        "paste": false
+      },
+      "cloud_fallback": "Download the signed DMG or paste an xdive share-surface invite link into this chat."
+    }
+  ]
+}

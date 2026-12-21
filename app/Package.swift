@@ -49,6 +49,8 @@ let package = Package(
     dependencies: [
         // The generic change gate of the capture-the-screen tool (tools/capture-the-screen/do-work/swift).
         .package(name: "CaptureTheScreen", path: "../tools/capture-the-screen/do-work/swift"),
+        // The single shared OBS-safe AVCaptureSession camera bus (tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift).
+        .package(name: "SharedCameraBus", path: "../tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift"),
     ],
     targets: [
         // Pure Foundation + LocalAuthentication biometric gate: protocol, parser, mapping, event planning, kill switch.
@@ -60,8 +62,12 @@ let package = Package(
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
             name: "XdiveClient",
-            dependencies: ["XdiveCore", .product(name: "CaptureTheScreen", package: "CaptureTheScreen")],
-            resources: [.process("Resources")],
+            dependencies: [
+                "XdiveCore",
+                .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
+                .product(name: "SharedCameraBus", package: "SharedCameraBus"),
+            ],
+            resources: [.process("Resources"), .copy("AvatarPacks")],
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),
@@ -88,7 +94,13 @@ let package = Package(
         .testTarget(name: "XdiveAppTests", dependencies: ["XdiveApp"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(name: "XdiveCoreTests", dependencies: ["XdiveCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(
-            name: "XdiveClientTests", dependencies: ["XdiveCore", "XdiveClient", .product(name: "CaptureTheScreen", package: "CaptureTheScreen")],
+            name: "XdiveClientTests",
+            dependencies: [
+                "XdiveCore",
+                "XdiveClient",
+                .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
+                .product(name: "SharedCameraBus", package: "SharedCameraBus"),
+            ],
             swiftSettings: testSwift, linkerSettings: testLink),
     ]
 )

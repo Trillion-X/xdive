@@ -392,6 +392,132 @@
       "trailStyle": "ribbon",
       "showLabel": true,
       "scale": 1.1
+    },
+    "reticle": {
+      "label": "Fovea Reticle",
+      "category": "gaze",
+      "renderer": "composite_layers",
+      "shape": "ring",
+      "fill": "#22D3EE",
+      "glowColor": "#22D3EE",
+      "glowIntensity": 0.9,
+      "tip": [0.5, 0.5],
+      "scale": 1.0,
+      "showLabel": false,
+      "trailStyle": "none",
+      "opacity_by_state": { "fixated": 0.85, "saccade": 0.25, "frozen_onset": 1.0, "snapped_ax": 0.95, "low_confidence": 0.15 },
+      "layers": [
+        { "kind": "ring", "radius_px": 18, "stroke_width_px": 2.0, "color": "#22D3EE", "pulse_on_freeze": true },
+        { "kind": "dot", "radius_px": 2.5, "color": "#FFFFFF" },
+        { "kind": "ax_snap_halo", "padding_px": 4, "corner_radius_px": 8, "color": "#22D3EE", "opacity": 0.35 },
+        { "kind": "hold_progress_arc", "radius_px": 22, "stroke_width_px": 2.5, "color": "#38BDF8" }
+      ]
+    },
+    "soft_dot": {
+      "label": "Soft Dot",
+      "category": "gaze",
+      "renderer": "composite_layers",
+      "shape": "orb",
+      "fill": "#06B6D4",
+      "glowColor": "#22D3EE",
+      "glowIntensity": 0.75,
+      "tip": [0.5, 0.5],
+      "scale": 0.85,
+      "showLabel": false,
+      "trailStyle": "none",
+      "opacity_by_state": { "fixated": 0.85, "saccade": 0.25, "frozen_onset": 1.0, "snapped_ax": 0.95, "low_confidence": 0.15 },
+      "layers": [
+        { "kind": "dot", "radius_px": 4.5, "color": "#06B6D4", "stroke_color": "#FFFFFF", "stroke_width_px": 1.0 }
+      ]
+    },
+    "halo_ring": {
+      "label": "Halo Ring",
+      "category": "gaze",
+      "renderer": "composite_layers",
+      "shape": "ring",
+      "fill": { "type": "glass", "colors": ["#E0F2FE", "#C4B5FD", "#BAE6FD"], "angle": 30, "animated": true },
+      "glowColor": "#A5B4FC",
+      "glowIntensity": 1.0,
+      "tip": [0.5, 0.5],
+      "scale": 1.1,
+      "showLabel": false,
+      "trailStyle": "none",
+      "opacity_by_state": { "fixated": 0.88, "saccade": 0.25, "frozen_onset": 1.0, "snapped_ax": 0.95, "low_confidence": 0.15 },
+      "layers": [
+        { "kind": "radial_glow", "radius_px": 26, "colors": ["#E0F2FE", "#C4B5FD", "#BAE6FD"], "opacity": 0.45 },
+        { "kind": "ring", "radius_px": 14, "stroke_width_px": 1.5, "color": "#FFFFFF" },
+        { "kind": "ax_snap_halo", "padding_px": 3, "corner_radius_px": 8, "color": "#A5B4FC", "opacity": 0.40 }
+      ]
+    },
+    "gaze-fovea-ring": {
+      "label": "Fovea Ring",
+      "category": "gaze",
+      "renderer": "composite_layers",
+      "shape": "ring",
+      "fill": "#22D3EE",
+      "glowColor": "#22D3EE",
+      "glowIntensity": 0.9,
+      "tip": [0.5, 0.5],
+      "scale": 1.0,
+      "showLabel": false,
+      "trailStyle": "none",
+      "opacity_by_state": { "fixated": 0.85, "saccade": 0.25, "frozen_onset": 1.0, "snapped_ax": 0.95, "low_confidence": 0.15 },
+      "layers": [
+        { "kind": "ring", "radius_px": 18, "stroke_width_px": 2.0, "color": "#22D3EE", "pulse_on_freeze": true },
+        { "kind": "dot", "radius_px": 2.5, "color": "#FFFFFF" },
+        { "kind": "ax_snap_halo", "padding_px": 4, "corner_radius_px": 8, "color": "#22D3EE", "opacity": 0.35 },
+        { "kind": "hold_progress_arc", "radius_px": 22, "stroke_width_px": 2.5, "color": "#38BDF8" }
+      ]
+    },
+    "gaze-glass-halo": {
+      "label": "Liquid Glass Halo",
+      "category": "gaze",
+      "renderer": "composite_layers",
+      "shape": "ring",
+      "fill": { "type": "glass", "colors": ["#E0F2FE", "#C4B5FD", "#BAE6FD"], "angle": 30, "animated": true },
+      "glowColor": "#A5B4FC",
+      "glowIntensity": 1.0,
+      "tip": [0.5, 0.5],
+      "scale": 1.1,
+      "showLabel": false,
+      "trailStyle": "none",
+      "layers": [
+        { "kind": "radial_glow", "radius_px": 26, "colors": ["#E0F2FE", "#C4B5FD", "#BAE6FD"], "opacity": 0.45 },
+        { "kind": "ring", "radius_px": 14, "stroke_width_px": 1.5, "color": "#FFFFFF" },
+        { "kind": "ax_snap_halo", "padding_px": 3, "corner_radius_px": 8, "color": "#A5B4FC", "opacity": 0.40 }
+      ]
+    },
+    "gaze-minimal-dot": {
+      "label": "Subtle Dot",
+      "category": "gaze",
+      "renderer": "composite_layers",
+      "shape": "orb",
+      "fill": "#06B6D4",
+      "glowColor": "#22D3EE",
+      "glowIntensity": 0.75,
+      "tip": [0.5, 0.5],
+      "scale": 0.8,
+      "showLabel": false,
+      "trailStyle": "none",
+      "layers": [
+        { "kind": "dot", "radius_px": 4.5, "color": "#06B6D4", "stroke_color": "#FFFFFF", "stroke_width_px": 1.0 }
+      ]
+    }
+  },
+  "gaze_cursor": {
+    "schema": "trillion.gaze-cursor.v1",
+    "state": {
+      "gaze_enabled": false,
+      "show_gaze_cursor": false,
+      "pointer_mode": "jump_on_trigger",
+      "active_preset": "reticle",
+      "cursor_actor_id": "actor:person",
+      "cursor_kind": "gaze",
+      "toggle_shortcuts": {
+        "hotkey": "cmd+shift+e",
+        "voice_phrase": "toggle eye cursor",
+        "menu_bar_quick_toggle": true
+      }
     }
   }
 }

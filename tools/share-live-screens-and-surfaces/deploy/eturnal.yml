@@ -1,0 +1,49 @@
+# Turnkey Apache-2.0 eturnal STUN/TURN configuration for self-hosting share-live-screens-and-surfaces.
+# Speaks standard RFC 8489 HMAC-SHA1 ephemeral credentials matching `do-work/turn_credentials.mjs`.
+#
+# Inject secret via environment variable `ETURNAL_SECRET` (same value as `TURN_SHARED_SECRET`
+# in `signal_server.mjs`) — NEVER commit a real secret into this file.
+
+eturnal:
+  realm: turn.example.com
+  # Reads shared secret from ETURNAL_SECRET environment variable (or replace on server via secret vault)
+  secret: "${ETURNAL_SECRET}"
+
+  listen:
+    - ip: "::"
+      port: 3478
+      transport: udp
+      enable_turn: true
+    - ip: "::"
+      port: 3478
+      transport: tcp
+      enable_turn: true
+    - ip: "::"
+      port: 5349
+      transport: tls
+      enable_turn: true
+    # Optional direct TLS on port 443 for strict corporate/airport firewalls when on a dedicated IP
+    # (or route SNI turn.example.com:443 -> 127.0.0.1:5349 through your reverse proxy):
+    # - ip: "::"
+    #   port: 443
+    #   transport: tls
+    #   enable_turn: true
+
+  tls_crt_file: /etc/eturnal/tls/fullchain.pem
+  tls_key_file: /etc/eturnal/tls/privkey.pem
+  tls_options:
+    - no_sslv3
+    - no_tlsv1
+    - no_tlsv1_1
+
+  relay_min_port: 49152
+  relay_max_port: 65535
+  max_bps: 15000000
+  max_allocations: 10
+
+  # Block SSRF to loopback, RFC1918, and link-local addresses through TURN relay
+  blacklist_peers:
+    - recommended
+
+  log_level: info
+  log_dir: stdout

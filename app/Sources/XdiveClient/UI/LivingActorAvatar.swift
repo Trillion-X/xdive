@@ -345,6 +345,7 @@ public struct LivingActorAvatar: View {
     public let blinkOverride: Double?
     public let mouthOverride: Double?
     public let styleOverride: AvatarStylePreference?
+    public let definitionOverride: AvatarStyleDefinition?
 
     @ViewState private var anchor = AvatarWindowAnchor()
     @ViewState private var gazeSmoother = LivingGazeSmoother()
@@ -365,7 +366,8 @@ public struct LivingActorAvatar: View {
         lookOverride: CGPoint? = nil,
         blinkOverride: Double? = nil,
         mouthOverride: Double? = nil,
-        styleOverride: AvatarStylePreference? = nil
+        styleOverride: AvatarStylePreference? = nil,
+        definitionOverride: AvatarStyleDefinition? = nil
     ) {
         self.actorId = actorId
         self.size = size
@@ -378,6 +380,7 @@ public struct LivingActorAvatar: View {
         self.blinkOverride = blinkOverride
         self.mouthOverride = mouthOverride
         self.styleOverride = styleOverride
+        self.definitionOverride = definitionOverride
     }
 
     /// Resolved avatar style: explicit override -> environment override -> live user preference.
@@ -387,7 +390,7 @@ public struct LivingActorAvatar: View {
 
     /// Resolved DATA-driven style definition from `AvatarStyleRegistry`.
     public var effectiveStyleDefinition: AvatarStyleDefinition {
-        styleStore.registry.definition(for: effectiveStyle)
+        definitionOverride ?? styleStore.registry.definition(for: effectiveStyle)
     }
 
     private var traits: LivingCharacterTraits {
@@ -433,7 +436,8 @@ public struct LivingActorAvatar: View {
         let gTraits = globTraits
         let geoTraits = geometricTraits
         let vTraits = vrmTraits
-        let activeKind = effectiveStyleDefinition.kind
+        let activeDefinition = effectiveStyleDefinition
+        let activeKind = activeDefinition.kind
         let activeEmotion = globEmotion
         let badgeBrand = resolvedBrand
         let badgeSize = Self.cornerBadgeSize(for: size)
@@ -450,6 +454,7 @@ public struct LivingActorAvatar: View {
                     gTraits: gTraits,
                     geoTraits: geoTraits,
                     vTraits: vTraits,
+                    activeDefinition: activeDefinition,
                     activeKind: activeKind,
                     activeEmotion: activeEmotion
                 )
@@ -462,6 +467,7 @@ public struct LivingActorAvatar: View {
                         gTraits: gTraits,
                         geoTraits: geoTraits,
                         vTraits: vTraits,
+                        activeDefinition: activeDefinition,
                         activeKind: activeKind,
                         activeEmotion: activeEmotion
                     )
@@ -499,6 +505,7 @@ public struct LivingActorAvatar: View {
         gTraits: GlobCharacterTraits,
         geoTraits: GeometricActorTraits,
         vTraits: VrmActorTraits,
+        activeDefinition: AvatarStyleDefinition,
         activeKind: AvatarStyleKind,
         activeEmotion: GlobEmotion
     ) -> some View {
@@ -513,6 +520,19 @@ public struct LivingActorAvatar: View {
                     in: &context,
                     size: canvasSize,
                     traits: tTraits,
+                    isDark: colorScheme == .dark,
+                    look: gaze,
+                    blink: blink,
+                    mouthOpen: mouth,
+                    speaking: speaking,
+                    suppressInternalBorder: statusRing != nil
+                )
+            case .imagePack:
+                ImagePackAvatarRenderer.drawImagePackPortrait(
+                    in: &context,
+                    size: canvasSize,
+                    actorId: actorId,
+                    definition: activeDefinition,
                     isDark: colorScheme == .dark,
                     look: gaze,
                     blink: blink,
@@ -1081,14 +1101,158 @@ public struct ProviderCircleBadge: View {
     }
 }
 
+/// Supplemental vector provider marks rendered inside `ActorIdentityStack`
+/// when `ProviderBrand` does not bundle a matching icon (e.g., Qwen purple mark
+/// from `tools/screens/read-data/provider-icons.json`).
+public enum SupplementalProviderBadgeBrand: String, CaseIterable, Sendable, Equatable {
+    case qwen
+
+    /// Official Qwen brand purple (`#615CED`, matching `provider-icons.json`).
+    public static let qwenBrandColor = Color(.sRGB, red: 0x61 / 255.0, green: 0x5C / 255.0, blue: 0xED / 255.0, opacity: 1.0)
+
+    /// Matches canonical provider/model tokens for supplemental marks.
+    public static func resolve(actorId: String, explicitProvider: String?) -> SupplementalProviderBadgeBrand? {
+        func matchesQwen(_ raw: String?) -> Bool {
+            guard let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !cleaned.isEmpty else {
+                return false
+            }
+            if cleaned == "qwen" || cleaned == "qwen4" || cleaned == "qwen3" || cleaned == "qwen2" || cleaned == "splash" {
+                return true
+            }
+            let tokens = cleaned.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+            return tokens.contains(where: { tok in
+                tok == "qwen" || tok == "qwen4" || tok == "qwen3" || tok == "qwen2" || tok == "splash" || tok.hasPrefix("qwen")
+            })
+        }
+        if matchesQwen(explicitProvider) || matchesQwen(actorId) {
+            return .qwen
+        }
+        return nil
+    }
+}
+
+/// Exact 24×24 vector geometry for the official Qwen mark (`tools/screens/read-data/provider-icons.json`).
+private struct QwenMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let side = min(rect.width, rect.height)
+        guard side > 0 else { return Path() }
+        let s = side / 24.0
+        let ox = rect.minX + (rect.width - side) * 0.5
+        let oy = rect.minY + (rect.height - side) * 0.5
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: ox + x * s, y: oy + y * s)
+        }
+
+        var path = Path()
+        // Top-right bar
+        path.move(to: p(19.713, 2.825))
+        path.addLine(to: p(13.806, 2.825))
+        path.addCurve(to: p(13.610, 2.097), control1: p(13.806, 2.574), control2: p(13.740, 2.322))
+        path.addLine(to: p(12.819, 0.728))
+        path.addCurve(to: p(11.559, 0.000), control1: p(12.558, 0.278), control2: p(12.079, 0.001))
+        path.addLine(to: p(9.979, 0.000))
+        path.addCurve(to: p(8.719, 0.728), control1: p(9.459, 0.000), control2: p(8.979, 0.275))
+        path.addLine(to: p(6.299, 4.918))
+        path.addCurve(to: p(6.299, 6.371), control1: p(6.039, 5.367), control2: p(6.039, 5.922))
+        path.addLine(to: p(7.090, 7.741))
+        path.addCurve(to: p(8.350, 8.468), control1: p(7.350, 8.189), control2: p(7.830, 8.468))
+        path.addLine(to: p(19.710, 8.468))
+        path.addCurve(to: p(20.970, 7.740), control1: p(20.230, 8.468), control2: p(20.710, 8.193))
+        path.addLine(to: p(21.760, 6.370))
+        path.addCurve(to: p(21.760, 4.919), control1: p(22.019, 5.921), control2: p(22.019, 5.368))
+        path.addLine(to: p(20.970, 3.549))
+        path.addCurve(to: p(19.710, 2.821), control1: p(20.709, 3.099), control2: p(20.230, 2.822))
+        path.closeSubpath()
+
+        // Left-bottom bar
+        path.move(to: p(0.195, 9.905))
+        path.addLine(to: p(3.146, 15.020))
+        path.addCurve(to: p(2.615, 15.551), control1: p(2.926, 15.148), control2: p(2.743, 15.331))
+        path.addLine(to: p(1.824, 16.921))
+        path.addCurve(to: p(1.824, 18.373), control1: p(1.564, 17.370), control2: p(1.564, 17.924))
+        path.addLine(to: p(2.614, 19.743))
+        path.addCurve(to: p(3.874, 20.470), control1: p(2.874, 20.191), control2: p(3.354, 20.470))
+        path.addLine(to: p(8.714, 20.470))
+        path.addCurve(to: p(9.974, 19.742), control1: p(9.234, 20.470), control2: p(9.714, 20.195))
+        path.addLine(to: p(10.764, 18.372))
+        path.addCurve(to: p(10.764, 16.921), control1: p(11.023, 17.923), control2: p(11.023, 17.370))
+        path.addLine(to: p(5.086, 7.083))
+        path.addCurve(to: p(3.826, 6.355), control1: p(4.825, 6.633), control2: p(4.346, 6.356))
+        path.addLine(to: p(2.246, 6.355))
+        path.addCurve(to: p(0.986, 7.083), control1: p(1.726, 6.355), control2: p(1.246, 6.631))
+        path.addLine(to: p(0.196, 8.453))
+        path.addCurve(to: p(0.196, 9.905), control1: p(-0.064, 8.902), control2: p(-0.064, 9.456))
+        path.closeSubpath()
+
+        // Bottom-right bar
+        path.move(to: p(16.084, 23.272))
+        path.addLine(to: p(19.035, 18.157))
+        path.addCurve(to: p(19.763, 18.353), control1: p(19.252, 18.282), control2: p(19.504, 18.353))
+        path.addLine(to: p(21.345, 18.353))
+        path.addCurve(to: p(22.605, 17.625), control1: p(21.865, 18.353), control2: p(22.345, 18.078))
+        path.addLine(to: p(23.395, 16.255))
+        path.addCurve(to: p(23.395, 14.804), control1: p(23.654, 15.806), control2: p(23.654, 15.253))
+        path.addLine(to: p(20.975, 10.613))
+        path.addCurve(to: p(19.716, 9.885), control1: p(20.715, 10.164), control2: p(20.235, 9.887))
+        path.addLine(to: p(18.134, 9.885))
+        path.addCurve(to: p(16.875, 10.613), control1: p(17.614, 9.885), control2: p(17.134, 10.161))
+        path.addLine(to: p(11.197, 20.451))
+        path.addCurve(to: p(11.197, 21.903), control1: p(10.937, 20.900), control2: p(10.937, 21.454))
+        path.addLine(to: p(11.987, 23.273))
+        path.addCurve(to: p(13.247, 24.000), control1: p(12.247, 23.721), control2: p(12.727, 24.000))
+        path.addLine(to: p(14.829, 24.000))
+        path.addCurve(to: p(16.089, 23.272), control1: p(15.349, 24.000), control2: p(15.829, 23.725))
+        path.closeSubpath()
+
+        return path
+    }
+}
+
+/// Full-bleed circular provider medallion matching `ProviderCircleBadge` geometry 1:1
+/// for supplemental provider marks (such as Qwen purple).
+public struct SupplementalProviderCircleBadge: View {
+    public let brand: SupplementalProviderBadgeBrand
+    public let size: CGFloat
+
+    public init(brand: SupplementalProviderBadgeBrand, size: CGFloat) {
+        self.brand = brand
+        self.size = size
+    }
+
+    public var body: some View {
+        let logoSize = size * 0.66
+        let opticalOffsetX = size * 0.06
+
+        ZStack {
+            Circle()
+                .fill(Theme.Palette.surfaceRaised)
+            switch brand {
+            case .qwen:
+                QwenMarkShape()
+                    .fill(SupplementalProviderBadgeBrand.qwenBrandColor)
+                    .frame(width: logoSize, height: logoSize)
+                    .offset(x: opticalOffsetX)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(
+            Circle()
+                .strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 0.75)
+        )
+        .accessibilityHidden(true)
+    }
+}
+
 /// Horizontally level, equal-diameter overlapping identity pair:
 /// `[LivingActorAvatar (with status ring)] ⫘ [ProviderCircleBadge]`.
 ///
 /// - Left circle (`zIndex(2)`): `LivingActorAvatar` at full `size`, `showCornerBadge: false`,
 ///   wrapped in its single clean `statusRing`.
-/// - Right circle (`zIndex(1)`): equal-diameter `ProviderCircleBadge` overlapped by
-///   `overlap(for: size)` (`30%`) with a crisp `1.5pt` negative-space cutout arc separating
-///   the two circles on any light/dark glass surface.
+/// - Right circle (`zIndex(1)`): equal-diameter `ProviderCircleBadge` (or `SupplementalProviderCircleBadge`
+///   for providers such as Qwen) overlapped by `overlap(for: size)` (`30%`) with a crisp `1.5pt`
+///   negative-space cutout arc separating the two circles on any light/dark glass surface.
 public struct ActorIdentityStack: View {
     public static let overlapFraction: CGFloat = 0.30
     public static let cutoutWidth: CGFloat = 1.5
@@ -1122,14 +1286,28 @@ public struct ActorIdentityStack: View {
         self.mouthOverride = mouthOverride
     }
 
-    /// Official provider brand to render in the right circle (`nil` when unknown or `.custom`).
+    /// Supplemental provider brand rendered when explicit/inferred metadata targets a brand
+    /// not covered by `ProviderBrand` (e.g., Qwen).
+    public var resolvedSupplementalBrand: SupplementalProviderBadgeBrand? {
+        SupplementalProviderBadgeBrand.resolve(actorId: actorId, explicitProvider: provider)
+    }
+
+    /// Official provider brand to render in the right circle (`nil` when unknown, `.custom`, or handled by a supplemental mark).
     public var resolvedBrand: ProviderBrand? {
+        if resolvedSupplementalBrand != nil {
+            return nil
+        }
         guard let brand = ProviderBrand.infer(actorId: actorId, actorName: nil, explicitProvider: provider),
               brand != .custom,
               brand.assetName != nil else {
             return nil
         }
         return brand
+    }
+
+    /// True when the overlapping 2nd AI model circle is rendered alongside the living avatar.
+    public var hasProviderBadge: Bool {
+        resolvedBrand != nil || resolvedSupplementalBrand != nil
     }
 
     /// Horizontal overlap in points (`round(size * 0.30)` -> 7pt at 22pt, 8pt at 26pt).
@@ -1139,11 +1317,12 @@ public struct ActorIdentityStack: View {
 
     /// Combined width of the stack (`2 * size - overlap` when a provider logo is present, else `size`).
     public var totalWidth: CGFloat {
-        resolvedBrand != nil ? (size * 2 - Self.overlap(for: size)) : size
+        hasProviderBadge ? (size * 2 - Self.overlap(for: size)) : size
     }
 
     public var body: some View {
         let overlap = Self.overlap(for: size)
+        let supplemental = resolvedSupplementalBrand
         let brand = resolvedBrand
 
         HStack(alignment: .center, spacing: -overlap) {
@@ -1161,7 +1340,17 @@ public struct ActorIdentityStack: View {
             )
             .zIndex(2)
 
-            if let brand {
+            if let supplemental {
+                SupplementalProviderCircleBadge(brand: supplemental, size: size)
+                    .mask(
+                        AvatarOverlapCutoutShape(
+                            stepX: size - overlap,
+                            cutoutRadius: size * 0.5 + Self.cutoutWidth
+                        )
+                        .fill(style: FillStyle(eoFill: true))
+                    )
+                    .zIndex(1)
+            } else if let brand {
                 ProviderCircleBadge(brand: brand, size: size)
                     .mask(
                         AvatarOverlapCutoutShape(

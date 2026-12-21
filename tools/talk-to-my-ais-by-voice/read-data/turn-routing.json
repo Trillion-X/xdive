@@ -2,11 +2,11 @@
   "about": "DATA-driven rules for unified voice turn routing, intent classification, addressing, and AckMode x DeliverySet policy. Consumed by native Rust turn-router and thin Python/Swift adapters (zero hardcoded regexes or closed session-id lists in code).",
   "default_scope": "all_on_call",
   "conversation_s": 180.0,
-  "fast_tier_policy": "silent_ack",
+  "fast_tier_policy": "ack_and_deliver",
   "anonymous_mcp_default_policy": "fallback_only",
   "turn_release": {
     "about": "DATA-driven Turn-Release Policy across all voice surfaces (live voice calls, coding/turn-based agent chats, multiplayer rooms, deliberate dictation). Open profile map with zero closed enums: users, profiles, or surfaces can select any profile id or supply custom profiles/overrides in DATA.",
-    "default_profile": "thoughtful",
+    "default_profile": "snappy",
     "surface_profiles": {
       "live_call": "snappy",
       "voice_call": "snappy",
@@ -28,7 +28,13 @@
         "vad_min_hangover_ms": 950,
         "vad_noise_escape_ms": 1200,
         "smart_turn_ask_floor_ms": 200,
-        "max_total_hold_ms": 4500
+        "max_total_hold_ms": 4500,
+        "early_pause_ticks_ms": [
+          200,
+          350,
+          500,
+          700
+        ]
       },
       "balanced": {
         "about": "General hands-free & multiplayer room: modest coalescing grace so multi-clause utterances merge cleanly without feeling sluggish.",
@@ -73,7 +79,7 @@
   },
   "continuation": {
     "about": "Hold unfinished or coalescing hands-free live utterances in line_join and merge before waking actors so mid-sentence breaths, hesitations, or queued speech chunks never fragment one thought into multiple wakes.",
-    "hold_continuation_ms": 2400,
+    "hold_continuation_ms": 450,
     "queued_chunk_hold_ms": 250,
     "short_unterminated_max_words": 5,
     "hesitation_words": [
@@ -94,9 +100,9 @@
       ";",
       ":",
       "-",
-      "\u2014",
-      "\u2013",
-      "\u2026"
+      "—",
+      "–",
+      "…"
     ],
     "incomplete_trailing_words": [
       "actually",
@@ -174,7 +180,7 @@
   },
   "all_actor_patterns": [
     "\\b(?:every|all)\\b(?:\\s+of)?(?:\\s+the)?\\s+(?:ai|ais|agent|agents|assistant|assistants|you|team)\\b",
-    "\\b(?:everyone|everybody|tout\\s+le\\s+monde|todos|\u0627\u0644\u062c\u0645\u064a\u0639)\\b",
+    "\\b(?:everyone|everybody|tout\\s+le\\s+monde|todos|الجميع)\\b",
     "^\\s*(?:hey\\s+|hi\\s+|ok(?:ay)?\\s+|to\\s+)?all\\s*[,:!]"
   ],
   "fit": {
@@ -402,5 +408,112 @@
       "enabled": true,
       "priority": 90
     }
-  ]
+  ],
+  "speculative_correction": {
+    "about": "Open-DATA self-correction, target-override, and clause side-effect keyword rules for dual-clock speculative dispatch rollback (Pattern 65).",
+    "correction_phrases": [
+      "wait no",
+      "actually no",
+      "never mind",
+      "nevermind",
+      "scratch that",
+      "cancel that",
+      "hold on",
+      "sorry no",
+      "no wait",
+      "i mean",
+      "instead",
+      "just kidding",
+      "not that one",
+      "stop"
+    ],
+    "target_override_phrases": [
+      "the other one",
+      "the second one",
+      "the first one",
+      "the third one",
+      "the last one",
+      "not that",
+      "no the",
+      "actually the"
+    ],
+    "min_actionable_words": 2,
+    "clause_side_effect_keywords": {
+      "irreversible_mutation": [
+        "delete",
+        "remove",
+        "erase",
+        "wipe",
+        "rm ",
+        "drop table",
+        "truncate",
+        "send",
+        "email",
+        "post",
+        "publish",
+        "pay",
+        "purchase",
+        "buy",
+        "charge",
+        "transfer",
+        "wire",
+        "sudo",
+        "shutdown",
+        "reboot",
+        "format",
+        "uninstall",
+        "force push",
+        "reset --hard"
+      ],
+      "confirm_held_mutation": [
+        "click",
+        "press",
+        "submit",
+        "save",
+        "close",
+        "quit",
+        "type",
+        "rename",
+        "move",
+        "archive",
+        "create",
+        "install",
+        "update",
+        "merge",
+        "deploy"
+      ],
+      "reversible_ui_draft": [
+        "highlight",
+        "circle",
+        "box",
+        "arrow",
+        "label",
+        "focus",
+        "scroll",
+        "hover",
+        "point",
+        "select",
+        "preview",
+        "draft"
+      ],
+      "readonly_prefetch": [
+        "open",
+        "check",
+        "find",
+        "look",
+        "read",
+        "search",
+        "show",
+        "list",
+        "inspect",
+        "status",
+        "get",
+        "what",
+        "where",
+        "who",
+        "how",
+        "is "
+      ]
+    }
+  }
 }

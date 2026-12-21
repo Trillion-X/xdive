@@ -1,0 +1,26 @@
+[package]
+name = "voice-local-client"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Open-DATA spoken playback-speed command grammar and pure-Rust HTTP/Chunked/SSE voice server client"
+
+[lib]
+name = "voice_local_client"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+percent-encoding = "2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

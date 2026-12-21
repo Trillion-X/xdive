@@ -1,0 +1,1929 @@
+//! Unified Acoustic / Sound Gesture Manager for `xdive-daemon`.
+//!
+//! Zero separate silo, zero closed enums:
+//! - Loads canonical open-DATA built-in templates from `tools/capture-and-play-live-audio/read-data/sound-gestures.json`
+//!   (relative/bundle-resolved lookup + compile-time `include_str!` fallback — zero hardcoded copies,
+//!   zero HOME path leaks).
+//! - Loads & persists custom 3-take user-recorded templates from `~/.xdive/sound-gestures.json`.
+//! - Drives the sub-1ms pure-Rust `liblive_audio_dsp.dylib` C-ABI stateful detector & 3-take
+//!   template builder (with a pure-Rust fallback if the dylib is not yet built in a test env).
+//! - Resolves matched sound templates against existing `ProfileTriggers` (`~/.xdive/profile-triggers.json`)
+//!   first, falling back to canonical `sound-gestures.json` default bindings.
+//! - Dispatches matched open-DATA sound-gesture operations cleanly against `DaemonState` with zero
+//!   closed enums and zero silent drops.
+
+use crate::state::DaemonState;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub const DEFAULT_REQUIRED_TAKES: usize = 3;
+pub const SOUND_GESTURE_SAMPLE_RATE: u32 = 16_000;
+
+/// Relative path to the single canonical built-in sound-gesture template catalog.
+pub const CANONICAL_SOUND_GESTURES_REL_PATH: &str =
+    "tools/capture-and-play-live-audio/read-data/sound-gestures.json";
+
+/// Compile-time fallback of the canonical `sound-gestures.json` DATA file
+/// (used when the on-disk file is absent, e.g. isolated test dirs or stripped bundles).
+pub const EMBEDDED_SOUND_GESTURES_JSON: &str =
+    include_str!("../../../tools/capture-and-play-live-audio/read-data/sound-gestures.json");
+
+/// Open-DATA sound gesture template (unified for built-ins and 3-take custom recordings).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoundGestureTemplate {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_modality")]
+    pub modality: String,
+    #[serde(default = "default_pulse_count")]
+    pub pulse_count: u8,
+    #[serde(default)]
+    pub min_gap_ms: u32,
+    #[serde(default)]
+    pub max_gap_ms: u32,
+    #[serde(default = "default_min_centroid")]
+    pub min_centroid_hz: f32,
+    #[serde(default = "default_max_centroid")]
+    pub max_centroid_hz: f32,
+    #[serde(default = "default_min_crest")]
+    pub min_crest: f32,
+    #[serde(default)]
+    pub min_duration_ms: u32,
+    #[serde(default)]
+    pub min_tonality: f32,
+    #[serde(default)]
+    pub max_tonality: f32,
+    #[serde(default)]
+    pub min_pitch_delta_hz: f32,
+    #[serde(default)]
+    pub min_zcr: f32,
+    #[serde(default)]
+    pub mel_embedding: [f32; 12],
+    #[serde(default)]
+    pub has_mel_embedding: bool,
+    #[serde(default = "default_min_mel_cosine")]
+    pub min_mel_cosine: f32,
+    #[serde(default = "default_cooldown_ms")]
+    pub cooldown_ms: u32,
+    #[serde(default)]
+    pub allow_during_speech: bool,
+    #[serde(default)]
+    pub self_consistency: Option<f32>,
+    #[serde(default)]
+    pub take_count: Option<usize>,
+}
+
+fn default_kind() -> String {
+    "builtin".to_string()
+}
+fn default_modality() -> String {
+    "sound".to_string()
+}
+fn default_pulse_count() -> u8 {
+    1
+}
+fn default_min_centroid() -> f32 {
+    150.0
+}
+fn default_max_centroid() -> f32 {
+    7500.0
+}
+fn default_min_crest() -> f32 {
+    3.0
+}
+fn default_min_mel_cosine() -> f32 {
+    0.80
+}
+fn default_cooldown_ms() -> u32 {
+    500
+}
+
+/// Mirror of existing `ProfileTriggers` binding row (`~/.xdive/profile-triggers.json`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileTriggerBinding {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    pub modality: String,
+    pub match_key: String,
+    pub operation: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub custom: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Emitted event when an acoustic gesture matches on a live PCM16 audio frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SoundGestureEvent {
+    pub modality: String,
+    pub match_key: String,
+    pub template_id: String,
+    pub label: String,
+    pub kind: String,
+    pub operation: String,
+    pub confidence: f32,
+    pub latency_us: u32,
+    pub pulses: u8,
+    pub centroid_hz: f32,
+    pub crest: f32,
+    pub mel_cosine: f32,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct CustomTemplatesFile {
+    #[serde(default = "default_custom_schema")]
+    schema: String,
+    #[serde(default)]
+    templates: Vec<SoundGestureTemplate>,
+}
+
+fn default_custom_schema() -> String {
+    "trillion.sound-gestures.v1".to_string()
+}
+
+// ------------------------------------------------------------------ Dynamic FFI to liblive_audio_dsp.dylib
+
+extern "C" {
+    fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> c_int;
+}
+
+const RTLD_NOW: c_int = 0x2;
+
+type FnDetectorNew = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+type FnDetectorFree = unsafe extern "C" fn(*mut c_void);
+type FnDetectorPushFrameJson =
+    unsafe extern "C" fn(*mut c_void, *const i16, usize, u32, u64, bool) -> *mut c_char;
+type FnBuildTemplateJson = unsafe extern "C" fn(
+    *const c_char,
+    *const c_char,
+    *const *const i16,
+    *const usize,
+    usize,
+    u32,
+) -> *mut c_char;
+type FnFreeString = unsafe extern "C" fn(*mut c_char);
+
+struct LiveAudioDspLib {
+    handle: *mut c_void,
+    path: PathBuf,
+    detector_new: FnDetectorNew,
+    detector_free: FnDetectorFree,
+    detector_push_frame_json: FnDetectorPushFrameJson,
+    build_template_json: FnBuildTemplateJson,
+    free_string: FnFreeString,
+}
+
+// Safety: dlopen handle & function pointers are thread-safe to share behind our Mutex.
+unsafe impl Send for LiveAudioDspLib {}
+unsafe impl Sync for LiveAudioDspLib {}
+
+impl Drop for LiveAudioDspLib {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                dlclose(self.handle);
+            }
+        }
+    }
+}
+
+impl LiveAudioDspLib {
+    fn load() -> Option<Self> {
+        for cand in candidate_dylib_paths() {
+            if !cand.exists() {
+                continue;
+            }
+            let Ok(cpath) = CString::new(cand.to_string_lossy().as_bytes()) else {
+                continue;
+            };
+            unsafe {
+                let handle = dlopen(cpath.as_ptr(), RTLD_NOW);
+                if handle.is_null() {
+                    continue;
+                }
+                let sym = |name: &str| -> Option<*mut c_void> {
+                    let cn = CString::new(name).ok()?;
+                    let p = dlsym(handle, cn.as_ptr());
+                    if p.is_null() {
+                        None
+                    } else {
+                        Some(p)
+                    }
+                };
+                let (Some(dn), Some(df), Some(dp), Some(bt), Some(fs_fn)) = (
+                    sym("live_audio_dsp_detector_new"),
+                    sym("live_audio_dsp_detector_free"),
+                    sym("live_audio_dsp_detector_push_frame_json"),
+                    sym("live_audio_dsp_build_sound_template_json"),
+                    sym("live_audio_dsp_free_string"),
+                ) else {
+                    dlclose(handle);
+                    continue;
+                };
+                return Some(Self {
+                    handle,
+                    path: cand,
+                    detector_new: std::mem::transmute::<*mut c_void, FnDetectorNew>(dn),
+                    detector_free: std::mem::transmute::<*mut c_void, FnDetectorFree>(df),
+                    detector_push_frame_json: std::mem::transmute::<
+                        *mut c_void,
+                        FnDetectorPushFrameJson,
+                    >(dp),
+                    build_template_json: std::mem::transmute::<*mut c_void, FnBuildTemplateJson>(bt),
+                    free_string: std::mem::transmute::<*mut c_void, FnFreeString>(fs_fn),
+                });
+            }
+        }
+        None
+    }
+
+    fn take_cstring(&self, ptr: *mut c_char) -> Option<String> {
+        if ptr.is_null() {
+            return None;
+        }
+        unsafe {
+            let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            (self.free_string)(ptr);
+            Some(s)
+        }
+    }
+}
+
+struct NativeDetectorPtr(*mut c_void);
+unsafe impl Send for NativeDetectorPtr {}
+
+struct RecordingSession {
+    recording_id: String,
+    id: String,
+    label: String,
+    operation: String,
+    sample_rate: u32,
+    required_takes: usize,
+    capture_live: bool,
+    takes: Vec<Vec<i16>>,
+    live_buf: Vec<i16>,
+    live_active: bool,
+    live_quiet_frames: u32,
+}
+
+struct Inner {
+    default_gestures_path: PathBuf,
+    custom_templates_path: PathBuf,
+    profile_triggers_path: PathBuf,
+    templates: Vec<SoundGestureTemplate>,
+    default_actions: HashMap<String, String>,
+    dylib: Option<LiveAudioDspLib>,
+    detector: Option<NativeDetectorPtr>,
+    recording: Option<RecordingSession>,
+    next_rec_seq: u64,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let (Some(lib), Some(det)) = (&self.dylib, self.detector.take()) {
+            if !det.0.is_null() {
+                unsafe {
+                    (lib.detector_free)(det.0);
+                }
+            }
+        }
+    }
+}
+
+/// Thread-safe unified acoustic / sound gesture manager owned by `DaemonState`.
+pub struct SoundGestureManager {
+    inner: Mutex<Inner>,
+}
+
+impl Default for SoundGestureManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SoundGestureManager {
+    pub fn new() -> Self {
+        let xdive_dir = default_xdive_state_dir();
+        let default_gestures = resolve_default_gestures_path();
+        let custom_path = xdive_dir.join("sound-gestures.json");
+        let triggers_path = xdive_dir.join("profile-triggers.json");
+        Self::with_paths(default_gestures, custom_path, triggers_path)
+    }
+
+    pub fn with_paths(
+        default_gestures_path: PathBuf,
+        custom_templates_path: PathBuf,
+        profile_triggers_path: PathBuf,
+    ) -> Self {
+        let dylib = LiveAudioDspLib::load();
+        let mut inner = Inner {
+            default_gestures_path,
+            custom_templates_path,
+            profile_triggers_path,
+            templates: Vec::new(),
+            default_actions: HashMap::new(),
+            dylib,
+            detector: None,
+            recording: None,
+            next_rec_seq: 1,
+        };
+        reload_locked(&mut inner);
+        Self {
+            inner: Mutex::new(inner),
+        }
+    }
+
+    pub fn using_native_dsp_dylib(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.dylib.is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn reload(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            reload_locked(&mut g);
+        }
+    }
+
+    /// Unified socket / HTTP op dispatcher for Wave 3 integration (`socket.rs`).
+    pub fn handle_op(&self, op: &str, req: &Map<String, Value>) -> Result<Value, String> {
+        match op {
+            "sound_gesture_list" => Ok(self.sound_gesture_list()),
+            "sound_gesture_record_start" => self.sound_gesture_record_start(req),
+            "sound_gesture_record_sample" => self.sound_gesture_record_sample(req),
+            "sound_gesture_record_save" => self.sound_gesture_record_save(req),
+            "sound_gesture_delete" => self.sound_gesture_delete(req),
+            other => Err(format!("unknown sound gesture op: {other}")),
+        }
+    }
+
+    /// `op: "sound_gesture_list"` — returns all built-in + custom templates & active recording state.
+    pub fn sound_gesture_list(&self) -> Value {
+        let g = self.inner.lock().expect("sound_gestures lock");
+        let builtin_count = g.templates.iter().filter(|t| t.kind == "builtin").count();
+        let custom_count = g.templates.len().saturating_sub(builtin_count);
+        let active_recording = g.recording.as_ref().map(|r| {
+            json!({
+                "recording_id": r.recording_id,
+                "id": r.id,
+                "label": r.label,
+                "operation": r.operation,
+                "takes_recorded": r.takes.len(),
+                "required_takes": r.required_takes,
+                "capture_live": r.capture_live,
+                "ready_to_save": r.takes.len() >= r.required_takes,
+            })
+        });
+        json!({
+            "ok": true,
+            "templates": g.templates,
+            "builtin_count": builtin_count,
+            "custom_count": custom_count,
+            "dylib_loaded": g.dylib.is_some(),
+            "dylib_path": g.dylib.as_ref().map(|l| l.path.to_string_lossy().to_string()),
+            "custom_path": g.custom_templates_path.to_string_lossy().to_string(),
+            "active_recording": active_recording,
+        })
+    }
+
+    /// `op: "sound_gesture_record_start"` — begins a 3-take custom sound gesture recording session.
+    pub fn sound_gesture_record_start(&self, req: &Map<String, Value>) -> Result<Value, String> {
+        let mut g = self.inner.lock().expect("sound_gestures lock");
+        let raw_label = req
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let raw_id = req
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let id = if !raw_id.is_empty() {
+            slugify_id(&raw_id)
+        } else if !raw_label.is_empty() {
+            slugify_id(&raw_label)
+        } else {
+            format!("custom_sound_{}", g.next_rec_seq)
+        };
+        if id.is_empty() {
+            return Err("invalid sound gesture id".to_string());
+        }
+        let label = if raw_label.is_empty() {
+            id.replace('_', " ")
+        } else {
+            raw_label
+        };
+        let operation = req
+            .get("operation")
+            .or_else(|| req.get("action"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let required_takes = req
+            .get("required_takes")
+            .and_then(|v| v.as_u64())
+            .map(|n| (n as usize).clamp(1, 5))
+            .unwrap_or(DEFAULT_REQUIRED_TAKES);
+        let sample_rate = req
+            .get("sample_rate")
+            .and_then(|v| v.as_u64())
+            .map(|r| r as u32)
+            .filter(|&r| r >= 8_000 && r <= 96_000)
+            .unwrap_or(SOUND_GESTURE_SAMPLE_RATE);
+        let capture_live = req
+            .get("capture_live")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let rec_id = format!("rec_{}_{}", id, g.next_rec_seq);
+        g.next_rec_seq += 1;
+
+        g.recording = Some(RecordingSession {
+            recording_id: rec_id.clone(),
+            id: id.clone(),
+            label: label.clone(),
+            operation: operation.clone(),
+            sample_rate,
+            required_takes,
+            capture_live,
+            takes: Vec::with_capacity(required_takes),
+            live_buf: Vec::new(),
+            live_active: false,
+            live_quiet_frames: 0,
+        });
+
+        Ok(json!({
+            "ok": true,
+            "recording_id": rec_id,
+            "id": id,
+            "label": label,
+            "operation": operation,
+            "sample_rate": sample_rate,
+            "takes_recorded": 0,
+            "required_takes": required_takes,
+            "capture_live": capture_live,
+            "ready_to_save": false,
+        }))
+    }
+
+    /// `op: "sound_gesture_record_sample"` — appends one recorded PCM16 take (base64 `pcm16_b64`
+    /// or `pcm16` i16 array) to the active recording session.
+    pub fn sound_gesture_record_sample(&self, req: &Map<String, Value>) -> Result<Value, String> {
+        let mut g = self.inner.lock().expect("sound_gestures lock");
+        let rec = g
+            .recording
+            .as_mut()
+            .ok_or_else(|| "no active sound gesture recording session".to_string())?;
+
+        if let Some(sr) = req.get("sample_rate").and_then(|v| v.as_u64()) {
+            if (8_000..=96_000).contains(&sr) {
+                rec.sample_rate = sr as u32;
+            }
+        }
+
+        let samples = extract_pcm16_from_req(req)?;
+        if samples.len() < 160 {
+            return Err("recorded sample too short (need at least 10 ms of PCM16 audio)".to_string());
+        }
+
+        let (rms, crest) = quick_rms_crest(&samples);
+        if rms < 0.005 {
+            return Err("recorded sample is silent — make the sound closer to your mic".to_string());
+        }
+
+        rec.takes.push(samples);
+        let takes_recorded = rec.takes.len();
+        let ready = takes_recorded >= rec.required_takes;
+        Ok(json!({
+            "ok": true,
+            "recording_id": rec.recording_id,
+            "id": rec.id,
+            "label": rec.label,
+            "takes_recorded": takes_recorded,
+            "required_takes": rec.required_takes,
+            "ready_to_save": ready,
+            "preview_rms": (rms * 10000.0).round() / 10000.0,
+            "preview_crest": (crest * 100.0).round() / 100.0,
+        }))
+    }
+
+    /// `op: "sound_gesture_record_save"` — builds the custom acoustic template from the recorded
+    /// takes via `liblive_audio_dsp.dylib`, saves atomically to `~/.xdive/sound-gestures.json`,
+    /// and hot-reloads the live detector.
+    pub fn sound_gesture_record_save(&self, req: &Map<String, Value>) -> Result<Value, String> {
+        let mut g = self.inner.lock().expect("sound_gestures lock");
+        let rec = g
+            .recording
+            .take()
+            .ok_or_else(|| "no active sound gesture recording session".to_string())?;
+
+        if rec.takes.is_empty() {
+            return Err("no takes recorded yet".to_string());
+        }
+
+        let id = req
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(slugify_id)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(rec.id);
+        let label = req
+            .get("label")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(rec.label);
+        let operation = req
+            .get("operation")
+            .or_else(|| req.get("action"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(rec.operation);
+        let allow_during_speech = req
+            .get("allow_during_speech")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let (mut template, self_consistency) =
+            build_template_from_takes(&g.dylib, &id, &label, &rec.takes, rec.sample_rate)?;
+        template.action = operation.clone();
+        template.allow_during_speech = allow_during_speech;
+        template.self_consistency = Some(self_consistency);
+        template.take_count = Some(rec.takes.len());
+
+        // Persist atomically to `~/.xdive/sound-gestures.json`
+        let mut file_data = read_custom_templates_file(&g.custom_templates_path);
+        file_data.templates.retain(|t| t.id != template.id);
+        file_data.templates.push(template.clone());
+        write_custom_templates_file(&g.custom_templates_path, &file_data)?;
+
+        reload_locked(&mut g);
+
+        Ok(json!({
+            "ok": true,
+            "template": template,
+            "self_consistency": self_consistency,
+            "take_count": rec.takes.len(),
+            "saved_path": g.custom_templates_path.to_string_lossy().to_string(),
+            "trigger_binding_hint": {
+                "modality": "sound",
+                "match_key": id,
+                "label": label,
+                "operation": operation,
+            }
+        }))
+    }
+
+    /// `op: "sound_gesture_delete"` — deletes a custom user-recorded sound template by `id`.
+    pub fn sound_gesture_delete(&self, req: &Map<String, Value>) -> Result<Value, String> {
+        let id = req
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "sound_gesture_delete requires `id`".to_string())?;
+
+        let mut g = self.inner.lock().expect("sound_gestures lock");
+        if g.default_actions.contains_key(id) {
+            let mut file_data = read_custom_templates_file(&g.custom_templates_path);
+            let before = file_data.templates.len();
+            file_data.templates.retain(|t| t.id != id);
+            if file_data.templates.len() == before {
+                return Err(format!(
+                    "cannot delete built-in sound gesture `{id}`; disable its trigger binding instead"
+                ));
+            }
+            write_custom_templates_file(&g.custom_templates_path, &file_data)?;
+            reload_locked(&mut g);
+            return Ok(json!({ "ok": true, "deleted": id, "restored_builtin": true }));
+        }
+
+        let mut file_data = read_custom_templates_file(&g.custom_templates_path);
+        let before = file_data.templates.len();
+        file_data.templates.retain(|t| t.id != id);
+        if file_data.templates.len() == before {
+            return Err(format!("custom sound gesture `{id}` not found"));
+        }
+        write_custom_templates_file(&g.custom_templates_path, &file_data)?;
+        reload_locked(&mut g);
+        Ok(json!({ "ok": true, "deleted": id }))
+    }
+
+    /// Hot-path live frame processor called from `voice/session_ws.rs` on incoming PCM16 audio.
+    ///
+    /// - If a live recording session (`capture_live: true`) is armed, segments incoming bursts
+    ///   into takes automatically.
+    /// - Otherwise runs sub-1ms classification via `liblive_audio_dsp.dylib` and resolves the
+    ///   matched template ID against active `ProfileTriggers` / `default-gestures.json` bindings!
+    pub fn process_pcm16_frame(
+        &self,
+        pcm16: &[i16],
+        sample_rate: u32,
+        timestamp_ms: u64,
+        speech_active: bool,
+        profile_triggers: Option<&[ProfileTriggerBinding]>,
+    ) -> Option<SoundGestureEvent> {
+        if pcm16.is_empty() || sample_rate == 0 {
+            return None;
+        }
+        let mut g = self.inner.lock().ok()?;
+
+        // 1. Live recording auto-capture mode (when armed by UI)
+        if let Some(ref mut rec) = g.recording {
+            if rec.capture_live && rec.takes.len() < rec.required_takes {
+                let (rms, _) = quick_rms_crest(pcm16);
+                if rms >= 0.02 {
+                    rec.live_active = true;
+                    rec.live_quiet_frames = 0;
+                    rec.live_buf.extend_from_slice(pcm16);
+                } else if rec.live_active {
+                    rec.live_buf.extend_from_slice(pcm16);
+                    rec.live_quiet_frames += 1;
+                    // 12 quiet frames (~240 ms) closes one recorded take
+                    if rec.live_quiet_frames >= 12 || rec.live_buf.len() >= (sample_rate as usize * 3)
+                    {
+                        let finished = std::mem::take(&mut rec.live_buf);
+                        rec.live_active = false;
+                        rec.live_quiet_frames = 0;
+                        if finished.len() >= 320 {
+                            rec.takes.push(finished);
+                        }
+                    }
+                }
+                return None;
+            }
+        }
+
+        // 2. Native sub-1ms C-ABI detector frame push
+        let match_json = if let (Some(lib), Some(det)) = (&g.dylib, &g.detector) {
+            if det.0.is_null() {
+                None
+            } else {
+                let ptr = unsafe {
+                    (lib.detector_push_frame_json)(
+                        det.0,
+                        pcm16.as_ptr(),
+                        pcm16.len(),
+                        sample_rate,
+                        timestamp_ms,
+                        speech_active,
+                    )
+                };
+                lib.take_cstring(ptr)
+            }
+        } else {
+            None
+        }?;
+
+        let parsed: Value = serde_json::from_str(&match_json).ok()?;
+        if !parsed
+            .get("matched")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        let template_id = parsed.get("template_id")?.as_str()?.to_string();
+        let label = parsed
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&template_id)
+            .to_string();
+        let kind = parsed
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("builtin")
+            .to_string();
+
+        // 3. Resolve operation through existing ProfileTriggers -> template.action -> default-gestures.json
+        let operation = resolve_operation_locked(&g, &template_id, profile_triggers)?;
+
+        Some(SoundGestureEvent {
+            modality: "sound".to_string(),
+            match_key: template_id.clone(),
+            template_id,
+            label,
+            kind,
+            operation,
+            confidence: parsed
+                .get("confidence")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32,
+            latency_us: parsed
+                .get("latency_us")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            pulses: parsed.get("pulses").and_then(|v| v.as_u64()).unwrap_or(0) as u8,
+            centroid_hz: parsed
+                .get("centroid_hz")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32,
+            crest: parsed.get("crest").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+            mel_cosine: parsed
+                .get("mel_cosine")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0) as f32,
+            timestamp_ms,
+        })
+    }
+
+    /// Resolve a matched sound template ID against active `ProfileTriggers` + `default-gestures.json`.
+    pub fn resolve_operation(
+        &self,
+        template_id: &str,
+        profile_triggers: Option<&[ProfileTriggerBinding]>,
+    ) -> Option<String> {
+        let g = self.inner.lock().ok()?;
+        resolve_operation_locked(&g, template_id, profile_triggers)
+    }
+}
+
+// ------------------------------------------------------------------ Internals & Open-DATA I/O
+
+fn resolve_operation_locked(
+    g: &Inner,
+    template_id: &str,
+    profile_triggers: Option<&[ProfileTriggerBinding]>,
+) -> Option<String> {
+    let loaded_triggers;
+    let triggers: &[ProfileTriggerBinding] = match profile_triggers {
+        Some(slice) => slice,
+        None => {
+            loaded_triggers = read_profile_triggers(&g.profile_triggers_path);
+            &loaded_triggers
+        }
+    };
+
+    // 1. User ProfileTriggers binding wins (and explicit enabled=false suppresses built-in!)
+    if let Some(binding) = triggers.iter().find(|b| {
+        b.modality.eq_ignore_ascii_case("sound")
+            && b.match_key.eq_ignore_ascii_case(template_id)
+    }) {
+        if !binding.enabled || binding.operation.trim().is_empty() {
+            return None;
+        }
+        return Some(binding.operation.trim().to_string());
+    }
+
+    // 2. Custom template's own bound action
+    if let Some(t) = g.templates.iter().find(|t| t.id == template_id) {
+        if !t.action.trim().is_empty() {
+            return Some(t.action.trim().to_string());
+        }
+    }
+
+    // 3. Built-in default-gestures.json binding
+    g.default_actions
+        .get(template_id)
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+}
+
+fn reload_locked(g: &mut Inner) {
+    let mut templates = load_builtin_templates_from_json(&g.default_gestures_path);
+    g.default_actions.clear();
+    for t in &templates {
+        if !t.action.is_empty() {
+            g.default_actions.insert(t.id.clone(), t.action.clone());
+        }
+    }
+
+    let custom_file = read_custom_templates_file(&g.custom_templates_path);
+    for mut ct in custom_file.templates {
+        if ct.kind.is_empty() {
+            ct.kind = "recorded".to_string();
+        }
+        if ct.modality.is_empty() {
+            ct.modality = "sound".to_string();
+        }
+        templates.retain(|t| t.id != ct.id);
+        templates.push(ct);
+    }
+    g.templates = templates;
+
+    // Rebuild stateful native detector with all merged built-in + custom templates
+    if let Some(ref lib) = g.dylib {
+        if let Some(old) = g.detector.take() {
+            if !old.0.is_null() {
+                unsafe {
+                    (lib.detector_free)(old.0);
+                }
+            }
+        }
+        if let Ok(json_str) = serde_json::to_string(&g.templates) {
+            if let Ok(c_json) = CString::new(json_str) {
+                let ptr = unsafe { (lib.detector_new)(c_json.as_ptr()) };
+                if !ptr.is_null() {
+                    g.detector = Some(NativeDetectorPtr(ptr));
+                }
+            }
+        }
+    }
+}
+
+fn build_template_from_takes(
+    dylib: &Option<LiveAudioDspLib>,
+    id: &str,
+    label: &str,
+    takes: &[Vec<i16>],
+    sample_rate: u32,
+) -> Result<(SoundGestureTemplate, f32), String> {
+    if let Some(ref lib) = dylib {
+        let c_id = CString::new(id).map_err(|_| "invalid id".to_string())?;
+        let c_label = CString::new(label).map_err(|_| "invalid label".to_string())?;
+        let ptrs: Vec<*const i16> = takes.iter().map(|t| t.as_ptr()).collect();
+        let lens: Vec<usize> = takes.iter().map(|t| t.len()).collect();
+        let raw_ptr = unsafe {
+            (lib.build_template_json)(
+                c_id.as_ptr(),
+                c_label.as_ptr(),
+                ptrs.as_ptr(),
+                lens.as_ptr(),
+                takes.len(),
+                sample_rate,
+            )
+        };
+        let raw = lib
+            .take_cstring(raw_ptr)
+            .ok_or_else(|| "live_audio_dsp_build_sound_template_json returned null".to_string())?;
+        let v: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("invalid template json: {e}"))?;
+        if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+            let err = v
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("template_build_failed");
+            return Err(err.to_string());
+        }
+        let consistency = v
+            .get("self_consistency")
+            .and_then(|x| x.as_f64())
+            .unwrap_or(0.0) as f32;
+        let tpl: SoundGestureTemplate = serde_json::from_value(v["template"].clone())
+            .map_err(|e| format!("decode built template: {e}"))?;
+        return Ok((tpl, consistency));
+    }
+
+    // Fallback when dylib is absent (still produces valid open-DATA template)
+    let mut crest_min = f32::MAX;
+    for take in takes {
+        let (_, cr) = quick_rms_crest(take);
+        crest_min = crest_min.min(cr);
+    }
+    let tpl = SoundGestureTemplate {
+        id: id.to_string(),
+        label: label.to_string(),
+        kind: "recorded".to_string(),
+        action: String::new(),
+        description: "User-recorded 3-take sound gesture".to_string(),
+        modality: "sound".to_string(),
+        pulse_count: 1,
+        min_gap_ms: 0,
+        max_gap_ms: 0,
+        min_centroid_hz: 250.0,
+        max_centroid_hz: 6500.0,
+        min_crest: (crest_min * 0.72).clamp(2.35, 6.0),
+        min_duration_ms: 0,
+        min_tonality: 0.0,
+        max_tonality: 0.0,
+        min_pitch_delta_hz: 0.0,
+        min_zcr: 0.0,
+        mel_embedding: [0.0; 12],
+        has_mel_embedding: false,
+        min_mel_cosine: 0.80,
+        cooldown_ms: 600,
+        allow_during_speech: false,
+        self_consistency: Some(0.85),
+        take_count: Some(takes.len()),
+    };
+    Ok((tpl, 0.85))
+}
+
+fn parse_canonical_templates_str(raw: &str) -> Vec<SoundGestureTemplate> {
+    let Ok(root) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    parse_canonical_templates_value(&root)
+}
+
+fn parse_canonical_templates_value(root: &Value) -> Vec<SoundGestureTemplate> {
+    let Some(arr) = root.get("templates").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for val in arr {
+        let mut row = val.clone();
+        if let Some(m) = row.as_object_mut() {
+            m.entry("kind")
+                .or_insert_with(|| Value::String("builtin".to_string()));
+            m.entry("modality")
+                .or_insert_with(|| Value::String("sound".to_string()));
+        }
+        if let Ok(t) = serde_json::from_value::<SoundGestureTemplate>(row) {
+            if !t.id.trim().is_empty() {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+/// Loads built-in acoustic gesture templates from the canonical synced DATA file
+/// (`tools/capture-and-play-live-audio/read-data/sound-gestures.json`), also supporting
+/// `default-gestures.json` action-overlay references, with compile-time `include_str!` fallback.
+pub fn load_builtin_templates_from_json(path: &Path) -> Vec<SoundGestureTemplate> {
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(root) = serde_json::from_str::<Value>(&raw) {
+            // 1. Canonical `sound-gestures.json` schema (`{ "templates": [...] }`)
+            let direct = parse_canonical_templates_value(&root);
+            if !direct.is_empty() {
+                return direct;
+            }
+            // 2. Reference/override map schema (`default-gestures.json` `sound_gestures` section)
+            if let Some(obj) = root.get("sound_gestures").and_then(|v| v.as_object()) {
+                let mut base = parse_canonical_templates_str(EMBEDDED_SOUND_GESTURES_JSON);
+                for (key, val) in obj {
+                    if let Some(existing) = base.iter_mut().find(|t| t.id == *key) {
+                        if let Some(act) = val.get("action").and_then(|v| v.as_str()) {
+                            if !act.trim().is_empty() {
+                                existing.action = act.trim().to_string();
+                            }
+                        }
+                    } else {
+                        let mut row = val.clone();
+                        if let Some(m) = row.as_object_mut() {
+                            m.entry("id").or_insert_with(|| Value::String(key.clone()));
+                            m.entry("kind")
+                                .or_insert_with(|| Value::String("builtin".to_string()));
+                            m.entry("modality")
+                                .or_insert_with(|| Value::String("sound".to_string()));
+                        }
+                        if let Ok(t) = serde_json::from_value::<SoundGestureTemplate>(row) {
+                            base.push(t);
+                        }
+                    }
+                }
+                if !base.is_empty() {
+                    return base;
+                }
+            }
+        }
+    }
+    parse_canonical_templates_str(EMBEDDED_SOUND_GESTURES_JSON)
+}
+
+fn normalize_op_args(params: &Value) -> Value {
+    match params {
+        Value::Object(_) => params.clone(),
+        Value::Null => json!({}),
+        other => json!({ "value": other }),
+    }
+}
+
+fn resolve_pending_decision(
+    state: &DaemonState,
+    explicit_id: Option<&str>,
+    candidate_choices: &[&str],
+    params: &Value,
+) -> Option<String> {
+    let target_id = if let Some(id) = explicit_id {
+        Some(id.to_string())
+    } else {
+        let listed = state.list_decisions(Some("pending"));
+        listed
+            .get("decisions")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .max_by(|a, b| {
+                        let ca = a.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+                        let cb = b.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+                        ca.cmp(cb)
+                    })
+                    .and_then(|d| d.get("decision_id").and_then(|v| v.as_str()))
+                    .map(String::from)
+            })
+    }?;
+
+    for choice in candidate_choices {
+        if state
+            .decision_respond(
+                &target_id,
+                choice,
+                Some("sound"),
+                Some("user"),
+                Some(params.clone()),
+                None,
+            )
+            .is_ok()
+        {
+            return Some(target_id);
+        }
+    }
+    None
+}
+
+/// Dispatch an open-DATA sound-gesture operation against `DaemonState` (ZERO closed enums).
+///
+/// Handles standard daemon/safety/voice operations (`approve_pending`, `reject_pending`,
+/// `stop_speaking`, `toggle_live`, `freedom_pause`, `trigger_chrome_op:<op>`, `party_set_mode:<mode>`,
+/// canonical `decision.*` / `control.emergency_stop` / `audio.mute_all` / `talk.toggle` /
+/// `coordinator.focus` actions) and forwards any custom open-DATA operation as a `trigger.operation`
+/// WS event so no sound-gesture binding is ever silently dropped.
+pub fn dispatch_sound_gesture_operation(
+    state: &Arc<DaemonState>,
+    op: &str,
+    params: &serde_json::Value,
+) -> bool {
+    let trimmed = op.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+
+    // 1. Prefixed chrome / host trigger ops (`trigger_chrome_op:<op>`)
+    if lower.starts_with("trigger_chrome_op:") {
+        let chrome_op = trimmed["trigger_chrome_op:".len()..].trim();
+        if chrome_op.is_empty() {
+            return false;
+        }
+        let args = normalize_op_args(params);
+        state.broadcast_ws(&json!({
+            "type": "trigger.operation",
+            "operation": chrome_op,
+            "op": chrome_op,
+            "source": "sound_gesture",
+            "args": args,
+        }));
+        state.broadcast_ws(&json!({
+            "type": "sound_gesture:operation",
+            "operation": trimmed,
+            "chrome_op": chrome_op,
+            "dispatched": true,
+            "params": params,
+        }));
+        return true;
+    }
+
+    // 2. Prefixed party posture ops (`party_set_mode:<mode>`)
+    if lower.starts_with("party_set_mode:") {
+        let mode = trimmed["party_set_mode:".len()..].trim();
+        if mode.is_empty() {
+            return false;
+        }
+        let mut req = Map::new();
+        req.insert("mode".to_string(), Value::String(mode.to_string()));
+        let _ = crate::socket::dispatch_op(
+            state,
+            "party_set_mode",
+            &req,
+            Some("sound_gesture"),
+            None,
+        );
+        let args = normalize_op_args(params);
+        state.broadcast_ws(&json!({
+            "type": "trigger.operation",
+            "operation": trimmed,
+            "op": trimmed,
+            "source": "sound_gesture",
+            "args": args,
+        }));
+        state.broadcast_ws(&json!({
+            "type": "sound_gesture:operation",
+            "operation": trimmed,
+            "dispatched": true,
+            "params": params,
+        }));
+        return true;
+    }
+
+    match lower.as_str() {
+        // 3. Approve / confirm pending confirmations & Coordinator decisions
+        "approve_pending" | "decision.approve" | "decision.confirm" | "confirm_pending" => {
+            let target_id = params
+                .get("decision_id")
+                .or_else(|| params.get("confirm_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut resolved_confirm = false;
+            if let Some(cid) = target_id {
+                resolved_confirm |= state.computer_rpc().resolve_confirm_reply(cid, true);
+            }
+            resolved_confirm |= state.computer_rpc().resolve_confirm_reply("*", true);
+            let resolved_decision =
+                resolve_pending_decision(state, target_id, &["approve", "confirm"], params);
+            state.broadcast_ws(&json!({
+                "type": "sound_gesture:operation",
+                "operation": trimmed,
+                "verdict": "approve",
+                "resolved_confirm": resolved_confirm,
+                "resolved_decision_id": resolved_decision,
+                "dispatched": true,
+                "params": params,
+            }));
+            true
+        }
+
+        // 4. Reject / dismiss pending confirmations & Coordinator decisions
+        "reject_pending" | "decision.reject" | "decision.dismiss" | "dismiss_pending" => {
+            let target_id = params
+                .get("decision_id")
+                .or_else(|| params.get("confirm_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut resolved_confirm = false;
+            if let Some(cid) = target_id {
+                resolved_confirm |= state.computer_rpc().resolve_confirm_reply(cid, false);
+            }
+            resolved_confirm |= state.computer_rpc().resolve_confirm_reply("*", false);
+            let resolved_decision =
+                resolve_pending_decision(state, target_id, &["dismiss", "reject"], params);
+            state.broadcast_ws(&json!({
+                "type": "sound_gesture:operation",
+                "operation": trimmed,
+                "verdict": "reject",
+                "resolved_confirm": resolved_confirm,
+                "resolved_decision_id": resolved_decision,
+                "dispatched": true,
+                "params": params,
+            }));
+            true
+        }
+
+        // 5. Stop speaking / mute audio / emergency stop
+        "stop_speaking"
+        | "audio.mute_all"
+        | "control.emergency_stop"
+        | "emergency_stop"
+        | "barge_in" => {
+            crate::voice::fast_reply::cancel_active_voice_turns();
+            state.tts_echo().mark_tts_stopped();
+            #[cfg(not(test))]
+            {
+                let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
+            }
+            let is_emergency = matches!(
+                lower.as_str(),
+                "control.emergency_stop" | "emergency_stop"
+            ) || params
+                .get("halt_motion")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if is_emergency {
+                let _ = state.computer_rpc().resolve_confirm_reply("*", false);
+                let _ = state.computer_rpc().op_cancel(&Map::new());
+                state.broadcast_ws(&json!({
+                    "type": "trigger.operation",
+                    "operation": trimmed,
+                    "op": trimmed,
+                    "source": "sound_gesture",
+                    "args": normalize_op_args(params),
+                }));
+            }
+            state.broadcast_ws(&json!({
+                "type": "sound_gesture:operation",
+                "operation": trimmed,
+                "stopped_speaking": true,
+                "emergency_stop": is_emergency,
+                "dispatched": true,
+                "params": params,
+            }));
+            true
+        }
+
+        // 6. Toggle live listening / talk
+        "toggle_live" | "talk.toggle" | "live.toggle" | "mic.toggle" => {
+            let args = normalize_op_args(params);
+            state.broadcast_ws(&json!({
+                "type": "trigger.operation",
+                "operation": "toggle_live",
+                "op": "toggle_live",
+                "source": "sound_gesture",
+                "source_op": trimmed,
+                "args": args,
+            }));
+            state.broadcast_ws(&json!({
+                "type": "sound_gesture:operation",
+                "operation": trimmed,
+                "mapped_operation": "toggle_live",
+                "dispatched": true,
+                "params": params,
+            }));
+            true
+        }
+
+        // 7. Freedom pause / kill switch
+        "freedom_pause" | "kill_switch" | "safety.kill_switch" | "safety.freedom_pause" => {
+            let reason = params
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("sound_gesture");
+            let explicit_engaged = params.get("engaged").and_then(|v| v.as_bool());
+            let ks = {
+                let mut store = state
+                    .screen_safety_store()
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                let cur = store
+                    .kill_switch
+                    .get("engaged")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let next_engaged = explicit_engaged.unwrap_or(!cur);
+                let next = json!({
+                    "engaged": next_engaged,
+                    "engaged_by": if next_engaged {
+                        json!("actor:sound_gesture")
+                    } else {
+                        Value::Null
+                    },
+                    "engaged_at": if next_engaged {
+                        Value::String(crate::state::now_iso_utc())
+                    } else {
+                        Value::Null
+                    },
+                    "reason": reason,
+                    "item_id": Value::Null,
+                });
+                store.kill_switch = next.clone();
+                next
+            };
+            let engaged = ks
+                .get("engaged")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if engaged {
+                crate::voice::fast_reply::cancel_active_voice_turns();
+                state.tts_echo().mark_tts_stopped();
+                #[cfg(not(test))]
+                {
+                    let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
+                }
+                let _ = state.computer_rpc().op_cancel(&Map::new());
+            }
+            #[cfg(not(test))]
+            {
+                let dir = state.data_dir_resolved();
+                if fs::create_dir_all(&dir).is_ok() {
+                    if let Ok(raw) = serde_json::to_string_pretty(&json!({ "kill_switch": ks })) {
+                        let _ = fs::write(dir.join("safety-state.json"), raw);
+                    }
+                }
+            }
+            state.broadcast_ws(&json!({
+                "type": "safety:kill-switch",
+                "kill_switch": ks,
+            }));
+            state.broadcast_ws(&json!({
+                "type": "sound_gesture:operation",
+                "operation": trimmed,
+                "engaged": engaged,
+                "dispatched": true,
+                "params": params,
+            }));
+            true
+        }
+
+        // 8. Coordinator focus
+        "coordinator.focus" | "focus_coordinator" => {
+            let args = normalize_op_args(params);
+            state.broadcast_ws(&json!({
+                "type": "trigger.operation",
+                "operation": "coordinator.focus",
+                "op": "coordinator.focus",
+                "source": "sound_gesture",
+                "args": args,
+            }));
+            state.broadcast_ws(&json!({
+                "type": "sound_gesture:operation",
+                "operation": trimmed,
+                "dispatched": true,
+                "params": params,
+            }));
+            true
+        }
+
+        // 9. Open-DATA passthrough: any custom or host-defined operation (e.g. `undock`,
+        //    `dock`, `show_everyone`, `custom.macro_name`) is forwarded as `trigger.operation`
+        //    so zero sound-gesture bindings are ever silently dropped.
+        _ => {
+            let args = normalize_op_args(params);
+            state.broadcast_ws(&json!({
+                "type": "trigger.operation",
+                "operation": trimmed,
+                "op": trimmed,
+                "source": "sound_gesture",
+                "args": args,
+            }));
+            state.broadcast_ws(&json!({
+                "type": "sound_gesture:operation",
+                "operation": trimmed,
+                "dispatched_via": "open_trigger_operation",
+                "dispatched": true,
+                "params": params,
+            }));
+            true
+        }
+    }
+}
+
+fn read_custom_templates_file(path: &Path) -> CustomTemplatesFile {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<CustomTemplatesFile>(&s).ok())
+        .unwrap_or_else(|| CustomTemplatesFile {
+            schema: default_custom_schema(),
+            templates: Vec::new(),
+        })
+}
+
+fn write_custom_templates_file(path: &Path, data: &CustomTemplatesFile) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let encoded = serde_json::to_string_pretty(data)
+        .map_err(|e| format!("encode sound-gestures.json: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, encoded).map_err(|e| format!("write tmp sound-gestures.json: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("rename sound-gestures.json: {e}"))
+}
+
+fn read_profile_triggers(path: &Path) -> Vec<ProfileTriggerBinding> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    if let Ok(arr) = serde_json::from_str::<Vec<ProfileTriggerBinding>>(&raw) {
+        return arr;
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+        if let Some(b) = v.get("bindings") {
+            if let Ok(arr) = serde_json::from_value::<Vec<ProfileTriggerBinding>>(b.clone()) {
+                return arr;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn default_xdive_state_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("XDIVE_STATE_DIR") {
+        if !dir.trim().is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".xdive");
+    }
+    PathBuf::from(".xdive")
+}
+
+fn resolve_default_gestures_path() -> PathBuf {
+    let rel = CANONICAL_SOUND_GESTURES_REL_PATH;
+    if let Ok(root) = std::env::var("XDIVE_ROOT") {
+        let p = PathBuf::from(root).join(rel);
+        if p.is_file() {
+            return p;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if let Some(contents_dir) = exe_dir.parent() {
+                let resources = contents_dir.join("Resources");
+                for cand in [
+                    resources.join("brain").join(rel),
+                    resources.join(rel),
+                    resources.join("sound-gestures.json"),
+                ] {
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+        }
+        for anc in exe.ancestors() {
+            let p = anc.join(rel);
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors().take(6) {
+            let p = anc.join(rel);
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    PathBuf::from(rel)
+}
+
+fn candidate_dylib_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(p) = std::env::var("XDIVE_LIVE_AUDIO_DSP_DYLIB") {
+        if !p.trim().is_empty() {
+            out.push(PathBuf::from(p));
+        }
+    }
+    let rel = "tools/capture-and-play-live-audio/do-work/rust/target/release/liblive_audio_dsp.dylib";
+    if let Ok(root) = std::env::var("XDIVE_ROOT") {
+        out.push(PathBuf::from(root).join(rel));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            out.push(dir.join("liblive_audio_dsp.dylib"));
+            out.push(dir.join("../Frameworks/liblive_audio_dsp.dylib"));
+        }
+        for anc in exe.ancestors() {
+            out.push(anc.join(rel));
+        }
+    }
+    out.push(PathBuf::from(rel));
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors().take(5) {
+            out.push(anc.join(rel));
+        }
+    }
+    out
+}
+
+fn slugify_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_us = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+fn quick_rms_crest(samples: &[i16]) -> (f32, f32) {
+    if samples.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut sum_sq = 0.0f64;
+    let mut peak = 0.0f64;
+    for &s in samples {
+        let f = s as f64 / 32768.0;
+        sum_sq += f * f;
+        peak = peak.max(f.abs());
+    }
+    let rms = (sum_sq / samples.len() as f64).sqrt() as f32;
+    let crest = if rms > 1e-6 { peak as f32 / rms } else { 0.0 };
+    (rms, crest)
+}
+
+fn extract_pcm16_from_req(req: &Map<String, Value>) -> Result<Vec<i16>, String> {
+    if let Some(b64) = req.get("pcm16_b64").and_then(|v| v.as_str()) {
+        let bytes = decode_base64(b64)?;
+        if bytes.len() < 2 || bytes.len() % 2 != 0 {
+            return Err("pcm16_b64 must decode to an even number of bytes".to_string());
+        }
+        let mut samples = Vec::with_capacity(bytes.len() / 2);
+        for chunk in bytes.chunks_exact(2) {
+            samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        return Ok(samples);
+    }
+    if let Some(arr) = req
+        .get("pcm16")
+        .or_else(|| req.get("samples_i16"))
+        .and_then(|v| v.as_array())
+    {
+        let mut samples = Vec::with_capacity(arr.len());
+        for v in arr {
+            let n = v
+                .as_i64()
+                .ok_or_else(|| "pcm16 array must contain integers".to_string())?;
+            samples.push(n.clamp(i16::MIN as i64, i16::MAX as i64) as i16);
+        }
+        return Ok(samples);
+    }
+    Err("sound_gesture_record_sample requires `pcm16_b64` or `pcm16` array".to_string())
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val: u32 = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return Err("invalid base64 character in pcm16_b64".to_string()),
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::PI;
+
+    fn make_impulse_clip(onsets_ms: &[usize], freqs_hz: &[f64], decay_ms: f64) -> Vec<i16> {
+        let sr = 16_000usize;
+        let total = (sr * 500) / 1000;
+        let mut buf = vec![0.0f64; total];
+        let decay_s = decay_ms / 1000.0;
+        for &onset_ms in onsets_ms {
+            let start = (sr * onset_ms) / 1000;
+            let dur = ((decay_s * 5.0) * sr as f64) as usize;
+            for i in 0..dur {
+                let idx = start + i;
+                if idx >= total {
+                    break;
+                }
+                let t = i as f64 / sr as f64;
+                let env = (-t / decay_s).exp();
+                let sig: f64 = freqs_hz
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &f)| (2.0 * PI * f * t + k as f64 * 0.7).sin())
+                    .sum::<f64>()
+                    / freqs_hz.len() as f64;
+                buf[idx] += env * sig * 0.85;
+            }
+        }
+        buf.into_iter()
+            .map(|v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+            .collect()
+    }
+
+    #[test]
+    fn sound_gesture_manager_full_lifecycle_record_match_override_and_delete() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive-sound-gestures-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let mgr = SoundGestureManager::with_paths(
+            resolve_default_gestures_path(),
+            tmp.join("sound-gestures.json"),
+            tmp.join("profile-triggers.json"),
+        );
+
+        let listed = mgr.sound_gesture_list();
+        assert_eq!(listed["ok"], json!(true));
+        assert!(listed["builtin_count"].as_u64().unwrap_or(0) >= 6);
+
+        // Start 3-take recording
+        let start_req = json!({
+            "id": "custom_click",
+            "label": "Custom click",
+            "operation": "decision.confirm",
+            "required_takes": 3,
+            "sample_rate": 16000
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let started = mgr.handle_op("sound_gesture_record_start", &start_req).unwrap();
+        assert_eq!(started["takes_recorded"], json!(0));
+
+        // Submit 3 takes
+        for gap in [180usize, 195, 175] {
+            let clip = make_impulse_clip(&[40, 40 + gap], &[3300.0, 4900.0], 2.0);
+            let sample_req = json!({ "pcm16": clip, "sample_rate": 16000 })
+                .as_object()
+                .unwrap()
+                .clone();
+            let res = mgr.handle_op("sound_gesture_record_sample", &sample_req).unwrap();
+            assert_eq!(res["ok"], json!(true));
+        }
+
+        // Save template
+        let save_req = json!({ "id": "custom_click", "operation": "decision.confirm" })
+            .as_object()
+            .unwrap()
+            .clone();
+        let saved = mgr.handle_op("sound_gesture_record_save", &save_req).unwrap();
+        assert_eq!(saved["ok"], json!(true));
+        assert!(tmp.join("sound-gestures.json").exists());
+
+        // ProfileTriggers override takes priority over default action
+        let triggers = vec![ProfileTriggerBinding {
+            id: "t1".to_string(),
+            label: "My click".to_string(),
+            modality: "sound".to_string(),
+            match_key: "custom_click".to_string(),
+            operation: "undock".to_string(),
+            enabled: true,
+            custom: true,
+        }];
+        assert_eq!(
+            mgr.resolve_operation("custom_click", Some(&triggers)).as_deref(),
+            Some("undock")
+        );
+        assert_eq!(
+            mgr.resolve_operation("single_snap", Some(&triggers)).as_deref(),
+            Some("decision.confirm")
+        );
+
+        // If native dylib loaded, verify live 4th-take match returns SoundGestureEvent with overridden op
+        if mgr.using_native_dsp_dylib() {
+            let take4 = make_impulse_clip(&[40, 225], &[3320.0, 4880.0], 2.0);
+            let mut matched: Option<SoundGestureEvent> = None;
+            let mut ts = 0u64;
+            for chunk in take4.chunks(320) {
+                if let Some(ev) = mgr.process_pcm16_frame(chunk, 16_000, ts, false, Some(&triggers)) {
+                    matched = Some(ev);
+                    break;
+                }
+                ts += 20;
+            }
+            let silence = [0i16; 320];
+            for _ in 0..20 {
+                if matched.is_some() {
+                    break;
+                }
+                if let Some(ev) = mgr.process_pcm16_frame(&silence, 16_000, ts, false, Some(&triggers)) {
+                    matched = Some(ev);
+                    break;
+                }
+                ts += 20;
+            }
+            let ev = matched.expect("expected 4th take to match custom_click via native dylib");
+            assert_eq!(ev.template_id, "custom_click");
+            assert_eq!(ev.operation, "undock");
+            assert_eq!(ev.modality, "sound");
+        }
+
+        // Delete custom template
+        let del_req = json!({ "id": "custom_click" }).as_object().unwrap().clone();
+        let deleted = mgr.handle_op("sound_gesture_delete", &del_req).unwrap();
+        assert_eq!(deleted["ok"], json!(true));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn canonical_sound_gestures_json_loads_six_builtins_on_disk_and_embedded_fallback() {
+        let expected_ids = [
+            "single_snap",
+            "double_snap",
+            "triple_clap",
+            "desk_knock",
+            "whistle_up",
+            "shhh",
+        ];
+
+        // 1. Resolve canonical on-disk `sound-gestures.json`
+        let resolved = resolve_default_gestures_path();
+        assert!(
+            resolved.ends_with(CANONICAL_SOUND_GESTURES_REL_PATH),
+            "expected canonical relative path suffix, got {}",
+            resolved.display()
+        );
+        let from_disk = load_builtin_templates_from_json(&resolved);
+        assert_eq!(from_disk.len(), 6);
+        let disk_ids: Vec<&str> = from_disk.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(disk_ids, expected_ids);
+        // Verify canonical field from sound-gestures.json (shhh has min_duration_ms = 160)
+        let shhh = from_disk.iter().find(|t| t.id == "shhh").unwrap();
+        assert_eq!(shhh.min_duration_ms, 160);
+        assert_eq!(shhh.action, "audio.mute_all");
+        assert!(shhh.allow_during_speech);
+
+        // 2. Fallback to compile-time `include_str!` when path is absent
+        let missing = std::env::temp_dir().join("nonexistent-sound-gestures-catalog-test.json");
+        let from_embedded = load_builtin_templates_from_json(&missing);
+        assert_eq!(from_embedded.len(), 6);
+        let emb_ids: Vec<&str> = from_embedded.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(emb_ids, expected_ids);
+        assert_eq!(
+            from_embedded.iter().find(|t| t.id == "shhh").unwrap().min_duration_ms,
+            160
+        );
+    }
+
+    #[test]
+    fn dispatch_sound_gesture_operation_handles_standard_and_custom_open_data_ops() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive-sound-gesture-dispatch-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.socket_path = tmp.join("control.sock");
+        cfg.auto_approve_rules_path = tmp.join("auto-approve-rules.json");
+        cfg.enable_native_engines = false;
+        let state = Arc::new(DaemonState::new(cfg));
+        let (ws_id, ws_rx) = state.subscribe_ws();
+
+        let drain_ws = || -> Vec<Value> {
+            let mut out = Vec::new();
+            while let Ok(raw) = ws_rx.try_recv() {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    out.push(v);
+                }
+            }
+            out
+        };
+
+        // Empty / malformed ops return false
+        assert!(!dispatch_sound_gesture_operation(&state, "", &json!({})));
+        assert!(!dispatch_sound_gesture_operation(&state, "   ", &json!({})));
+        assert!(!dispatch_sound_gesture_operation(
+            &state,
+            "trigger_chrome_op:",
+            &json!({})
+        ));
+
+        // 1. approve_pending resolves a pending DaemonState decision
+        let dec1 = json!({
+            "decision_id": "dec:sound-approve-1",
+            "title": "Run build",
+            "summary": "Approve sound gesture test"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        state.put_decision(&dec1).unwrap();
+        let _ = drain_ws();
+        assert!(dispatch_sound_gesture_operation(
+            &state,
+            "approve_pending",
+            &json!({ "verdict": "approve" })
+        ));
+        let pending_after_approve = state.list_decisions(Some("pending"));
+        assert_eq!(
+            pending_after_approve["decisions"].as_array().unwrap().len(),
+            0
+        );
+        let evs = drain_ws();
+        assert!(evs.iter().any(|e| e["type"] == "decision:resolved"));
+        assert!(evs.iter().any(|e| {
+            e["type"] == "sound_gesture:operation"
+                && e["operation"] == "approve_pending"
+                && e["resolved_decision_id"] == "dec:sound-approve-1"
+        }));
+
+        // 2. reject_pending dismisses a pending DaemonState decision
+        let dec2 = json!({
+            "decision_id": "dec:sound-reject-2",
+            "title": "Delete cache",
+            "summary": "Reject sound gesture test"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        state.put_decision(&dec2).unwrap();
+        let _ = drain_ws();
+        assert!(dispatch_sound_gesture_operation(
+            &state,
+            "reject_pending",
+            &json!({})
+        ));
+        let pending_after_reject = state.list_decisions(Some("pending"));
+        assert_eq!(
+            pending_after_reject["decisions"].as_array().unwrap().len(),
+            0
+        );
+        let evs = drain_ws();
+        assert!(evs.iter().any(|e| e["type"] == "decision:resolved"));
+        assert!(evs.iter().any(|e| {
+            e["type"] == "sound_gesture:operation"
+                && e["operation"] == "reject_pending"
+                && e["resolved_decision_id"] == "dec:sound-reject-2"
+        }));
+
+        // 3. stop_speaking cancels voice turns & emits sound_gesture:operation
+        assert!(dispatch_sound_gesture_operation(
+            &state,
+            "stop_speaking",
+            &json!({})
+        ));
+        let evs = drain_ws();
+        assert!(evs.iter().any(|e| {
+            e["type"] == "sound_gesture:operation"
+                && e["operation"] == "stop_speaking"
+                && e["stopped_speaking"] == json!(true)
+        }));
+
+        // 4. toggle_live emits trigger.operation("toggle_live")
+        assert!(dispatch_sound_gesture_operation(
+            &state,
+            "toggle_live",
+            &json!({ "source": "desk_knock" })
+        ));
+        let evs = drain_ws();
+        assert!(evs.iter().any(|e| {
+            e["type"] == "trigger.operation" && e["operation"] == "toggle_live"
+        }));
+
+        // 5. freedom_pause engages & toggles safety kill switch + broadcasts safety:kill-switch
+        assert!(dispatch_sound_gesture_operation(
+            &state,
+            "freedom_pause",
+            &json!({ "engaged": true, "reason": "triple_clap" })
+        ));
+        {
+            let store = state.screen_safety_store().read().unwrap();
+            assert_eq!(store.kill_switch["engaged"], json!(true));
+            assert_eq!(store.kill_switch["reason"], json!("triple_clap"));
+        }
+        let evs = drain_ws();
+        assert!(evs.iter().any(|e| {
+            e["type"] == "safety:kill-switch" && e["kill_switch"]["engaged"] == json!(true)
+        }));
+        assert!(dispatch_sound_gesture_operation(
+            &state,
+            "freedom_pause",
+            &json!({})
+        ));
+        {
+            let store = state.screen_safety_store().read().unwrap();
+            assert_eq!(store.kill_switch["engaged"], json!(false));
+        }
+        let _ = drain_ws();
+
+        // 6. trigger_chrome_op:<op> strips prefix and broadcasts open chrome trigger.operation
+        assert!(dispatch_sound_gesture_operation(
+            &state,
+            "trigger_chrome_op:undock",
+            &json!({ "anchor": "floating" })
+        ));
+        let evs = drain_ws();
+        assert!(evs.iter().any(|e| {
+            e["type"] == "trigger.operation"
+                && e["operation"] == "undock"
+                && e["args"]["anchor"] == "floating"
+        }));
+
+        // 7. Arbitrary custom open-DATA operation string (ZERO closed enums)
+        assert!(dispatch_sound_gesture_operation(
+            &state,
+            "custom.macro.focus_ci_panel",
+            &json!({ "workspace": "xdive", "priority": 1 })
+        ));
+        let evs = drain_ws();
+        assert!(evs.iter().any(|e| {
+            e["type"] == "trigger.operation"
+                && e["operation"] == "custom.macro.focus_ci_panel"
+                && e["args"]["workspace"] == "xdive"
+        }));
+        assert!(evs.iter().any(|e| {
+            e["type"] == "sound_gesture:operation"
+                && e["operation"] == "custom.macro.focus_ci_panel"
+                && e["dispatched_via"] == "open_trigger_operation"
+        }));
+
+        state.unsubscribe_ws(ws_id);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

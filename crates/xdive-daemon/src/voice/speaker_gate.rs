@@ -1,0 +1,992 @@
+//! WeSpeaker speaker verification & `libspeaker_attribution.dylib` voice gate.
+//!
+//! Pipeline:
+//! 1. Precondition 16 kHz mono audio via `liblive_audio_dsp.dylib` (`live_audio_precondition_f32`).
+//! 2. Extract 80-bin Kaldi log-mel filterbank via `kaldi_fbank::compute_kaldi_fbank_80`.
+//! 3. Run WeSpeaker ResNet34-LM ONNX (`~/.xdive/models/wespeaker_resnet34.onnx`) via `ort` to
+//!    produce a 256-dim L2-normalized speaker embedding.
+//! 4. Attribute against enrolled prints (`~/.local/share/people-prints/voice-print.json`) via
+//!    `libspeaker_attribution.dylib` (`speaker_attribution_attribute_json`).
+
+use crate::state::{DaemonError, DaemonState};
+use crate::voice::audio_capture::{pcm16_to_f32, SILERO_RATE};
+use crate::voice::kaldi_fbank::compute_kaldi_fbank_80;
+use ort::session::Session;
+use ort::value::Tensor;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
+
+pub const PRECOND_HIGHPASS_HZ: f32 = 80.0;
+pub const PRECOND_TARGET_DBFS: f32 = -20.0;
+pub const PRECOND_MIN_ACTIVE_RMS: f32 = 1e-3;
+pub const PRECOND_MIN_GAIN: f32 = 0.1;
+pub const PRECOND_MAX_GAIN: f32 = 10.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrolledVoicePrint {
+    pub person: String,
+    pub name: String,
+    #[serde(default)]
+    pub me: bool,
+    #[serde(default)]
+    pub samples: Vec<Vec<f64>>,
+    #[serde(default)]
+    pub enrolled_samples_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeakerGateDecision {
+    pub admitted: bool,
+    pub decision: String,
+    pub speaker_id: Option<String>,
+    pub speaker_name: Option<String>,
+    pub is_me: bool,
+    pub score: Option<f64>,
+    pub reason: String,
+    pub latency_ms: f64,
+    pub engine: String,
+}
+
+impl SpeakerGateDecision {
+    pub fn allow_open(reason: &str, latency_ms: f64, engine: &str) -> Self {
+        Self {
+            admitted: true,
+            decision: "admitted".to_string(),
+            speaker_id: None,
+            speaker_name: None,
+            is_me: true,
+            score: None,
+            reason: reason.to_string(),
+            latency_ms,
+            engine: engine.to_string(),
+        }
+    }
+
+    pub fn reject(
+        decision: &str,
+        reason: &str,
+        score: Option<f64>,
+        latency_ms: f64,
+        engine: &str,
+    ) -> Self {
+        Self {
+            admitted: false,
+            decision: decision.to_string(),
+            speaker_id: None,
+            speaker_name: None,
+            is_me: false,
+            score,
+            reason: reason.to_string(),
+            latency_ms,
+            engine: engine.to_string(),
+        }
+    }
+}
+
+/// Minimum score required to cache sticky owner verification across an `utterance_epoch`.
+pub const STICKY_OWNER_CACHE_SCORE: f64 = 0.45;
+
+pub struct SpeakerGateEngine {
+    wespeaker_session: Option<Mutex<Session>>,
+    pub wespeaker_path: Option<PathBuf>,
+    pub prints_path: PathBuf,
+    prints_cache: Mutex<Vec<EnrolledVoicePrint>>,
+    /// Sticky per-`utterance_epoch` owner verification cache (`score >= 0.45`), making
+    /// subsequent 350 / 500 / 700 ms early-pause ticks cost 0 ms.
+    epoch_owner_cache: Mutex<Option<(u64, SpeakerGateDecision)>>,
+}
+
+impl SpeakerGateEngine {
+    pub fn discover() -> Self {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+
+        let prints_path = std::env::var("XDIVE_VOICE_PRINTS_PATH")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                home.join(".local")
+                    .join("share")
+                    .join("people-prints")
+                    .join("voice-print.json")
+            });
+
+        let wespeaker_path = discover_wespeaker_onnx(&home);
+        let wespeaker_session = wespeaker_path.as_ref().and_then(|p| {
+            Session::builder()
+                .ok()?
+                .with_intra_threads(2)
+                .ok()?
+                .commit_from_file(p)
+                .ok()
+                .map(Mutex::new)
+        });
+
+        let prints = load_enrolled_prints(&prints_path);
+        Self {
+            wespeaker_session,
+            wespeaker_path,
+            prints_path,
+            prints_cache: Mutex::new(prints),
+            epoch_owner_cache: Mutex::new(None),
+        }
+    }
+
+    /// Clear sticky owner cache (called on `VadEvent::End` or `BargeIn` epoch reset).
+    pub fn clear_epoch_owner_cache(&self, utterance_epoch: Option<u64>) {
+        if let Ok(mut g) = self.epoch_owner_cache.lock() {
+            match utterance_epoch {
+                None => *g = None,
+                Some(ep) => {
+                    if g.as_ref()
+                        .map(|(cached_ep, _)| *cached_ep == ep)
+                        .unwrap_or(false)
+                    {
+                        *g = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Look up sticky owner verification for `utterance_epoch` (returns `Some` in 0 ms on cache hit).
+    pub fn cached_epoch_owner(&self, utterance_epoch: u64) -> Option<SpeakerGateDecision> {
+        self.epoch_owner_cache.lock().ok().and_then(|g| {
+            g.as_ref()
+                .filter(|(ep, _)| *ep == utterance_epoch)
+                .map(|(_, d)| d.clone())
+        })
+    }
+
+    /// Early-clause owner verification (`>= 180 ms` = 2,880 samples) with sticky per-`utterance_epoch`
+    /// caching once verified at `score >= 0.45`, preserving `<250 ms` owner barge-in speed.
+    pub fn verify_early_clause_owner_16k(
+        &self,
+        state: &DaemonState,
+        utterance_epoch: u64,
+        pcm_16k: &[i16],
+    ) -> Option<SpeakerGateDecision> {
+        if let Some(cached) = self.cached_epoch_owner(utterance_epoch) {
+            return Some(cached);
+        }
+        let dec = self.verify_barge_in_owner_16k(state, pcm_16k)?;
+        if dec.admitted && dec.is_me && dec.score.unwrap_or(0.0) >= STICKY_OWNER_CACHE_SCORE {
+            if let Ok(mut g) = self.epoch_owner_cache.lock() {
+                *g = Some((utterance_epoch, dec.clone()));
+            }
+        }
+        Some(dec)
+    }
+
+    pub fn has_wespeaker_onnx(&self) -> bool {
+        self.wespeaker_session.is_some()
+    }
+
+    pub fn enrolled_count(&self) -> usize {
+        self.prints_cache.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    pub fn reload_prints(&self) -> usize {
+        let fresh = load_enrolled_prints(&self.prints_path);
+        let n = fresh.len();
+        if let Ok(mut g) = self.prints_cache.lock() {
+            *g = fresh;
+        }
+        n
+    }
+
+    /// Compute 256-dim L2-normalized speaker embedding from 16 kHz PCM16 audio via
+    /// `liblive_audio_dsp.dylib` + 80-bin Kaldi Fbank + WeSpeaker ResNet34-LM ONNX.
+    pub fn embed_16k(&self, state: &DaemonState, pcm_16k: &[i16]) -> Result<Vec<f64>, String> {
+        let Some(ref sess_lock) = self.wespeaker_session else {
+            return Err("wespeaker_resnet34.onnx not present on disk".to_string());
+        };
+        if pcm_16k.len() < 2880 {
+            return Err("utterance shorter than 180ms".to_string());
+        }
+        let raw_f32 = pcm16_to_f32(pcm_16k);
+        // Feed raw [-1, 1] float32 samples directly into Kaldi 80-bin fbank to match
+        // `tools/know-who-is-in-this/do-work/measure.py` (which enrolled `voice-print.json`).
+        let _ = state;
+        let (n_frames, fbank_data) = compute_kaldi_fbank_80(&raw_f32);
+        if n_frames == 0 {
+            return Err("empty fbank features".to_string());
+        }
+
+        let input_tensor = Tensor::<f32>::from_array(([1usize, n_frames, 80usize], fbank_data))
+            .map_err(|e| format!("wespeaker tensor: {e}"))?;
+
+        let mut sess = sess_lock
+            .lock()
+            .map_err(|_| "wespeaker session lock poisoned".to_string())?;
+        let in_name = sess
+            .inputs
+            .first()
+            .map(|i| i.name.clone())
+            .unwrap_or_else(|| "feats".to_string());
+        let outputs = sess
+            .run(ort::inputs! { in_name.as_str() => input_tensor })
+            .map_err(|e| format!("wespeaker run: {e}"))?;
+
+        let (_, emb_slice) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("wespeaker output extract: {e}"))?;
+        if emb_slice.is_empty() {
+            return Err("wespeaker returned empty embedding".to_string());
+        }
+        let norm: f64 = emb_slice
+            .iter()
+            .map(|&x| (x as f64) * (x as f64))
+            .sum::<f64>()
+            .sqrt();
+        let inv = if norm > 1e-12 { 1.0 / norm } else { 1.0 };
+        Ok(emb_slice.iter().map(|&x| (x as f64) * inv).collect())
+    }
+
+    /// Attribute a 256-dim speaker embedding directly via `libspeaker_attribution.dylib`.
+    pub fn attribute_vector(
+        &self,
+        state: &DaemonState,
+        vector: &[f64],
+        room_policy: &str,
+        prints_override: Option<&[EnrolledVoicePrint]>,
+    ) -> SpeakerGateDecision {
+        let t0 = Instant::now();
+        let owned_prints;
+        let prints: &[EnrolledVoicePrint] = match prints_override {
+            Some(p) => p,
+            None => {
+                owned_prints = self
+                    .prints_cache
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                &owned_prints
+            }
+        };
+
+        let req = json!({
+            "vector": vector,
+            "prints": prints,
+            "rules": {
+                "room_policy": room_policy,
+                "open_when_empty": true,
+            }
+        });
+
+        match state.attribute_speaker(&req) {
+            Ok(resp) => {
+                let admitted = resp
+                    .get("admitted")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let decision = resp
+                    .get("decision")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("admitted")
+                    .to_string();
+                let speaker_id = resp
+                    .get("speaker_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let speaker_name = resp
+                    .get("speaker_name")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let is_me = resp
+                    .get("is_me")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let score = resp.get("score").and_then(|v| v.as_f64());
+                let reason = resp
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let engine = resp
+                    .get("engine")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("libspeaker_attribution")
+                    .to_string();
+                SpeakerGateDecision {
+                    admitted,
+                    decision,
+                    speaker_id,
+                    speaker_name,
+                    is_me,
+                    score,
+                    reason,
+                    latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    engine,
+                }
+            }
+            Err(err) => SpeakerGateDecision::allow_open(
+                &format!("speaker_attribution_error: {err}"),
+                t0.elapsed().as_secs_f64() * 1000.0,
+                "fallback",
+            ),
+        }
+    }
+
+    /// Verify a candidate barge-in PCM buffer (>= 180 ms) against enrolled owner voiceprints
+    /// before allowing it to interrupt active TTS playback.
+    /// Returns `None` if WeSpeaker ONNX or enrolled prints are unavailable.
+    pub fn verify_barge_in_owner_16k(
+        &self,
+        state: &DaemonState,
+        pcm_16k: &[i16],
+    ) -> Option<SpeakerGateDecision> {
+        let t0 = Instant::now();
+        if !self.has_wespeaker_onnx() || self.enrolled_count() == 0 {
+            return None;
+        }
+        if pcm_16k.len() < 2880 {
+            return Some(SpeakerGateDecision::reject(
+                "rejected_barge_in_too_short",
+                "barge_in_clip_under_180ms",
+                None,
+                t0.elapsed().as_secs_f64() * 1000.0,
+                "wespeaker_barge_in",
+            ));
+        }
+        let min_owner_score = state.tts_echo().policy().thresholds.barge_in_min_owner_score;
+        let owner_ids: Vec<String> = self
+            .prints_cache
+            .lock()
+            .map(|g| {
+                g.iter()
+                    .filter(|p| p.me)
+                    .map(|p| p.person.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        match self.embed_16k(state, pcm_16k) {
+            Ok(vec) => {
+                let dec = self.attribute_vector(state, &vec, "owner_only", None);
+                Some(evaluate_barge_in_owner_decision(
+                    dec,
+                    min_owner_score,
+                    &owner_ids,
+                ))
+            }
+            Err(err) => Some(SpeakerGateDecision::reject(
+                "rejected_barge_in_embed_err",
+                &format!("barge_in_embed_failed: {err}"),
+                None,
+                t0.elapsed().as_secs_f64() * 1000.0,
+                "wespeaker_barge_in",
+            )),
+        }
+    }
+
+    /// Gate a 16 kHz utterance outside TTS overlap. Respects `voice_gate_enabled` on `DaemonState`.
+    pub fn gate_utterance_16k(&self, state: &DaemonState, pcm_16k: &[i16]) -> SpeakerGateDecision {
+        self.gate_utterance_16k_ex(state, pcm_16k, false)
+    }
+
+    /// Gate a 16 kHz utterance with explicit awareness of whether the clip overlapped TTS playback.
+    ///
+    /// - NEVER blindly allows `< 1.4s` clips as `short_bypass(is_me: true)` when `captured_during_tts` is true!
+    /// - Runs WeSpeaker down to `0.3s` (`4800` samples) on TTS-overlapping clips and down to `0.5s` (`8000` samples)
+    ///   outside TTS whenever `enrolled_count() > 0` and `wespeaker_resnet34.onnx` is loaded.
+    pub fn gate_utterance_16k_ex(
+        &self,
+        state: &DaemonState,
+        pcm_16k: &[i16],
+        captured_during_tts: bool,
+    ) -> SpeakerGateDecision {
+        let t0 = Instant::now();
+        let enabled = state
+            .get_voice_gate()
+            .get("voice_gate_enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !enabled {
+            return SpeakerGateDecision::allow_open(
+                "voice_gate_disabled",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                "bypass",
+            );
+        }
+
+        let duration_s = (pcm_16k.len() as f64) / (SILERO_RATE as f64);
+        let has_enrolled_and_model = self.enrolled_count() > 0 && self.has_wespeaker_onnx();
+
+        if captured_during_tts {
+            if !has_enrolled_and_model {
+                return SpeakerGateDecision::allow_open(
+                    if self.enrolled_count() == 0 {
+                        "no_enrolled_voiceprints_during_tts"
+                    } else {
+                        "wespeaker_onnx_not_exported_yet"
+                    },
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    "gate_unavailable",
+                );
+            }
+            if pcm_16k.len() < 4800 {
+                return SpeakerGateDecision::reject(
+                    "rejected_tts_overlap_too_short",
+                    "tts_overlap_clip_under_300ms_cannot_verify_owner",
+                    None,
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    "tts_overlap_gate",
+                );
+            }
+            return match self.embed_16k(state, pcm_16k) {
+                Ok(vec) => {
+                    let mut dec = self.attribute_vector(state, &vec, "owner_only", None);
+                    let score = dec.score.unwrap_or(0.0);
+                    if dec.admitted && dec.is_me && score >= 0.35 {
+                        dec
+                    } else if dec.decision == "unsure" && dec.is_me && score >= 0.44 {
+                        dec.admitted = true;
+                        dec.is_me = true;
+                        dec.reason = "matched_owner_during_tts".to_string();
+                        dec
+                    } else {
+                        dec.admitted = false;
+                        dec.is_me = false;
+                        if dec.decision == "admitted" || dec.decision == "unsure" {
+                            dec.decision = "rejected_tts_overlap_not_owner".to_string();
+                        }
+                        if dec.reason.is_empty() {
+                            dec.reason = "tts_overlap_failed_owner_voiceprint".to_string();
+                        }
+                        dec
+                    }
+                }
+                Err(err) => SpeakerGateDecision::reject(
+                    "rejected_tts_overlap_embed_err",
+                    &format!("tts_overlap_embed_failed: {err}"),
+                    None,
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    "tts_overlap_gate",
+                ),
+            };
+        }
+
+        // Outside TTS playback: only allow short_bypass below 0.5s (8000 samples);
+        // run WeSpeaker down to 0.5s whenever an owner voiceprint + ONNX model are loaded!
+        if duration_s < 0.5 {
+            return SpeakerGateDecision::allow_open(
+                "utterance_under_500ms_short_bypass",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                "short_bypass",
+            );
+        }
+        if !self.has_wespeaker_onnx() {
+            return SpeakerGateDecision::allow_open(
+                "wespeaker_onnx_not_exported_yet",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                "gate_unavailable",
+            );
+        }
+        if self.enrolled_count() == 0 {
+            return SpeakerGateDecision::allow_open(
+                "no_enrolled_voiceprints",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                "open_no_prints",
+            );
+        }
+        match self.embed_16k(state, pcm_16k) {
+            Ok(vec) => {
+                let mut dec = self.attribute_vector(state, &vec, "owner_only", None);
+                // Short live utterances (0.5-2.5s) vs 4s enrolled prints often score 0.44-0.53
+                // (`decision == "unsure"` when owner is the clear top candidate). Admit cleanly.
+                if !dec.admitted
+                    && dec.decision == "unsure"
+                    && duration_s < 2.5
+                    && dec.score.unwrap_or(0.0) >= 0.44
+                {
+                    dec.admitted = true;
+                    dec.is_me = true;
+                    dec.reason = "matched_owner_short_utterance".to_string();
+                }
+                dec
+            }
+            Err(err) => SpeakerGateDecision::allow_open(
+                &format!("embed_skipped: {err}"),
+                t0.elapsed().as_secs_f64() * 1000.0,
+                "gate_unavailable",
+            ),
+        }
+    }
+
+    /// Native Rust `profile_voice_enroll` control op:
+    /// Validates explicit consent, decodes base64 PCM16 (or `pcm16` i16 array), computes a
+    /// 256-dim L2-normalized WeSpeaker ResNet34-LM ONNX embedding via `ort`, appends it to
+    /// `~/.local/share/people-prints/voice-print.json` (preserving prior samples, mode 0600),
+    /// and immediately reloads the in-memory speaker gate cache.
+    pub fn enroll_voice_sample(
+        &self,
+        state: &DaemonState,
+        req: &Map<String, Value>,
+    ) -> Result<Value, DaemonError> {
+        let consent = req
+            .get("consent")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !consent {
+            return Err(DaemonError::BadRequest(
+                "profile_voice_enroll requires explicit consent=true".to_string(),
+            ));
+        }
+
+        let display_name = req
+            .get("name")
+            .or_else(|| req.get("display_name"))
+            .or_else(|| req.get("person"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("owner")
+            .to_string();
+        let person = req
+            .get("person")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(slugify_person)
+            .unwrap_or_else(|| slugify_person(&display_name));
+        let me = req.get("me").and_then(|v| v.as_bool()).unwrap_or(true);
+        let sample_rate = req
+            .get("sample_rate")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(SILERO_RATE as u64) as u32;
+
+        // Decode audio from base64 (`audio_b64` / `pcm_b64` / `audio`) or raw `pcm16` array
+        let pcm_raw: Vec<i16> = if let Some(b64) = req
+            .get("audio_b64")
+            .or_else(|| req.get("pcm_b64"))
+            .or_else(|| req.get("audio"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let bytes = base64_decode(b64).map_err(|e| {
+                DaemonError::BadRequest(format!("invalid base64 audio payload: {e}"))
+            })?;
+            if bytes.len() < 2 {
+                return Err(DaemonError::BadRequest(
+                    "audio payload too short for PCM16".to_string(),
+                ));
+            }
+            bytes
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                .collect()
+        } else if let Some(arr) = req.get("pcm16").and_then(|v| v.as_array()) {
+            arr.iter()
+                .filter_map(|x| x.as_i64().map(|n| n.clamp(-32768, 32767) as i16))
+                .collect()
+        } else {
+            return Err(DaemonError::BadRequest(
+                "profile_voice_enroll requires audio_b64, pcm_b64, audio, or pcm16".to_string(),
+            ));
+        };
+
+        let pcm_16k = if sample_rate != SILERO_RATE && sample_rate > 0 {
+            state.resample_pcm16(&pcm_raw, sample_rate, SILERO_RATE)
+        } else {
+            pcm_raw
+        };
+
+        let embedding = self
+            .embed_16k(state, &pcm_16k)
+            .map_err(DaemonError::BadRequest)?;
+        let emb_dim = embedding.len();
+
+        let target_path = req
+            .get("prints_path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.prints_path.clone());
+
+        let mut root_map: Map<String, Value> = fs::read_to_string(&target_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+
+        let mut entry = root_map
+            .get(&person)
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut samples: Vec<Vec<f64>> = entry
+            .get("samples")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|row| {
+                        row.as_array().map(|nums| {
+                            nums.iter().filter_map(|n| n.as_f64()).collect::<Vec<f64>>()
+                        })
+                    })
+                    .filter(|v| !v.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let prior_samples_count = samples.len();
+        let match_score: Option<f64> = if prior_samples_count > 0 {
+            samples
+                .iter()
+                .map(|prev| cosine_similarity(&embedding, prev))
+                .reduce(f64::max)
+        } else {
+            None
+        };
+
+        samples.push(embedding);
+        let samples_count = samples.len();
+
+        entry.insert("person".to_string(), Value::String(person.clone()));
+        entry.insert("name".to_string(), Value::String(display_name.clone()));
+        entry.insert("me".to_string(), Value::Bool(me));
+        entry.insert("consent".to_string(), Value::Bool(true));
+        entry.insert(
+            "enrolled_samples_count".to_string(),
+            json!(samples_count),
+        );
+        entry.insert("samples".to_string(), json!(samples));
+        root_map.insert(person.clone(), Value::Object(entry));
+
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                DaemonError::Internal(format!("failed to create voice-prints dir: {e}"))
+            })?;
+        }
+        let tmp_path = target_path.with_extension(format!("json.{}.tmp", crate::state::now_epoch_ms()));
+        let serialized = serde_json::to_string_pretty(&Value::Object(root_map))
+            .map_err(|e| DaemonError::Internal(format!("serialize voice-print failed: {e}")))?;
+        fs::write(&tmp_path, format!("{serialized}\n")).map_err(|e| {
+            DaemonError::Internal(format!("write voice-print tmp failed: {e}"))
+        })?;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        fs::rename(&tmp_path, &target_path).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            DaemonError::Internal(format!("rename voice-print failed: {e}"))
+        })?;
+
+        if target_path == self.prints_path {
+            self.reload_prints();
+        } else {
+            // Also refresh in-memory cache with target_path if caller explicitly enrolled there
+            let fresh = load_enrolled_prints(&target_path);
+            if let Ok(mut g) = self.prints_cache.lock() {
+                *g = fresh;
+            }
+        }
+
+        let reloaded_sessions = state.voice_runtime().active_session_count();
+        Ok(json!({
+            "ok": true,
+            "person": person,
+            "name": display_name,
+            "me": me,
+            "samples_count": samples_count,
+            "prior_samples_count": prior_samples_count,
+            "match_score": match_score,
+            "embedding_dim": emb_dim,
+            "reloaded_sessions": reloaded_sessions,
+            "prints_path": target_path.display().to_string(),
+            "engine": "rust:wespeaker_resnet34_onnx",
+        }))
+    }
+}
+
+fn slugify_person(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        let lc = ch.to_ascii_lowercase();
+        if lc.is_ascii_alphanumeric() {
+            out.push(lc);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_end_matches('-');
+    if trimmed.is_empty() {
+        "owner".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn cosine_similarity(a: &[f64], b: &[f64]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0;
+    let mut na = 0.0;
+    let mut nb = 0.0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom > 1e-12 {
+        dot / denom
+    } else {
+        0.0
+    }
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in input.as_bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return Err(format!("invalid base64 byte: 0x{b:02x}")),
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn discover_wespeaker_onnx(home: &Path) -> Option<PathBuf> {
+    if let Ok(env_p) = std::env::var("XDIVE_WESPEAKER_ONNX") {
+        let p = PathBuf::from(env_p.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let candidates = [
+        home.join(".xdive").join("models").join("wespeaker_resnet34.onnx"),
+        home.join(".xdive").join("models").join("wespeaker-voxceleb-resnet34-LM.onnx"),
+        home.join("Library")
+            .join("Application Support")
+            .join("xdive")
+            .join("models")
+            .join("wespeaker-resnet34-onnx")
+            .join("voxceleb_resnet34_LM.onnx"),
+    ];
+    for c in candidates {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+pub fn load_enrolled_prints(path: &Path) -> Vec<EnrolledVoicePrint> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(map) = val.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (k, v) in map {
+        let Some(obj) = v.as_object() else {
+            continue;
+        };
+        let person = obj
+            .get("person")
+            .and_then(|x| x.as_str())
+            .unwrap_or(k)
+            .to_string();
+        let name = obj
+            .get("name")
+            .and_then(|x| x.as_str())
+            .unwrap_or(&person)
+            .to_string();
+        let me = obj.get("me").and_then(|x| x.as_bool()).unwrap_or(false);
+        let enrolled_samples_count = obj
+            .get("enrolled_samples_count")
+            .and_then(|x| x.as_u64())
+            .map(|n| n as usize);
+        let samples: Vec<Vec<f64>> = obj
+            .get("samples")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|s| {
+                        s.as_array().map(|nums| {
+                            nums.iter().filter_map(|n| n.as_f64()).collect::<Vec<f64>>()
+                        })
+                    })
+                    .filter(|v| !v.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !samples.is_empty() {
+            out.push(EnrolledVoicePrint {
+                person,
+                name,
+                me,
+                samples,
+                enrolled_samples_count,
+            });
+        }
+    }
+    out
+}
+
+/// Pure, DATA-thresholded owner barge-in verifier:
+/// - Admits genuine enrolled owner bursts (180–600 ms) at `score >= min_owner_score` (DATA `0.32`),
+///   including `"unsure"` attributions when the top candidate is the owner (never another enrolled person).
+/// - Rejects Kokoro TTS bleed, strangers, and enrolled non-owner speakers!
+pub fn evaluate_barge_in_owner_decision(
+    mut dec: SpeakerGateDecision,
+    min_owner_score: f64,
+    owner_ids: &[String],
+) -> SpeakerGateDecision {
+    let score = dec.score.unwrap_or(0.0);
+    let unsure_min = (min_owner_score + 0.06).clamp(0.34, 0.42);
+    let candidate_matches_owner = match dec.speaker_id.as_deref() {
+        None => true,
+        Some(sid) => dec.is_me || owner_ids.iter().any(|id| id == sid),
+    };
+    if dec.is_me && (dec.admitted || score >= min_owner_score) {
+        dec.admitted = true;
+        dec.is_me = true;
+    } else if dec.decision == "unsure" && candidate_matches_owner && score >= unsure_min {
+        dec.admitted = true;
+        dec.is_me = true;
+        dec.reason = "matched_owner_barge_in".to_string();
+    } else {
+        dec.admitted = false;
+        dec.is_me = false;
+        if dec.reason.is_empty() {
+            dec.reason = "barge_in_not_enrolled_owner".to_string();
+        }
+    }
+    dec
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn barge_in_owner_decision_admits_owner_and_blocks_kokoro_and_non_owners() {
+        let owners = vec!["jibran".to_string()];
+        // Normal owner speaking burst (180-250ms) matching owner at 0.34 >= 0.32
+        let owner_burst = SpeakerGateDecision {
+            admitted: false,
+            decision: "unsure".to_string(),
+            speaker_id: Some("jibran".to_string()),
+            speaker_name: Some("Jibran".to_string()),
+            is_me: true,
+            score: Some(0.34),
+            reason: String::new(),
+            latency_ms: 8.0,
+            engine: "libspeaker_attribution".to_string(),
+        };
+        let r1 = evaluate_barge_in_owner_decision(owner_burst, 0.32, &owners);
+        assert!(r1.admitted && r1.is_me);
+
+        // Short owner burst returning unsure with no speaker_id at 0.39 >= 0.38
+        let owner_unsure = SpeakerGateDecision {
+            admitted: false,
+            decision: "unsure".to_string(),
+            speaker_id: None,
+            speaker_name: None,
+            is_me: false,
+            score: Some(0.39),
+            reason: String::new(),
+            latency_ms: 8.0,
+            engine: "libspeaker_attribution".to_string(),
+        };
+        let r2 = evaluate_barge_in_owner_decision(owner_unsure, 0.32, &owners);
+        assert!(r2.admitted && r2.is_me);
+
+        // Kokoro TTS / stranger low score (0.21) is strictly rejected
+        let kokoro = SpeakerGateDecision {
+            admitted: false,
+            decision: "unsure".to_string(),
+            speaker_id: None,
+            speaker_name: None,
+            is_me: false,
+            score: Some(0.21),
+            reason: String::new(),
+            latency_ms: 8.0,
+            engine: "libspeaker_attribution".to_string(),
+        };
+        let r3 = evaluate_barge_in_owner_decision(kokoro, 0.32, &owners);
+        assert!(!r3.admitted && !r3.is_me);
+
+        // Enrolled non-owner speaker ("guest") is strictly rejected even with high score
+        let guest = SpeakerGateDecision {
+            admitted: false,
+            decision: "unsure".to_string(),
+            speaker_id: Some("guest".to_string()),
+            speaker_name: Some("Guest".to_string()),
+            is_me: false,
+            score: Some(0.58),
+            reason: String::new(),
+            latency_ms: 8.0,
+            engine: "libspeaker_attribution".to_string(),
+        };
+        let r4 = evaluate_barge_in_owner_decision(guest, 0.32, &owners);
+        assert!(!r4.admitted && !r4.is_me);
+    }
+
+    #[test]
+    fn sticky_epoch_owner_cache_and_isolation() {
+        let engine = SpeakerGateEngine {
+            wespeaker_session: None,
+            wespeaker_path: None,
+            prints_path: PathBuf::from("/nonexistent"),
+            prints_cache: Mutex::new(Vec::new()),
+            epoch_owner_cache: Mutex::new(None),
+        };
+        assert!(engine.cached_epoch_owner(7).is_none());
+        let verified_owner = SpeakerGateDecision {
+            admitted: true,
+            decision: "admitted".to_string(),
+            speaker_id: Some("jibran".to_string()),
+            speaker_name: Some("Jibran".to_string()),
+            is_me: true,
+            score: Some(0.52),
+            reason: "matched_owner".to_string(),
+            latency_ms: 9.0,
+            engine: "wespeaker_barge_in".to_string(),
+        };
+        *engine.epoch_owner_cache.lock().unwrap() = Some((7, verified_owner));
+        // Same epoch hits sticky cache immediately.
+        assert!(engine.cached_epoch_owner(7).unwrap().is_me);
+        // Different epoch does NOT leak cached owner identity!
+        assert!(engine.cached_epoch_owner(8).is_none());
+        // Clear removes epoch 7 cleanly.
+        engine.clear_epoch_owner_cache(Some(7));
+        assert!(engine.cached_epoch_owner(7).is_none());
+    }
+}

@@ -10,12 +10,10 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
 from test_server import client, until
 from test_task_ids_across_sessions import _Writer, app_session, control, hub
 from ws_test_server import socket_dir
 
-from xdive.mcp import Bridge, build
 from xdive.server import NOT_RUNNING, Hub
 from xdive.server.hearing import Hearing, name_pattern
 from xdive.server.session import HEADER
@@ -207,54 +205,6 @@ def test_listen_needs_the_app():
     asyncio.run(run())
 
 
-def test_push_to_talk_reaches_the_listening_agent_and_not_the_planner(monkeypatch):
-    """The app's audio path end to end: PCM16 media frames and input.audio.end
-    on the app's WebSocket, the brain's control socket (Hub.control), an MCP
-    client calling xdive_listen."""
-
-    async def transcribe(pcm, rate):
-        assert rate == 24000 and len(pcm) == 4800 * 2
-        return "Claude, check the build"
-
-    monkeypatch.setattr("xdive.server.session.make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
-    monkeypatch.setattr("xdive.server.session.heard_speech", lambda *_: True)
-
-    async def run():
-        h = hub()
-        with socket_dir() as tmp:
-            async with app_session(h, tmp, "app") as (ws, s):
-                started = []
-
-                async def start(*a, **k):
-                    started.append(a)
-
-                s.start = start
-
-                class HubBridge(Bridge):
-                    async def call(self, op, **args):
-                        result = await held_open(h, op=op, client=self.client, **args)
-                        if "error" in result:
-                            raise ValueError(result["error"])
-                        return result["value"]
-
-                async with create_connected_server_and_client_session(build(HubBridge())) as c:
-                    listen = asyncio.create_task(c.call_tool("xdive_listen", {"timeout_s": 5, "name": "Claude"}))
-                    for _ in range(100):
-                        if h.hearing.alive():
-                            break
-                        await asyncio.sleep(0.01)
-                    await ws.send(HEADER.pack(2, 0.6, 1) + b"\x00\x20" * 4800)
-                    await ws.send(json.dumps({"type": "input.audio.end", "data": {}}))
-                    heard = json.loads((await listen).content[0].text)
-                    assert heard["heard"] and heard["text"] == "Claude, check the build"
-                    assert heard["addressed"] == "Claude" and heard["to"] == "Claude"
-                    assert not started
-                    quiet = await c.call_tool("xdive_listen", {"timeout_s": 0.05})
-                    assert json.loads(quiet.content[0].text) == {"heard": False}
-
-    asyncio.run(run())
-
-
 def test_addressed_only_answers_only_a_named_agent():
     clock = Clock()
     h = Hearing(clock=clock)
@@ -385,26 +335,6 @@ def test_the_app_session_gets_the_agents_and_names_one(monkeypatch):
                 assert shown["agents"][0]["name"] == "Ada"
                 me = await control(h, op="whoami", client="mcp_1")
                 assert me["value"] == dict(id="mcp_1", name="Ada", given="Ada", kind="claude-code")
-
-    asyncio.run(run())
-
-
-def test_an_mcp_client_reads_who_it_is_and_says_its_kind():
-    async def run():
-        h = hub()
-        with socket_dir() as tmp:
-            async with app_session(h, tmp, "app"):
-
-                class HubBridge(Bridge):
-                    async def call(self, op, **args):
-                        result = await held_open(h, op=op, client=self.client, kind=self.kind(), **args)
-                        if "error" in result:
-                            raise ValueError(result["error"])
-                        return result["value"]
-
-                async with create_connected_server_and_client_session(build(HubBridge())) as c:
-                    me = json.loads((await c.read_resource("xdive://agent")).contents[0].text)
-                    assert me["kind"] == "mcp" and me["given"] is None and me["id"].startswith("mcp_")
 
     asyncio.run(run())
 
@@ -697,78 +627,6 @@ def test_a_chat_that_comes_back_after_a_restart_is_present_again_at_once():
     assert h.hearing.listeners.get("mcp_9") is None
     h.hearing.touch("mcp_9", "claude-code", where={"T3CODE_THREAD_ID": "import:claudeAgent:x"})
     assert h.hearing.present(h.hearing.listeners["mcp_9"]) is True
-
-
-def test_the_mcp_server_reannounces_at_once_after_a_restart_then_backs_off(monkeypatch):
-    """A brain restart is found 0.1 s after the connection ends; while no brain answers, the wait doubles to 2 s."""
-    import xdive.mcp as mcp_module
-
-    delays = []
-
-    async def no_brain(self):
-        return None
-
-    async def record(seconds):
-        delays.append(seconds)
-        if len(delays) == 8:
-            raise asyncio.CancelledError()
-
-    monkeypatch.setattr(mcp_module.Bridge, "_open", no_brain)
-    monkeypatch.setattr(mcp_module.asyncio, "sleep", record)
-
-    async def run():
-        with pytest.raises(asyncio.CancelledError):
-            await mcp_module.Bridge().stay_present()
-
-    asyncio.run(run())
-    assert delays == [0.1, 0.2, 0.4, 0.8, 1.6, 2.0, 2.0, 2.0]
-
-
-@pytest.mark.skipif(__import__("sys").platform == "win32", reason="the brain's control channel is a Unix socket here")
-def test_the_mcp_server_stays_present_and_comes_back_after_a_brain_restart(monkeypatch):
-    import xdive.mcp as mcp_module
-
-    async def run():
-        with socket_dir() as tmp:
-            path = f"{tmp}/control.sock"
-            monkeypatch.setattr(mcp_module, "socket_path", lambda port: path)
-            bridge = Bridge()
-            bridge.where = {"T3CODE_THREAD_ID": "import:claudeAgent:p1"}
-            bridge.last_name = "Clive"
-
-            ends = []  # the brain's end of each control connection
-
-            async def brain_until_present():
-                h = hub()
-
-                async def control(reader, writer):
-                    ends.append(writer)
-                    await h.control(reader, writer)
-
-                server = await asyncio.start_unix_server(control, path)
-                for _ in range(300):
-                    connection = h.hearing.listeners.get(bridge.client)
-                    if connection is not None and connection.present:
-                        return h, server, connection
-                    await asyncio.sleep(0.01)
-                raise AssertionError("the MCP server never said it is present")
-
-            held = asyncio.create_task(bridge.stay_present(retry_s=0.05))
-            try:
-                h, server, connection = await brain_until_present()
-                assert connection.where == bridge.where
-                assert "Clive" in [a["name"] for a in h.hearing.agents()]
-                server.close()  # the brain exits: its socket and every connection close
-                for end in ends:
-                    end.close()
-                __import__("pathlib").Path(path).unlink(missing_ok=True)  # Python 3.13 removes it on close
-                await brain_until_present()  # a new brain: the MCP server comes back by itself
-            finally:
-                held.cancel()
-                for end in ends:
-                    end.close()
-
-    asyncio.run(run())
 
 
 @pytest.mark.parametrize("said, instant", [("scroll down", True), ("Clive, scroll down", False)])

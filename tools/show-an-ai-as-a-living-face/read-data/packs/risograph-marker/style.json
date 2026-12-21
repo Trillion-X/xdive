@@ -1,0 +1,41 @@
+{
+  "id": "risograph-marker",
+  "name": "Marker & Crayon Crew",
+  "description": "24 front-facing unpainted paper-white face, fluorescent orange, cobalt marker & waxy crayon character portraits",
+  "subtitle": "24 marker & crayon portraits",
+  "kind": "image-pack",
+  "pack_dir": "read-data/packs/risograph-marker",
+  "avatars": [
+    "avatars/coordinator.png",
+    "avatars/afro-beanie.png",
+    "avatars/headphones-chill.png",
+    "avatars/bob-glasses.png",
+    "avatars/bucket-freckles.png",
+    "avatars/braids-denim.png",
+    "avatars/beret-artist.png",
+    "avatars/cap-beard.png",
+    "avatars/space-buns.png",
+    "avatars/pompadour-shades.png",
+    "avatars/mentor-scarf.png",
+    "avatars/bandana-grin.png",
+    "avatars/turban-smile.png",
+    "avatars/afro-puffs.png",
+    "avatars/sport-visor.png",
+    "avatars/star-clips.png",
+    "avatars/beanie-stache.png",
+    "avatars/hijab-glasses.png",
+    "avatars/locs-headphones.png",
+    "avatars/pixie-earrings.png",
+    "avatars/shaggy-glasses.png",
+    "avatars/curly-beanie.png",
+    "avatars/topknot-turtleneck.png",
+    "avatars/pink-cap.png"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "original work of Trillion-X",
+    "url": null,
+    "credit_line": "Marker & Crayon Crew 24-character pack, original work of Trillion-X"
+  }
+}

@@ -1,6 +1,296 @@
 {
-  "_what": "Open DATA gesture-to-action and steering tables for share-cursors-between-people-and-computers (do-work/gesture_tracker.py). Pure DATA: every actor profile and mode inherits these defaults and may add, override, or disable any gesture binding without code changes. Zero closed enums and zero hardcoded app names.",
-  "schema": "trillion.gesture-bindings.v2",
+  "_what": "Open DATA multimodal gesture, eye gaze, blink/N-blink, face blendshape, head motion, hand, sound, and combo tables for share-cursors-between-people-and-computers. Pure DATA: every actor profile and mode inherits these defaults and may add, override, or disable any modality, detector, blink count N, or combo without code changes. Zero closed enums.",
+  "schema": "trillion.gesture-bindings.v3",
+  "perception": {
+    "camera_bus_catalog": "act-on-what-any-device-sees/read-data/camera-bus.json",
+    "camera_bus": {
+      "preferred_device_uid": null,
+      "fallback_to_builtin": true,
+      "exclude_device_patterns": [
+        "OBS Virtual",
+        "Cam Link",
+        "Elgato",
+        "Sony",
+        "Canon EOS",
+        "Blackmagic",
+        "NDI",
+        "Virtual Camera"
+      ],
+      "resolution": { "width": 640, "height": 480 },
+      "fps_active": 30,
+      "fps_idle": 15,
+      "idle_after_ms": 8000,
+      "stop_camera_when_zero_subscribers": true
+    },
+    "active_providers": {
+      "eye": "mediapipe_coreml",
+      "face": "mediapipe_coreml",
+      "head": "mediapipe_coreml",
+      "hand": "hybrid_vision_mediapipe",
+      "sound": "live_audio_dsp_rust"
+    }
+  },
+  "modalities": {
+    "hand": {
+      "label": "Hands",
+      "channels": ["tip_xy", "pinch_gap", "two_finger_spread", "palm_open", "fist", "wheel_roll_deg"],
+      "default_enabled": true
+    },
+    "eye": {
+      "label": "Eyes & Gaze",
+      "channels": ["gaze_xy", "eyeBlinkLeft", "eyeBlinkRight", "eyeSquintLeft", "eyeSquintRight", "pupil_conf"],
+      "default_enabled": false
+    },
+    "face": {
+      "label": "Face Expressions",
+      "channels": ["browInnerUp", "browDownLeft", "browDownRight", "jawOpen", "mouthSmileLeft", "mouthSmileRight", "mouthPucker", "cheekPuff"],
+      "default_enabled": false
+    },
+    "head": {
+      "label": "Head Motion",
+      "channels": ["pitch_deg", "yaw_deg", "roll_deg", "tx_mm", "ty_mm", "tz_mm"],
+      "default_enabled": false
+    },
+    "sound": {
+      "label": "Sound Gestures",
+      "channels": ["template_match", "confidence"],
+      "template_catalog": "capture-and-play-live-audio/read-data/sound-gestures.json",
+      "default_enabled": true
+    },
+    "watch": {
+      "label": "Watch / Wrist",
+      "channels": ["double_tap", "crown_delta", "wrist_flick"],
+      "default_enabled": false
+    },
+    "stem": {
+      "label": "AirPods Stem / External",
+      "channels": ["stem_press", "stem_double_press", "custom_event"],
+      "default_enabled": false
+    }
+  },
+  "gaze_control": {
+    "gaze_enabled": false,
+    "show_gaze_cursor": false,
+    "calibrator_kind": "ridge_poly2_headpose",
+    "calibration_patterns": ["5pt_quick", "9pt_standard", "13pt_precision", "13pt_plus_3motion_logo_cv", "lissajous"],
+    "ridge_lambda": 0.15,
+    "rolling_median_frames": 5,
+    "one_euro": { "mode": "isotropic_vector_2d", "min_cutoff_hz": 0.9, "beta": 0.012, "d_cutoff_hz": 1.0 },
+    "glide_time_s": 0.03,
+    "saccade_velocity_px_per_s": 1400.0,
+    "blink_blank_threshold": 0.35,
+    "miss_grace_ms": 200,
+    "target_history_ms": 1500,
+    "freeze_on_gesture_onset": true,
+    "anchor_lookback_ms": 80,
+    "max_freeze_ms": 1200,
+    "freeze_after_click_ms": 200,
+    "yield_to_mouse": { "enabled": true, "delta_pt": 12.0, "yield_ms": 600 },
+    "stuck_drag_watchdog_ms": 2500,
+    "ax_target_assist": {
+      "snap_to_ax_target_radius_px": 56.0,
+      "ambiguity_score_margin": 0.08,
+      "allow_ambiguous_raw_click": false,
+      "ax_timeout_s": 0.15,
+      "compact_max_w_px": 600,
+      "compact_max_h_px": 240,
+      "compact_max_area_px2": 90000,
+      "pointing_hand_fallback": true,
+      "cache_invalidation": ["focus_change", "layout_change", "window_move", "scroll_end", "500ms_stale"]
+    },
+    "confidence_gate": {
+      "min_face_confidence": 0.70,
+      "max_head_yaw_deg": 35.0,
+      "max_head_pitch_deg": 28.0,
+      "max_frame_latency_ms": 160.0
+    },
+    "involuntary_blink_guard": {
+      "ignore_single_blink_under_ms": 260,
+      "adaptive_baseline_window_s": 30.0
+    }
+  },
+  "detectors": {
+    "hard_blink": {
+      "label": "Hard blink",
+      "enabled": true,
+      "modality": "eye",
+      "evaluator": "blink_hold",
+      "eye": "both",
+      "close_threshold": 0.72,
+      "open_threshold": 0.30,
+      "require_squint_min": 0.35,
+      "min_closed_ms": 320,
+      "max_closed_ms": 950,
+      "freeze_aim_on_onset": true,
+      "anchor_lookback_ms": 80,
+      "cooldown_ms": 450,
+      "action": "pointer.click_at_gaze",
+      "params": { "button": "primary" }
+    },
+    "double_blink": {
+      "label": "Double blink",
+      "enabled": true,
+      "modality": "eye",
+      "evaluator": "blink_sequence",
+      "eye": "both",
+      "count": 2,
+      "close_threshold": 0.68,
+      "open_threshold": 0.30,
+      "min_closed_ms": 75,
+      "max_closed_ms": 340,
+      "min_gap_ms": 110,
+      "max_gap_ms": 420,
+      "freeze_aim_on_onset": true,
+      "anchor_lookback_ms": 80,
+      "cooldown_ms": 600,
+      "action": "pointer.double_click_at_gaze",
+      "params": { "button": "primary" }
+    },
+    "triple_blink": {
+      "label": "Triple blink",
+      "enabled": true,
+      "modality": "eye",
+      "evaluator": "blink_sequence",
+      "eye": "both",
+      "count": 3,
+      "close_threshold": 0.68,
+      "open_threshold": 0.30,
+      "min_closed_ms": 70,
+      "max_closed_ms": 320,
+      "min_gap_ms": 100,
+      "max_gap_ms": 420,
+      "freeze_aim_on_onset": true,
+      "anchor_lookback_ms": 80,
+      "cooldown_ms": 750,
+      "action": "decision.approve",
+      "params": { "verdict": "approve" }
+    },
+    "left_wink": {
+      "label": "Left wink",
+      "enabled": true,
+      "modality": "eye",
+      "evaluator": "wink",
+      "active_eye": "left",
+      "active_min": 0.72,
+      "other_max": 0.25,
+      "stabilize_yaw_deg_max": 25.0,
+      "min_closed_ms": 180,
+      "max_closed_ms": 650,
+      "freeze_aim_on_onset": true,
+      "anchor_lookback_ms": 80,
+      "cooldown_ms": 500,
+      "action": "pointer.secondary_click_at_gaze",
+      "params": { "button": "secondary" }
+    },
+    "right_wink": {
+      "label": "Right wink",
+      "enabled": false,
+      "modality": "eye",
+      "evaluator": "wink",
+      "active_eye": "right",
+      "active_min": 0.72,
+      "other_max": 0.25,
+      "stabilize_yaw_deg_max": 25.0,
+      "min_closed_ms": 180,
+      "max_closed_ms": 650,
+      "freeze_aim_on_onset": true,
+      "anchor_lookback_ms": 80,
+      "cooldown_ms": 500,
+      "action": "gaze_cursor.toggle_visibility",
+      "params": {}
+    },
+    "brow_raise_hold": {
+      "label": "Eyebrow raise",
+      "enabled": true,
+      "modality": "face",
+      "evaluator": "blendshape_threshold",
+      "formula": "browInnerUp >= 0.65 && eyeBlinkLeft < 0.35 && eyeBlinkRight < 0.35",
+      "min_hold_ms": 220,
+      "cooldown_ms": 650,
+      "action": "gaze_cursor.toggle_visibility",
+      "params": {}
+    },
+    "head_nod_yes": {
+      "label": "Head nod (Yes)",
+      "enabled": true,
+      "modality": "head",
+      "evaluator": "head_oscillation",
+      "axis": "pitch_deg",
+      "cycles": 2,
+      "min_amplitude_deg": 9.0,
+      "cross_axis_reject_ratio": 0.6,
+      "window_ms": 900,
+      "freeze_aim_on_onset": true,
+      "cooldown_ms": 800,
+      "action": "decision.confirm",
+      "params": { "verdict": "confirm" }
+    },
+    "head_shake_no": {
+      "label": "Head shake (No)",
+      "enabled": true,
+      "modality": "head",
+      "evaluator": "head_oscillation",
+      "axis": "yaw_deg",
+      "cycles": 2,
+      "min_amplitude_deg": 12.0,
+      "cross_axis_reject_ratio": 0.6,
+      "window_ms": 950,
+      "freeze_aim_on_onset": true,
+      "cooldown_ms": 800,
+      "action": "decision.dismiss",
+      "params": { "verdict": "dismiss" }
+    },
+    "look_plus_snap": {
+      "label": "Look + Snap",
+      "enabled": true,
+      "modality": "combo",
+      "evaluator": "combo",
+      "mode": "concurrent_or_ordered",
+      "window_ms": 450,
+      "requires": [
+        { "ref": "eye:fixation", "min_confidence": 0.70, "max_dispersion_px": 140.0 },
+        { "ref": "sound:single_snap" }
+      ],
+      "anchor_from": "eye:fixation",
+      "freeze_aim_on_onset": true,
+      "cooldown_ms": 500,
+      "action": "pointer.click_at_gaze",
+      "params": { "button": "primary" }
+    },
+    "look_plus_pinch": {
+      "label": "Look + Pinch",
+      "enabled": true,
+      "modality": "combo",
+      "evaluator": "combo",
+      "mode": "concurrent_or_ordered",
+      "window_ms": 350,
+      "requires": [
+        { "ref": "eye:fixation", "min_confidence": 0.70 },
+        { "ref": "hand:pinch_down" }
+      ],
+      "anchor_from": "eye:fixation",
+      "freeze_aim_on_onset": true,
+      "cooldown_ms": 300,
+      "action": "pointer.click_at_gaze",
+      "params": { "button": "primary" }
+    },
+    "look_plus_say_that_one": {
+      "label": "Look + Say \"that one\"",
+      "enabled": true,
+      "modality": "combo",
+      "evaluator": "combo",
+      "mode": "windowed_fusion",
+      "lookback_ms": 900,
+      "lookahead_ms": 150,
+      "requires": [
+        { "ref": "eye:fixation", "min_confidence": 0.60, "max_dispersion_px": 140.0 },
+        { "ref": "voice:deictic_phrase" }
+      ],
+      "anchor_from": "eye:fixation",
+      "action": "gaze_speech.resolve_and_focus",
+      "params": {}
+    }
+  },
   "dwell_seconds": {
     "palm": 0.75,
     "middle_pinch": 0.28,
@@ -12,9 +302,7 @@
       "action": "pointer.down",
       "description": "Press primary pointer or grab an adjacent cursor/card",
       "dwell_s": 0.0,
-      "params": {
-        "button": "primary"
-      }
+      "params": { "button": "primary" }
     },
     "pinch_drag": {
       "action": "pointer.drag",
@@ -26,17 +314,13 @@
       "action": "pointer.up",
       "description": "Release held pointer or drop grabbed item",
       "dwell_s": 0.0,
-      "params": {
-        "button": "primary"
-      }
+      "params": { "button": "primary" }
     },
     "two_finger_scroll": {
       "action": "pointer.scroll",
       "description": "Vertical two-finger scroll in palm-normalized space",
       "dwell_s": 0.0,
-      "params": {
-        "axis": "vertical"
-      }
+      "params": { "axis": "vertical" }
     },
     "palm_hold": {
       "action": "tracking.toggle_pause",
@@ -48,9 +332,7 @@
       "action": "pointer.secondary_click",
       "description": "Middle-finger pinch dwell (0.28s) triggers secondary action or context menu",
       "dwell_s": 0.28,
-      "params": {
-        "button": "secondary"
-      }
+      "params": { "button": "secondary" }
     },
     "pinch_over_ai": {
       "action": "cursor.grab_actor",
@@ -68,17 +350,13 @@
       "action": "pointer.primary_engage",
       "description": "Index-thumb pinch engages primary action, grab, or drag",
       "dwell_s": 0.0,
-      "params": {
-        "button": "primary"
-      }
+      "params": { "button": "primary" }
     },
     "point": {
       "action": "attention.point_focus",
       "description": "Extended index finger aims cursor or focuses target element",
       "dwell_s": 0.0,
-      "params": {
-        "emit_attention": true
-      }
+      "params": { "emit_attention": true }
     },
     "wave": {
       "action": "decision.approve",
@@ -90,18 +368,13 @@
       "action": "control.emergency_stop",
       "description": "Closed fist immediately halts active steering, motion, or dismisses prompt",
       "dwell_s": 0.18,
-      "params": {
-        "halt_motion": true
-      }
+      "params": { "halt_motion": true }
     },
     "plate_steer": {
       "action": "viewport.steer",
       "description": "Two-hand or plate wheel roll angle maps to continuous normalized steering",
       "dwell_s": 0.0,
-      "params": {
-        "axis": "roll",
-        "fixture_only": true
-      }
+      "params": { "axis": "roll", "fixture_only": true }
     }
   },
   "modes": {
@@ -110,18 +383,13 @@
         "action": "canvas.pan",
         "description": "Pinch and drag pans the active camera or infinite canvas",
         "dwell_s": 0.0,
-        "params": {
-          "space": "canvas"
-        }
+        "params": { "space": "canvas" }
       },
       "two_finger_scroll": {
         "action": "canvas.zoom",
         "description": "Two-finger vertical scroll zooms the active camera or canvas",
         "dwell_s": 0.0,
-        "params": {
-          "axis": "zoom",
-          "step": 0.08
-        }
+        "params": { "axis": "zoom", "step": 0.08 }
       },
       "point": {
         "action": "canvas.focus",
@@ -139,9 +407,7 @@
         "action": "canvas.stop_pan",
         "description": "Closed fist immediately halts inertial pan/zoom",
         "dwell_s": 0.18,
-        "params": {
-          "halt_motion": true
-        }
+        "params": { "halt_motion": true }
       }
     },
     "decision": {
@@ -149,25 +415,19 @@
         "action": "decision.approve",
         "description": "Wave approves the highlighted decision item",
         "dwell_s": 0.20,
-        "params": {
-          "verdict": "approve"
-        }
+        "params": { "verdict": "approve" }
       },
       "pinch": {
         "action": "decision.confirm",
         "description": "Pinch confirms the currently pointed decision option",
         "dwell_s": 0.0,
-        "params": {
-          "verdict": "confirm"
-        }
+        "params": { "verdict": "confirm" }
       },
       "fist_stop": {
         "action": "decision.dismiss",
         "description": "Closed fist dismisses or rejects the active decision card",
         "dwell_s": 0.18,
-        "params": {
-          "verdict": "dismiss"
-        }
+        "params": { "verdict": "dismiss" }
       },
       "point": {
         "action": "decision.focus",
@@ -187,52 +447,37 @@
         "action": "viewport_3d.steer",
         "description": "Wheel/plate roll angle steers the active 3D viewport or fixture vehicle",
         "dwell_s": 0.0,
-        "params": {
-          "axis": "yaw_roll",
-          "fixture_only": true
-        }
+        "params": { "axis": "yaw_roll", "fixture_only": true }
       },
       "pinch": {
         "action": "viewport_3d.throttle_or_orbit",
         "description": "Pinch engages forward throttle or camera orbit inside the fixture viewport",
         "dwell_s": 0.0,
-        "params": {
-          "fixture_only": true
-        }
+        "params": { "fixture_only": true }
       },
       "two_finger_scroll": {
         "action": "viewport_3d.zoom",
         "description": "Two-finger scroll dollies the 3D camera in or out",
         "dwell_s": 0.0,
-        "params": {
-          "axis": "dolly",
-          "fixture_only": true
-        }
+        "params": { "axis": "dolly", "fixture_only": true }
       },
       "point": {
         "action": "viewport_3d.aim",
         "description": "Point sets the 3D camera look-at or reticle target inside the fixture",
         "dwell_s": 0.0,
-        "params": {
-          "fixture_only": true
-        }
+        "params": { "fixture_only": true }
       },
       "wave": {
         "action": "viewport_3d.reset_camera",
         "description": "Wave re-centers the 3D camera to its calibrated neutral heading",
         "dwell_s": 0.20,
-        "params": {
-          "fixture_only": true
-        }
+        "params": { "fixture_only": true }
       },
       "fist_stop": {
         "action": "viewport_3d.stop",
         "description": "Closed fist immediately zeroes steering and brakes to a full stop",
         "dwell_s": 0.18,
-        "params": {
-          "halt_motion": true,
-          "fixture_only": true
-        }
+        "params": { "halt_motion": true, "fixture_only": true }
       }
     }
   },
@@ -260,6 +505,39 @@
       "min_direction_reversals": 3,
       "min_path_px": 80.0,
       "formula": "dwell_s >= min_dwell_s && direction_reversals >= min_direction_reversals && path_px >= min_path_px && spread_px <= max_spread_px"
+    }
+  },
+  "sound_gestures_catalog": "capture-and-play-live-audio/read-data/sound-gestures.json",
+  "sound_gestures": {
+    "single_snap": {
+      "template_ref": "sound:single_snap",
+      "action": "decision.confirm",
+      "params": { "verdict": "confirm" }
+    },
+    "double_snap": {
+      "template_ref": "sound:double_snap",
+      "action": "decision.approve",
+      "params": { "verdict": "approve" }
+    },
+    "triple_clap": {
+      "template_ref": "sound:triple_clap",
+      "action": "control.emergency_stop",
+      "params": { "halt_motion": true }
+    },
+    "desk_knock": {
+      "template_ref": "sound:desk_knock",
+      "action": "talk.toggle",
+      "params": {}
+    },
+    "whistle_up": {
+      "template_ref": "sound:whistle_up",
+      "action": "coordinator.focus",
+      "params": {}
+    },
+    "shhh": {
+      "template_ref": "sound:shhh",
+      "action": "audio.mute_all",
+      "params": {}
     }
   }
 }

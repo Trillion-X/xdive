@@ -229,6 +229,9 @@ public struct LabelPill: View {
     public var micLevel: Double = 0
     public var micBands: [Double] = []
     public var audioMeter: AudioSignalMeter? = nil
+    public var speakerName: String? = nil
+    public var speakerVerified: Bool = false
+    public var heardVoiceActive: Bool = false
     public var onStop: () -> Void
     public var onResume: (() -> Void)?
 
@@ -239,6 +242,9 @@ public struct LabelPill: View {
         micLevel: Double = 0,
         micBands: [Double] = [],
         audioMeter: AudioSignalMeter? = nil,
+        speakerName: String? = nil,
+        speakerVerified: Bool = false,
+        heardVoiceActive: Bool = false,
         onStop: @escaping () -> Void,
         onResume: (() -> Void)? = nil
     ) {
@@ -248,6 +254,9 @@ public struct LabelPill: View {
         self.micLevel = micLevel
         self.micBands = micBands
         self.audioMeter = audioMeter
+        self.speakerName = speakerName
+        self.speakerVerified = speakerVerified
+        self.heardVoiceActive = heardVoiceActive
         self.onStop = onStop
         self.onResume = onResume
     }
@@ -274,6 +283,12 @@ public struct LabelPill: View {
 
         HStack(spacing: 8) {
             if state == .listening {
+                if speakerVerified {
+                    Circle()
+                        .fill(Theme.Palette.landed)
+                        .frame(width: 6, height: 6)
+                        .accessibilityLabel(speakerName.map { "Verified voice: \($0)" } ?? "Verified voice")
+                }
                 if let audioMeter {
                     FloatingListeningWaveView(meter: audioMeter)
                 } else {
@@ -288,9 +303,17 @@ public struct LabelPill: View {
                     .frame(width: 84, height: 22)
                 }
             } else {
-                Circle()
-                    .fill(state.dot)
-                    .frame(width: 6, height: 6)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(state.dot)
+                        .frame(width: 6, height: 6)
+                    if heardVoiceActive || speakerVerified {
+                        Image(systemName: speakerVerified ? "checkmark.seal.fill" : "waveform")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(speakerVerified ? Theme.Palette.landed : Theme.Palette.canopy)
+                            .accessibilityHidden(true)
+                    }
+                }
                 labelText
             }
             if state == .paused {

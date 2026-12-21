@@ -903,3 +903,62 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     #expect(cg.width == 656)
     #expect(cg.height > 60)
 }
+
+@MainActor
+@Test func fluidBlurStreamingTextAndLongCoordinatorWorkingStepRenderCleanlyWithoutOverflow() throws {
+    _ = NSApplication.shared
+    let suite = "ai.xdive.popover-wave1b-render-tests.\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+
+    let state = AppState(store: store)
+    state.status = .connected
+    state.coordinatorWorkingState = .working(
+        step: "Re-running full verification suite across all connected tools and surfaces",
+        startedAt: Date().addingTimeInterval(-12.3)
+    )
+    state.recordCoordinatorMessage(
+        id: "u1",
+        role: "user",
+        text: "Check everything for Wave 1B",
+        partial: false,
+        modality: "voice",
+        speakerName: "Jibran Akhtar",
+        speakerVerified: true
+    )
+    state.recordCoordinatorMessage(
+        id: "turn:stream-render",
+        role: "assistant",
+        text: "Streaming crisp words with smooth blur-in opacity across every line.",
+        partial: true,
+        modality: "typed",
+        turnID: "stream-render"
+    )
+
+    for expanded in [false, true] {
+        let host = PopoverView(state: state, maximumHeight: 937, initialCoordinatorChatExpanded: expanded)
+            .environment(\.popoverShotStatic, true)
+            .environment(\.colorScheme, .dark)
+        let renderer = ImageRenderer(content: host)
+        renderer.scale = 2
+        let cg = try #require(renderer.cgImage, "PopoverView failed to render (expanded=\(expanded))")
+        #expect(cg.width == 720, "long working step must never push popover beyond 360pt: \(cg.width / 2)")
+        #expect(cg.height >= 200)
+    }
+
+    // Direct FluidBlurStreamingText render with reduceMotion true & false
+    for reduced in [false, true] {
+        let view = FluidBlurStreamingText(
+            text: "Checking status across live teammates now",
+            isStreaming: true,
+            reduceMotion: reduced
+        )
+        .frame(width: 220, alignment: .leading)
+        .environment(\.colorScheme, .light)
+        let r = ImageRenderer(content: view)
+        r.scale = 2
+        let img = try #require(r.cgImage)
+        #expect(img.width > 40 && img.height > 16)
+    }
+}

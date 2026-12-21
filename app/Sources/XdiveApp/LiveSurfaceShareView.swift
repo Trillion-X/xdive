@@ -3,7 +3,7 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
-// MARK: - Universal Actor Access Rule (Aligned with `tools/share-anything` + `surface-policies.json`)
+// MARK: - Universal Actor Access Rule (Aligned with `tools/share-live-screens-and-surfaces` + `surface-policies.json`)
 
 /// Who a custom access rule applies to: any individual (person or AI), any group/team, or anyone.
 enum ShareAudienceKind: String, CaseIterable, Equatable, Sendable {
@@ -22,7 +22,7 @@ enum ShareAudienceKind: String, CaseIterable, Equatable, Sendable {
 
 /// One custom access rule: every actor (person, AI, group, script) uses the exact same record shape.
 /// `principal` identifies who; `scopeID`/`scopeTarget` name what they see; `capabilities` is an open
-/// DATA set loaded from `sharing-grants-schema.json`; `endRuleID`/`customEndRule` map to `share-anything`'s optional end rule.
+/// DATA set loaded from `sharing-grants-schema.json`; `endRuleID`/`customEndRule` map to optional end rules.
 struct ActorShareGrant: Identifiable, Equatable, Sendable {
     var id: String { principal }
     var principal: String
@@ -37,7 +37,7 @@ struct ActorShareGrant: Identifiable, Equatable, Sendable {
     var joinURL: String?
 }
 
-// MARK: - Live Controller (V80-22 Shared Surfaces + `tools/share-anything` Universal Access Model)
+// MARK: - Live Controller (Global Live Share + `tools/share-live-screens-and-surfaces` Universal Access Model)
 
 @MainActor
 final class LiveSurfaceShareController: ObservableObject {
@@ -46,8 +46,14 @@ final class LiveSurfaceShareController: ObservableObject {
 
     static let customScopeID = "custom"
     static let customEndRuleID = "custom"
+    static let autoRouteID = "auto"
+
+    static let loopbackRefusalCopy = "This Mac only — connect internet relay to share remotely"
+    static let globalLiveCopy = "Live • Anyone with link can join"
+    static let lanOnlyCopy = "Same Wi-Fi only — teammates outside your network cannot open this link"
 
     let policyRegistry: SharingPolicyRegistry
+    let frameProducer: LiveShareFrameProducer
 
     @Published var isSharing: Bool = false
     @Published var isBusy: Bool = false
@@ -55,6 +61,25 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published var roomID: String?
     @Published var hostURL: String?
     @Published var shareLink: String?
+    /// Open reachability scope (`"global"`, `"lan"`, `"loopback"`). Zero closed enum.
+    @Published var reachScope: String = "global"
+    /// Gate H1: hard-false when loopback or unverified; blocks default `"Copy link"`.
+    @Published var allowDefaultCopyLink: Bool = true
+    /// Active DATA route ID from `share-transports.json`.
+    @Published var activeTransportID: String?
+    /// Plain-language status shown on the default surface (zero networking jargon).
+    @Published var plainReachStatus: String = LiveSurfaceShareController.globalLiveCopy
+    /// Selected connection route inside the collapsed `Advanced: Connection route` disclosure (`"auto"` or DATA route ID).
+    @Published var selectedRouteID: String = LiveSurfaceShareController.autoRouteID
+    /// User-supplied custom self-hosted HTTPS relay URL (Free Trillion independence).
+    @Published var customRelayURL: String = ""
+    /// Open-DATA routes loaded from `share-transports.json` (and optionally refreshed by daemon).
+    @Published var availableRoutes: [ShareTransportRouteDefinition] = []
+    /// Collapsed by default so default Settings > Sharing shows zero technical route labels.
+    @Published var isAdvancedRouteExpanded: Bool = false
+    @Published var routeTestStatus: String?
+    @Published var isStreamingMedia: Bool = false
+    @Published var publishedFramesCount: Int = 0
     /// Default permissions for everyone with a link: open set of capability IDs loaded from `sharing-grants-schema.json`.
     @Published var masterCapabilities: Set<String>
     /// What you share (`entire_screen`, `display`, `window`, `layer`, or `custom`).
@@ -82,20 +107,95 @@ final class LiveSurfaceShareController: ObservableObject {
     private weak var appState: AppState?
     private let customTransport: Transport?
     private let openURL: URLOpener
+    private var activeSignalOrigin: String?
+    private var activeHostToken: String?
+    private var activeE2EEKey: String?
+    private var activeSurfaceID: String = "surf-main-display"
 
     init(
         appState: AppState? = nil,
         policyRegistry: SharingPolicyRegistry = .shared,
+        frameProducer: LiveShareFrameProducer = LiveShareFrameProducer(),
         transport: Transport? = nil,
         openURL: @escaping URLOpener = { NSWorkspace.shared.open($0) }
     ) {
         self.appState = appState
         self.policyRegistry = policyRegistry
+        self.frameProducer = frameProducer
         self.customTransport = transport
         self.openURL = openURL
         self.masterCapabilities = policyRegistry.defaultCapabilityIDs
         self.selectedScopeID = policyRegistry.scopes.first?.id ?? "entire_screen"
         self.selectedEndRuleID = policyRegistry.endRules.first?.id ?? "never"
+        self.availableRoutes = policyRegistry.transportRoutes
+    }
+
+    /// True when the active session is blocked by Gate H1 (loopback-only or `allowDefaultCopyLink == false`).
+    var isLoopbackRefused: Bool {
+        reachScope == "loopback" || !allowDefaultCopyLink
+    }
+
+    /// Plain-language copy button title for the active reach scope (`Copy link` for global, `Copy Wi-Fi link` for LAN).
+    var copyLinkButtonTitle: String {
+        if reachScope == "lan" {
+            return "Copy Wi-Fi link"
+        }
+        return "Copy link"
+    }
+
+    var selectedRouteNeedsCustomOrigin: Bool {
+        if selectedRouteID == "custom_self_hosted_relay" { return true }
+        return availableRoutes.first(where: { $0.id == selectedRouteID })?.userEditableOrigin == true
+    }
+
+    func plainScopeLabel(for scopeID: String) -> String {
+        switch scopeID {
+        case "global": return "Global internet"
+        case "lan": return "Same Wi-Fi only"
+        case "loopback": return "This Mac only"
+        default: return policyRegistry.reachScopeDefinition(for: scopeID).label
+        }
+    }
+
+    /// Fail-closed URL host check so a loopback URL can NEVER sneak past H1 even from a legacy/mock reply.
+    static func classifyLinkReachScope(_ rawURL: String?) -> String {
+        guard let raw = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return "loopback"
+        }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("xdive-local://") { return "loopback" }
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            return "loopback"
+        }
+        let cleanHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if cleanHost == "localhost"
+            || cleanHost.hasSuffix(".localhost")
+            || cleanHost == "::1"
+            || cleanHost == "::"
+            || cleanHost == "0.0.0.0"
+            || cleanHost.hasPrefix("127.") {
+            return "loopback"
+        }
+        if cleanHost.hasPrefix("10.")
+            || cleanHost.hasPrefix("192.168.")
+            || cleanHost.hasPrefix("169.254.")
+            || cleanHost.hasSuffix(".local")
+            || cleanHost.hasSuffix(".lan")
+            || !cleanHost.contains(".") {
+            return "lan"
+        }
+        let parts = cleanHost.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4, parts[0] == 172, (16...31).contains(parts[1]) {
+            return "lan"
+        }
+        if parts.count == 4, parts[0] == 100, (64...127).contains(parts[1]) {
+            return "lan"
+        }
+        return scheme == "https" ? "global" : "loopback"
     }
 
     var availableCapabilities: [SharingCapabilityDefinition] {
@@ -278,7 +378,7 @@ final class LiveSurfaceShareController: ObservableObject {
         return rule
     }
 
-    /// Instant revocation (`tools/share-anything` `op: "stop"` + `space_layer_revoke`).
+    /// Instant revocation (`tools/share-live-screens-and-surfaces` + `space_layer_revoke`).
     func stopActorGrant(_ principal: String) async {
         let removedName = actorGrants.first(where: { $0.principal == principal })?.displayName
         actorGrants.removeAll { $0.principal == principal }
@@ -340,11 +440,22 @@ final class LiveSurfaceShareController: ObservableObject {
         return url
     }
 
-    // MARK: - Room Lifecycle RPCs (`surface_list`, `surface_share`, `surface_stop`)
+    // MARK: - Room Lifecycle RPCs (`surface_list`, `surface_routes`, `surface_share`, `surface_stop`)
 
-    func refresh() async {
+    func refresh(forceProbe: Bool = false) async {
         do {
-            let reply = try await send(["op": "surface_list"])
+            var payload: [String: Any] = ["op": "surface_list"]
+            if forceProbe {
+                payload["force_probe"] = true
+            }
+            if selectedRouteID != Self.autoRouteID {
+                payload["preferred_route_id"] = selectedRouteID
+            }
+            let trimmedCustom = customRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedCustom.isEmpty {
+                payload["custom_origin"] = trimmedCustom
+            }
+            let reply = try await send(payload)
             isOffline = false
             applyListState(reply)
         } catch {
@@ -353,7 +464,7 @@ final class LiveSurfaceShareController: ObservableObject {
     }
 
     @discardableResult
-    func startSharing() async -> Bool {
+    func startSharing(forceProbe: Bool = false) async -> Bool {
         guard !isBusy else { return false }
         isBusy = true
         statusNote = nil
@@ -365,6 +476,8 @@ final class LiveSurfaceShareController: ObservableObject {
             target: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget,
             aclMode: aclMode
         )
+        activeSurfaceID = (surfaceSpec["surface_id"] as? String) ?? "surf-main-display"
+
         var payload: [String: Any] = [
             "op": "surface_share",
             "host_actor": hostActorID,
@@ -372,6 +485,16 @@ final class LiveSurfaceShareController: ObservableObject {
             "peer_acl": aclMode,
             "surfaces": [surfaceSpec],
         ]
+        if forceProbe {
+            payload["force_probe"] = true
+        }
+        if selectedRouteID != Self.autoRouteID {
+            payload["preferred_route_id"] = selectedRouteID
+        }
+        let trimmedCustom = customRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCustom.isEmpty {
+            payload["custom_origin"] = trimmedCustom
+        }
         if selectedEndRuleID == Self.customEndRuleID,
            !customEndRuleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["custom_end_rule"] = customEndRuleText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -384,8 +507,9 @@ final class LiveSurfaceShareController: ObservableObject {
             for rule in actorGrants {
                 _ = await syncRuleToBackend(rule)
             }
+            await startMediaProducerIfReady()
             if isSharing {
-                statusNote = "Sharing active."
+                statusNote = isLoopbackRefused ? Self.loopbackRefusalCopy : plainReachStatus
             }
             return isSharing
         } catch {
@@ -395,11 +519,60 @@ final class LiveSurfaceShareController: ObservableObject {
         }
     }
 
+    /// Re-runs the Decide-Once reachability ladder to upgrade from loopback refusal to an internet relay.
+    @discardableResult
+    func retryConnection() async -> Bool {
+        if isSharing {
+            return await startSharing(forceProbe: true)
+        }
+        await refresh(forceProbe: true)
+        return !isLoopbackRefused
+    }
+
+    /// Probes the selected connection route inside the collapsed Advanced disclosure.
+    func testSelectedRoute() async {
+        routeTestStatus = "Checking…"
+        var payload: [String: Any] = [
+            "op": "surface_routes",
+            "force_probe": true,
+        ]
+        if selectedRouteID != Self.autoRouteID {
+            payload["preferred_route_id"] = selectedRouteID
+        }
+        let trimmedCustom = customRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCustom.isEmpty {
+            payload["custom_origin"] = trimmedCustom
+        }
+        do {
+            let reply = try await send(payload)
+            updateAvailableRoutes(from: reply)
+            let scope = (reply["reach_scope"] as? String) ?? "loopback"
+            let allowCopy = (reply["allow_default_copy_link"] as? Bool) ?? (scope != "loopback")
+            if scope == "global" && allowCopy {
+                routeTestStatus = "Reachable · Global internet"
+            } else if scope == "lan" {
+                routeTestStatus = "Reachable · Same Wi-Fi only"
+            } else {
+                routeTestStatus = "Unavailable · This Mac only"
+            }
+        } catch {
+            routeTestStatus = "Unavailable"
+        }
+    }
+
     @discardableResult
     func stopSharing() async -> Bool {
         guard !isBusy else { return false }
         isBusy = true
         defer { isBusy = false }
+
+        // Immediately halt live ScreenCaptureKit / fallback capture and wipe E2EE key in memory (<5 ms)
+        frameProducer.stop()
+        isStreamingMedia = false
+        publishedFramesCount = 0
+        activeSignalOrigin = nil
+        activeHostToken = nil
+        activeE2EEKey = nil
 
         do {
             _ = try await send(["op": "surface_stop"])
@@ -407,6 +580,10 @@ final class LiveSurfaceShareController: ObservableObject {
             roomID = nil
             hostURL = nil
             shareLink = nil
+            reachScope = "global"
+            allowDefaultCopyLink = true
+            activeTransportID = nil
+            plainReachStatus = Self.globalLiveCopy
             for idx in actorGrants.indices {
                 actorGrants[idx].joinURL = nil
             }
@@ -419,8 +596,49 @@ final class LiveSurfaceShareController: ObservableObject {
         }
     }
 
-    func copyLink(_ link: String?, targetID: String = "default") {
-        guard let link, !link.isEmpty else { return }
+    private func startMediaProducerIfReady() async {
+        guard isSharing,
+              let roomID, !roomID.isEmpty,
+              let originStr = activeSignalOrigin,
+              let signalOrigin = URL(string: originStr),
+              let scheme = signalOrigin.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let hostToken = activeHostToken, !hostToken.isEmpty else {
+            frameProducer.stop()
+            isStreamingMedia = false
+            return
+        }
+        let rootKey = (activeE2EEKey?.isEmpty == false) ? activeE2EEKey! : LiveShareE2EECrypto.generateRootKey()
+        let target = LiveShareFrameProducer.PublishTarget(
+            signalOrigin: signalOrigin,
+            roomID: roomID,
+            surfaceID: activeSurfaceID,
+            actorID: hostActorID,
+            hostToken: hostToken,
+            e2eeRootKey: rootKey,
+            scopeID: selectedScopeID,
+            scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget
+        )
+        let started = await frameProducer.start(target: target) { [weak self] count in
+            Task { @MainActor [weak self] in
+                self?.publishedFramesCount = count
+            }
+        }
+        isStreamingMedia = started
+    }
+
+    /// Gate H1: Refuses copying a loopback link through the default `"Copy link"` path.
+    @discardableResult
+    func copyLink(_ link: String?, targetID: String = "default", allowLoopbackOptIn: Bool = false) -> Bool {
+        if targetID == "default" && isLoopbackRefused && !allowLoopbackOptIn {
+            statusNote = Self.loopbackRefusalCopy
+            return false
+        }
+        guard let link, !link.isEmpty else { return false }
+        if !allowLoopbackOptIn && Self.classifyLinkReachScope(link) == "loopback" {
+            statusNote = Self.loopbackRefusalCopy
+            return false
+        }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(link, forType: .string)
@@ -431,6 +649,7 @@ final class LiveSurfaceShareController: ObservableObject {
                 copiedTargetID = nil
             }
         }
+        return true
     }
 
     @discardableResult
@@ -466,18 +685,100 @@ final class LiveSurfaceShareController: ObservableObject {
         return url
     }
 
+    private func updateAvailableRoutes(from reply: [String: Any]) {
+        guard let rawList = reply["available_routes"] as? [[String: Any]], !rawList.isEmpty else {
+            return
+        }
+        let parsed: [ShareTransportRouteDefinition] = rawList.compactMap { row in
+            guard let id = row["id"] as? String, !id.isEmpty else { return nil }
+            let existing = policyRegistry.transportRoutes.first(where: { $0.id == id })
+            return ShareTransportRouteDefinition(
+                id: id,
+                priority: (row["priority"] as? NSNumber)?.intValue ?? existing?.priority ?? 999,
+                enabled: true,
+                defaultVisible: (row["default_visible"] as? Bool) ?? existing?.defaultVisible ?? false,
+                userEditableOrigin: (row["user_editable_origin"] as? Bool) ?? existing?.userEditableOrigin ?? false,
+                reachScope: (row["effective_reach_scope"] as? String)
+                    ?? (row["configured_reach_scope"] as? String)
+                    ?? existing?.reachScope
+                    ?? "global",
+                kind: (row["kind"] as? String) ?? existing?.kind ?? "custom",
+                origin: (row["origin"] as? String) ?? existing?.origin,
+                originEnv: existing?.originEnv,
+                iceProfile: existing?.iceProfile,
+                label: (row["label"] as? String) ?? existing?.label ?? id,
+                description: (row["description"] as? String) ?? existing?.description ?? ""
+            )
+        }
+        if !parsed.isEmpty {
+            availableRoutes = parsed.sorted { $0.priority < $1.priority }
+        }
+    }
+
+    private func applyReachabilityFields(from reply: [String: Any], resolvedLink: String?) {
+        updateAvailableRoutes(from: reply)
+        activeTransportID = (reply["transport_id"] as? String) ?? (reply["route_id"] as? String)
+
+        let declaredScope = (reply["reach_scope"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let classifiedScope = Self.classifyLinkReachScope(resolvedLink)
+
+        // Fail-closed: if the link itself is loopback, NEVER upgrade to global/lan
+        let effectiveScope: String
+        if let declaredScope, !declaredScope.isEmpty {
+            if declaredScope == "loopback" || (resolvedLink != nil && classifiedScope == "loopback") {
+                effectiveScope = "loopback"
+            } else {
+                effectiveScope = declaredScope
+            }
+        } else {
+            effectiveScope = classifiedScope
+        }
+
+        let declaredAllowCopy = reply["allow_default_copy_link"] as? Bool
+        let effectiveAllowCopy: Bool
+        if effectiveScope == "loopback" {
+            effectiveAllowCopy = false
+        } else {
+            effectiveAllowCopy = declaredAllowCopy ?? (effectiveScope != "loopback")
+        }
+
+        reachScope = effectiveScope
+        allowDefaultCopyLink = effectiveAllowCopy
+        if effectiveScope == "loopback" || !effectiveAllowCopy {
+            plainReachStatus = Self.loopbackRefusalCopy
+        } else if effectiveScope == "lan" {
+            plainReachStatus = (reply["plain_status"] as? String) ?? Self.lanOnlyCopy
+        } else {
+            plainReachStatus = Self.globalLiveCopy
+        }
+    }
+
     private func applyShareReply(_ reply: [String: Any]) {
         roomID = reply["room_id"] as? String
         hostURL = reply["host_url"] as? String
-        let rawInvites = reply["invites"] as? [String: Any] ?? [:]
-        if let linkEntry = rawInvites["link"] as? [String: Any],
-           let url = linkEntry["join_url"] as? String {
-            shareLink = url
-        } else if let first = rawInvites.values.compactMap({ ($0 as? [String: Any])?["join_url"] as? String }).first {
-            shareLink = first
-        } else {
-            shareLink = hostURL
+        activeSignalOrigin = (reply["signal_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeHostToken = reply["host_token"] as? String
+        activeE2EEKey = reply["e2ee_key"] as? String
+        if let surfaces = reply["surfaces"] as? [[String: Any]],
+           let firstID = surfaces.first?["surface_id"] as? String, !firstID.isEmpty {
+            activeSurfaceID = firstID
         }
+
+        let rawInvites = reply["invites"] as? [String: Any] ?? [:]
+        let resolvedLink: String?
+        if let pubURL = reply["public_url"] as? String, !pubURL.isEmpty {
+            resolvedLink = pubURL
+        } else if let linkEntry = rawInvites["link"] as? [String: Any],
+                  let url = linkEntry["join_url"] as? String, !url.isEmpty {
+            resolvedLink = url
+        } else if let first = rawInvites.values.compactMap({ ($0 as? [String: Any])?["join_url"] as? String }).first,
+                  !first.isEmpty {
+            resolvedLink = first
+        } else {
+            resolvedLink = hostURL
+        }
+        shareLink = resolvedLink
+        applyReachabilityFields(from: reply, resolvedLink: resolvedLink)
         isSharing = (roomID != nil && !(roomID?.isEmpty ?? true))
     }
 
@@ -487,15 +788,24 @@ final class LiveSurfaceShareController: ObservableObject {
         if active {
             roomID = reply["room_id"] as? String
             hostURL = reply["host_url"] as? String
+            activeSignalOrigin = (reply["signal_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            activeHostToken = reply["host_token"] as? String
+            activeE2EEKey = reply["e2ee_key"] as? String
             let rawInvites = reply["invites"] as? [String: Any] ?? [:]
-            if let linkEntry = rawInvites["link"] as? [String: Any],
-               let url = linkEntry["join_url"] as? String {
-                shareLink = url
-            } else if let first = rawInvites.values.compactMap({ ($0 as? [String: Any])?["join_url"] as? String }).first {
-                shareLink = first
+            let resolvedLink: String?
+            if let pubURL = reply["public_url"] as? String, !pubURL.isEmpty {
+                resolvedLink = pubURL
+            } else if let linkEntry = rawInvites["link"] as? [String: Any],
+                      let url = linkEntry["join_url"] as? String, !url.isEmpty {
+                resolvedLink = url
+            } else if let first = rawInvites.values.compactMap({ ($0 as? [String: Any])?["join_url"] as? String }).first,
+                      !first.isEmpty {
+                resolvedLink = first
             } else {
-                shareLink = hostURL
+                resolvedLink = hostURL
             }
+            shareLink = resolvedLink
+            applyReachabilityFields(from: reply, resolvedLink: resolvedLink)
             for (principal, raw) in rawInvites where principal != "link" {
                 guard let entry = raw as? [String: Any],
                       let url = entry["join_url"] as? String else { continue }
@@ -520,6 +830,7 @@ final class LiveSurfaceShareController: ObservableObject {
             roomID = nil
             hostURL = nil
             shareLink = nil
+            updateAvailableRoutes(from: reply)
         }
     }
 
@@ -557,6 +868,10 @@ final class LiveSurfaceShareController: ObservableObject {
     static func previewSample(active: Bool = true) -> LiveSurfaceShareController {
         let ctrl = LiveSurfaceShareController()
         ctrl.isSharing = active
+        ctrl.reachScope = "global"
+        ctrl.allowDefaultCopyLink = true
+        ctrl.plainReachStatus = Self.globalLiveCopy
+        ctrl.activeTransportID = "managed_goxdive_rendezvous"
         ctrl.selectedScopeID = "entire_screen"
         ctrl.selectedEndRuleID = "never"
         ctrl.masterCapabilities = ["can_view_stream", "can_draw_own_layer", "can_place_items", "can_send_cursor"]
@@ -570,7 +885,7 @@ final class LiveSurfaceShareController: ObservableObject {
                 scopeTarget: nil,
                 capabilities: ["can_view_stream", "can_draw_own_layer", "can_send_cursor", "can_use_voice"],
                 endRuleID: "24h",
-                joinURL: active ? "http://127.0.0.1:49152/?room=room-4821-live&token=maya-link" : nil
+                joinURL: active ? "https://join.goxdive.com/r/room-4821-live#t=maya-cap&k=preview-e2ee-key" : nil
             ),
             ActorShareGrant(
                 principal: "group:design-team",
@@ -581,7 +896,7 @@ final class LiveSurfaceShareController: ObservableObject {
                 scopeTarget: "Design review notes",
                 capabilities: ["can_view_stream", "can_draw_own_layer", "can_place_items", "can_send_cursor"],
                 endRuleID: "never",
-                joinURL: active ? "http://127.0.0.1:49152/?room=room-4821-live&token=design-link" : nil
+                joinURL: active ? "https://join.goxdive.com/r/room-4821-live#t=design-cap&k=preview-e2ee-key" : nil
             ),
             ActorShareGrant(
                 principal: "actor:ada",
@@ -592,14 +907,24 @@ final class LiveSurfaceShareController: ObservableObject {
                 scopeTarget: "Design review notes",
                 capabilities: ["can_view_stream", "can_draw_own_layer", "can_place_items", "can_send_cursor"],
                 endRuleID: "never",
-                joinURL: active ? "http://127.0.0.1:49152/?room=room-4821-live&token=ada-link" : nil
+                joinURL: active ? "https://join.goxdive.com/r/room-4821-live#t=ada-cap&k=preview-e2ee-key" : nil
             ),
         ]
         if active {
             ctrl.roomID = "room-4821-live"
-            ctrl.hostURL = "http://127.0.0.1:49152/?room=room-4821-live&role=host"
-            ctrl.shareLink = "http://127.0.0.1:49152/?room=room-4821-live&token=default-link"
+            ctrl.hostURL = "https://join.goxdive.com/r/room-4821-live#t=host-cap&k=preview-e2ee-key&m=host"
+            ctrl.shareLink = "https://join.goxdive.com/r/room-4821-live#t=default-cap&k=preview-e2ee-key"
         }
+        return ctrl
+    }
+
+    static func previewLoopbackRefusalSample() -> LiveSurfaceShareController {
+        let ctrl = previewSample(active: true)
+        ctrl.reachScope = "loopback"
+        ctrl.allowDefaultCopyLink = false
+        ctrl.activeTransportID = "loopback_this_mac_only"
+        ctrl.plainReachStatus = Self.loopbackRefusalCopy
+        ctrl.shareLink = nil
         return ctrl
     }
 }
@@ -666,6 +991,7 @@ struct LiveSurfaceShareView: View {
         everyoneWithLinkSection
         customAccessSection
         joinSharedScreenSection
+        advancedConnectionRouteSection
     }
 
     var body: some View {
@@ -699,18 +1025,39 @@ struct LiveSurfaceShareView: View {
             SettingsRow(title: "Live share", help: LiveShareHelp.liveShare) {
                 if controller.isSharing {
                     HStack(spacing: 8) {
-                        Button {
-                            controller.copyLink(controller.shareLink, targetID: "default")
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: controller.copiedTargetID == "default" ? "checkmark" : "doc.on.doc")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text(controller.copiedTargetID == "default" ? "Copied" : "Copy link")
+                        if controller.isLoopbackRefused {
+                            // Gate H1: Hard Loopback Refusal — disable/replace default "Copy link"
+                            Button {
+                                Task { await controller.retryConnection() }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if controller.isBusy {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                    }
+                                    Text("Retry connection")
+                                }
                             }
+                            .buttonStyle(SecondaryButton())
+                            .fixedSize()
+                            .disabled(controller.isBusy)
+                            .accessibilityLabel("Retry connection")
+                        } else {
+                            Button {
+                                controller.copyLink(controller.shareLink, targetID: "default")
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: controller.copiedTargetID == "default" ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text(controller.copiedTargetID == "default" ? "Copied" : controller.copyLinkButtonTitle)
+                                }
+                            }
+                            .buttonStyle(SecondaryButton())
+                            .fixedSize()
+                            .accessibilityLabel("Copy share link")
                         }
-                        .buttonStyle(SecondaryButton())
-                        .fixedSize()
-                        .accessibilityLabel("Copy share link")
 
                         Button("Stop") {
                             Task { await controller.stopSharing() }
@@ -739,6 +1086,10 @@ struct LiveSurfaceShareView: View {
                     .disabled(controller.isBusy)
                     .accessibilityLabel("Start sharing")
                 }
+            }
+
+            if controller.isSharing {
+                liveReachStatusBanner
             }
 
             SettingsRow(title: "What you share", help: LiveShareHelp.whatYouShare) {
@@ -902,6 +1253,7 @@ struct LiveSurfaceShareView: View {
                         targetLabel: controller.scopeTargetLabel(scopeID: rule.scopeID, target: rule.scopeTarget),
                         endLabel: controller.endRuleLabel(for: rule.endRuleID, customText: rule.customEndRule),
                         copied: controller.copiedTargetID == rule.principal,
+                        allowCopy: !controller.isLoopbackRefused,
                         onToggleCapability: { capID in
                             Task { await controller.toggleActorCapability(capID, for: rule.principal) }
                         },
@@ -1038,9 +1390,91 @@ struct LiveSurfaceShareView: View {
                         .foregroundStyle(P.cutaway)
                 }
             }
-            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
             .padding(.vertical, SettingsMetrics.rowVerticalPadding)
         }
+    }
+
+    private var liveReachStatusBanner: some View {
+        let dotColor: Color = controller.isLoopbackRefused
+            ? Color.red
+            : (controller.reachScope == "lan" ? Color.orange : Color.green)
+        let textColor: Color = controller.isLoopbackRefused ? P.cutaway : P.ink2
+
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+            Text(controller.plainReachStatus)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(textColor)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+        .padding(.bottom, 10)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(controller.plainReachStatus)
+    }
+
+    // MARK: - Section 5: Collapsed-by-Default Advanced: Connection route (Open DATA from share-transports.json)
+
+    private var advancedConnectionRouteSection: some View {
+        let isDark = colorScheme == .dark
+        return DisclosureGroup(isExpanded: $controller.isAdvancedRouteExpanded) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("Connection route")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(P.ink)
+                    Spacer(minLength: 8)
+                    Picker("", selection: $controller.selectedRouteID) {
+                        Text("Automatic (best available)").tag(LiveSurfaceShareController.autoRouteID)
+                        ForEach(controller.availableRoutes) { route in
+                            Text("\(route.label) · \(controller.plainScopeLabel(for: route.reachScope))")
+                                .tag(route.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 280)
+                    .accessibilityLabel("Connection route")
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Custom self-hosted HTTPS relay URL (optional)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(P.ink2)
+                    HStack(spacing: 8) {
+                        styledInputField(
+                            placeholder: "https://share.your-domain.example",
+                            text: $controller.customRelayURL,
+                            isDark: isDark
+                        )
+                        Button("Test route") {
+                            Task { await controller.testSelectedRoute() }
+                        }
+                        .buttonStyle(SecondaryButton())
+                        .fixedSize()
+                        .accessibilityLabel("Test connection route")
+                    }
+                }
+
+                if let testStatus = controller.routeTestStatus {
+                    Text(testStatus)
+                        .font(T.caption)
+                        .foregroundStyle(P.ink2)
+                }
+            }
+            .padding(.top, 8)
+            .padding(.horizontal, 4)
+        } label: {
+            Text("Advanced: Connection route")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(P.ink2)
+        }
+        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+        .padding(.vertical, 8)
+        .accessibilityLabel("Advanced: Connection route")
     }
 
     @ViewBuilder
@@ -1087,14 +1521,17 @@ private struct CapabilityToggleCell: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
+        let cornerInset: CGFloat = 6
+        let checkRadius: CGFloat = 4
+        let outerRadius = Theme.Radius.concentricOuter(inner: checkRadius, inset: cornerInset) // 10pt
         Button(action: onToggle) {
             HStack(spacing: 8) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    RoundedRectangle(cornerRadius: checkRadius, style: .continuous)
                         .fill(enabled
                             ? (isDark ? Color.white : P.ink)
                             : (isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    RoundedRectangle(cornerRadius: checkRadius, style: .continuous)
                         .strokeBorder(enabled ? Color.clear : P.glassBorder, lineWidth: 0.75)
                     if enabled {
                         Image(systemName: "checkmark")
@@ -1117,17 +1554,18 @@ private struct CapabilityToggleCell: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.leading, cornerInset)
+            .padding(.vertical, cornerInset)
+            .padding(.trailing, 10)
             .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                     .fill(isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.025))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                     .strokeBorder(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.06), lineWidth: 0.5)
             )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: outerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .help(capability.description)
@@ -1143,6 +1581,7 @@ private struct ActorAccessRuleRow: View {
     let targetLabel: String
     let endLabel: String
     let copied: Bool
+    let allowCopy: Bool
     let onToggleCapability: (String) -> Void
     let onCopyLink: () -> Void
     let onStop: () -> Void
@@ -1188,7 +1627,7 @@ private struct ActorAccessRuleRow: View {
 
                 Spacer(minLength: 8)
 
-                if rule.joinURL != nil {
+                if rule.joinURL != nil && allowCopy {
                     Button(copied ? "Copied" : "Copy link", action: onCopyLink)
                         .buttonStyle(SecondaryButton())
                         .fixedSize()

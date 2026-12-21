@@ -1,10 +1,12 @@
 {
-  "schema_version": "1.0.0",
-  "what_this_is": "Open DATA catalog for real-sound recordings, local neural sound-design engines (Diffusers.js, ACE-Step 1.5), procedural micro-chimes, and reusable action sound-design recipes. Zero hardcoded models in code; every model, license, checkpoint, endpoint, and policy rule lives here as DATA.",
+  "schema": "trillion.sound-design-catalog.v2",
+  "schema_version": "2.0.0",
+  "what_this_is": "Unified canonical Open DATA catalog merging chimes, context-aware UI sound cues, sound packs, real-sound recordings, local neural sound-design engines (Diffusers.js, ACE-Step 1.5), procedural micro-chimes, and reusable action sound-design recipes. Zero closed enums; every event, play rule, pack, chime preset, actor override, and policy rule lives here as DATA.",
   "real_sound_policy": {
     "rule_id": "real-sound:code-never-generates-a-sound",
+    "status": "conflict_pending_founder_ruling",
     "rule_source": "build-a-soundtrack-from-real-recordings (real-sound skill)",
-    "rule_summary": "Source only real, professionally recorded or produced audio; code never generates a sound unless the caller explicitly opts in or a founder ruling approves neural audio generation.",
+    "rule_summary": "Source only real, professionally recorded or produced audio; code never generates a sound unless the caller explicitly opts in or a founder ruling approves neural audio generation. Swapping WAV files in read-data/sound-packs/ or ~/.xdive/sounds/ requires zero code changes.",
     "conflict_decision_status": "pending_founder_ruling",
     "modes": {
       "real_sound_only": {
@@ -24,6 +26,539 @@
       }
     },
     "default_mode": "permissive_micro_chimes"
+  },
+  "user_drop_in_contract": {
+    "directory": "~/.xdive/sounds/",
+    "user_sounds_dir": "~/.xdive/sounds",
+    "user_packs_dir": "~/.xdive/sounds/packs",
+    "event_override_filename_pattern": "<event_id>.<ext>",
+    "pack_directory_pattern": "~/.xdive/sounds/packs/<pack_id>/pack.json",
+    "supported_extensions": [
+      ".wav",
+      ".mp3",
+      ".aiff",
+      ".m4a",
+      ".caf"
+    ],
+    "default_pack": "crisp-glass",
+    "default_volume": 0.72,
+    "default_play_rule": "when_chat_closed"
+  },
+  "context_play_rules": [
+    {
+      "id": "when_chat_closed",
+      "label": "When chat closed",
+      "short_label": "Chat closed",
+      "description": "Only when chat is closed or you're away",
+      "symbol": "eye.slash",
+      "predicate": "!ui.chat_visible && !schedule.dnd_active"
+    },
+    {
+      "id": "when_chat_open",
+      "label": "When chat open",
+      "short_label": "Chat open",
+      "description": "Only while Coordinator chat is open",
+      "symbol": "eye",
+      "predicate": "ui.chat_visible && !schedule.dnd_active"
+    },
+    {
+      "id": "always",
+      "label": "Always",
+      "short_label": "Always",
+      "description": "Play whether chat is open or closed",
+      "symbol": "speaker.wave.2",
+      "predicate": "!schedule.dnd_active"
+    },
+    {
+      "id": "off",
+      "label": "Off",
+      "short_label": "Off",
+      "description": "Muted for this event",
+      "symbol": "speaker.slash",
+      "predicate": "false"
+    }
+  ],
+  "sound_cue_events": [
+    {
+      "id": "coordinator.reply",
+      "label": "Coordinator replies",
+      "description": "When Coordinator finishes replying",
+      "symbol": "bubble.left.and.text.bubble.right",
+      "default_rule": "when_chat_closed",
+      "inherit_global": true,
+      "fallback_preset": "chime:soft-marimba",
+      "procedural_notes": [
+        {
+          "freq_hz": 587.33,
+          "start_ms": 0.0,
+          "duration_ms": 130.0,
+          "gain": 0.65,
+          "attack_ms": 3.0,
+          "decay_ms": 75.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.16}]
+        },
+        {
+          "freq_hz": 880.0,
+          "start_ms": 60.0,
+          "duration_ms": 175.0,
+          "gain": 0.72,
+          "attack_ms": 3.0,
+          "decay_ms": 105.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.14}]
+        }
+      ]
+    },
+    {
+      "id": "coordinator.thinking",
+      "label": "Coordinator starts working",
+      "description": "Subtle soft tick when work starts",
+      "symbol": "sparkles",
+      "default_rule": "off",
+      "inherit_global": false,
+      "fallback_preset": "chime:subtle-tick",
+      "procedural_notes": [
+        {
+          "freq_hz": 740.0,
+          "freq_end_hz": 810.0,
+          "start_ms": 0.0,
+          "duration_ms": 52.0,
+          "gain": 0.35,
+          "attack_ms": 2.0,
+          "decay_ms": 24.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.08}]
+        }
+      ]
+    },
+    {
+      "id": "decision.needs_you",
+      "label": "Approval / decision arrives",
+      "description": "When a decision card needs your call",
+      "symbol": "checkmark.seal",
+      "default_rule": "always",
+      "inherit_global": false,
+      "fallback_preset": "chime:gentle-bell",
+      "procedural_notes": [
+        {
+          "freq_hz": 783.99,
+          "start_ms": 0.0,
+          "duration_ms": 145.0,
+          "gain": 0.72,
+          "attack_ms": 2.5,
+          "decay_ms": 85.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.18}]
+        },
+        {
+          "freq_hz": 1046.5,
+          "start_ms": 90.0,
+          "duration_ms": 205.0,
+          "gain": 0.76,
+          "attack_ms": 2.5,
+          "decay_ms": 125.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.14}]
+        }
+      ]
+    },
+    {
+      "id": "agent.finished",
+      "label": "Teammate finishes task",
+      "description": "When a background teammate completes work",
+      "symbol": "flag.checkered",
+      "default_rule": "when_chat_closed",
+      "inherit_global": true,
+      "fallback_preset": "chime:soft-marimba",
+      "procedural_notes": [
+        {
+          "freq_hz": 523.25,
+          "start_ms": 0.0,
+          "duration_ms": 115.0,
+          "gain": 0.6,
+          "attack_ms": 3.0,
+          "decay_ms": 68.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.14}]
+        },
+        {
+          "freq_hz": 659.25,
+          "start_ms": 55.0,
+          "duration_ms": 130.0,
+          "gain": 0.65,
+          "attack_ms": 3.0,
+          "decay_ms": 78.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.14}]
+        },
+        {
+          "freq_hz": 1046.5,
+          "start_ms": 110.0,
+          "duration_ms": 185.0,
+          "gain": 0.7,
+          "attack_ms": 3.0,
+          "decay_ms": 110.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.12}]
+        }
+      ]
+    },
+    {
+      "id": "agent.error",
+      "label": "Error or disconnected",
+      "description": "Calm alert on error or disconnect",
+      "symbol": "exclamationmark.triangle",
+      "default_rule": "always",
+      "inherit_global": false,
+      "fallback_preset": "chime:low-pulse",
+      "procedural_notes": [
+        {
+          "freq_hz": 440.0,
+          "freq_end_hz": 415.3,
+          "start_ms": 0.0,
+          "duration_ms": 130.0,
+          "gain": 0.65,
+          "attack_ms": 4.0,
+          "decay_ms": 78.0,
+          "harmonics": []
+        },
+        {
+          "freq_hz": 329.63,
+          "freq_end_hz": 311.13,
+          "start_ms": 100.0,
+          "duration_ms": 170.0,
+          "gain": 0.62,
+          "attack_ms": 4.0,
+          "decay_ms": 105.0,
+          "harmonics": []
+        }
+      ]
+    },
+    {
+      "id": "voice.sent",
+      "label": "Hands-free voice sent",
+      "description": "When a hands-free voice turn auto-sends",
+      "symbol": "waveform",
+      "default_rule": "always",
+      "inherit_global": false,
+      "fallback_preset": "chime:water-drop",
+      "procedural_notes": [
+        {
+          "freq_hz": 622.25,
+          "freq_end_hz": 932.33,
+          "start_ms": 0.0,
+          "duration_ms": 100.0,
+          "gain": 0.56,
+          "attack_ms": 2.5,
+          "decay_ms": 52.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.12}]
+        }
+      ]
+    },
+    {
+      "id": "sticker.placed",
+      "label": "Sticker or GIF placed",
+      "description": "When a sticker or GIF drops on a layer",
+      "symbol": "face.smiling",
+      "default_rule": "always",
+      "inherit_global": false,
+      "fallback_preset": "chime:water-drop",
+      "procedural_notes": [
+        {
+          "freq_hz": 698.46,
+          "freq_end_hz": 1174.66,
+          "start_ms": 0.0,
+          "duration_ms": 95.0,
+          "gain": 0.62,
+          "attack_ms": 2.0,
+          "decay_ms": 46.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.15}]
+        }
+      ]
+    },
+    {
+      "id": "handoff.between_ais",
+      "label": "AI handoff",
+      "description": "Soft ascending interval when work hands off between teammates",
+      "symbol": "arrow.left.arrow.right",
+      "default_rule": "when_chat_closed",
+      "inherit_global": true,
+      "fallback_preset": "chime:rising-third",
+      "procedural_notes": [
+        {
+          "freq_hz": 440.0,
+          "start_ms": 0.0,
+          "duration_ms": 95.0,
+          "gain": 0.58,
+          "attack_ms": 4.0,
+          "decay_ms": 65.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.15}]
+        },
+        {
+          "freq_hz": 554.37,
+          "start_ms": 55.0,
+          "duration_ms": 125.0,
+          "gain": 0.64,
+          "attack_ms": 4.0,
+          "decay_ms": 85.0,
+          "harmonics": [{"ratio": 2.0, "gain": 0.14}]
+        }
+      ]
+    }
+  ],
+  "sound_cue_packs": {
+    "crisp-glass": {
+      "label": "Crisp Glass",
+      "description": "Clean Apple & Screen Look glass marimba and chime transients.",
+      "silent": false,
+      "pitch_shift": 1.0,
+      "manifest": "read-data/sound-packs/crisp-glass/pack.json"
+    },
+    "soft-tactile": {
+      "label": "Soft Tactile",
+      "description": "Warm muted woody taps and subtle wooden click-pops.",
+      "silent": false,
+      "pitch_shift": 0.72,
+      "manifest": "read-data/sound-packs/soft-tactile/pack.json"
+    },
+    "retro-synth": {
+      "label": "Retro Synth",
+      "description": "Playful crisp analog synth blips.",
+      "silent": false,
+      "pitch_shift": 1.08,
+      "manifest": "read-data/sound-packs/retro-synth/pack.json"
+    },
+    "silent": {
+      "label": "Silent",
+      "description": "All sound effects muted.",
+      "silent": true,
+      "pitch_shift": 1.0,
+      "manifest": "read-data/sound-packs/silent/pack.json"
+    }
+  },
+  "actor_event_matrix": {
+    "default": {
+      "pack": "crisp-glass",
+      "gain_db": -6.0
+    }
+  },
+  "default_sample_rate_hz": 24000,
+  "default_volume": 0.55,
+  "default_sound": "chime:soft-marimba",
+  "supported_uri_schemes": [
+    "chime:",
+    "sfx:",
+    "file://",
+    "generate:",
+    "silent"
+  ],
+  "legacy_preset_aliases": {
+    "glass_soft": "chime:soft-marimba",
+    "marimba_done": "chime:soft-marimba",
+    "tink_clear": "chime:gentle-bell",
+    "wood_knock": "chime:wood-knock",
+    "drop_ping": "chime:water-drop"
+  },
+  "chime_presets": {
+    "chime:soft-marimba": {
+      "kind": "procedural",
+      "label": "Soft Marimba",
+      "description": "Warm two-note major third micro-chime for completed tasks.",
+      "notes": [
+        {
+          "freq_hz": 523.25,
+          "start_ms": 0.0,
+          "duration_ms": 110.0,
+          "gain": 0.72,
+          "attack_ms": 4.0,
+          "decay_ms": 75.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.18},
+            {"ratio": 4.0, "gain": 0.06}
+          ]
+        },
+        {
+          "freq_hz": 659.25,
+          "start_ms": 58.0,
+          "duration_ms": 140.0,
+          "gain": 0.8,
+          "attack_ms": 4.0,
+          "decay_ms": 95.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.16},
+            {"ratio": 4.0, "gain": 0.05}
+          ]
+        }
+      ]
+    },
+    "chime:gentle-bell": {
+      "kind": "procedural",
+      "label": "Gentle Bell",
+      "description": "Clear crystalline bell ping for confirmation requests.",
+      "notes": [
+        {
+          "freq_hz": 783.99,
+          "start_ms": 0.0,
+          "duration_ms": 185.0,
+          "gain": 0.78,
+          "attack_ms": 3.0,
+          "decay_ms": 135.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.22},
+            {"ratio": 2.76, "gain": 0.11}
+          ]
+        }
+      ]
+    },
+    "chime:low-pulse": {
+      "kind": "procedural",
+      "label": "Low Pulse",
+      "description": "Soft muted descending pulse for errors or blocks.",
+      "notes": [
+        {
+          "freq_hz": 329.63,
+          "start_ms": 0.0,
+          "duration_ms": 95.0,
+          "gain": 0.75,
+          "attack_ms": 5.0,
+          "decay_ms": 65.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.12}
+          ]
+        },
+        {
+          "freq_hz": 261.63,
+          "start_ms": 72.0,
+          "duration_ms": 130.0,
+          "gain": 0.72,
+          "attack_ms": 5.0,
+          "decay_ms": 90.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.1}
+          ]
+        }
+      ]
+    },
+    "chime:wood-knock": {
+      "kind": "procedural",
+      "label": "Wood Knock",
+      "description": "Subtle double percussive tap for incoming party knocks.",
+      "notes": [
+        {
+          "freq_hz": 440.0,
+          "start_ms": 0.0,
+          "duration_ms": 48.0,
+          "gain": 0.85,
+          "attack_ms": 1.5,
+          "decay_ms": 28.0,
+          "harmonics": [
+            {"ratio": 1.58, "gain": 0.25},
+            {"ratio": 2.4, "gain": 0.1}
+          ]
+        },
+        {
+          "freq_hz": 493.88,
+          "start_ms": 78.0,
+          "duration_ms": 52.0,
+          "gain": 0.82,
+          "attack_ms": 1.5,
+          "decay_ms": 30.0,
+          "harmonics": [
+            {"ratio": 1.58, "gain": 0.22},
+            {"ratio": 2.4, "gain": 0.09}
+          ]
+        }
+      ]
+    },
+    "chime:water-drop": {
+      "kind": "procedural",
+      "label": "Water Drop",
+      "description": "Quick rising droplet tone for incoming drops or pins.",
+      "notes": [
+        {
+          "freq_hz": 587.33,
+          "freq_end_hz": 880.0,
+          "start_ms": 0.0,
+          "duration_ms": 85.0,
+          "gain": 0.78,
+          "attack_ms": 3.0,
+          "decay_ms": 55.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.12}
+          ]
+        }
+      ]
+    },
+    "chime:rising-third": {
+      "kind": "procedural",
+      "label": "Rising Third",
+      "description": "Airy ascending interval for actor join or ready state.",
+      "notes": [
+        {
+          "freq_hz": 440.0,
+          "start_ms": 0.0,
+          "duration_ms": 95.0,
+          "gain": 0.65,
+          "attack_ms": 4.0,
+          "decay_ms": 65.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.15}
+          ]
+        },
+        {
+          "freq_hz": 554.37,
+          "start_ms": 55.0,
+          "duration_ms": 125.0,
+          "gain": 0.72,
+          "attack_ms": 4.0,
+          "decay_ms": 85.0,
+          "harmonics": [
+            {"ratio": 2.0, "gain": 0.14}
+          ]
+        }
+      ]
+    },
+    "chime:subtle-tick": {
+      "kind": "procedural",
+      "label": "Subtle Tick",
+      "description": "Ultra-short tactile click for low-distraction feedback.",
+      "notes": [
+        {
+          "freq_hz": 1200.0,
+          "start_ms": 0.0,
+          "duration_ms": 22.0,
+          "gain": 0.55,
+          "attack_ms": 1.0,
+          "decay_ms": 12.0,
+          "harmonics": []
+        }
+      ]
+    },
+    "silent": {
+      "kind": "silent",
+      "label": "Silent",
+      "description": "Explicitly mute audio feedback for the matched actor and event."
+    }
+  },
+  "generator_protocols": {
+    "diffusers-audio": {
+      "label": "Local Diffusers.js Audio Generator",
+      "default_duration_s": 0.6,
+      "default_sample_rate_hz": 24000,
+      "required_fields": [
+        "prompt"
+      ],
+      "fallback_sound": "chime:soft-marimba"
+    },
+    "ace-step": {
+      "label": "ACE-Step Local Audio Synthesizer",
+      "default_duration_s": 0.8,
+      "default_sample_rate_hz": 24000,
+      "required_fields": [
+        "prompt"
+      ],
+      "fallback_sound": "chime:gentle-bell"
+    },
+    "custom": {
+      "label": "Custom Registered Generator Hook",
+      "default_duration_s": 0.5,
+      "default_sample_rate_hz": 24000,
+      "required_fields": [],
+      "fallback_sound": "chime:soft-marimba"
+    }
   },
   "engines": {
     "recorded-real-sound:local-file": {

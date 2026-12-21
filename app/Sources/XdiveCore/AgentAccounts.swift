@@ -11,25 +11,69 @@ import Foundation
 /// tokens; the CLI keeps its own state. The status output is reduced to a
 /// category and thrown away (it can hold an email address or a masked key).
 /// The probes run at the same time, each with its own deadline.
-public enum AgentCLI: String, CaseIterable, Sendable {
-    case codex, claude, antigravity
+/// Open DATA-driven CLI account descriptor loaded from canonical
+/// `tools/route-model-calls/read-data/agent-harnesses.json` (`account_check` rows).
+/// Zero closed enum cases: adding a harness account check is purely a DATA edit.
+public struct AgentCLI: RawRepresentable, Hashable, Sendable, Codable, Identifiable {
+    public let rawValue: String
+    public var id: String { rawValue }
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    // Well-known DATA row keys (open identifiers, not a closed enum).
+    public static let codex = AgentCLI(rawValue: "codex")
+    public static let claude = AgentCLI(rawValue: "claude")
+    public static let antigravity = AgentCLI(rawValue: "antigravity")
+
+    /// All account-check CLIs loaded from canonical `agent-harnesses.json` DATA.
+    public static var allCases: [AgentCLI] {
+        let defs = HarnessCatalog.load()
+        let rows = defs.compactMap { def -> (String, AccountCheckSpec)? in
+            guard let spec = def.accountCheck else { return nil }
+            return (spec.cardID, spec)
+        }
+        if !rows.isEmpty {
+            return rows.map { AgentCLI(rawValue: $0.0) }
+        }
+        let cardKeys = AgentCards.rows.keys.sorted()
+        return cardKeys.isEmpty ? [.codex, .claude, .antigravity] : cardKeys.map { AgentCLI(rawValue: $0) }
+    }
+
+    private var harnessEntry: HarnessDefinition? {
+        HarnessCatalog.load().first { def in
+            def.accountCheck?.cardID == rawValue || def.id == rawValue
+        }
+    }
+
+    private var spec: AccountCheckSpec? {
+        harnessEntry?.accountCheck
+    }
+
+    /// Canonical harness ID in `agent-harnesses.json`.
+    public var harnessID: String {
+        harnessEntry?.id ?? rawValue
+    }
+
+    /// Provider logo key from DATA.
+    public var providerKey: String {
+        spec?.providerKey ?? harnessEntry?.provider ?? rawValue
+    }
+
+    /// Human-facing display name from DATA.
+    public var displayName: String {
+        spec?.displayName ?? harnessEntry?.name ?? accountName
+    }
 
     /// The executable's file name.
     public var binary: String {
-        switch self {
-        case .codex: return "codex"
-        case .claude: return "claude"
-        case .antigravity: return "agy"
-        }
+        spec?.binary ?? harnessEntry?.binaries.first ?? rawValue
     }
 
     /// The CLI's own sign-in check. Never a login, never an interactive prompt.
     public var statusArguments: [String] {
-        switch self {
-        case .codex: return ["login", "status"]
-        case .claude: return ["auth", "status"]
-        case .antigravity: return ["login", "--status"]
-        }
+        spec?.statusArgs ?? harnessEntry?.statusArgs ?? []
     }
 
     /// This CLI's card text: a row of agent-accounts.json (the app's data), never a string in code.
@@ -39,19 +83,15 @@ public enum AgentCLI: String, CaseIterable, Sendable {
     public var accountName: String { card.account_name }
 
     /// An explicit path for this CLI (absolute; nothing else is tried).
-    public var explicitVariable: String? { self == .codex ? "XDIVE_CODEX_BIN" : nil }
+    public var explicitVariable: String? { spec?.explicitEnv }
 
     /// What the card's button does.
     public var route: AgentRoute {
-        switch self {
-        case .codex: return .provider(ChatGPTPlan.providerName)
-        // The provider's terms do not let other apps route requests through
-        // a consumer plan, so a signed-in Claude Code leads to the API key
-        // route instead (docs/onboarding.md).
-        case .claude: return .manual("Anthropic")
-        // No Antigravity route yet; Gemini with a key is the nearest one.
-        case .antigravity: return .manual("Gemini")
+        guard let spec else { return .manual(accountName) }
+        if spec.routeKind == "provider" {
+            return .provider(spec.routeTarget)
         }
+        return .manual(spec.routeTarget)
     }
 
     /// The card's one line under "Signed in on this Mac".
@@ -62,26 +102,51 @@ public enum AgentCLI: String, CaseIterable, Sendable {
 
     /// Status output -> a category. The text itself is never kept.
     public func classify(exitCode: Int32, output: String) -> AgentAccount {
-        switch self {
-        case .codex:
+        let classifier = spec?.classifier ?? "exit_zero"
+        switch classifier {
+        case "chatgpt_plan":
             switch ChatGPTPlan.classify(exitCode: exitCode, output: output) {
             case .chatgpt: return .signedIn
             case .apiKey: return .apiKeyOnly
             case .signedOut: return .signedOut
             default: return .unknown
             }
-        case .claude:
+        case "json_logged_in":
             guard exitCode == 0 else { return .signedOut }
-            // `claude auth status` prints JSON with a boolean loggedIn. Only that is read.
             guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"),
                   let data = String(output[start...end]).data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let loggedIn = obj["loggedIn"] as? Bool
             else { return .unknown }
             return loggedIn ? .signedIn : .signedOut
-        case .antigravity:
+        default:
             return exitCode == 0 ? .signedIn : .signedOut
         }
+    }
+}
+
+/// DATA contract for per-harness CLI sign-in status probes in `agent-harnesses.json`.
+public struct AccountCheckSpec: Codable, Sendable, Equatable {
+    public var cardID: String
+    public var binary: String
+    public var statusArgs: [String]
+    public var explicitEnv: String?
+    public var routeKind: String
+    public var routeTarget: String
+    public var classifier: String
+    public var providerKey: String?
+    public var displayName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case cardID = "card_id"
+        case binary
+        case statusArgs = "status_args"
+        case explicitEnv = "explicit_env"
+        case routeKind = "route_kind"
+        case routeTarget = "route_target"
+        case classifier
+        case providerKey = "provider_key"
+        case displayName = "display_name"
     }
 }
 
@@ -286,6 +351,7 @@ public enum AgentAccounts {
 public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
+    public var provider: String?
     public var category: String
     public var binaries: [String]
     public var appBundles: [String]
@@ -293,21 +359,24 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
     public var statusArgs: [String]
     public var connectHint: String
     public var defaultSocketEnv: String?
+    public var accountCheck: AccountCheckSpec?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, category, binaries, protocols
+        case id, name, provider, category, binaries, protocols
         case appBundles = "app_bundles"
         case statusArgs = "status_args"
         case connectHint = "connect_hint"
         case defaultSocketEnv = "default_socket_env"
+        case accountCheck = "account_check"
     }
 
-    public init(id: String, name: String, category: String, binaries: [String] = [],
+    public init(id: String, name: String, provider: String? = nil, category: String, binaries: [String] = [],
                 appBundles: [String] = [], protocols: [String] = ["mcp"],
                 statusArgs: [String] = [], connectHint: String = "",
-                defaultSocketEnv: String? = nil) {
+                defaultSocketEnv: String? = nil, accountCheck: AccountCheckSpec? = nil) {
         self.id = id
         self.name = name
+        self.provider = provider
         self.category = category
         self.binaries = binaries
         self.appBundles = appBundles
@@ -315,12 +384,14 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
         self.statusArgs = statusArgs
         self.connectHint = connectHint
         self.defaultSocketEnv = defaultSocketEnv
+        self.accountCheck = accountCheck
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
         category = try c.decodeIfPresent(String.self, forKey: .category) ?? "protocol"
         binaries = try c.decodeIfPresent([String].self, forKey: .binaries) ?? []
         appBundles = try c.decodeIfPresent([String].self, forKey: .appBundles) ?? []
@@ -328,6 +399,7 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
         statusArgs = try c.decodeIfPresent([String].self, forKey: .statusArgs) ?? []
         connectHint = try c.decodeIfPresent(String.self, forKey: .connectHint) ?? ""
         defaultSocketEnv = try c.decodeIfPresent(String.self, forKey: .defaultSocketEnv)
+        accountCheck = try c.decodeIfPresent(AccountCheckSpec.self, forKey: .accountCheck)
     }
 }
 
@@ -377,20 +449,35 @@ public enum HarnessCatalog {
         home: String = NSHomeDirectory()
     ) -> [URL] {
         var urls: [URL] = []
+        let relPath = "tools/route-model-calls/read-data/\(fileName)"
+        if let explicit = env["XDIVE_HARNESS_CATALOG"], !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
+            urls.append(URL(fileURLWithPath: explicit))
+        }
         if bundlePath.hasPrefix("/") {
             urls.append(URL(fileURLWithPath: bundlePath)
-                .appendingPathComponent("Contents/Resources/brain/tools/route-model-calls/read-data/\(fileName)"))
+                .appendingPathComponent("Contents/Resources/brain/\(relPath)"))
         }
         if let resourceURL {
-            urls.append(resourceURL.appendingPathComponent("brain/tools/route-model-calls/read-data/\(fileName)"))
+            urls.append(resourceURL.appendingPathComponent("brain/\(relPath)"))
             urls.append(resourceURL.appendingPathComponent(fileName))
         }
         if let reg = env["XDIVE_TOOL_REGISTRY"] ?? XdiveDataMove.legacyEnv("TOOL_REGISTRY", in: env), !reg.trimmingCharacters(in: .whitespaces).isEmpty {
-            urls.append(URL(fileURLWithPath: reg)
-                .appendingPathComponent("tools/route-model-calls/read-data/\(fileName)"))
+            urls.append(URL(fileURLWithPath: reg).appendingPathComponent(relPath))
         }
-        urls.append(URL(fileURLWithPath: home)
-            .appendingPathComponent("dev/tool-registry/tools/route-model-calls/read-data/\(fileName)"))
+        for start in [URL(fileURLWithPath: FileManager.default.currentDirectoryPath), URL(fileURLWithPath: bundlePath)] {
+            var dir = start.standardizedFileURL
+            for _ in 0..<10 {
+                let candidate = dir.appendingPathComponent(relPath)
+                if !urls.contains(candidate) {
+                    urls.append(candidate)
+                }
+                let parent = dir.deletingLastPathComponent()
+                if parent.path == dir.path { break }
+                dir = parent
+            }
+        }
+        urls.append(URL(fileURLWithPath: "/Applications/xdive.app/Contents/Resources/brain/\(relPath)"))
+        urls.append(URL(fileURLWithPath: home).appendingPathComponent("Applications/xdive.app/Contents/Resources/brain/\(relPath)"))
         return urls
     }
 
@@ -403,32 +490,9 @@ public enum HarnessCatalog {
         return []
     }
 
-    /// Canonical fallback harness catalog matching `tools/route-model-calls/read-data/agent-harnesses.json`
-    /// so local detection still works when running standalone builds before the brain catalog is staged.
-    public static let defaultDefinitions: [HarnessDefinition] = [
-        HarnessDefinition(id: "claude-code", name: "Claude Code", category: "cli", binaries: ["claude"], protocols: ["mcp", "acp", "unix-socket"], connectHint: "Connect via MCP server or local Unix socket.", defaultSocketEnv: "CLAUDE_CODE_SOCKET"),
-        HarnessDefinition(id: "codex", name: "Codex", category: "cli", binaries: ["codex"], protocols: ["mcp", "acp", "unix-socket"], connectHint: "Connect via MCP or Codex CLI session.", defaultSocketEnv: "CODEX_SOCKET"),
-        HarnessDefinition(id: "antigravity", name: "Antigravity", category: "ide", binaries: ["agy", "antigravity"], appBundles: ["Antigravity.app"], protocols: ["mcp", "acp", "unix-socket"], connectHint: "Connect via ACP or Antigravity MCP settings.", defaultSocketEnv: "ANTIGRAVITY_SOCKET"),
-        HarnessDefinition(id: "t3-code", name: "T3 Code", category: "ide", binaries: ["t3-code", "t3"], appBundles: ["T3 Code.app", "T3 Code (Nightly).app"], protocols: ["mcp", "acp"], connectHint: "Connect via ACP or MCP in T3 Code.", defaultSocketEnv: "T3_CODE_SOCKET"),
-        HarnessDefinition(id: "opencode", name: "OpenCode", category: "cli", binaries: ["opencode"], appBundles: ["OpenCode.app"], protocols: ["mcp", "acp", "openai-compat"], connectHint: "Add xdive in opencode.json MCP config or connect via ACP.", defaultSocketEnv: "OPENCODE_SOCKET"),
-        HarnessDefinition(id: "pi", name: "Pi", category: "cli", binaries: ["pi"], protocols: ["mcp", "acp", "unix-socket"], connectHint: "Connect Pi harness via MCP, ACP, or Unix socket.", defaultSocketEnv: "PI_AGENT_SOCKET"),
-        HarnessDefinition(id: "hermes", name: "Hermes", category: "orchestrator", binaries: ["hermes"], protocols: ["mcp", "acp", "unix-socket"], connectHint: "Connect Hermes orchestrator via MCP or Unix socket.", defaultSocketEnv: "HERMES_SOCKET"),
-        HarnessDefinition(id: "cursor", name: "Cursor", category: "ide", binaries: ["cursor", "cursor-agent"], appBundles: ["Cursor.app"], protocols: ["mcp", "acp"], connectHint: "Register xdive in Cursor MCP settings.", defaultSocketEnv: "CURSOR_SOCKET"),
-        HarnessDefinition(id: "windsurf", name: "Windsurf", category: "ide", binaries: ["windsurf"], appBundles: ["Windsurf.app"], protocols: ["mcp"], connectHint: "Add xdive to Windsurf Cascade MCP config.", defaultSocketEnv: "WINDSURF_SOCKET"),
-        HarnessDefinition(id: "cline", name: "Cline", category: "ide", binaries: ["cline"], protocols: ["mcp"], connectHint: "Register xdive inside Cline MCP servers.", defaultSocketEnv: "CLINE_SOCKET"),
-        HarnessDefinition(id: "roo-code", name: "Roo Code", category: "ide", binaries: ["roo", "roo-code"], protocols: ["mcp"], connectHint: "Register xdive inside Roo Code MCP settings.", defaultSocketEnv: "ROO_CODE_SOCKET"),
-        HarnessDefinition(id: "aider", name: "Aider", category: "cli", binaries: ["aider"], protocols: ["openai-compat", "unix-socket"], connectHint: "Point Aider at a local OpenAI-compatible route or socket.", defaultSocketEnv: "AIDER_SOCKET"),
-        HarnessDefinition(id: "goose", name: "Goose", category: "cli", binaries: ["goose"], appBundles: ["Goose.app"], protocols: ["mcp", "acp"], connectHint: "Enable xdive as a Goose MCP extension.", defaultSocketEnv: "GOOSE_SOCKET"),
-        HarnessDefinition(id: "zed-acp", name: "Zed (ACP)", category: "ide", binaries: ["zed"], appBundles: ["Zed.app"], protocols: ["acp", "mcp"], connectHint: "Connect through Zed Agent Client Protocol (ACP).", defaultSocketEnv: "ZED_ACP_SOCKET"),
-        HarnessDefinition(id: "mastra", name: "Mastra", category: "orchestrator", binaries: ["mastra"], protocols: ["mcp", "openai-compat"], connectHint: "Wire Mastra workflows via MCP or OpenAI-compatible API.", defaultSocketEnv: "MASTRA_SOCKET"),
-        HarnessDefinition(id: "custom-mcp", name: "Custom MCP", category: "protocol", protocols: ["mcp", "unix-socket"], connectHint: "Connect any MCP client over stdio, HTTP, or Unix socket.", defaultSocketEnv: "CUSTOM_MCP_SOCKET"),
-        HarnessDefinition(id: "custom-acp", name: "Custom ACP", category: "protocol", protocols: ["acp", "unix-socket"], connectHint: "Connect any Agent Client Protocol (ACP) harness.", defaultSocketEnv: "CUSTOM_ACP_SOCKET"),
-    ]
-
-    /// Loads `agent-harnesses.json` when staged, falling back to `defaultDefinitions` otherwise.
+    /// Loads canonical `agent-harnesses.json` DATA (zero duplicated hardcoded Swift fallback table).
     public static func loadOrDefault(from urls: [URL] = candidateURLs()) -> [HarnessDefinition] {
-        let loaded = load(from: urls)
-        return loaded.isEmpty ? defaultDefinitions : loaded
+        load(from: urls)
     }
 
     public static func defaultExecutableCheck(_ path: String) -> Bool {
@@ -626,20 +690,32 @@ public enum BYOProviderCatalog {
         home: String = NSHomeDirectory()
     ) -> [URL] {
         var urls: [URL] = []
+        let relPath = "tools/route-model-calls/read-data/\(fileName)"
         if bundlePath.hasPrefix("/") {
             urls.append(URL(fileURLWithPath: bundlePath)
-                .appendingPathComponent("Contents/Resources/brain/tools/route-model-calls/read-data/\(fileName)"))
+                .appendingPathComponent("Contents/Resources/brain/\(relPath)"))
         }
         if let resourceURL {
-            urls.append(resourceURL.appendingPathComponent("brain/tools/route-model-calls/read-data/\(fileName)"))
+            urls.append(resourceURL.appendingPathComponent("brain/\(relPath)"))
             urls.append(resourceURL.appendingPathComponent(fileName))
         }
         if let reg = env["XDIVE_TOOL_REGISTRY"] ?? XdiveDataMove.legacyEnv("TOOL_REGISTRY", in: env), !reg.trimmingCharacters(in: .whitespaces).isEmpty {
-            urls.append(URL(fileURLWithPath: reg)
-                .appendingPathComponent("tools/route-model-calls/read-data/\(fileName)"))
+            urls.append(URL(fileURLWithPath: reg).appendingPathComponent(relPath))
         }
-        urls.append(URL(fileURLWithPath: home)
-            .appendingPathComponent("dev/tool-registry/tools/route-model-calls/read-data/\(fileName)"))
+        for start in [URL(fileURLWithPath: FileManager.default.currentDirectoryPath), URL(fileURLWithPath: bundlePath)] {
+            var dir = start.standardizedFileURL
+            for _ in 0..<10 {
+                let candidate = dir.appendingPathComponent(relPath)
+                if !urls.contains(candidate) {
+                    urls.append(candidate)
+                }
+                let parent = dir.deletingLastPathComponent()
+                if parent.path == dir.path { break }
+                dir = parent
+            }
+        }
+        urls.append(URL(fileURLWithPath: "/Applications/xdive.app/Contents/Resources/brain/\(relPath)"))
+        urls.append(URL(fileURLWithPath: home).appendingPathComponent("Applications/xdive.app/Contents/Resources/brain/\(relPath)"))
         return urls
     }
 

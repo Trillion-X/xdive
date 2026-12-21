@@ -7,6 +7,12 @@
 //! Zero hardcoded policy constants: every threshold, tier, coordinate range, and retry rule is
 //! supplied from `read-data/capture-policy.json`.
 
+pub mod camera_read_source;
+pub mod cross_screen_router;
+pub mod display_surfaces;
+pub mod errors;
+pub mod ring_buffer;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
@@ -438,7 +444,23 @@ pub struct CoordsResponse {
     pub box_pt: Option<[f64; 4]>,
 }
 
+fn validate_display(d: &DisplayInput) -> Result<(), String> {
+    if !d.x.is_finite() || !d.y.is_finite() || !d.width_pt.is_finite() || !d.height_pt.is_finite() {
+        return Err("display geometry must be finite".to_string());
+    }
+    if d.width_pt <= 0.0 || d.height_pt <= 0.0 {
+        return Err(format!(
+            "display dimensions must be positive: {}x{}",
+            d.width_pt, d.height_pt
+        ));
+    }
+    Ok(())
+}
+
 fn bound_norm(val: f64, axis: &str, norm_min: f64, norm_max: f64, clamp: bool) -> Result<f64, String> {
+    if !val.is_finite() {
+        return Err(format!("{axis}={val} must be finite"));
+    }
     if clamp {
         return Ok(val.clamp(norm_min, norm_max));
     }
@@ -449,7 +471,7 @@ fn bound_norm(val: f64, axis: &str, norm_min: f64, norm_max: f64, clamp: bool) -
 }
 
 pub fn eval_coords(req: &CoordsRequest) -> Result<CoordsResponse, String> {
-    if req.norm_max <= req.norm_min {
+    if !req.norm_min.is_finite() || !req.norm_max.is_finite() || req.norm_max <= req.norm_min {
         return Err(format!(
             "invalid coordinate range: [{}, {}]",
             req.norm_min, req.norm_max
@@ -510,12 +532,7 @@ pub fn eval_coords(req: &CoordsRequest) -> Result<CoordsResponse, String> {
                 .display
                 .as_ref()
                 .ok_or_else(|| "display is required".to_string())?;
-            if d.width_pt <= 0.0 || d.height_pt <= 0.0 {
-                return Err(format!(
-                    "display dimensions must be positive: {}x{}",
-                    d.width_pt, d.height_pt
-                ));
-            }
+            validate_display(d)?;
             let nx = bound_norm(req.x, "x", req.norm_min, req.norm_max, req.clamp)?;
             let ny = bound_norm(req.y, "y", req.norm_min, req.norm_max, req.clamp)?;
             let u = (nx - req.norm_min) / span;
@@ -538,12 +555,7 @@ pub fn eval_coords(req: &CoordsRequest) -> Result<CoordsResponse, String> {
                 .display
                 .as_ref()
                 .ok_or_else(|| "display is required".to_string())?;
-            if d.width_pt <= 0.0 || d.height_pt <= 0.0 {
-                return Err(format!(
-                    "display dimensions must be positive: {}x{}",
-                    d.width_pt, d.height_pt
-                ));
-            }
+            validate_display(d)?;
             let nx = ((req.x - d.x) / d.width_pt) * span + req.norm_min;
             let ny = ((req.y - d.y) / d.height_pt) * span + req.norm_min;
             let bx = bound_norm(nx, "x", req.norm_min, req.norm_max, req.clamp)?;
@@ -572,6 +584,9 @@ pub fn eval_coords(req: &CoordsRequest) -> Result<CoordsResponse, String> {
                     req.frame_width, req.frame_height
                 ));
             }
+            if !req.x1.is_finite() || !req.y1.is_finite() || !req.x2.is_finite() || !req.y2.is_finite() {
+                return Err("box coordinates must be finite".to_string());
+            }
             let p1x = bound_norm(req.x1.min(req.x2), "x", req.norm_min, req.norm_max, req.clamp)?;
             let p1y = bound_norm(req.y1.min(req.y2), "y", req.norm_min, req.norm_max, req.clamp)?;
             let p2x = bound_norm(req.x1.max(req.x2), "x", req.norm_min, req.norm_max, req.clamp)?;
@@ -594,11 +609,9 @@ pub fn eval_coords(req: &CoordsRequest) -> Result<CoordsResponse, String> {
                 .display
                 .as_ref()
                 .ok_or_else(|| "display is required".to_string())?;
-            if d.width_pt <= 0.0 || d.height_pt <= 0.0 {
-                return Err(format!(
-                    "display dimensions must be positive: {}x{}",
-                    d.width_pt, d.height_pt
-                ));
+            validate_display(d)?;
+            if !req.x1.is_finite() || !req.y1.is_finite() || !req.x2.is_finite() || !req.y2.is_finite() {
+                return Err("box coordinates must be finite".to_string());
             }
             let p1x = bound_norm(req.x1.min(req.x2), "x", req.norm_min, req.norm_max, req.clamp)?;
             let p1y = bound_norm(req.y1.min(req.y2), "y", req.norm_min, req.norm_max, req.clamp)?;
@@ -796,52 +809,68 @@ pub unsafe extern "C" fn frame_diff_dhash64_raw(
     compute_dhash64(pixels, width as usize, height as usize)
 }
 
+fn ffi_guard<F>(f: F) -> *mut c_char
+where
+    F: FnOnce() -> *mut c_char,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(ptr) => ptr,
+        Err(_) => json_err("internal panic across FFI boundary"),
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn frame_diff_select_resolution_json(req_ptr: *const c_char) -> *mut c_char {
-    let raw = match read_c_str(req_ptr) {
-        Ok(s) => s,
-        Err(e) => return json_err(&e),
-    };
-    let req: SelectResolutionRequest = match serde_json::from_str(&raw) {
-        Ok(r) => r,
-        Err(e) => return json_err(&format!("invalid request: {e}")),
-    };
-    match select_resolution(&req) {
-        Ok(spec) => into_c_string(serde_json::to_string(&spec).unwrap_or_default()),
-        Err(e) => json_err(&e),
-    }
+    ffi_guard(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: SelectResolutionRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match select_resolution(&req) {
+            Ok(spec) => into_c_string(serde_json::to_string(&spec).unwrap_or_default()),
+            Err(e) => json_err(&e),
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn frame_diff_coords_json(req_ptr: *const c_char) -> *mut c_char {
-    let raw = match read_c_str(req_ptr) {
-        Ok(s) => s,
-        Err(e) => return json_err(&e),
-    };
-    let req: CoordsRequest = match serde_json::from_str(&raw) {
-        Ok(r) => r,
-        Err(e) => return json_err(&format!("invalid request: {e}")),
-    };
-    match eval_coords(&req) {
-        Ok(resp) => into_c_string(serde_json::to_string(&resp).unwrap_or_default()),
-        Err(e) => json_err(&e),
-    }
+    ffi_guard(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: CoordsRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match eval_coords(&req) {
+            Ok(resp) => into_c_string(serde_json::to_string(&resp).unwrap_or_default()),
+            Err(e) => json_err(&e),
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn frame_diff_click_retry_json(req_ptr: *const c_char) -> *mut c_char {
-    let raw = match read_c_str(req_ptr) {
-        Ok(s) => s,
-        Err(e) => return json_err(&e),
-    };
-    let req: ClickRetryRequest = match serde_json::from_str(&raw) {
-        Ok(r) => r,
-        Err(e) => return json_err(&format!("invalid request: {e}")),
-    };
-    match decide_click_retry(&req) {
-        Ok(dec) => into_c_string(serde_json::to_string(&dec).unwrap_or_default()),
-        Err(e) => json_err(&e),
-    }
+    ffi_guard(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: ClickRetryRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match decide_click_retry(&req) {
+            Ok(dec) => into_c_string(serde_json::to_string(&dec).unwrap_or_default()),
+            Err(e) => json_err(&e),
+        }
+    })
 }
 
 #[no_mangle]
@@ -849,6 +878,244 @@ pub unsafe extern "C" fn frame_diff_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         let _ = CString::from_raw(ptr);
     }
+}
+
+/// C-ABI JSON-in/JSON-out: Validate perspective quad & extract ink regions for a camera read frame.
+#[no_mangle]
+pub unsafe extern "C" fn frame_diff_camera_read_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_guard(|| {
+        #[derive(Deserialize)]
+        struct CameraReadCRequest {
+            source_id: String,
+            source_kind: String,
+            camera_id: String,
+            width: usize,
+            height: usize,
+            pixels: Vec<u8>,
+            #[serde(default)]
+            quad: Option<Vec<[f64; 2]>>,
+            #[serde(default)]
+            policy: Option<camera_read_source::CameraReadPolicy>,
+        }
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: CameraReadCRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        let policy = req.policy.unwrap_or_default();
+        let mut src = match camera_read_source::CameraReadSource::new(
+            req.source_id,
+            req.source_kind,
+            req.camera_id,
+            policy,
+        ) {
+            Ok(s) => s,
+            Err(e) => return into_c_string(e.to_json_value().to_string()),
+        };
+        match src.read_frame(
+            &req.pixels,
+            req.width,
+            req.height,
+            req.quad.as_deref(),
+            None,
+        ) {
+            Ok(res) => into_c_string(serde_json::to_string(&res).unwrap_or_default()),
+            Err(e) => into_c_string(e.to_json_value().to_string()),
+        }
+    })
+}
+
+/// C-ABI JSON-in/JSON-out: Evaluate physical display surface selection & virtual screen DPI geometry.
+#[no_mangle]
+pub unsafe extern "C" fn frame_diff_display_surfaces_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_guard(|| {
+        #[derive(Deserialize)]
+        struct DisplaySurfacesCRequest {
+            op: String,
+            #[serde(default)]
+            config: Option<display_surfaces::DisplaySurfaceConfig>,
+            #[serde(default)]
+            task_kind: Option<String>,
+            #[serde(default)]
+            room: Option<String>,
+            #[serde(default = "default_true")]
+            require_online: bool,
+            #[serde(default = "default_true")]
+            allow_wake: bool,
+            #[serde(default)]
+            displays: Vec<display_surfaces::DisplayGeometry>,
+        }
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: DisplaySurfacesCRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match req.op.as_str() {
+            "select_best_surface" => {
+                let reg = match display_surfaces::DisplaySurfaceRegistry::new(
+                    req.config.unwrap_or_default(),
+                    None,
+                    true,
+                ) {
+                    Ok(r) => r,
+                    Err(e) => return into_c_string(e.to_json_value().to_string()),
+                };
+                let task = req.task_kind.as_deref().unwrap_or("coding_and_editing");
+                match reg.select_best_surface_for_task(
+                    task,
+                    req.room.as_deref(),
+                    req.require_online,
+                    req.allow_wake,
+                ) {
+                    Ok(sel) => into_c_string(serde_json::to_string(&sel).unwrap_or_default()),
+                    Err(e) => into_c_string(e.to_json_value().to_string()),
+                }
+            }
+            "virtual_screen_bounds" => match display_surfaces::virtual_screen_bounds(&req.displays) {
+                Ok(b) => into_c_string(serde_json::to_string(&b).unwrap_or_default()),
+                Err(e) => into_c_string(e.to_json_value().to_string()),
+            },
+            other => json_err(&format!("unknown display_surfaces op: {other}")),
+        }
+    })
+}
+
+/// C-ABI JSON-in/JSON-out: Execute a sequence of cross-screen placement verbs and return final topology.
+#[no_mangle]
+pub unsafe extern "C" fn frame_diff_cross_screen_route_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_guard(|| {
+        #[derive(Deserialize)]
+        struct CrossScreenCRequest {
+            #[serde(default)]
+            surface_config: Option<display_surfaces::DisplaySurfaceConfig>,
+            #[serde(default)]
+            policy: Option<cross_screen_router::CrossScreenPolicy>,
+            verbs: Vec<cross_screen_router::ExecuteVerbRequest>,
+        }
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: CrossScreenCRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        let reg = match display_surfaces::DisplaySurfaceRegistry::new(
+            req.surface_config.unwrap_or_default(),
+            None,
+            true,
+        ) {
+            Ok(r) => r,
+            Err(e) => return into_c_string(e.to_json_value().to_string()),
+        };
+        let mut router = match cross_screen_router::CrossScreenPlacementRouter::new(
+            reg,
+            req.policy.unwrap_or_default(),
+            None,
+        ) {
+            Ok(r) => r,
+            Err(e) => return into_c_string(e.to_json_value().to_string()),
+        };
+        let mut results = Vec::with_capacity(req.verbs.len());
+        for v in &req.verbs {
+            match router.execute_verb(v) {
+                Ok(r) => results.push(r),
+                Err(e) => return into_c_string(e.to_json_value().to_string()),
+            }
+        }
+        let out = serde_json::json!({
+            "ok": true,
+            "results": results,
+            "topology": router.list_house_topology(),
+        });
+        into_c_string(out.to_string())
+    })
+}
+
+/// C-ABI JSON-in/JSON-out: Run a batch of grayscale frames through `ChangedFrameRingBuffer` and return emitted keyframes + stats.
+#[no_mangle]
+pub unsafe extern "C" fn frame_diff_ring_eval_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_guard(|| {
+        #[derive(Deserialize)]
+        struct FrameInput {
+            width: usize,
+            height: usize,
+            t: f64,
+            pixels: Vec<u8>,
+            #[serde(default = "default_routine")]
+            resolution_tier: String,
+        }
+        #[derive(Deserialize)]
+        struct RingEvalCRequest {
+            #[serde(default)]
+            config: ring_buffer::RingBufferConfig,
+            frames: Vec<FrameInput>,
+            #[serde(default)]
+            poll_times: Vec<f64>,
+            #[serde(default = "default_true")]
+            allow_heartbeat: bool,
+        }
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: RingEvalCRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        let mut buf = match ring_buffer::ChangedFrameRingBuffer::new(req.config) {
+            Ok(b) => b,
+            Err(e) => return into_c_string(e.to_json_value().to_string()),
+        };
+        let mut ingested_reasons = Vec::with_capacity(req.frames.len());
+        for f in &req.frames {
+            match buf.ingest_grayscale(
+                &f.pixels,
+                f.width,
+                f.height,
+                f.t,
+                None,
+                &f.resolution_tier,
+                BTreeMap::new(),
+            ) {
+                Ok(bf) => ingested_reasons.push(serde_json::json!({
+                    "seq": bf.seq,
+                    "t": bf.t,
+                    "reason": bf.reason,
+                    "priority": bf.priority,
+                    "changed": bf.metrics.changed,
+                })),
+                Err(e) => return into_c_string(e.to_json_value().to_string()),
+            }
+        }
+        let mut emitted = Vec::new();
+        for &now in &req.poll_times {
+            match buf.next_cloud_frame(now, req.allow_heartbeat) {
+                Ok(Some(bf)) => emitted.push(serde_json::json!({
+                    "seq": bf.seq,
+                    "t": bf.t,
+                    "reason": bf.reason,
+                    "priority": bf.priority,
+                })),
+                Ok(None) => {}
+                Err(e) => return into_c_string(e.to_json_value().to_string()),
+            }
+        }
+        let out = serde_json::json!({
+            "ok": true,
+            "ingested": ingested_reasons,
+            "emitted": emitted,
+            "pending_count": buf.pending_count(),
+            "stats": buf.stats,
+        });
+        into_c_string(out.to_string())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1067,5 +1334,443 @@ mod tests {
         })
         .unwrap();
         assert_eq!(box_pt.box_pt, Some([-1728.0, 340.0, -960.0, 820.0]));
+    }
+
+    #[test]
+    fn ring_buffer_coalesces_bursts_deprioritizes_reverts_and_enforces_ram_cap() {
+        let mut cfg = ring_buffer::RingBufferConfig::default();
+        cfg.sample_hz = 60.0;
+        cfg.cloud_fps = 2.0;
+        cfg.capacity_frames = 50;
+        cfg.max_ram_bytes = 10_000; // forces RAM eviction well before frame cap
+        cfg.thumb_size = [32, 20];
+        let mut buf = ring_buffer::ChangedFrameRingBuffer::new(cfg).unwrap();
+
+        let base = vec![30u8; 32 * 20];
+        let mut mid = base.clone();
+        for y in 4..10 {
+            for x in 4..12 {
+                mid[y * 32 + x] = 160;
+            }
+        }
+        let mut peak = base.clone();
+        for y in 4..14 {
+            for x in 4..18 {
+                peak[y * 32 + x] = 240;
+            }
+        }
+
+        // Initial frame
+        let f1 = buf.ingest_grayscale(&base, 32, 20, 0.0, None, "routine", BTreeMap::new()).unwrap();
+        assert_eq!(f1.reason, "initial");
+        // Settle baseline (>= 1.0s unchanged)
+        let f2 = buf.ingest_grayscale(&base, 32, 20, 1.1, None, "routine", BTreeMap::new()).unwrap();
+        assert_eq!(f2.reason, "unchanged");
+        // Rapid burst within min_event_gap_ms (50ms) -> coalesces to peak
+        let f3 = buf.ingest_grayscale(&mid, 32, 20, 1.20, None, "routine", BTreeMap::new()).unwrap();
+        assert_eq!(f3.reason, "change");
+        let f4 = buf.ingest_grayscale(&peak, 32, 20, 1.22, None, "routine", BTreeMap::new()).unwrap();
+        assert_eq!(f4.reason, "change");
+        assert_eq!(buf.stats.coalesced, 1);
+
+        // Revert back to baseline -> priority 1 (lower than novel change priority 2)
+        let f5 = buf.ingest_grayscale(&base, 32, 20, 1.35, None, "routine", BTreeMap::new()).unwrap();
+        assert_eq!(f5.reason, "baseline_revert");
+        assert_eq!(f5.priority, ring_buffer::PRIORITY_BASELINE_REVERT);
+
+        // First cloud pop gets initial (priority 2)
+        let c1 = buf.next_cloud_frame(1.4, true).unwrap().unwrap();
+        assert_eq!(c1.reason, "initial");
+        // Cloud pacing refuses before 0.5s (cloud_fps = 2.0)
+        assert!(buf.next_cloud_frame(1.6, true).unwrap().is_none());
+        // Next pop gets coalesced peak change (seq 4) and drops superseded baseline revert <= t
+        let c2 = buf.next_cloud_frame(1.95, true).unwrap().unwrap();
+        assert_eq!(c2.seq, 4);
+        assert_eq!(c2.reason, "change");
+
+        // Next pop at t=3.0 gets remaining baseline revert (f5 at t=1.35 > 1.22)
+        let c3 = buf.next_cloud_frame(3.0, true).unwrap().unwrap();
+        assert_eq!(c3.reason, "baseline_revert");
+        // Before heartbeat_s (2.0s after t=3.0), idle poll returns None
+        assert!(buf.next_cloud_frame(4.0, true).unwrap().is_none());
+        // Heartbeat fires after heartbeat_s (2.0s) when idle
+        let hb = buf.next_cloud_frame(5.1, true).unwrap().unwrap();
+        assert_eq!(hb.reason, "heartbeat");
+
+        // RAM cap enforcement test
+        for i in 0..30 {
+            let t = 6.0 + i as f64 * 0.05;
+            buf.ingest_grayscale(&base, 32, 20, t, None, "routine", BTreeMap::new()).unwrap();
+        }
+        assert!(buf.current_ram_bytes() <= 10_000);
+        assert!(buf.stats.ram_evictions > 0);
+    }
+
+    #[test]
+    fn ring_buffer_config_validation_rejects_nan_and_out_of_range() {
+        let mut bad = ring_buffer::RingBufferConfig::default();
+        bad.sample_hz = 10.0;
+        assert_eq!(
+            ring_buffer::ChangedFrameRingBuffer::new(bad).err().unwrap().code,
+            errors::CaptureErrorCode::InvalidConfig
+        );
+
+        let mut nan_cfg = ring_buffer::RingBufferConfig::default();
+        nan_cfg.heartbeat_s = f64::NAN;
+        assert_eq!(
+            ring_buffer::ChangedFrameRingBuffer::new(nan_cfg).err().unwrap().code,
+            errors::CaptureErrorCode::NonFiniteValue
+        );
+    }
+
+    #[test]
+    fn camera_read_source_quad_validation_ink_regions_and_provenance() {
+        let valid_quad = [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]];
+        let qv = camera_read_source::validate_perspective_quad(&valid_quad).unwrap();
+        assert!(qv.valid);
+        assert!(qv.area_norm > 0.8);
+
+        // Bowtie (non-convex) quad rejected
+        let bowtie = [[0.1, 0.1], [0.9, 0.9], [0.9, 0.1], [0.1, 0.9]];
+        assert_eq!(
+            camera_read_source::validate_perspective_quad(&bowtie).unwrap_err().code,
+            errors::CaptureErrorCode::QuadNonConvex
+        );
+
+        // Whiteboard image with two dark ink blocks
+        let w = 64;
+        let h = 48;
+        let mut pixels = vec![235u8; w * h];
+        for y in 8..16 {
+            for x in 8..20 {
+                pixels[y * w + x] = 20;
+            }
+        }
+        for y in 30..38 {
+            for x in 40..52 {
+                pixels[y * w + x] = 25;
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let snap = dir.path().join("wb_read.json");
+        let mut src = camera_read_source::CameraReadSource::new(
+            "wb-1",
+            "whiteboard_frame",
+            "cam-1",
+            camera_read_source::CameraReadPolicy::default(),
+        )
+        .unwrap();
+
+        // Missing quad for whiteboard_frame fails closed
+        assert_eq!(
+            src.read_frame(&pixels, w, h, None, None).unwrap_err().code,
+            errors::CaptureErrorCode::QuadRequired
+        );
+
+        let r1 = src
+            .read_frame(&pixels, w, h, Some(&valid_quad), Some(&snap))
+            .unwrap();
+        assert!(!r1.cached_unchanged);
+        assert_eq!(r1.region_count, 2);
+        let prov_path = r1.provenance_path.as_ref().unwrap();
+        assert!(std::path::Path::new(prov_path).is_file());
+
+        // Identical frame hits decide-once cache
+        let r2 = src
+            .read_frame(&pixels, w, h, Some(&valid_quad), None)
+            .unwrap();
+        assert!(r2.cached_unchanged);
+        assert_eq!(r2.frame_delta, 0.0);
+    }
+
+    #[test]
+    fn display_surfaces_registry_virtual_geometry_and_dpi_math() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_file = dir.path().join("surfaces.json");
+        let mut reg = display_surfaces::DisplaySurfaceRegistry::new(
+            display_surfaces::DisplaySurfaceConfig::default(),
+            Some(state_file.clone()),
+            true,
+        )
+        .unwrap();
+
+        let sel = reg
+            .select_best_surface_for_task("coding_and_editing", None, true, true)
+            .unwrap();
+        let chosen = sel.selected.unwrap();
+        assert_eq!(chosen.surface_id, "screen:house:monitor-32");
+        assert!(!sel.needs_wake);
+        assert!(chosen.ppi > 130.0 && chosen.ppi < 145.0);
+        assert!(chosen.pixels_per_degree > 50.0);
+
+        // Wake-capable offline projector selected for room_projection
+        let proj = reg
+            .select_best_surface_for_task("room_projection", None, true, true)
+            .unwrap();
+        assert_eq!(proj.selected.unwrap().surface_id, "screen:house:projector-main");
+        assert!(proj.needs_wake);
+
+        reg.set_online("screen:house:projector-main", true).unwrap();
+        assert!(state_file.is_file());
+
+        // Win32 display parsing & multi-monitor negative origin virtual bounds
+        assert_eq!(display_surfaces::parse_win32_display_number(r"\\.\DISPLAY2", 99), 2);
+        assert_eq!(display_surfaces::parse_win32_display_number("no-num", 7), 7);
+        assert_eq!(display_surfaces::dpi_to_scale(144.0).unwrap(), 1.5);
+
+        let d_left = display_surfaces::DisplayGeometry {
+            display_id: 2,
+            x: -1920.0,
+            y: 0.0,
+            width_pt: 1920.0,
+            height_pt: 1080.0,
+            scale: 1.5,
+            is_main: false,
+        };
+        let d_main = display_surfaces::DisplayGeometry {
+            display_id: 1,
+            x: 0.0,
+            y: 0.0,
+            width_pt: 2560.0,
+            height_pt: 1440.0,
+            scale: 2.0,
+            is_main: true,
+        };
+        let vb = display_surfaces::virtual_screen_bounds(&[d_left.clone(), d_main.clone()]).unwrap();
+        assert_eq!((vb.min_x, vb.max_x, vb.width, vb.height), (-1920.0, 2560.0, 4480.0, 1440.0));
+        let picked = display_surfaces::pick_display(0, (-500.0, 200.0), &[d_left.clone(), d_main]).unwrap();
+        assert_eq!(picked.display_id, 2);
+        let (px, py) = d_left.logical_to_local_physical(-960.0, 540.0).unwrap();
+        assert_eq!((px, py), (1440.0, 810.0));
+        let (lx, ly) = d_left.local_physical_to_logical(px, py).unwrap();
+        assert_eq!((lx, ly), (-960.0, 540.0));
+    }
+
+    #[test]
+    fn cross_screen_router_verbs_and_persistence() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("router.json");
+        let reg = display_surfaces::DisplaySurfaceRegistry::new(
+            display_surfaces::DisplaySurfaceConfig::default(),
+            None,
+            true,
+        )
+        .unwrap();
+        let mut router = cross_screen_router::CrossScreenPlacementRouter::new(
+            reg,
+            cross_screen_router::CrossScreenPolicy::default(),
+            Some(state_path.clone()),
+        )
+        .unwrap();
+
+        // Place item on 4K monitor
+        let p = router
+            .execute_verb(&cross_screen_router::ExecuteVerbRequest {
+                verb: "place_item".into(),
+                actor_id: "actor:agent-1".into(),
+                actor_kind: "agent".into(),
+                surface_id: "screen:house:monitor-32".into(),
+                item_id: "card-1".into(),
+                item_kind: "card".into(),
+                placement_id: Some("pl-1".into()),
+                rect: [0.25, 0.25, 0.5, 0.5],
+                camera_id: None,
+                made_by: None,
+                persist: true,
+            })
+            .unwrap();
+        let pl = p.placement.unwrap();
+        assert_eq!(pl.pixel_rect, [960, 540, 1920, 1080]);
+        assert!(!pl.requires_wake);
+
+        // Mirror item to offline wake-capable projector
+        let m = router
+            .execute_verb(&cross_screen_router::ExecuteVerbRequest {
+                verb: "mirror_item".into(),
+                actor_id: "actor:person-1".into(),
+                actor_kind: "person".into(),
+                surface_id: "screen:house:projector-main".into(),
+                item_id: String::new(),
+                item_kind: "card".into(),
+                placement_id: Some("pl-1".into()),
+                rect: [0.0, 0.0, 1.0, 1.0],
+                camera_id: None,
+                made_by: None,
+                persist: true,
+            })
+            .unwrap();
+        assert!(m.placement.unwrap().requires_wake);
+
+        // Pin camera feed
+        let cam = router
+            .execute_verb(&cross_screen_router::ExecuteVerbRequest {
+                verb: "pin_camera_feed".into(),
+                actor_id: "actor:person-1".into(),
+                actor_kind: "person".into(),
+                surface_id: "screen:house:tv-living".into(),
+                item_id: String::new(),
+                item_kind: "card".into(),
+                placement_id: None,
+                rect: [0.1, 0.1, 0.8, 0.8],
+                camera_id: Some("cam-studio-whiteboard".into()),
+                made_by: None,
+                persist: true,
+            })
+            .unwrap();
+        assert_eq!(cam.placement.unwrap().item_kind, "camera_feed");
+
+        // Hand off focus & reload state from disk
+        router
+            .execute_verb(&cross_screen_router::ExecuteVerbRequest {
+                verb: "hand_off_focus".into(),
+                actor_id: "actor:person-1".into(),
+                actor_kind: "person".into(),
+                surface_id: "screen:house:monitor-32".into(),
+                item_id: String::new(),
+                item_kind: "card".into(),
+                placement_id: None,
+                rect: [0.1, 0.1, 0.4, 0.4],
+                camera_id: None,
+                made_by: None,
+                persist: true,
+            })
+            .unwrap();
+
+        let reg2 = display_surfaces::DisplaySurfaceRegistry::new(
+            display_surfaces::DisplaySurfaceConfig::default(),
+            None,
+            true,
+        )
+        .unwrap();
+        let reloaded = cross_screen_router::CrossScreenPlacementRouter::new(
+            reg2,
+            cross_screen_router::CrossScreenPolicy::default(),
+            Some(state_path),
+        )
+        .unwrap();
+        assert_eq!(reloaded.placements.len(), 3);
+        assert_eq!(
+            reloaded.focused_surface_by_actor.get("actor:person-1").map(String::as_str),
+            Some("screen:house:monitor-32")
+        );
+    }
+
+    #[test]
+    fn c_abi_new_endpoints_round_trip() {
+        let req = CString::new(r#"{"op":"select_best_surface","task_kind":"coding_and_editing"}"#).unwrap();
+        unsafe {
+            let ptr = frame_diff_display_surfaces_json(req.as_ptr());
+            let s = CStr::from_ptr(ptr).to_str().unwrap().to_string();
+            frame_diff_free_string(ptr);
+            let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+            assert_eq!(v["selected"]["surface_id"], "screen:house:monitor-32");
+        }
+    }
+
+    #[test]
+    fn regression_utf8_display_number_overflows_jpeg_and_frame_ring_wait() {
+        // UTF-8 multibyte device name must not panic
+        assert_eq!(display_surfaces::parse_win32_display_number("€1", 99), 1);
+        assert_eq!(display_surfaces::parse_win32_display_number("€", 99), 99);
+
+        // Overflowing thumb_size rejected in config validate and resize
+        let mut bad_thumb = ring_buffer::RingBufferConfig::default();
+        bad_thumb.thumb_size = [usize::MAX, 2];
+        assert_eq!(
+            ring_buffer::ChangedFrameRingBuffer::new(bad_thumb)
+                .err()
+                .unwrap()
+                .code,
+            errors::CaptureErrorCode::InvalidDimensions
+        );
+
+        // Extreme merge_pad does not overflow
+        let regions = camera_read_source::extract_ink_regions(&vec![10u8; 16 * 16], 16, 16, 0, 1, usize::MAX);
+        assert!(regions.len() <= 1);
+
+        // NaN coordinate rejected even when clamp=true
+        let nan_err = eval_coords(&CoordsRequest {
+            op: "to_frame_pixels".into(),
+            norm_min: 0.0,
+            norm_max: 1000.0,
+            clamp: true,
+            clamp_inside_bounds: true,
+            x: f64::NAN,
+            y: 500.0,
+            x1: 0.0,
+            y1: 0.0,
+            x2: 0.0,
+            y2: 0.0,
+            frame_width: 100,
+            frame_height: 100,
+            display: None,
+        });
+        assert!(nan_err.is_err());
+
+        // Empty placement_id / made_by treated as absent
+        let reg = display_surfaces::DisplaySurfaceRegistry::new(
+            display_surfaces::DisplaySurfaceConfig::default(),
+            None,
+            true,
+        )
+        .unwrap();
+        let mut router = cross_screen_router::CrossScreenPlacementRouter::new(
+            reg,
+            cross_screen_router::CrossScreenPolicy::default(),
+            None,
+        )
+        .unwrap();
+        let res = router
+            .execute_verb(&cross_screen_router::ExecuteVerbRequest {
+                verb: "place_item".into(),
+                actor_id: "actor:agent".into(),
+                actor_kind: "agent".into(),
+                surface_id: "screen:house:monitor-32".into(),
+                item_id: "card-9".into(),
+                item_kind: "card".into(),
+                placement_id: Some("".into()),
+                rect: [0.1, 0.1, 0.4, 0.4],
+                camera_id: None,
+                made_by: Some("  ".into()),
+                persist: false,
+            })
+            .unwrap();
+        let pl = res.placement.unwrap();
+        assert_eq!(pl.placement_id, "pl:screen:house:monitor-32:card-9");
+        assert_eq!(pl.made_by, "actor:agent");
+
+        // Downscale + pure-Rust JPEG encoding + mime/b64/data_url
+        let mut cfg = ring_buffer::RingBufferConfig::default();
+        cfg.thumb_size = [32, 20];
+        let mut buf = ring_buffer::ChangedFrameRingBuffer::new(cfg).unwrap();
+        let img = vec![180u8; 160 * 100];
+        let bf = buf
+            .ingest_grayscale(&img, 160, 100, 1.0, None, "routine", BTreeMap::new())
+            .unwrap();
+        let emitted = bf.to_emitted_frame(Some(80), 75, Some(1.02)).unwrap();
+        assert_eq!((emitted.width, emitted.height), (80, 50));
+        assert!(emitted.jpeg.starts_with(&[0xFF, 0xD8]));
+        assert_eq!(emitted.mime(), "image/jpeg");
+        assert!(emitted.data_url().starts_with("data:image/jpeg;base64,"));
+
+        // Concurrent FrameRing wait_change_after + patch_frame_meta + META_GRACE_S
+        let ring = ring_buffer::FrameRing::new(8).unwrap();
+        let ring_prod = ring.clone();
+        let producer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let mut f = emitted.clone();
+            f.t = 2.0;
+            f.changed = true;
+            let pushed = ring_prod.push(f, None);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let mut meta_upd = BTreeMap::new();
+            meta_upd.insert("captured".into(), serde_json::json!(2.05));
+            ring_prod.patch_frame_meta(pushed.seq, meta_upd);
+        });
+        let got = ring.wait_change_after(1.5, std::time::Duration::from_millis(500), Some(2.0));
+        producer.join().unwrap();
+        let frame = got.expect("wait_change_after received frame after metadata update");
+        assert_eq!(frame.meta["captured"], 2.05);
     }
 }

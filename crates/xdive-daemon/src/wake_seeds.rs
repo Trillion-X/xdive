@@ -445,7 +445,7 @@ pub fn read_seeds_direct(
         .map(String::as_str)
         .unwrap_or("");
     let psql_bin = find_executable_in_path("psql", path_env)?;
-    if database.is_empty() || !vault_reader.is_file() || !password_wrapper.is_file() {
+    if py_exe.is_empty() || database.is_empty() || !vault_reader.is_file() || !password_wrapper.is_file() {
         return None;
     }
     let citations_path = resolve_tool_path(citations_rel, tools_roots, project_root);
@@ -764,10 +764,13 @@ pub fn dispatch_wake_seeds_op(op: &str, req: &Value) -> Option<Value> {
             let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let seeds = req.get("seeds").unwrap_or(&Value::Null);
             let sub_env = extract_env_map(req);
-            let py_exe = req
+            let Some(py_exe) = req
                 .get("py_exe")
                 .and_then(|v| v.as_str())
-                .unwrap_or("python3");
+                .filter(|s| !s.is_empty())
+            else {
+                return Some(json!({ "ok": true, "block": Value::Null }));
+            };
             let tools_roots = extract_paths(req);
             let project_root = req.get("project_root").and_then(|v| v.as_str()).map(Path::new);
             let limit = req.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
@@ -799,7 +802,8 @@ pub fn dispatch_wake_seeds_op(op: &str, req: &Value) -> Option<Value> {
             let py_exe = req
                 .get("py_exe")
                 .and_then(|v| v.as_str())
-                .unwrap_or("python3");
+                .filter(|s| !s.is_empty())
+                .unwrap_or("");
             let path_env = req.get("path_env").and_then(|v| v.as_str());
             let tools_roots = extract_paths(req);
             let project_root = req.get("project_root").and_then(|v| v.as_str()).map(Path::new);

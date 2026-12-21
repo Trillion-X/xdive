@@ -1,0 +1,14 @@
+{
+  "schema": "xdive.escalation-policy.v1",
+  "description": "Open-DATA policy governing post-action AX verification timeouts and automatic N-strike / stall escalation to the active Coordinator or deep Brain.",
+  "strike_limit": 2,
+  "stall_timeout_ms": 10000,
+  "verify_timeout_ms": 1500,
+  "escalate_target": "coordinator",
+  "emit_overlay_on_escalate": true,
+  "overlay_label": "Needs review",
+  "pause_auto_clicks_on_escalate": true,
+  "max_failed_steps_retained": 2,
+  "ax_snapshot_max_elements": 40,
+  "reset_on_verified_success": true
+}

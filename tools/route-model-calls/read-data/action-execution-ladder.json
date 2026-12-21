@@ -1,11 +1,18 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "about": "DATA-driven Action Execution Ladder (V68 Gray Newfield rule): resolve structured interfaces (CLI, MCP/Trillion tools, native app APIs/AppleScript/IPC, OS Accessibility elements) BEFORE pixel-vision screen clicking. Open map with zero closed enums: any app, domain, or caller can declare new rung kinds, reorder tiers, or add overrides in DATA without editing code.",
   "policy": {
     "structured_first": true,
     "screen_only_on_fallback": true,
     "fallback_on_structured_failure": true,
-    "screen_rung_id": "screen_pixel"
+    "screen_rung_id": "screen_pixel",
+    "require_landed_proof": true,
+    "os_ax_center_click_micro_fallback": true,
+    "budget": {
+      "max_attempts": 5,
+      "max_cost_usd": 0.05,
+      "max_total_ms": 15000
+    }
   },
   "default_ladder": [
     "cli",
@@ -30,7 +37,10 @@
         "deterministic"
       ],
       "command_hint": "Use a direct shell command or CLI binary (atomic, batch-capable, millisecond-scale).",
-      "description": "Direct CLI or shell execution (mv, git, python3, curl, open, trillion). Preferred for batch, file, repo, build, and system operations."
+      "description": "Direct CLI or shell execution (mv, git, python3, curl, open, trillion). Preferred for batch, file, repo, build, and system operations.",
+      "timeout_ms": 10000,
+      "cost_usd": 0.0,
+      "valid_if": "exit_code_zero_and_readback_ok"
     },
     "mcp": {
       "label": "MCP / Registered Tool",
@@ -45,7 +55,10 @@
         "service_integration"
       ],
       "command_hint": "Call a registered tool:... or MCP tool directly instead of driving an app window.",
-      "description": "Structured Model Context Protocol or Trillion registered tool call with typed inputs and outputs."
+      "description": "Structured Model Context Protocol or Trillion registered tool call with typed inputs and outputs.",
+      "timeout_ms": 10000,
+      "cost_usd": 0.0,
+      "valid_if": "tool_ok_and_postcondition_ok"
     },
     "app_api": {
       "label": "Native App API / AppleScript / IPC / URL Scheme",
@@ -61,7 +74,10 @@
         "local_ipc"
       ],
       "command_hint": "Use the app's native API, AppleScript/JXA, local HTTP/IPC socket, or URL scheme before touching UI controls.",
-      "description": "Programmatic application interface (AppleScript, JXA, DBus, local HTTP/WebSocket RPC, or URL scheme)."
+      "description": "Programmatic application interface (AppleScript, JXA, DBus, local HTTP/WebSocket RPC, or URL scheme).",
+      "timeout_ms": 8000,
+      "cost_usd": 0.0,
+      "valid_if": "ipc_ok_and_state_readback_ok"
     },
     "os_ax": {
       "label": "OS Accessibility / Keyboard Shortcut",
@@ -76,7 +92,11 @@
         "keyboard_shortcut"
       ],
       "command_hint": "Use accessibility element commands (press #N, type #N, focus #N) or keyboard shortcuts rather than pixel coordinates.",
-      "description": "Structured OS Accessibility tree action (AXUIElementPerformAction, UIA) or native keyboard shortcut."
+      "description": "Structured OS Accessibility tree action (AXUIElementPerformAction, UIA) or native keyboard shortcut.",
+      "timeout_ms": 2000,
+      "cost_usd": 0.0,
+      "valid_if": "ax_delta_or_focus_or_value_changed",
+      "micro_fallback": "ax_bbox_center_click_before_vlm"
     },
     "screen_pixel": {
       "label": "Screen / Pixel Vision Control (Fallback Only)",
@@ -91,7 +111,10 @@
         "canvas_draw"
       ],
       "command_hint": "Fallback ONLY when no structured CLI, MCP, app API, or accessibility element interface exists or all higher rungs failed.",
-      "description": "Last-resort pixel-coordinate GUI interaction driven by screenshot vision."
+      "description": "Last-resort pixel-coordinate GUI interaction driven by screenshot vision.",
+      "timeout_ms": 8000,
+      "cost_usd": 0.005,
+      "valid_if": "post_action_frame_or_ax_delta_or_check_verifier"
     }
   },
   "domains": {

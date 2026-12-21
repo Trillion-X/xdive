@@ -392,6 +392,11 @@ public final class SpatialCanvasState: ObservableObject {
 public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View where TileItem.ID == String {
     public let items: [TileItem]
     @ObservedObject public var canvasState: SpatialCanvasState
+    public var stickers: [StickerPlacement]
+    public var onSelectSticker: ((String?) -> Void)?
+    public var onMoveSticker: ((String, CGPoint) -> Void)?
+    public var onResizeSticker: ((String, CGSize) -> Void)?
+    public var onDeleteSticker: ((String) -> Void)?
     public let tileContent: (TileItem, SpatialTilePlacement, Bool) -> TileContent
 
     @Environment(\.colorScheme) private var colorScheme
@@ -399,14 +404,25 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
     @ViewState private var activeTileDragStart: [String: CGPoint] = [:]
     @ViewState private var pinchStartZoom: CGFloat? = nil
     @ViewState private var didInitialFit: Bool = false
+    @ViewState private var selectedStickerID: String? = nil
 
     public init(
         items: [TileItem],
         canvasState: SpatialCanvasState,
+        stickers: [StickerPlacement] = [],
+        onSelectSticker: ((String?) -> Void)? = nil,
+        onMoveSticker: ((String, CGPoint) -> Void)? = nil,
+        onResizeSticker: ((String, CGSize) -> Void)? = nil,
+        onDeleteSticker: ((String) -> Void)? = nil,
         @ViewBuilder tileContent: @escaping (TileItem, SpatialTilePlacement, Bool) -> TileContent
     ) {
         self.items = items
         self.canvasState = canvasState
+        self.stickers = stickers
+        self.onSelectSticker = onSelectSticker
+        self.onMoveSticker = onMoveSticker
+        self.onResizeSticker = onResizeSticker
+        self.onDeleteSticker = onDeleteSticker
         self.tileContent = tileContent
     }
 
@@ -500,6 +516,42 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
                                     }
                             )
                     }
+                }
+
+                // Transparent placed stickers synced on the Spatial Canvas layer
+                ForEach(stickers) { sticker in
+                    let worldCenter = CGPoint(
+                        x: sticker.origin.x + sticker.size.width * 0.5,
+                        y: sticker.origin.y + sticker.size.height * 0.5
+                    )
+                    let screenCenter = SpatialCanvasMath.canvasToScreen(
+                        worldCenter,
+                        panOffset: canvasState.panOffset,
+                        zoom: canvasState.zoom,
+                        viewportSize: viewport
+                    )
+                    TransparentStickerView(
+                        sticker: sticker,
+                        selected: selectedStickerID == sticker.id,
+                        interactive: true,
+                        onSelect: {
+                            selectedStickerID = sticker.id
+                            onSelectSticker?(sticker.id)
+                        },
+                        onMove: { nextOrigin in
+                            onMoveSticker?(sticker.id, nextOrigin)
+                        },
+                        onResize: { nextSize in
+                            onResizeSticker?(sticker.id, nextSize)
+                        },
+                        onDelete: {
+                            if selectedStickerID == sticker.id { selectedStickerID = nil }
+                            onDeleteSticker?(sticker.id)
+                        }
+                    )
+                    .scaleEffect(canvasState.zoom)
+                    .position(screenCenter)
+                    .zIndex(500)
                 }
 
                 // Compact floating spatial HUD (bottom trailing) — zero clipped controls

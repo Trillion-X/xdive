@@ -40,12 +40,15 @@ fn print_usage() {
            --http-host <addr>            Loopback HTTP bind host (default: 127.0.0.1)\n\
            --http-port <port>            Loopback HTTP bind port, 0 for ephemeral (default: 8766)\n\
            --auto-approve-rules <path>   Path to auto-approve-rules.json (default: ~/.xdive/auto-approve-rules.json)\n\
-           --upstream-http <host:port>   Optional upstream HTTP backend for unported routes\n\
-           --upstream-socket <path>      Optional upstream Unix control socket for unported ops\n\
            --wake-engine-dylib <path>    Optional explicit path to libwake_hearing_engine.dylib\n\
            --turn-router-dylib <path>    Optional explicit path to libturn_router.dylib\n\
            --action-gate-dylib <path>    Optional explicit path to libaction_gate.dylib\n\
            --space-layer-dylib <path>    Optional explicit path to libspace_layer_engine.dylib\n\
+           --marks-engine-dylib <path>   Optional explicit path to libmarks_engine.dylib\n\
+           --live-audio-dsp-dylib <path> Optional explicit path to liblive_audio_dsp.dylib\n\
+           --speaker-attribution-dylib <path> Optional explicit path to libspeaker_attribution.dylib\n\
+           --seat-assigner-dylib <path>  Optional explicit path to libseat_assigner.dylib\n\
+           --actor-discovery-dylib <path> Optional explicit path to libactor_discovery.dylib\n\
            --no-native-engines           Disable dynamic dylib loading and use minimal fallback state machines\n\
            --token <secret>              Optional shared control-socket auth token\n\
            --version                     Print version and exit\n\
@@ -116,24 +119,6 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                     .ok_or_else(|| "--screen-layer-dir requires a path".to_string())?;
                 cfg.screen_layer_dir = Some(PathBuf::from(val));
             }
-            "--upstream-http" => {
-                let val = args
-                    .next()
-                    .ok_or_else(|| "--upstream-http requires host:port".to_string())?;
-                cfg.upstream_http = Some(val);
-            }
-            "--upstream-socket" => {
-                let val = args
-                    .next()
-                    .ok_or_else(|| "--upstream-socket requires a path".to_string())?;
-                cfg.upstream_socket = Some(PathBuf::from(val));
-            }
-            "--upstream-screen-layer-http" => {
-                let val = args
-                    .next()
-                    .ok_or_else(|| "--upstream-screen-layer-http requires host:port".to_string())?;
-                cfg.upstream_screen_layer_http = Some(val);
-            }
             "--auto-approve-rules" => {
                 let val = args
                     .next()
@@ -164,6 +149,36 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                     .ok_or_else(|| "--space-layer-dylib requires a path".to_string())?;
                 cfg.space_layer_dylib = Some(PathBuf::from(val));
             }
+            "--marks-engine-dylib" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--marks-engine-dylib requires a path".to_string())?;
+                cfg.marks_engine_dylib = Some(PathBuf::from(val));
+            }
+            "--live-audio-dsp-dylib" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--live-audio-dsp-dylib requires a path".to_string())?;
+                cfg.live_audio_dsp_dylib = Some(PathBuf::from(val));
+            }
+            "--speaker-attribution-dylib" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--speaker-attribution-dylib requires a path".to_string())?;
+                cfg.speaker_attribution_dylib = Some(PathBuf::from(val));
+            }
+            "--seat-assigner-dylib" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--seat-assigner-dylib requires a path".to_string())?;
+                cfg.seat_assigner_dylib = Some(PathBuf::from(val));
+            }
+            "--actor-discovery-dylib" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--actor-discovery-dylib requires a path".to_string())?;
+                cfg.actor_discovery_dylib = Some(PathBuf::from(val));
+            }
             "--no-native-engines" => {
                 cfg.enable_native_engines = false;
             }
@@ -177,50 +192,6 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
         }
     }
 
-    if cfg.upstream_http.is_none() {
-        if let Ok(val) = std::env::var("XDIVE_UPSTREAM_HTTP") {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                cfg.upstream_http = Some(trimmed.to_string());
-            }
-        }
-    }
-    if cfg.upstream_socket.is_none() {
-        if let Ok(val) = std::env::var("XDIVE_UPSTREAM_SOCKET") {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                cfg.upstream_socket = Some(PathBuf::from(trimmed));
-            }
-        } else if let Some(ref http_addr) = cfg.upstream_http {
-            if let Some((_, port_str)) = http_addr.rsplit_once(':') {
-                if let Ok(port) = port_str.parse::<u16>() {
-                    let home = std::env::var_os("HOME")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| PathBuf::from("/tmp"));
-                    cfg.upstream_socket =
-                        Some(home.join(".xdive").join(format!("control-{port}.sock")));
-                }
-            }
-        }
-    }
-
-    if cfg.upstream_screen_layer_http.is_none() {
-        if let Ok(val) = std::env::var("XDIVE_UPSTREAM_SCREEN_LAYER_HTTP") {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                cfg.upstream_screen_layer_http = Some(trimmed.to_string());
-            }
-        }
-    }
-    if cfg.upstream_cmd_json.is_none() {
-        if let Ok(val) = std::env::var("XDIVE_UPSTREAM_CMD_JSON") {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                cfg.upstream_cmd_json = Some(trimmed.to_string());
-            }
-            std::env::remove_var("XDIVE_UPSTREAM_CMD_JSON");
-        }
-    }
     if cfg.screen_layer_url_file.is_none()
         && cfg.http_port > 0
         && std::env::var("XDIVE_SKIP_URL_FILE").as_deref() != Ok("1")
@@ -246,6 +217,176 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
 }
 
 fn main() {
+    // Subcommand: `xdive-daemon bootstrap (--plan | --apply | --verify | --rollback | --prompt) [OPTIONS]`
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(|s| s.as_str()) == Some("bootstrap") {
+        let mut mode: Option<&'static str> = None;
+        let mut opts = bootstrap_workspace::BootstrapOptions::default();
+        let mut txn_id: Option<String> = None;
+        let mut force = false;
+        let mut iter = raw_args.into_iter().skip(1);
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "-h" | "--help" => {
+                    eprintln!(
+                        "{DAEMON_NAME} bootstrap {DAEMON_VERSION}\n\
+                         Transactional workspace bootstrapper (--plan, --apply, --verify, --rollback, --prompt).\n\n\
+                         USAGE:\n\
+                           {DAEMON_NAME} bootstrap (--plan | --apply | --verify | --rollback | --prompt) [OPTIONS]"
+                    );
+                    return;
+                }
+                "--plan" => mode = Some("plan"),
+                "--apply" | "--auto" => mode = Some("apply"),
+                "--verify" => mode = Some("verify"),
+                "--rollback" => mode = Some("rollback"),
+                "--prompt" => mode = Some("prompt"),
+                "--dry-run" => opts.dry_run = true,
+                "--force" => force = true,
+                "--json" => {}
+                "--home" => {
+                    if let Some(v) = iter.next() {
+                        opts.home = PathBuf::from(v);
+                        opts.apps_dirs = vec![PathBuf::from("/Applications"), opts.home.join("Applications")];
+                    }
+                }
+                "--workspace" => {
+                    if let Some(v) = iter.next() {
+                        opts.workspace = Some(PathBuf::from(v));
+                    }
+                }
+                "--catalog" => {
+                    if let Some(v) = iter.next() {
+                        opts.catalog_path = Some(PathBuf::from(v));
+                    }
+                }
+                "--daemon" => {
+                    if let Some(v) = iter.next() {
+                        opts.daemon_binary_override = Some(PathBuf::from(v));
+                    }
+                }
+                "--harnesses" => {
+                    if let Some(v) = iter.next() {
+                        let list: Vec<String> = v
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if !list.is_empty() {
+                            opts.harnesses = Some(list);
+                        }
+                    }
+                }
+                "--plan-hash" => {
+                    opts.plan_hash = iter.next();
+                }
+                "--txn" => {
+                    txn_id = iter.next();
+                }
+                other => {
+                    eprintln!("error: unknown bootstrap argument: {other}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        match mode.unwrap_or("plan") {
+            "prompt" => match bootstrap_workspace::load_manifest(opts.manifest_path.as_deref()) {
+                Ok((m, _)) => println!("{}", m.ai_setup_prompt),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            },
+            "plan" => match bootstrap_workspace::plan(&opts) {
+                Ok(p) => println!("{}", serde_json::to_string_pretty(&p).unwrap()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            },
+            "apply" => match bootstrap_workspace::apply(&opts) {
+                Ok(r) => println!("{}", serde_json::to_string_pretty(&r).unwrap()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            },
+            "verify" => match bootstrap_workspace::verify(&opts) {
+                Ok(r) => {
+                    println!("{}", serde_json::to_string_pretty(&r).unwrap());
+                    if !r.ok {
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            },
+            "rollback" => match bootstrap_workspace::rollback(&opts, txn_id.as_deref(), force) {
+                Ok(r) => {
+                    println!("{}", serde_json::to_string_pretty(&r).unwrap());
+                    if !r.ok {
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            },
+            _ => unreachable!(),
+        }
+        return;
+    }
+
+    // Subcommand: `xdive-daemon mcp [--socket <path>] [--port <port>] [--token <secret>] [--no-present]`
+    if raw_args.first().map(|s| s.as_str()) == Some("mcp") {
+        let mut mcp_cfg = xdive_daemon::mcp_stdio::McpStdioConfig::default_from_env();
+        let mut iter = raw_args.into_iter().skip(1);
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "-h" | "--help" => {
+                    eprintln!(
+                        "{DAEMON_NAME} mcp {DAEMON_VERSION}\n\
+                         Native JSON-RPC 2.0 stdio MCP server talking to the live xdive-daemon control socket.\n\n\
+                         USAGE:\n\
+                           {DAEMON_NAME} mcp [--socket <path>] [--port <port>] [--token <secret>] [--no-present]"
+                    );
+                    return;
+                }
+                "--socket" => {
+                    if let Some(val) = iter.next() {
+                        mcp_cfg.socket_path = PathBuf::from(val);
+                    }
+                }
+                "--port" => {
+                    if let Some(val) = iter.next() {
+                        if let Ok(port) = val.parse::<u16>() {
+                            let home = std::env::var_os("HOME")
+                                .map(PathBuf::from)
+                                .unwrap_or_else(|| PathBuf::from("/tmp"));
+                            mcp_cfg.socket_path =
+                                home.join(".xdive").join(format!("control-{port}.sock"));
+                        }
+                    }
+                }
+                "--token" => {
+                    mcp_cfg.token = iter.next();
+                }
+                "--no-present" => {
+                    mcp_cfg.hold_present = false;
+                }
+                _ => {}
+            }
+        }
+        if let Err(e) = xdive_daemon::mcp_stdio::run_stdio_server(mcp_cfg) {
+            eprintln!("error: mcp stdio server failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let config = match parse_args() {
         Ok(Some(c)) => c,
         Ok(None) => return,

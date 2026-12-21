@@ -1,0 +1,160 @@
+{
+  "_what": "Transport, WebRTC ICE/STUN/TURN, RTCDataChannel, security, and fail-closed ACL policies for tools/share-live-screens-and-surfaces. Zero hardcoded local ports or placeholder domains: routes and TURN profiles live in read-data/share-transports.json.",
+  "schema_version": "surface-policies-v2",
+  "transports_manifest": "read-data/share-transports.json",
+  "default_transport_way": "webrtc_p2p",
+  "default_local_port": 0,
+  "managed_systemd_port": 8791,
+  "surface_kinds": [
+    "display",
+    "window",
+    "virtual_desktop",
+    "camera"
+  ],
+  "security": {
+    "token_transport": "fragment_bearer",
+    "reject_query_token": true,
+    "e2ee_suite": "sframe_aes_gcm_fragment_v1",
+    "join_url_template": "{origin}/r/{room_id}#t={token}&k={e2ee_key}",
+    "revocation_tombstone_max_entries": 4096,
+    "revocation_tombstone_ttl_seconds": 86400
+  },
+  "acl_modes": {
+    "view": {
+      "can_view_stream": true,
+      "can_switch_local_surface": true,
+      "can_send_cursor": false,
+      "can_draw_own_layer": false,
+      "can_control_host_input": false,
+      "requires_explicit_session_approval": false,
+      "description": "Read-only viewer: watches shared surfaces and switches locally, never projects cursors, drawings, or OS input."
+    },
+    "draw": {
+      "can_view_stream": true,
+      "can_switch_local_surface": true,
+      "can_send_cursor": true,
+      "can_draw_own_layer": true,
+      "can_control_host_input": false,
+      "requires_explicit_session_approval": false,
+      "description": "Collaborative annotator: moves live cursor and draws pixel-locked strokes, circles, arrows, and labels on their own toggleable actor layer without ever clicking or typing on the host."
+    },
+    "control": {
+      "can_view_stream": true,
+      "can_switch_local_surface": true,
+      "can_send_cursor": true,
+      "can_draw_own_layer": true,
+      "can_control_host_input": true,
+      "requires_explicit_session_approval": true,
+      "approval_ttl_seconds": 900,
+      "description": "Remote operator: requires both a signed control token AND an explicit per-session host approval record; instantly revocable."
+    }
+  },
+  "webrtc": {
+    "ice_profile_ref": "managed_goxdive_ice",
+    "ice_servers": [
+      {
+        "urls": [
+          "stun:stun.l.google.com:19302",
+          "stun:stun1.l.google.com:19302",
+          "stun:stun.cloudflare.com:3478",
+          "stun:turn.goxdive.com:3478"
+        ]
+      }
+    ],
+    "turn_credentials_endpoint": "/rooms/{room_id}/ice-credentials",
+    "ephemeral_turn_ttl_seconds": 600,
+    "ice_transport_policy": "all",
+    "video_defaults": {
+      "max_fps": 60,
+      "default_fps": 30,
+      "preferred_codecs": [
+        "video/H264",
+        "video/VP9",
+        "video/AV1",
+        "video/VP8"
+      ],
+      "max_bitrate_bps": 6000000
+    },
+    "data_channels": {
+      "cursors": {
+        "label": "xdive-cursors",
+        "ordered": false,
+        "maxRetransmits": 0,
+        "description": "Unreliable, unordered 60fps normalized (u, v) cursor stream with zero TCP head-of-line stutter."
+      },
+      "control": {
+        "label": "xdive-control",
+        "ordered": true,
+        "description": "Reliable ordered channel for strokes, shapes, surface switches, layer toggles, and ACL notifications."
+      }
+    }
+  },
+  "transport_ways": [
+    {
+      "id": "webrtc_p2p",
+      "order": 1,
+      "kind": "webrtc_direct",
+      "direct_udp_p2p": true,
+      "turn_fallback_supported": true,
+      "requires_vpn": false,
+      "requires_same_wifi": false,
+      "description": "Direct WebRTC P2P over UDP via STUN/ICE hole-punching after a stateless HTTPS/SSE room introduction, with ephemeral RFC 8489 TURN/TLS-443 fallback for strict NAT and corporate firewalls."
+    },
+    {
+      "id": "webrtc_sfu",
+      "order": 2,
+      "kind": "webrtc_sfu",
+      "direct_udp_p2p": false,
+      "sfu_origin": null,
+      "requires_vpn": false,
+      "requires_same_wifi": false,
+      "description": "Optional pluggable WebRTC SFU (e.g., self-hosted Apache-2.0 LiveKit) carrying RFC 9605 SFrame ciphertext for multi-participant rooms."
+    },
+    {
+      "id": "lan_direct",
+      "order": 3,
+      "kind": "webrtc_lan",
+      "direct_udp_p2p": true,
+      "requires_vpn": false,
+      "requires_same_wifi": true,
+      "description": "Zero-internet LAN/mDNS host-candidate WebRTC P2P when peers share a local Wi-Fi network."
+    },
+    {
+      "id": "frame_relay_fallback",
+      "order": 4,
+      "kind": "http_sse_frames",
+      "direct_udp_p2p": false,
+      "requires_vpn": false,
+      "requires_same_wifi": false,
+      "description": "Headless/native capture and degraded-network fallback carrying AES-256-GCM encrypted frames and normalized overlay events over the same signaling room."
+    }
+  ],
+  "signaling_origins": [
+    {
+      "id": "managed_goxdive_rendezvous",
+      "url": "https://join.goxdive.com",
+      "kind": "stateless_http_sse",
+      "description": "Default managed HTTPS signaling origin used solely for signed room introduction and ICE exchange."
+    },
+    {
+      "id": "custom_self_hosted_relay",
+      "url": null,
+      "kind": "stateless_http_sse",
+      "description": "Any self-hosted HTTPS URL running signal_server.mjs behind Caddy or OpenResty."
+    },
+    {
+      "id": "optional_meeting_point",
+      "url": null,
+      "kind": "optional_signaling_origin",
+      "description": "Optional workspace meeting-point origin configured per deployment for room signaling/introduction only."
+    }
+  ],
+  "token_defaults": {
+    "ttl_seconds": 7200,
+    "max_ttl_seconds": 86400,
+    "clock_skew_seconds": 60,
+    "max_surfaces_per_room": 64,
+    "max_stroke_points": 48,
+    "max_overlay_items_per_actor_per_surface": 256
+  }
+}

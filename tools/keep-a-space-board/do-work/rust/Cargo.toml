@@ -1,0 +1,35 @@
+[package]
+name = "space-board-engine"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Bookmarked catalogue spatial placement engine with 3D AABB collision avoidance & snapping, canonical screen-layer export (recipe/PNG/PDF/MP4) & external board import (Excalidraw/Figma/Miro), 3D model item descriptor & LOD/header validator, and open-DATA space board store"
+
+[lib]
+name = "space_board_engine"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "space-board-engine"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+crc32fast = "1"
+flate2 = "1"
+hex = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

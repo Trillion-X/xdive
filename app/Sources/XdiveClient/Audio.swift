@@ -1,11 +1,13 @@
 import AudioToolbox
 import AVFoundation
 import Combine
+import CoreAudio
 import Foundation
 
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
 public final class PCMConverter {
     public static let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
+    public let inputFormat: AVAudioFormat
     let converter: AVAudioConverter
 
     public init?(from input: AVAudioFormat) {
@@ -17,6 +19,7 @@ public final class PCMConverter {
            input.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount) {
             c.channelMap = [0]
         }
+        inputFormat = input
         converter = c
     }
 
@@ -247,12 +250,275 @@ public final class MicrophonePermission: ObservableObject {
     }
 }
 
+/// Studio-grade 55 ms cubic-Bezier gain fade-out envelope so barge-in interrupts and
+/// `stopSpeaking()` never hard-cut audio with an audible pop or click.
+///
+/// Uses the `easeOutCubic` cubic-Bezier gain curve `g(t) = (1 - t)^3` (`t ∈ [0, 1]`),
+/// which starts at `1.0`, decreases strictly monotonically to `0.0`, and reaches zero slope
+/// (`g'(1) = 0`) at buffer end with `< 0.003` sample-to-sample step at 24 kHz.
+public struct AudioFadeEnvelope: Equatable, Sendable {
+    public static let defaultDurationMs: Double = 55.0
+    public static let defaultInterrupt = AudioFadeEnvelope(durationMs: defaultDurationMs)
+
+    /// Dedicated high-priority serial render queue for non-blocking mixer gain ramps.
+    public static let renderQueue = DispatchQueue(label: "ai.xdive.audio.fade-render", qos: .userInteractive)
+
+    public let durationMs: Double
+
+    public init(durationMs: Double = Self.defaultDurationMs) {
+        self.durationMs = max(5.0, durationMs)
+    }
+
+    /// Number of audio frames covered by this fade envelope at `sampleRate`.
+    public func sampleCount(at sampleRate: Double) -> Int {
+        guard sampleRate > 0 else { return 0 }
+        return max(1, Int((sampleRate * durationMs / 1000.0).rounded()))
+    }
+
+    /// Evaluates the cubic-Bezier fade-out gain in `[0.0, 1.0]` for normalized time `t ∈ [0, 1]`.
+    /// `easeOutCubic(t) = 1 - (1 - t)^3`, so fade-out gain is `1 - easeOutCubic(t) = (1 - t)^3`.
+    public func gain(atNormalizedTime t: Double) -> Double {
+        let clamped = min(1.0, max(0.0, t))
+        let inv = 1.0 - clamped
+        return inv * inv * inv
+    }
+
+    /// Precomputes `count` monotonic cubic-Bezier fade-out gain multipliers from `1.0` to `0.0`.
+    public func gainCurve(sampleCount count: Int) -> [Float] {
+        guard count > 0 else { return [] }
+        if count == 1 { return [0.0] }
+        let denom = Double(count - 1)
+        return (0..<count).map { idx in
+            Float(gain(atNormalizedTime: Double(idx) / denom))
+        }
+    }
+
+    /// Applies the cubic-Bezier fade-out envelope to the tail of a Float32 PCM buffer in place.
+    public func applyFadeOut(to samples: inout [Float], sampleRate: Double = 24_000) {
+        guard !samples.isEmpty else { return }
+        let fadeLen = min(samples.count, sampleCount(at: sampleRate))
+        guard fadeLen > 0 else { return }
+        let start = samples.count - fadeLen
+        let curve = gainCurve(sampleCount: fadeLen)
+        for i in 0..<fadeLen {
+            samples[start + i] *= curve[i]
+        }
+    }
+
+    /// Applies the cubic-Bezier fade-out envelope to the tail of an Int16 PCM buffer in place.
+    public func applyFadeOut(to samples: inout [Int16], sampleRate: Double = 24_000) {
+        guard !samples.isEmpty else { return }
+        let fadeLen = min(samples.count, sampleCount(at: sampleRate))
+        guard fadeLen > 0 else { return }
+        let start = samples.count - fadeLen
+        let curve = gainCurve(sampleCount: fadeLen)
+        for i in 0..<fadeLen {
+            let scaled = Double(samples[start + i]) * Double(curve[i])
+            samples[start + i] = Int16(max(-32768.0, min(32767.0, scaled.rounded())))
+        }
+    }
+
+    /// Applies the cubic-Bezier fade-out envelope across all channels of an `AVAudioPCMBuffer`.
+    public func applyFadeOut(to buffer: AVAudioPCMBuffer) {
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return }
+        let fadeLen = min(frameCount, sampleCount(at: buffer.format.sampleRate))
+        guard fadeLen > 0 else { return }
+        let start = frameCount - fadeLen
+        let curve = gainCurve(sampleCount: fadeLen)
+        let channels = Int(buffer.format.channelCount)
+        if let floatData = buffer.floatChannelData {
+            for ch in 0..<channels {
+                let ptr = floatData[ch]
+                for i in 0..<fadeLen {
+                    ptr[start + i] *= curve[i]
+                }
+            }
+        } else if let int16Data = buffer.int16ChannelData {
+            for ch in 0..<channels {
+                let ptr = int16Data[ch]
+                for i in 0..<fadeLen {
+                    let scaled = Double(ptr[start + i]) * Double(curve[i])
+                    ptr[start + i] = Int16(max(-32768.0, min(32767.0, scaled.rounded())))
+                }
+            }
+        }
+    }
+
+    /// Smoothly ramps `node.volume` down to `0.0` over `durationMs` on an audio render queue using
+    /// the cubic-Bezier envelope before calling `node.stop()`, then restores `node.volume = initialVolume`.
+    public func fadeOutAndStop(
+        node: AVAudioPlayerNode,
+        engine: AVAudioEngine? = nil,
+        stopEngine: Bool = false,
+        resumeNodeAfterStop: Bool = false,
+        steps: Int = 11,
+        queue: DispatchQueue = AudioFadeEnvelope.renderQueue,
+        completion: (@Sendable () -> Void)? = nil
+    ) {
+        let stepCount = max(2, steps)
+        let stepDurationUs = UInt32(max(1_000, Int((durationMs * 1000.0 / Double(stepCount)).rounded())))
+        let initialVolume = node.volume > 0 ? node.volume : 1.0
+        let curve = gainCurve(sampleCount: stepCount + 1)
+        queue.async {
+            for idx in 1...stepCount {
+                node.volume = initialVolume * curve[idx]
+                usleep(stepDurationUs)
+            }
+            node.volume = 0.0
+            node.stop()
+            if stopEngine {
+                engine?.stop()
+            }
+            node.volume = initialVolume
+            if resumeNodeAfterStop, !stopEngine {
+                node.play()
+            }
+            completion?()
+        }
+    }
+}
+
+public extension VoicePlayer {
+    /// Smooth 55 ms cubic-Bezier fade-out flush on barge-in (zero audible click/pop).
+    func fadeOutAndFlush(envelope: AudioFadeEnvelope = .defaultInterrupt, completion: (@Sendable () -> Void)? = nil) {
+        guard started else {
+            completion?()
+            return
+        }
+        envelope.fadeOutAndStop(
+            node: node,
+            engine: engine,
+            stopEngine: false,
+            resumeNodeAfterStop: true,
+            completion: completion
+        )
+    }
+
+    /// Smooth 55 ms cubic-Bezier fade-out stop at end of turn / teardown.
+    func fadeOutAndStop(envelope: AudioFadeEnvelope = .defaultInterrupt, completion: (@Sendable () -> Void)? = nil) {
+        guard started else {
+            completion?()
+            return
+        }
+        started = false
+        envelope.fadeOutAndStop(
+            node: node,
+            engine: engine,
+            stopEngine: true,
+            resumeNodeAfterStop: false,
+            completion: completion
+        )
+    }
+}
+
+/// Pure, testable snapshot of the non-ducking / anti-audio-hijack VPIO configuration applied to `MicStreamer`.
+public struct VpioAudioProtectionConfig: Equatable, Sendable {
+    public let enableAdvancedDucking: Bool
+    /// Raw Core Audio `AUVoiceIOOtherAudioDuckingLevel` (`kAUVoiceIOOtherAudioDuckingLevelMin == 10`).
+    public let duckingLevelRaw: UInt32
+    /// `kAUVoiceIOProperty_MuteOutput`: `false` (`0`) keeps processed microphone uplink active.
+    public let muteProcessedUplink: Bool
+    /// Zeroes `MicStreamer`'s own `AVAudioEngine.mainMixerNode.outputVolume` so capture-only VPIO
+    /// never emits audio or hijacks playback routing from YouTube / OBS / music apps.
+    public let zeroEngineOutputMixerVolume: Bool
+    /// Skips VPIO when input or output uses a virtual/aggregate/OBS/BlackHole broadcast route so
+    /// macOS HAL never re-clocks or steals streaming/system audio.
+    public let skipVpioOnVirtualOrAggregateRoutes: Bool
+}
+
+/// Hardware acoustic echo cancellation (Apple VoiceProcessingIO) policy & safe fallback ladder.
+/// Adopted from Jarhead's MIT `VoiceProcessingPolicy` pattern so `MicStreamer` enables macOS
+/// hardware AEC when supported, uses `.min` ducking with `advancedDucking = false` so Kokoro/TTS
+/// and YouTube/OBS/music system playback stay full volume (never ducked or hijacked),
+/// and falls back cleanly to `"software-ducking-only"` on Bluetooth/virtual/OBS routes or hardware errors.
+public struct VoiceProcessingPolicy: Equatable, Sendable {
+    public static let vpioBackend = "voice-processing-io"
+    public static let softwareDuckingBackend = "software-ducking-only"
+
+    public enum StartRung: Equatable, Sendable {
+        case voiceProcessingIO
+        case plainPinnedDevice
+        case plainSystemDefault
+
+        public var usesVoiceProcessing: Bool { self == .voiceProcessingIO }
+
+        public var backendName: String {
+            usesVoiceProcessing ? VoiceProcessingPolicy.vpioBackend : VoiceProcessingPolicy.softwareDuckingBackend
+        }
+    }
+
+    public var echoCancel: Bool
+    public var advancedDucking: Bool
+    public var agc: Bool
+    public var bypass: Bool
+    public var skipVirtualOrBroadcastRoutes: Bool
+
+    public init(
+        echoCancel: Bool = true,
+        advancedDucking: Bool = false,
+        agc: Bool = true,
+        bypass: Bool = false,
+        skipVirtualOrBroadcastRoutes: Bool = true
+    ) {
+        self.echoCancel = echoCancel
+        self.advancedDucking = advancedDucking
+        self.agc = agc
+        self.bypass = bypass
+        self.skipVirtualOrBroadcastRoutes = skipVirtualOrBroadcastRoutes
+    }
+
+    public static let aec = VoiceProcessingPolicy(echoCancel: true)
+    public static let plain = VoiceProcessingPolicy(echoCancel: false)
+
+    /// Explicit Core Audio / AVFoundation anti-ducking protection parameters derived from this policy.
+    public var protectionConfig: VpioAudioProtectionConfig {
+        let minDuckRaw: UInt32
+        if #available(macOS 14.0, *) {
+            minDuckRaw = AUVoiceIOOtherAudioDuckingLevel.min.rawValue
+        } else {
+            minDuckRaw = 10
+        }
+        return VpioAudioProtectionConfig(
+            enableAdvancedDucking: advancedDucking,
+            duckingLevelRaw: minDuckRaw,
+            muteProcessedUplink: false,
+            zeroEngineOutputMixerVolume: true,
+            skipVpioOnVirtualOrAggregateRoutes: skipVirtualOrBroadcastRoutes
+        )
+    }
+
+    /// Ordered start ladder: tries VoiceProcessingIO hardware AEC first unless disabled or on a
+    /// Bluetooth or virtual/OBS/aggregate route (where VPIO forces low-bitrate HFP/SCO or steals
+    /// macOS system/OBS audio), then falls back to plain capture.
+    public func attempts(
+        hasExplicitDevice: Bool,
+        isBluetoothRoute: Bool,
+        isVirtualOrBroadcastRoute: Bool = false
+    ) -> [StartRung] {
+        var rungs: [StartRung] = []
+        let allowVpio = echoCancel
+            && !isBluetoothRoute
+            && !(skipVirtualOrBroadcastRoutes && isVirtualOrBroadcastRoute)
+        if allowVpio {
+            rungs.append(.voiceProcessingIO)
+        }
+        if hasExplicitDevice {
+            rungs.append(.plainPinnedDevice)
+        }
+        rungs.append(.plainSystemDefault)
+        return rungs
+    }
+}
+
 /// The microphone stream `AppState` drives. `MicStreamer` is the real one;
 /// tests substitute a fake that records calls and feeds synthetic PCM.
 public protocol MicrophoneStreaming: AnyObject {
     var onChunk: ((Data) -> Void)? { get set }
     var onLevel: ((Double) -> Void)? { get set }
     var onBands: (([Double]) -> Void)? { get set }
+    var onVqeBackendChanged: ((String) -> Void)? { get set }
+    var vqeBackend: String { get }
     var deviceID: UInt32? { get set }
     func start() throws
     func stop()
@@ -263,10 +529,17 @@ public extension MicrophoneStreaming {
         get { nil }
         set {}
     }
+
+    var onVqeBackendChanged: ((String) -> Void)? {
+        get { nil }
+        set {}
+    }
+
+    var vqeBackend: String { VoiceProcessingPolicy.softwareDuckingBackend }
 }
 
-/// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
-/// prompt for permission); nothing starts it until the user holds the talk key.
+/// Microphone -> 24 kHz mono PCM16 chunks with Apple VoiceProcessingIO hardware AEC and safe fallback.
+/// Starting it opens the mic (and may prompt for permission); nothing starts it until the user holds the talk key.
 public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
     var converter: PCMConverter?
@@ -274,7 +547,10 @@ public final class MicStreamer: MicrophoneStreaming {
     public var onChunk: ((Data) -> Void)?
     public var onLevel: ((Double) -> Void)?
     public var onBands: (([Double]) -> Void)?
+    public var onVqeBackendChanged: ((String) -> Void)?
     public private(set) var running = false
+    public private(set) var vqeBackend: String = VoiceProcessingPolicy.softwareDuckingBackend
+    public var voiceProcessingPolicy: VoiceProcessingPolicy = .aec
     /// Core Audio device to open; nil = the system default input.
     public var deviceID: UInt32?
 
@@ -284,24 +560,191 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func start() throws {
         guard !running else { return }
+        let isBT = Self.isBluetoothAudioRoute(inputDeviceID: deviceID)
+        let isVirtual = Self.isVirtualOrBroadcastAudioRoute(inputDeviceID: deviceID)
+        let rungs = voiceProcessingPolicy.attempts(
+            hasExplicitDevice: deviceID != nil,
+            isBluetoothRoute: isBT,
+            isVirtualOrBroadcastRoute: isVirtual
+        )
+        var lastError: Error?
+        for rung in rungs {
+            do {
+                try startRung(rung)
+                running = true
+                let nextBackend = rung.backendName
+                if vqeBackend != nextBackend {
+                    vqeBackend = nextBackend
+                }
+                onVqeBackendChanged?(vqeBackend)
+                return
+            } catch {
+                lastError = error
+                tearDownFailedStart()
+            }
+        }
+        vqeBackend = VoiceProcessingPolicy.softwareDuckingBackend
+        onVqeBackendChanged?(vqeBackend)
+        throw lastError ?? NSError(domain: "XdiveClient.Audio", code: 1, userInfo: [NSLocalizedDescriptionKey: "microphone start failed"])
+    }
+
+    private func startRung(_ rung: VoiceProcessingPolicy.StartRung) throws {
         let input = engine.inputNode
-        if var id = deviceID, let unit = input.audioUnit {
-            // A device that vanished since Settings listed it: keep the default.
-            _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                     &id, UInt32(MemoryLayout<UInt32>.size))
-        }
-        let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
-        converter = PCMConverter(from: fmt)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
-        do {
+        switch rung {
+        case .voiceProcessingIO:
+            if !input.isVoiceProcessingEnabled {
+                try input.setVoiceProcessingEnabled(true)
+            }
+            applyVoiceProcessingKnobs(to: input)
+            if var id = deviceID, let unit = input.audioUnit, id != Self.defaultAudioDeviceID(input: true) {
+                let status = AudioUnitSetProperty(
+                    unit,
+                    kAudioOutputUnitProperty_CurrentDevice,
+                    kAudioUnitScope_Global,
+                    0,
+                    &id,
+                    UInt32(MemoryLayout<UInt32>.size)
+                )
+                if status != noErr {
+                    throw NSError(
+                        domain: NSOSStatusErrorDomain,
+                        code: Int(status),
+                        userInfo: [NSLocalizedDescriptionKey: "VPIO refused pinned input device (\(status))"]
+                    )
+                }
+            }
+            let fmt = input.outputFormat(forBus: 0)
+            guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
+                throw NSError(domain: "XdiveClient.Audio", code: 2, userInfo: [NSLocalizedDescriptionKey: "VPIO input format unavailable"])
+            }
+            converter = PCMConverter(from: fmt)
+            // Use `format: nil` under VoiceProcessingIO so Core Audio matches the active VPIO bus format cleanly.
+            input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buf, _ in self?.handle(buf) }
+            engine.prepare()
+            // Re-assert non-ducking knobs after prepare() so Core Audio HAL locks in zero advanced ducking.
+            applyVoiceProcessingKnobs(to: input)
             try engine.start()
-        } catch {
-            // Left in place, this tap makes the next start install a second
-            // one on bus 0, and AVAudioEngine raises an uncaught exception.
-            input.removeTap(onBus: 0)
-            throw error
+
+        case .plainPinnedDevice, .plainSystemDefault:
+            if input.isVoiceProcessingEnabled {
+                try? input.setVoiceProcessingEnabled(false)
+            }
+            if rung == .plainPinnedDevice, var id = deviceID, let unit = input.audioUnit {
+                // A device that vanished since Settings listed it: keep the default.
+                _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                         &id, UInt32(MemoryLayout<UInt32>.size))
+            }
+            let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
+            converter = PCMConverter(from: fmt)
+            input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+            try engine.start()
         }
-        running = true
+    }
+
+    private func applyVoiceProcessingKnobs(to input: AVAudioInputNode) {
+        let protection = voiceProcessingPolicy.protectionConfig
+        if #available(macOS 14.0, *) {
+            var cfg = AVAudioVoiceProcessingOtherAudioDuckingConfiguration()
+            cfg.enableAdvancedDucking = ObjCBool(protection.enableAdvancedDucking)
+            cfg.duckingLevel = .min
+            input.voiceProcessingOtherAudioDuckingConfiguration = cfg
+        }
+        if let unit = input.audioUnit {
+            if #available(macOS 14.0, *) {
+                var auCfg = AUVoiceIOOtherAudioDuckingConfiguration(
+                    mEnableAdvancedDucking: DarwinBoolean(protection.enableAdvancedDucking),
+                    mDuckingLevel: .min
+                )
+                _ = AudioUnitSetProperty(
+                    unit,
+                    kAUVoiceIOProperty_OtherAudioDuckingConfiguration,
+                    kAudioUnitScope_Global,
+                    0,
+                    &auCfg,
+                    UInt32(MemoryLayout<AUVoiceIOOtherAudioDuckingConfiguration>.size)
+                )
+            }
+            var muteUplink: UInt32 = protection.muteProcessedUplink ? 1 : 0
+            _ = AudioUnitSetProperty(
+                unit,
+                kAUVoiceIOProperty_MuteOutput,
+                kAudioUnitScope_Global,
+                0,
+                &muteUplink,
+                UInt32(MemoryLayout<UInt32>.size)
+            )
+        }
+        if protection.zeroEngineOutputMixerVolume {
+            engine.mainMixerNode.outputVolume = 0.0
+        }
+        input.isVoiceProcessingAGCEnabled = voiceProcessingPolicy.agc
+        input.isVoiceProcessingBypassed = voiceProcessingPolicy.bypass
+    }
+
+    private func tearDownFailedStart() {
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        if engine.isRunning { engine.stop() }
+        engine.reset()
+        if input.isVoiceProcessingEnabled {
+            try? input.setVoiceProcessingEnabled(false)
+        }
+    }
+
+    /// Read-only Core Audio query to detect Bluetooth input/output routes without mutating any OS/OBS routing.
+    static func isBluetoothAudioRoute(inputDeviceID: UInt32?) -> Bool {
+        let inID = inputDeviceID ?? defaultAudioDeviceID(input: true)
+        let outID = defaultAudioDeviceID(input: false)
+        return isBluetoothDevice(inID) || isBluetoothDevice(outID)
+    }
+
+    /// Read-only Core Audio query to detect virtual / aggregate broadcast devices (OBS, BlackHole,
+    /// Loopback, Multi-Output Aggregate) where Apple VPIO hijacks or ducks system audio.
+    static func isVirtualOrBroadcastAudioRoute(inputDeviceID: UInt32?) -> Bool {
+        let inID = inputDeviceID ?? defaultAudioDeviceID(input: true)
+        let outID = defaultAudioDeviceID(input: false)
+        return isVirtualOrAggregateDevice(inID) || isVirtualOrAggregateDevice(outID)
+    }
+
+    static func isVirtualOrAggregateTransport(_ transport: UInt32) -> Bool {
+        transport == kAudioDeviceTransportTypeVirtual || transport == kAudioDeviceTransportTypeAggregate
+    }
+
+    private static func defaultAudioDeviceID(input: Bool) -> AudioDeviceID {
+        var dev = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev)
+        return status == noErr ? dev : 0
+    }
+
+    private static func isBluetoothDevice(_ deviceID: AudioDeviceID) -> Bool {
+        guard let transport = deviceTransportType(deviceID) else { return false }
+        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    private static func isVirtualOrAggregateDevice(_ deviceID: AudioDeviceID) -> Bool {
+        guard let transport = deviceTransportType(deviceID) else { return false }
+        return isVirtualOrAggregateTransport(transport)
+    }
+
+    private static func deviceTransportType(_ deviceID: AudioDeviceID) -> UInt32? {
+        guard deviceID != 0 else { return nil }
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &transport) == noErr else {
+            return nil
+        }
+        return transport
     }
 
     /// The format the microphone tap is installed with: the input hardware's
@@ -316,15 +759,24 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func stop() {
         guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
         engine.stop()
+        // Release VoiceProcessingIO immediately on stop and reset the engine so macOS HAL
+        // drops the voice-processing aggregate and never ducks other apps while idle.
+        if input.isVoiceProcessingEnabled {
+            try? input.setVoiceProcessingEnabled(false)
+        }
+        engine.reset()
         running = false
         if let tail = chunker.flush() { onChunk?(tail) }
     }
 
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
-        if converter == nil { converter = PCMConverter(from: buf.format) }
+        if converter == nil || converter?.inputFormat != buf.format {
+            converter = PCMConverter(from: buf.format)
+        }
         guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
         onLevel?(AudioLevel.instantLevel(samples))
         if let onBands {

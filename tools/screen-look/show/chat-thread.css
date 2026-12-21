@@ -36,12 +36,12 @@
 .chat-thread-older.chat-thread-older { padding-bottom: 8px; }
 .chat-thread-empty.chat-thread-empty { flex: 1; gap: 12px; padding: 48px 16px; text-align: center; color: var(--text-muted, var(--color-muted-foreground)); }
 
-/* Days: the day's name centred between days, held at the top while its day scrolls under it. */
+/* Days: clean plain muted divider label (no pill container). */
 .chat-day.chat-day { display: flex; flex-direction: column; }
-.chat-day-divider.chat-day-divider { position: sticky; top: 4px; z-index: 1; display: flex; justify-content: center; padding: 12px 0 4px; pointer-events: none; }
+.chat-day-divider.chat-day-divider { position: sticky; top: 4px; z-index: 1; display: flex; justify-content: center; padding: 10px 0 4px; pointer-events: none; }
 .chat-day-divider.chat-day-divider > * {
-  padding: 2px 10px; border-radius: 999px; pointer-events: auto; font-weight: 500;
-  background: var(--surface-primary, var(--color-card)); border: 1px solid var(--border-subtle, var(--line, var(--color-border)));
+  padding: 2px 6px; border-radius: 0; pointer-events: auto; font-weight: 500; font-size: 12px;
+  background: transparent; border: none; color: var(--text-muted, var(--color-muted-foreground));
 }
 
 /* What arrived since the reader last looked: a hairline in the alert colour with "New" at its end (Slack). */
@@ -61,20 +61,26 @@
 .chat-run-time.chat-run-time, .chat-run-foot.chat-run-foot { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .chat-run-foot.chat-run-foot { padding: 2px 4px 0; }
 
-/* One message: its bubble (and card, and reactions) with its tools beside it, on the far side from its speaker. */
-.chat-message.chat-message { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
-.chat-run.chat-run[data-side="mine"] .chat-message { flex-direction: row-reverse; }
-.chat-message-stack.chat-message-stack { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: min(34rem, 78cqi); }
+/* One message: its bubble stacked cleanly above subtle hover action icons underneath. */
+.chat-message.chat-message { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; max-width: 100%; }
+.chat-run.chat-run[data-side="mine"] .chat-message { align-items: flex-end; }
+.chat-message-stack.chat-message-stack { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-width: min(34rem, 84cqi); }
 .chat-run.chat-run[data-side="mine"] .chat-message-stack { align-items: flex-end; }
 .chat-run.chat-run[data-side="theirs"] .chat-message-stack { align-items: flex-start; }
 
 .chat-bubble.chat-bubble {
-  display: block; min-width: 0; max-width: 100%; padding: 8px 12px; border-radius: 18px; box-sizing: border-box;
+  display: block; min-width: 0; max-width: 100%; padding: 9px 13px; border-radius: 14px; box-sizing: border-box;
   background: var(--surface-secondary, var(--color-muted)); color: var(--text-primary, var(--color-foreground));
+  border: 1px solid var(--border-subtle, var(--color-border));
 }
-.chat-run.chat-run[data-side="mine"] .chat-bubble { background: var(--color-primary, var(--text-primary)); color: var(--color-primary-foreground, var(--surface-primary)); }
+.chat-run.chat-run[data-side="mine"] .chat-bubble {
+  background: var(--bg-elevated, var(--surface-secondary, var(--color-muted)));
+  color: var(--text-primary, var(--color-foreground));
+  border: 1px solid var(--border-secondary, var(--border-subtle, var(--color-border)));
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--text-primary, #fff) 8%, transparent), 0 1px 2px rgb(0 0 0 / 0.14);
+}
 .chat-bubble.chat-bubble[data-quiet="true"] { background: transparent; border: 1px dashed var(--border-subtle, var(--color-border)); color: var(--text-muted, var(--color-muted-foreground)); }
-.chat-bubble-text.chat-bubble-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; color: inherit; }
+.chat-bubble-text.chat-bubble-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; line-height: 1.48; color: inherit; }
 /* Bubbles in one run sit close; the corner toward the speaker's side tightens between them (29393). */
 .chat-run.chat-run[data-side="theirs"] .chat-message:not(:last-of-type) .chat-bubble { border-bottom-left-radius: 6px; }
 .chat-run.chat-run[data-side="theirs"] .chat-message:not(:first-of-type) .chat-bubble { border-top-left-radius: 6px; }
@@ -117,15 +123,15 @@ button.chat-attachment.chat-attachment:hover { background: var(--surface-hover, 
 .chat-message-reactions.chat-message-reactions { display: flex; margin-top: -10px; padding: 0 8px; position: relative; z-index: 1; }
 .chat-message-reactions .reaction-chip { background: var(--surface-primary, var(--color-card)); box-shadow: 0 0 0 2px var(--surface-primary, var(--color-card)); }
 
-/* The tools beside a bubble, only while it is pointed at, focused or tapped, or while one of its menus is open. */
+/* Compact subtle action icons cleanly underneath the bubble on hover (zero giant floating popover, zero duplicate time). */
 .chat-message-tools.chat-message-tools {
-  display: flex; align-items: center; gap: 0; flex: none; padding: 2px; border-radius: 999px;
-  background: var(--surface-primary, var(--color-card)); border: 1px solid var(--border-subtle, var(--line, var(--color-border)));
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.08); opacity: 0; pointer-events: none; transition: opacity 120ms ease;
+  display: flex; align-items: center; gap: 2px; flex: none; padding: 0 2px; border-radius: 6px;
+  background: transparent; border: none; box-shadow: none;
+  opacity: 0; pointer-events: none; transition: opacity 120ms ease;
 }
-.chat-message-tools.chat-message-tools button { width: 28px; height: 28px; min-width: 28px; border-radius: 999px; }
+.chat-message-tools.chat-message-tools button { width: 24px; height: 24px; min-width: 24px; border-radius: 6px; }
 .chat-message-tools.chat-message-tools .reaction-row { display: inline-flex; }
-.chat-message-time.chat-message-time { padding: 0 8px 0 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chat-message-time.chat-message-time { display: none; }
 .chat-message.chat-message:hover .chat-message-tools,
 .chat-message.chat-message:focus-within .chat-message-tools,
 .chat-message.chat-message[data-chosen="true"] .chat-message-tools,
@@ -153,11 +159,8 @@ button.chat-attachment.chat-attachment:hover { background: var(--surface-hover, 
    just above its bubble (shown on a tap) instead of beside it, so they never squeeze the words. */
 @container chat-thread (max-width: 34rem) {
   .chat-thread-column.chat-thread-column { padding: 12px 8px 8px; }
-  .chat-message-stack.chat-message-stack { max-width: 86cqi; }
-  .chat-run.chat-run[data-side="theirs"] .chat-message-stack { max-width: calc(86cqi - 36px); }
-  .chat-message-tools.chat-message-tools { position: absolute; bottom: calc(100% + 4px); z-index: 3; }
-  .chat-run.chat-run[data-side="theirs"] .chat-message-tools { left: 0; }
-  .chat-run.chat-run[data-side="mine"] .chat-message-tools { right: 0; }
+  .chat-message-stack.chat-message-stack { max-width: 88cqi; }
+  .chat-run.chat-run[data-side="theirs"] .chat-message-stack { max-width: calc(88cqi - 36px); }
   .chat-attachment.chat-attachment { width: 100%; }
   .chat-day-divider.chat-day-divider { position: static; }
   .chat-compose.chat-compose { padding: 4px 8px 8px; }

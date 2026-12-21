@@ -58,7 +58,7 @@ make open
 
 - **`app/`** — Native macOS SwiftUI menu-bar app, Liquid Glass popover, Surface Viewer (`1 | All | Spatial`), Screen Look controls, and CoreAudio streaming playback.
 - **`crates/xdive-daemon/`** — Native arm64 Rust control socket + HTTP + RFC 6455 WebSocket daemon (`8.3 ms` boot, `82 µs` p50) dynamically loading canonical Rust engines (`libwake_hearing_engine.dylib`, `libturn_router.dylib`, `libaction_gate.dylib`).
-- **`tools/`** — Composable Trillion tools (`screens` with dynamic `tools/ui` A2UI catalog, `screen-look`, `addressed-marks`, `share-anything`, `guided-tours`, `check-an-action-before-an-ai-takes-it`, `talk-to-my-ais-by-voice`).
+- **`tools/`** — Composable Trillion tools (`screens` with dynamic `tools/ui` A2UI catalog, `screen-look`, `addressed-marks`, `share-live-screens-and-surfaces`, `guided-tours`, `check-an-action-before-an-ai-takes-it`, `talk-to-my-ais-by-voice`).
 
 ---
 

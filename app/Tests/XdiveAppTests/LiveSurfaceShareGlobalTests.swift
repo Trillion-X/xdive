@@ -1,0 +1,454 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import SwiftUI
+import Testing
+@testable import XdiveApp
+import XdiveClient
+import XdiveCore
+
+// MARK: - Hermetic Test Doubles for Live Media Producer
+
+private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked Sendable {
+    var hasScreenRecordingAccess: Bool = true
+    var shouldReturnNilStream: Bool = false
+    private let lock = NSLock()
+    private var _startedDisplayCalls = 0
+    private var _stoppedCalls = 0
+
+    var startedDisplayCalls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _startedDisplayCalls
+    }
+
+    var stoppedCalls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _stoppedCalls
+    }
+
+    func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] { [] }
+
+    func startWindowStream(
+        actorID: String,
+        candidate: ActorSurfaceWindowCandidate,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        nil
+    }
+
+    func startDisplayStream(
+        actorID: String,
+        displayID: CGDirectDisplayID,
+        label: String,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        if shouldReturnNilStream { return nil }
+        lock.lock()
+        _startedDisplayCalls += 1
+        lock.unlock()
+
+        if let img = Self.makeSolidCGImage(width: 64, height: 48) {
+            onFrame(ActorSurfaceFrame(
+                actorID: actorID,
+                providerID: "virtual_display",
+                image: img,
+                appName: "Main Display",
+                windowTitle: label,
+                windowID: 0,
+                displayID: displayID
+            ))
+        }
+
+        return ActorSurfaceStreamToken { [weak self] in
+            self?.lock.lock()
+            self?._stoppedCalls += 1
+            self?.lock.unlock()
+        }
+    }
+
+    static func makeSolidCGImage(width: Int, height: Int) -> CGImage? {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.setFillColor(CGColor(red: 0.12, green: 0.56, blue: 0.92, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
+    }
+}
+
+private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked Sendable {
+    struct Upload: Sendable {
+        let signalOrigin: URL
+        let roomID: String
+        let surfaceID: String
+        let hostToken: String
+        let payloadJSON: Data
+    }
+
+    private let lock = NSLock()
+    private var _uploads: [Upload] = []
+
+    var uploads: [Upload] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _uploads
+    }
+
+    func uploadEncryptedFrame(
+        signalOrigin: URL,
+        roomID: String,
+        surfaceID: String,
+        hostToken: String,
+        payloadJSON: Data
+    ) async throws {
+        lock.lock()
+        _uploads.append(Upload(
+            signalOrigin: signalOrigin,
+            roomID: roomID,
+            surfaceID: surfaceID,
+            hostToken: hostToken,
+            payloadJSON: payloadJSON
+        ))
+        lock.unlock()
+    }
+}
+
+// MARK: - Phase 4D-3 Hostile Verification Suite (H1, H2, H3, Producer Lifecycle + E2EE)
+
+@Suite struct LiveSurfaceShareGlobalTests {
+
+    @MainActor
+    @Test func h1LoopbackHardRefusalBlocksDefaultCopyAndUpgradesOnRetry() async throws {
+        var attempt = 0
+        let controller = LiveSurfaceShareController(
+            transport: { payload in
+                let op = (payload["op"] as? String) ?? ""
+                if op == "surface_share" {
+                    attempt += 1
+                    if attempt == 1 {
+                        return [
+                            "ok": true,
+                            "room_id": "room-offline-1",
+                            "signal_url": "",
+                            "public_url": NSNull(),
+                            "reach_scope": "loopback",
+                            "allow_default_copy_link": false,
+                            "transport_id": "loopback_this_mac_only",
+                            "plain_status": LiveSurfaceShareController.loopbackRefusalCopy,
+                            "invites": [
+                                "link": [
+                                    "token": "ptok_local",
+                                    "acl_mode": "draw",
+                                    "join_url": "xdive-local://this-mac-only/r/room-offline-1#t=ptok_local&k=abc",
+                                ],
+                            ],
+                        ]
+                    }
+                    // Second call (Retry connection) succeeds globally!
+                    return [
+                        "ok": true,
+                        "room_id": "room-global-2",
+                        "signal_url": "https://join.goxdive.com",
+                        "public_url": "https://join.goxdive.com/r/room-global-2#t=cap2&k=key2",
+                        "reach_scope": "global",
+                        "allow_default_copy_link": true,
+                        "transport_id": "managed_goxdive_rendezvous",
+                        "plain_status": LiveSurfaceShareController.globalLiveCopy,
+                        "invites": [
+                            "link": [
+                                "token": "cap2",
+                                "acl_mode": "draw",
+                                "join_url": "https://join.goxdive.com/r/room-global-2#t=cap2&k=key2",
+                            ],
+                        ],
+                    ]
+                }
+                return ["ok": true]
+            }
+        )
+
+        let started = await controller.startSharing()
+        #expect(started)
+        #expect(controller.isLoopbackRefused)
+        #expect(controller.reachScope == "loopback")
+        #expect(controller.allowDefaultCopyLink == false)
+        #expect(controller.plainReachStatus == "This Mac only — connect internet relay to share remotely")
+        // Default copy link MUST be refused under Gate H1
+        #expect(controller.copyLink(controller.shareLink, targetID: "default") == false)
+        #expect(controller.copiedTargetID == nil)
+
+        // Retry connection upgrades to Global internet reachability
+        let retried = await controller.retryConnection()
+        #expect(retried)
+        #expect(!controller.isLoopbackRefused)
+        #expect(controller.reachScope == "global")
+        #expect(controller.allowDefaultCopyLink == true)
+        #expect(controller.plainReachStatus == "Live • Anyone with link can join")
+        #expect(controller.shareLink == "https://join.goxdive.com/r/room-global-2#t=cap2&k=key2")
+    }
+
+    @MainActor
+    @Test func h1FailClosedClassifierRejectsLegacy127001ShamEvenWithoutReachScope() async throws {
+        let controller = LiveSurfaceShareController(
+            transport: { _ in
+                [
+                    "ok": true,
+                    "room_id": "room-legacy",
+                    "invites": [
+                        "link": [
+                            "join_url": "http://127.0.0.1:49152/?room=room-legacy&token=leak",
+                        ],
+                    ],
+                ]
+            }
+        )
+        _ = await controller.startSharing()
+        #expect(controller.isLoopbackRefused)
+        #expect(controller.reachScope == "loopback")
+        #expect(controller.allowDefaultCopyLink == false)
+        #expect(controller.copyLink(controller.shareLink, targetID: "default") == false)
+    }
+
+    @MainActor
+    @Test func h2ZeroJargonDefaultSurfaceAndNo127001InPreviewSample() throws {
+        let sample = LiveSurfaceShareController.previewSample(active: true)
+        #expect(sample.isAdvancedRouteExpanded == false)
+        #expect(sample.isLoopbackRefused == false)
+        #expect(sample.plainReachStatus == "Live • Anyone with link can join")
+        #expect(sample.shareLink?.contains("127.0.0.1") == false)
+        #expect(sample.shareLink?.contains("localhost") == false)
+        #expect(sample.shareLink?.contains("?token=") == false)
+        #expect(sample.shareLink?.contains("#t=") == true)
+        #expect(sample.shareLink?.contains("&k=") == true)
+        for grant in sample.actorGrants {
+            #expect(grant.joinURL?.contains("127.0.0.1") == false)
+            #expect(grant.joinURL?.contains("?token=") == false)
+        }
+
+        // Verify default visible strings contain ZERO forbidden networking jargon
+        let forbidden = [
+            "tailscale", "cloudflare", "websocket", "turn", "stun",
+            "webrtc", "sdp", "sfu", "sse", "quic", "signaling", "127.0.0.1", "localhost",
+        ]
+        let defaultStrings = [
+            sample.plainReachStatus,
+            sample.copyLinkButtonTitle,
+            LiveSurfaceShareController.loopbackRefusalCopy,
+            LiveSurfaceShareController.globalLiveCopy,
+            LiveSurfaceShareController.lanOnlyCopy,
+            "Start sharing",
+            "Copy link",
+            "Stop",
+            "Retry connection",
+        ].joined(separator: " ").lowercased()
+
+        for word in forbidden {
+            #expect(!defaultStrings.contains(word), "Forbidden jargon '\(word)' leaked onto default surface")
+        }
+
+        // Headless ImageRenderer proof for both Global Live & H1 Loopback Refusal states
+        _ = NSApplication.shared
+        let suite = "ai.xdive.tests.live-share-h1-h2.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        store.removePersistentDomain(forName: suite)
+        defer { store.removePersistentDomain(forName: suite) }
+        let state = AppState(store: store)
+
+        let loopbackCtrl = LiveSurfaceShareController.previewLoopbackRefusalSample()
+        #expect(loopbackCtrl.isLoopbackRefused == true)
+        let loopbackView = LiveSurfaceShareView(state: state, controller: loopbackCtrl, staticSnapshot: true)
+            .frame(width: 680, height: 820)
+        let renderer = ImageRenderer(content: loopbackView)
+        renderer.scale = 1
+        let cg = try #require(renderer.cgImage)
+        #expect(cg.width >= 600 && cg.height >= 700)
+    }
+
+    @MainActor
+    @Test func h3OpenDataTransportRoutesAcceptSyntheticRouteWithoutRecompilation() throws {
+        let syntheticDoc = ShareTransportsDocument(
+            schema: "trillion.share-transports.v1",
+            reachScopes: SharingPolicyRegistry.compiledFallbackTransports.reachScopes,
+            routes: [
+                ShareTransportRouteDefinition(
+                    id: "synthetic_corp_relay",
+                    priority: 5,
+                    enabled: true,
+                    reachScope: "global",
+                    kind: "enterprise_mesh",
+                    origin: "https://corp-relay.example.test",
+                    label: "Synthetic Corp Relay"
+                ),
+                ShareTransportRouteDefinition(
+                    id: "managed_goxdive_rendezvous",
+                    priority: 10,
+                    enabled: true,
+                    reachScope: "global",
+                    kind: "https_rendezvous",
+                    origin: "https://join.goxdive.com",
+                    label: "Managed global relay"
+                ),
+            ]
+        )
+        let registry = SharingPolicyRegistry(
+            schema: SharingPolicyRegistry.compiledFallbackSchema,
+            surfacePolicies: nil,
+            shareTransports: syntheticDoc
+        )
+        let controller = LiveSurfaceShareController(policyRegistry: registry)
+        #expect(controller.availableRoutes.first?.id == "synthetic_corp_relay")
+        #expect(controller.availableRoutes.first?.label == "Synthetic Corp Relay")
+
+        // Verify shared registry also loads share-transports.json with custom self-hosted route
+        let sharedIDs = SharingPolicyRegistry.shared.transportRoutes.map(\.id)
+        #expect(sharedIDs.contains("managed_goxdive_rendezvous"))
+        #expect(sharedIDs.contains("custom_self_hosted_relay"))
+    }
+
+    @MainActor
+    @Test func screenCaptureKitProducerPublishesAES256GCMFramesAndStopsCleanly() async throws {
+        let mockBackend = MockCaptureBackend()
+        let uploader = RecordingFrameUploader()
+        let producer = LiveShareFrameProducer(
+            captureBackend: mockBackend,
+            uploader: uploader,
+            fallbackCapture: { _ in MockCaptureBackend.makeSolidCGImage(width: 64, height: 48) }
+        )
+
+        let rootKey = LiveShareE2EECrypto.generateRootKey()
+        var stopCalled = false
+
+        let controller = LiveSurfaceShareController(
+            frameProducer: producer,
+            transport: { payload in
+                let op = (payload["op"] as? String) ?? ""
+                switch op {
+                case "surface_share":
+                    return [
+                        "ok": true,
+                        "room_id": "room-e2ee-live",
+                        "signal_url": "https://join.goxdive.com",
+                        "public_url": "https://join.goxdive.com/r/room-e2ee-live#t=ptok&k=\(rootKey)",
+                        "host_token": "htok_secret_host",
+                        "e2ee_key": rootKey,
+                        "reach_scope": "global",
+                        "allow_default_copy_link": true,
+                        "transport_id": "managed_goxdive_rendezvous",
+                        "surfaces": [["surface_id": "surf-main-display"]],
+                        "invites": [
+                            "link": [
+                                "token": "ptok",
+                                "acl_mode": "draw",
+                                "join_url": "https://join.goxdive.com/r/room-e2ee-live#t=ptok&k=\(rootKey)",
+                            ],
+                        ],
+                    ]
+                case "surface_stop":
+                    stopCalled = true
+                    return ["ok": true, "stopped": true, "revoked": true]
+                default:
+                    return ["ok": true]
+                }
+            }
+        )
+
+        let started = await controller.startSharing()
+        #expect(started)
+        #expect(controller.isStreamingMedia)
+        #expect(producer.isRunning)
+        #expect(mockBackend.startedDisplayCalls == 1)
+
+        // Wait up to 1.5s for async JPEG encode + AES-256-GCM encrypt + upload
+        for _ in 0..<30 {
+            if !uploader.uploads.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let firstUpload = try #require(uploader.uploads.first, "Expected at least one encrypted frame upload")
+        #expect(firstUpload.roomID == "room-e2ee-live")
+        #expect(firstUpload.surfaceID == "surf-main-display")
+        #expect(firstUpload.hostToken == "htok_secret_host")
+
+        let jsonObj = try #require(try JSONSerialization.jsonObject(with: firstUpload.payloadJSON) as? [String: Any])
+        #expect(jsonObj["encrypted"] as? Bool == true)
+        let envelope = try #require(jsonObj["envelope"] as? [String: Any])
+        #expect(envelope["alg"] as? String == "A256GCM")
+
+        // Decrypt with k_data and verify valid JPEG SOI magic bytes (0xFF 0xD8 0xFF)
+        let decryptedJPEG = try LiveShareE2EECrypto.decryptFrameEnvelope(
+            rootKeyB64Url: rootKey,
+            roomID: "room-e2ee-live",
+            envelope: envelope
+        )
+        #expect(decryptedJPEG.count > 100)
+        #expect(decryptedJPEG[0] == 0xFF && decryptedJPEG[1] == 0xD8 && decryptedJPEG[2] == 0xFF)
+
+        // Wrong key MUST fail closed
+        let wrongKey = LiveShareE2EECrypto.generateRootKey()
+        #expect(throws: LiveShareE2EEError.self) {
+            _ = try LiveShareE2EECrypto.decryptFrameEnvelope(
+                rootKeyB64Url: wrongKey,
+                roomID: "room-e2ee-live",
+                envelope: envelope
+            )
+        }
+
+        // Stop sharing tears down capture and calls surface_stop
+        let stopped = await controller.stopSharing()
+        #expect(stopped)
+        #expect(stopCalled)
+        #expect(!producer.isRunning)
+        #expect(!controller.isStreamingMedia)
+        #expect(mockBackend.stoppedCalls == 1)
+    }
+
+    @Test func producerFallsBackToCGDisplayImageWhenScreenCaptureKitUnavailable() async throws {
+        let mockBackend = MockCaptureBackend()
+        mockBackend.shouldReturnNilStream = true
+        let uploader = RecordingFrameUploader()
+        let producer = LiveShareFrameProducer(
+            captureBackend: mockBackend,
+            uploader: uploader,
+            fallbackCapture: { _ in MockCaptureBackend.makeSolidCGImage(width: 48, height: 32) }
+        )
+
+        let rootKey = LiveShareE2EECrypto.generateRootKey()
+        let target = LiveShareFrameProducer.PublishTarget(
+            signalOrigin: try #require(URL(string: "https://join.goxdive.com")),
+            roomID: "room-fallback-1",
+            surfaceID: "surf-main-display",
+            actorID: "host",
+            hostToken: "htok_fb",
+            e2eeRootKey: rootKey
+        )
+
+        let started = await producer.start(target: target)
+        #expect(started)
+        #expect(producer.usingFallbackCapture)
+
+        for _ in 0..<30 {
+            if !uploader.uploads.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(!uploader.uploads.isEmpty)
+        producer.stop()
+        #expect(!producer.isRunning)
+    }
+}

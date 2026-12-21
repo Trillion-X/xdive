@@ -1,11 +1,11 @@
 #!/bin/sh
-# Build all native arm64 Rust engines (4 tool dylibs + xdive-daemon binary & dylib)
+# Build all native arm64 Rust engines (9 tool dylibs + xdive-daemon binary & dylib)
 # with reproducible --remap-path-prefix flags (zero $HOME / build-root string leaks)
 # and @rpath install names, then optionally stage them into an .app bundle's
 # Contents/Frameworks/ and Contents/MacOS/.
 #
 # Usage:
-#   scripts/build_native_engines.sh                   build all 4 dylibs + xdive-daemon in place
+#   scripts/build_native_engines.sh                   build all 9 dylibs + xdive-daemon in place
 #   scripts/build_native_engines.sh --stage APP       build and stage into APP/Contents/{Frameworks,MacOS}
 #   scripts/build_native_engines.sh --verify-only     verify existing release artifacts have @rpath & 0 leaks
 set -eu
@@ -50,6 +50,27 @@ tools/check-an-action-before-an-ai-takes-it/do-work/rust:libaction_gate.dylib
 tools/talk-to-my-ais-by-voice/do-work/rust:libturn_router.dylib
 tools/share-cursors-between-people-and-computers/do-work/rust:libspace_layer_engine.dylib
 tools/keep-and-wake-ai-sessions-on-this-computer/do-work/rust:libwake_hearing_engine.dylib
+tools/addressed-marks/do-work/rust:libmarks_engine.dylib
+tools/capture-and-play-live-audio/do-work/rust:liblive_audio_dsp.dylib
+tools/know-who-is-in-this/do-work/rust:libspeaker_attribution.dylib
+tools/give-each-ai-a-name-and-voice/do-work/rust:libseat_assigner.dylib
+tools/actor-rows-from-ai-sessions/do-work/rust:libactor_discovery.dylib
+tools/act-on-what-any-device-sees/do-work/rust:libdevice_vision_engine.dylib
+tools/capture-the-screen/do-work/rust:libframe_diff_engine.dylib
+tools/decide-when-a-person-finished-talking/do-work/rust:libturn_detector.dylib
+tools/gate-telemetry-by-privacy/do-work/rust:libprivacy_telemetry_gate.dylib
+tools/keep-a-space-board/do-work/rust:libspace_board_engine.dylib
+tools/keep-a-step-log/do-work/rust:libstep_log_engine.dylib
+tools/operate-a-computer-screen/do-work/rust:libscreen_ops_gate.dylib
+tools/person-profile/do-work/rust:libperson_profile.dylib
+tools/read-silently-mouthed-words-from-headphone-motion/do-work/rust:libsilent_speech_engine.dylib
+tools/read-what-is-on-screen/do-work/rust:libread_what_is_on_screen.dylib
+tools/route-model-calls/do-work/rust:libmodel_router.dylib
+tools/serve-a-page-on-this-computer-with-a-token/do-work/rust:libtoken_gated_room.dylib
+tools/share-live-screens-and-surfaces/do-work/rust:libsurface_bridge_engine.dylib
+tools/show-an-ai-as-a-living-face/do-work/rust:libliving_face_catalog.dylib
+tools/stop-everything-an-ai-is-doing/do-work/rust:libstop_ai_engine.dylib
+tools/voice-local-server/do-work/rust:libvoice_local_client.dylib
 "
 
 build_one_dylib() {
@@ -138,7 +159,27 @@ if [ -n "$STAGE_APP" ]; then
     cp -f "$DAEMON_DYLIB" "$STAGE_APP/Contents/Frameworks/libxdive_daemon.dylib"
     install_name_tool -id "@rpath/libxdive_daemon.dylib" "$STAGE_APP/Contents/Frameworks/libxdive_daemon.dylib"
   fi
+  ORT_SRC="${ORT_DYLIB_PATH:-}"
+  if [ -z "$ORT_SRC" ] || [ ! -f "$ORT_SRC" ]; then
+    for cand in \
+      /opt/homebrew/lib/libonnxruntime.dylib \
+      /usr/local/lib/libonnxruntime.dylib \
+      /opt/homebrew/anaconda3/lib/python3.*/site-packages/onnxruntime/capi/libonnxruntime.*.dylib \
+      "$HOME"/.xdive/lib/libonnxruntime*.dylib
+    do
+      if [ -f "$cand" ]; then
+        ORT_SRC="$cand"
+        break
+      fi
+    done
+  fi
+  if [ -n "$ORT_SRC" ] && [ -f "$ORT_SRC" ]; then
+    cp -f "$ORT_SRC" "$STAGE_APP/Contents/Frameworks/libonnxruntime.dylib"
+    chmod u+w "$STAGE_APP/Contents/Frameworks/libonnxruntime.dylib" 2>/dev/null || true
+    install_name_tool -id "@rpath/libonnxruntime.dylib" "$STAGE_APP/Contents/Frameworks/libonnxruntime.dylib" 2>/dev/null || true
+    step "Staged libonnxruntime.dylib into $STAGE_APP/Contents/Frameworks/"
+  fi
   cp -f "$DAEMON_BIN" "$STAGE_APP/Contents/MacOS/xdive-daemon"
   chmod +x "$STAGE_APP/Contents/MacOS/xdive-daemon"
-  step "Staged 4 native engine dylibs (+ libxdive_daemon.dylib) and xdive-daemon into $STAGE_APP"
+  step "Staged 9 native engine dylibs (+ libxdive_daemon.dylib) and xdive-daemon into $STAGE_APP"
 fi

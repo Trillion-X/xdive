@@ -412,6 +412,124 @@ import XdiveCore
             #expect(FileManager.default.fileExists(atPath: url.path))
         }
     }
+
+    // MARK: - 8. Dimensional 24-Character Pack + `~/.xdive/avatar-styles/<slug>/` Auto-Discovery + Create Your Own Card
+
+    @MainActor
+    @Test func dimensionalPackHas24CharactersWithBlinkOverlayAndAutoDiscoversCustomUserPacks() throws {
+        // 1. Built-in `dimensional-studio` pack loads all 24 studio portraits + 24 blink overlay entries
+        let bundled = AvatarStyleRegistry.shared
+        let dimensional = try #require(bundled.matchingDefinition(for: .dimensionalStudio))
+        #expect(dimensional.id == "dimensional-studio")
+        #expect(dimensional.kind == .imagePack)
+        #expect(dimensional.title == "Dimensional")
+        #expect(dimensional.packAvatarURLs.count == 24)
+        #expect(dimensional.blinkOverlayURL != nil)
+
+        let manifest = try #require(ImagePackAvatarCache.shared.blinkManifest(at: dimensional.blinkOverlayURL))
+        #expect(manifest.avatars.count == 24)
+
+        // Verify direct name matching and deterministic FNV-1a spread + live blink rendering
+        let coordResolved = try #require(ImagePackAvatarRenderer.resolve(actorId: "coordinator", definition: dimensional))
+        #expect(coordResolved.characterId == "coordinator")
+        #expect(coordResolved.blinkEntry != nil)
+
+        for blinkVal in [0.0, 0.5, 1.0] {
+            let view = LivingActorAvatar(
+                actorId: "coordinator",
+                size: 40,
+                speaking: blinkVal == 0.0,
+                speechLevel: 0.65,
+                blinkOverride: blinkVal,
+                styleOverride: .dimensionalStudio,
+                definitionOverride: dimensional
+            )
+            .environment(\.livingAvatarStatic, true)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let cg = try #require(renderer.cgImage)
+            #expect(cg.width == 80 && cg.height == 80)
+        }
+
+        // 2. Open-DATA auto-discovery of `~/.xdive/avatar-styles/<slug>/` with ZERO recompile!
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xdive-custom-avatar-packs-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let liveRegistry = AvatarStyleRegistry(
+            bundle: nil,
+            userCustomPackURL: tmpRoot.appendingPathComponent("styles.json"),
+            userCustomPacksDirectoryURL: tmpRoot
+        )
+        #expect(liveRegistry.matchingDefinition(for: AvatarStylePreference(rawValue: "neon-risograph")) == nil)
+
+        // Drop a brand-new pack directory at `<tmpRoot>/neon-risograph/`
+        let packDir = tmpRoot.appendingPathComponent("neon-risograph", isDirectory: true)
+        let avatarsDir = packDir.appendingPathComponent("avatars", isDirectory: true)
+        try FileManager.default.createDirectory(at: avatarsDir, withIntermediateDirectories: true)
+
+        // Copy 3 valid PNGs from dimensional-studio into the newly dropped custom pack
+        for (idx, srcURL) in dimensional.packAvatarURLs.prefix(3).enumerated() {
+            let dst = avatarsDir.appendingPathComponent("custom-\(idx + 1).png")
+            try FileManager.default.copyItem(at: srcURL, to: dst)
+        }
+        let styleJSON = """
+        {
+          "id": "neon-risograph",
+          "name": "Neon Risograph",
+          "description": "3 zine print portraits",
+          "avatars": ["avatars/custom-1.png", "avatars/custom-2.png", "avatars/custom-3.png"]
+        }
+        """
+        try styleJSON.write(to: packDir.appendingPathComponent("style.json"), atomically: true, encoding: .utf8)
+
+        // Live reload discovers the custom pack immediately with zero recompile!
+        let reloaded = liveRegistry.reload()
+        let customPack = try #require(reloaded.first(where: { $0.id == "neon-risograph" }))
+        #expect(customPack.kind == .imagePack)
+        #expect(customPack.title == "Neon Risograph")
+        #expect(customPack.subtitle == "3 zine print portraits")
+        #expect(customPack.isUserCustomPack == true)
+        #expect(customPack.packAvatarURLs.count == 3)
+
+        // 3. Verify L082 banana-explicit "Create your own characters" prompt & copy card
+        #expect(CustomAvatarPromptCatalog.cardTitle == "Create your own characters")
+        #expect(CustomAvatarPromptCatalog.buttonTitle == "Tell my AI to create your own avatars")
+        let p = CustomAvatarPromptCatalog.prompt
+        #expect(p.contains("3 distinct"))
+        #expect(p.localizedCaseInsensitiveContains("or describe any other style you'd like"))
+        #expect(p.contains("24"))
+        #expect(p.contains("256×256"))
+        #expect(p.contains("gemini.google.com"))
+        #expect(p.contains("chatgpt.com"))
+        #expect(p.localizedCaseInsensitiveContains("or any other image generator you want to use"))
+        #expect(p.contains("~/Downloads"))
+        #expect(p.contains("\"done\""))
+        #expect(p.contains("Copy Image"))
+        #expect(p.contains("Paste"))
+        #expect(p.contains("~/.xdive/avatar-styles/<style-slug>/avatars/"))
+        #expect(p.contains("~/.xdive/avatar-styles/<style-slug>/style.json"))
+
+        // 4. Render 2x Light + Dark proof of the updated Agent avatars picker grid (including Dimensional + Create your own characters!)
+        let outDir = URL(fileURLWithPath: "/tmp/swarm170-avatar-picker-shots", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        for (scheme, filename) in [(ColorScheme.light, "agent-avatars-light.png"), (ColorScheme.dark, "agent-avatars-dark.png")] {
+            let picker = AvatarStylePickerRow(overrideSelection: .dimensionalStudio)
+                .frame(width: 540)
+                .padding(20)
+                .background(scheme == .dark ? Color(white: 0.09) : Color(white: 0.965))
+                .environment(\.colorScheme, scheme)
+                .environment(\.livingAvatarStatic, true)
+            let renderer = ImageRenderer(content: picker)
+            renderer.scale = 2
+            let cg = try #require(renderer.cgImage)
+            #expect(cg.width >= 1000 && cg.height >= 400)
+            let rep = NSBitmapImageRep(cgImage: cg)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: outDir.appendingPathComponent(filename))
+        }
+    }
 }
 
 /// Headless macOS 26 Tahoe Settings window proof showing:

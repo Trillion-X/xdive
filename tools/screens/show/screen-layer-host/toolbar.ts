@@ -10,8 +10,13 @@ import type {
   MarkStyleRecord,
   MarkToolRecord,
 } from '../../../addressed-marks/read-data/addressed-marks.ts';
+import STARTER_STICKERS_DATA from '../../../place-stickers-and-gifs-on-a-layer/read-data/sticker-catalog.json';
 import { getCurrentOverlayTheme } from './theme.ts';
-import type { ToolbarDockEdge, ToolbarPosition } from './types.ts';
+import type { PointerStyleMode, StickerCatalogEntry, ToolbarDockEdge, ToolbarPosition } from './types.ts';
+
+export const STARTER_STICKER_CATALOG: readonly StickerCatalogEntry[] = (
+  (STARTER_STICKERS_DATA as { stickers?: StickerCatalogEntry[] }).stickers ?? []
+);
 
 const STROKE_WIDTH_CHOICES = [2, 3, 6, 12] as const;
 const VIEWPORT_MARGIN = 8;
@@ -98,6 +103,18 @@ const SVG_ICON_SPECS: Record<string, readonly SvgElementSpec[]> = {
     { tag: 'line', x1: '18', y1: '6', x2: '6', y2: '18' },
     { tag: 'line', x1: '6', y1: '6', x2: '18', y2: '18' },
   ],
+  Sticker: [
+    { tag: 'path', d: 'M15.5 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z' },
+    { tag: 'path', d: 'M14 3v4a2 2 0 0 0 2 2h4' },
+    { tag: 'circle', cx: '9', cy: '11', r: '1' },
+    { tag: 'circle', cx: '14', cy: '11', r: '1' },
+    { tag: 'path', d: 'M9 15c.9 1 2 1.5 3 1.5s2.1-.5 3-1.5' },
+  ],
+  StretchyArm: [
+    { tag: 'path', d: 'M3 17c4 0 5-6 9-6h7' },
+    { tag: 'path', d: 'M16 8l3 3-3 3' },
+    { tag: 'circle', cx: '4', cy: '17', r: '1.5' },
+  ],
 };
 
 function createToolbarSvgIcon(name: string, size = 15): SVGSVGElement | null {
@@ -134,6 +151,8 @@ export interface ToolbarCallbacks {
   onPositionChange: (pos: ToolbarPosition | null, dock: ToolbarDockEdge, committed: boolean) => void;
   onUndo: () => void;
   onClearAll: () => void;
+  onDropStarterSticker?: (entry: StickerCatalogEntry) => void;
+  onTogglePointerStyle?: () => void;
   onDone: () => void;
 }
 
@@ -148,6 +167,7 @@ export interface ToolbarRenderState {
   strokeWidth: number;
   textFontFamily: string;
   textFontSize: number;
+  pointerStyle?: PointerStyleMode;
 }
 
 function createGripIcon(): SVGSVGElement {
@@ -175,12 +195,53 @@ function createGripIcon(): SVGSVGElement {
   return svg;
 }
 
+export type StickerPickerTab = 'gif' | 'meme' | 'y2k-chrome-3d' | 'unhinged-meme-stickers';
+
+interface RemoteMediaResult {
+  id: string;
+  title: string;
+  kind: string;
+  preview_url: string;
+  url: string;
+  width?: number;
+  height?: number;
+  provider?: string;
+  animated?: boolean;
+}
+
+function resolveDaemonOrigin(): string {
+  if (typeof window !== 'undefined' && window.location && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(window.location.origin)) {
+    return window.location.origin;
+  }
+  return 'http://127.0.0.1:8765';
+}
+
+export function resolveStickerAssetUrl(entry: StickerCatalogEntry): string {
+  if (entry.url && (entry.url.startsWith('http://') || entry.url.startsWith('https://'))) {
+    return entry.url;
+  }
+  if (entry.asset_url) {
+    return entry.asset_url.startsWith('/') ? `${resolveDaemonOrigin()}${entry.asset_url}` : entry.asset_url;
+  }
+  if (entry.file) {
+    return `${resolveDaemonOrigin()}/api/stickers/asset/${entry.file}`;
+  }
+  return entry.data_uri ?? '';
+}
+
 export class ScreenLayerToolbar {
   readonly root: HTMLDivElement;
   private dock: ToolbarDockEdge = 'bottom';
   private floatPos: ToolbarPosition | null = null;
   private colorPopoverOpen = false;
   private shapePopoverOpen = false;
+  private stickerPopoverOpen = false;
+  private stickerTab: StickerPickerTab = 'gif';
+  private stickerQuery = '';
+  private stickerRemoteItems: RemoteMediaResult[] = [];
+  private stickerLoading = false;
+  private stickerDebounce: ReturnType<typeof setTimeout> | null = null;
+  private stickerFetchSeq = 0;
   private draftColor: string | null = null;
   private draftColorLabel = '';
   private draftSides = 6;
@@ -263,6 +324,7 @@ export class ScreenLayerToolbar {
     if (!state.visible) {
       this.colorPopoverOpen = false;
       this.shapePopoverOpen = false;
+      this.stickerPopoverOpen = false;
       return;
     }
 
@@ -411,6 +473,159 @@ export class ScreenLayerToolbar {
       });
 
       pop.append(sidesReadout, slider, saveBtn);
+      this.root.appendChild(pop);
+    }
+
+    // Popover: 4-Tab Viral Stickers, Live Animated GIFs & Memes Picker
+    if (this.stickerPopoverOpen) {
+      const pop = document.createElement('div');
+      pop.className = 'sl-popover sl-sticker-popover';
+      pop.dataset.testid = 'starter-stickers-popover';
+
+      // 4-tab bar: GIFs | Memes | Y2K 3D | Unhinged
+      const tabsRow = document.createElement('div');
+      tabsRow.className = 'sl-sticker-tabs';
+      const tabSpecs: Array<{ id: StickerPickerTab; label: string }> = [
+        { id: 'gif', label: 'GIFs' },
+        { id: 'meme', label: 'Memes' },
+        { id: 'y2k-chrome-3d', label: 'Y2K 3D' },
+        { id: 'unhinged-meme-stickers', label: 'Unhinged' },
+      ];
+      for (const tab of tabSpecs) {
+        const tb = document.createElement('button');
+        tb.type = 'button';
+        tb.className = `sl-sticker-tab${this.stickerTab === tab.id ? ' is-active' : ''}`;
+        tb.dataset.stickerTab = tab.id;
+        tb.textContent = tab.label;
+        tb.addEventListener('click', () => {
+          this.stickerTab = tab.id;
+          if (tab.id === 'gif' || tab.id === 'meme') {
+            this.fetchRemoteStickerTab();
+          } else if (this.lastState) {
+            this.render(this.lastState);
+          }
+        });
+        tabsRow.appendChild(tb);
+      }
+      pop.appendChild(tabsRow);
+
+      // Search input
+      const searchInput = document.createElement('input');
+      searchInput.type = 'search';
+      searchInput.className = 'sl-sticker-search';
+      searchInput.placeholder = 'Search GIFs, memes, stickers...';
+      searchInput.value = this.stickerQuery;
+      searchInput.setAttribute('aria-label', 'Search GIFs, memes, stickers');
+      searchInput.addEventListener('input', () => {
+        this.stickerQuery = searchInput.value;
+        if (this.stickerDebounce) clearTimeout(this.stickerDebounce);
+        this.stickerDebounce = setTimeout(() => {
+          if (this.stickerTab === 'gif' || this.stickerTab === 'meme') {
+            this.fetchRemoteStickerTab();
+          } else if (this.lastState) {
+            this.render(this.lastState);
+          }
+        }, 250);
+      });
+      pop.appendChild(searchInput);
+
+      const gridWrap = document.createElement('div');
+      gridWrap.className = 'sl-sticker-scroll';
+      const grid = document.createElement('div');
+      grid.className = 'sl-sticker-grid';
+
+      if (this.stickerTab === 'gif' || this.stickerTab === 'meme') {
+        if (this.stickerLoading && this.stickerRemoteItems.length === 0) {
+          const loading = document.createElement('div');
+          loading.className = 'sl-sticker-hint';
+          loading.textContent = `Loading ${this.stickerTab === 'gif' ? 'animated GIFs' : 'viral memes'}...`;
+          gridWrap.appendChild(loading);
+        } else {
+          for (const item of this.stickerRemoteItems) {
+            const tile = document.createElement('button');
+            tile.type = 'button';
+            tile.className = 'sl-sticker-tile is-media';
+            tile.title = `Drop "${item.title}"`;
+            tile.setAttribute('aria-label', `Drop ${item.title}`);
+
+            const img = document.createElement('img');
+            img.className = 'sl-sticker-thumb is-media';
+            img.src = item.preview_url || item.url;
+            img.alt = item.title;
+            img.loading = 'lazy';
+            img.draggable = false;
+
+            const lbl = document.createElement('span');
+            lbl.className = 'sl-sticker-label';
+            lbl.textContent = item.title;
+
+            tile.append(img, lbl);
+            tile.addEventListener('click', () => {
+              const targetUrl = item.url || item.preview_url;
+              const entry: StickerCatalogEntry = {
+                id: item.id,
+                slug: item.id,
+                label: item.title,
+                category: item.kind,
+                media_kind: item.kind,
+                animated: Boolean(item.animated),
+                mime: item.animated ? 'image/gif' : 'image/jpeg',
+                url: targetUrl,
+                default_size: { width: 200, height: 168 },
+              };
+              this.callbacks.onDropStarterSticker?.(entry);
+              this.stickerPopoverOpen = false;
+              if (this.lastState) this.render(this.lastState);
+            });
+            grid.appendChild(tile);
+          }
+          gridWrap.appendChild(grid);
+        }
+      } else {
+        const q = this.stickerQuery.trim().toLowerCase();
+        const filtered = STARTER_STICKER_CATALOG.filter((e) => {
+          const pid = e.pack_id || e.category;
+          if (pid !== this.stickerTab) return false;
+          if (!q) return true;
+          const hay = `${e.label} ${e.slug} ${(e.tags ?? []).join(' ')}`.toLowerCase();
+          return hay.includes(q);
+        });
+        for (const entry of filtered) {
+          const tile = document.createElement('button');
+          tile.type = 'button';
+          tile.className = 'sl-sticker-tile';
+          tile.dataset.stickerId = entry.id;
+          tile.title = `Drop "${entry.label}"`;
+          tile.setAttribute('aria-label', `Drop ${entry.label}`);
+
+          const img = document.createElement('img');
+          img.className = 'sl-sticker-thumb';
+          img.src = resolveStickerAssetUrl(entry);
+          img.alt = entry.label;
+          img.loading = 'lazy';
+          img.draggable = false;
+
+          const lbl = document.createElement('span');
+          lbl.className = 'sl-sticker-label';
+          lbl.textContent = entry.label;
+
+          tile.append(img, lbl);
+          tile.addEventListener('click', () => {
+            this.callbacks.onDropStarterSticker?.(entry);
+            this.stickerPopoverOpen = false;
+            if (this.lastState) this.render(this.lastState);
+          });
+          grid.appendChild(tile);
+        }
+        gridWrap.appendChild(grid);
+      }
+      pop.appendChild(gridWrap);
+
+      const hint = document.createElement('div');
+      hint.className = 'sl-sticker-hint';
+      hint.textContent = '1-click drop · drag any .gif/.png/.webp · or press ⌘V';
+      pop.appendChild(hint);
+
       this.root.appendChild(pop);
     }
 
@@ -624,9 +839,33 @@ export class ScreenLayerToolbar {
     addColorBtn.addEventListener('click', () => {
       this.colorPopoverOpen = !this.colorPopoverOpen;
       this.shapePopoverOpen = false;
+      this.stickerPopoverOpen = false;
       if (this.lastState) this.render(this.lastState);
     });
     strip.appendChild(addColorBtn);
+
+    strip.appendChild(this.divider());
+
+    // 1-Click Viral Stickers, GIFs & Memes trigger
+    const stickerBtn = document.createElement('button');
+    stickerBtn.type = 'button';
+    stickerBtn.className = `sl-tool-btn${this.stickerPopoverOpen ? ' is-active' : ''}`;
+    stickerBtn.dataset.testid = 'open-sticker-menu';
+    stickerBtn.title = 'GIFs, Memes & Stickers (1-click drop, drag .gif/.png/.webp, or ⌘V)';
+    stickerBtn.setAttribute('aria-label', 'GIFs, Memes & Stickers');
+    const stickerSvg = createToolbarSvgIcon('Sticker');
+    if (stickerSvg) stickerBtn.appendChild(stickerSvg);
+    stickerBtn.addEventListener('click', () => {
+      this.stickerPopoverOpen = !this.stickerPopoverOpen;
+      this.colorPopoverOpen = false;
+      this.shapePopoverOpen = false;
+      if (this.stickerPopoverOpen && (this.stickerTab === 'gif' || this.stickerTab === 'meme')) {
+        this.fetchRemoteStickerTab();
+      } else if (this.lastState) {
+        this.render(this.lastState);
+      }
+    });
+    strip.appendChild(stickerBtn);
 
     pill.appendChild(strip);
 
@@ -673,6 +912,32 @@ export class ScreenLayerToolbar {
 
     this.root.appendChild(pill);
     this.applyPlacement();
+  }
+
+  private fetchRemoteStickerTab(): void {
+    const kind = this.stickerTab === 'meme' ? 'meme' : 'gif';
+    const q = this.stickerQuery.trim();
+    const seq = ++this.stickerFetchSeq;
+    this.stickerLoading = true;
+    if (this.lastState) this.render(this.lastState);
+
+    const origin = resolveDaemonOrigin();
+    const url = q
+      ? `${origin}/api/stickers/search?q=${encodeURIComponent(q)}&kind=${kind}&limit=24`
+      : `${origin}/api/stickers/trending?kind=${kind}&limit=24`;
+    fetch(url)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (seq !== this.stickerFetchSeq) return;
+        this.stickerLoading = false;
+        this.stickerRemoteItems = Array.isArray(data?.items) ? data.items : [];
+        if (this.lastState) this.render(this.lastState);
+      })
+      .catch(() => {
+        if (seq !== this.stickerFetchSeq) return;
+        this.stickerLoading = false;
+        if (this.lastState) this.render(this.lastState);
+      });
   }
 
   private divider(): HTMLSpanElement {

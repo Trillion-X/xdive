@@ -51,6 +51,18 @@
       ]
     },
     {
+      "id": "splash-local",
+      "name": "Splash Local (Apple Silicon MLX)",
+      "kind": "local",
+      "default_base_url": "http://127.0.0.1:8181/v1",
+      "api_style": "openai-compatible",
+      "requires_api_key": false,
+      "example_models": [
+        "mlx-community/Qwen4-35B-A3B-4bit",
+        "mlx-community/Qwen3-8B-4bit"
+      ]
+    },
+    {
       "id": "mlx-local",
       "name": "MLX Local",
       "kind": "local",

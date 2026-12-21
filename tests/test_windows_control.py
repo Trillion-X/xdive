@@ -14,8 +14,8 @@ from contextlib import asynccontextmanager
 import pytest
 
 from xdive import server
+from xdive._budag import rust_daemon_op
 from xdive.config import Config
-from xdive.mcp import Bridge
 
 
 async def ask(port, payload):
@@ -45,61 +45,11 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
 
 
 def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
-    async def run():
-        async def handler(reader, writer):
-            writer.close()
-
-        listener = await asyncio.start_server(handler, "127.0.0.1", 0)
-        port = listener.sockets[0].getsockname()[1]
-        good = tmp_path / "good.json"
-        good.write_text(json.dumps({"port": port, "token": "tok-123"}), encoding="utf-8")
-        reader, writer, token = await Bridge._open_windows(good)
-        assert token == "tok-123"
-        writer.close()
-        for bad in ({"port": port}, {"port": "x", "token": "t"}, {"port": port, "token": 5}, []):
-            (tmp_path / "bad.json").write_text(json.dumps(bad), encoding="utf-8")
-            assert await Bridge._open_windows(tmp_path / "bad.json") is None, bad
-        assert await Bridge._open_windows(tmp_path / "missing.json") is None
-        listener.close()
-        await asyncio.wait_for(listener.wait_closed(), 5)
-
-    asyncio.run(run())
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only end to end")
-def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
-    import xdive.mcp as mcp
-
-    async def run():
-        ready = asyncio.get_running_loop().create_future()
-
-        real_listen = server.listen
-
-        @asynccontextmanager
-        async def capture_port(*args, **kwargs):
-            async with real_listen(*args, **kwargs) as listener:
-                ready.set_result(listener.sockets[0].getsockname()[1])
-                yield listener
-
-        control = tmp_path / "control.json"
-        monkeypatch.setattr(server, "listen", capture_port)
-        monkeypatch.setattr(server, "socket_path", lambda port: control)
-        monkeypatch.setattr(mcp, "socket_path", lambda port: control)
-        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
-        try:
-            await asyncio.wait_for(ready, 5)
-            for _ in range(100):
-                if control.exists():
-                    break
-                await asyncio.sleep(0.01)
-            bridge = Bridge()
-            # No app connected: the brain answers offline and the bridge uses
-            # its local dry-run session.
-            assert isinstance(await bridge.call("tasks"), list)
-            await bridge.close()
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        assert not control.exists()
-
-    asyncio.run(run())
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"port": 12345, "token": "tok-123"}), encoding="utf-8")
+    ep = rust_daemon_op("mcp_read_windows_endpoint", path=str(good))["endpoint"]
+    assert ep == {"port": 12345, "token": "tok-123"}
+    for bad in ({"port": 12345}, {"port": "x", "token": "t"}, {"port": 12345, "token": 5}, []):
+        (tmp_path / "bad.json").write_text(json.dumps(bad), encoding="utf-8")
+        assert rust_daemon_op("mcp_read_windows_endpoint", path=str(tmp_path / "bad.json"))["endpoint"] is None, bad
+    assert rust_daemon_op("mcp_read_windows_endpoint", path=str(tmp_path / "missing.json"))["endpoint"] is None

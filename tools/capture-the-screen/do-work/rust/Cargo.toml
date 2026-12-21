@@ -1,9 +1,9 @@
 [package]
 name = "frame-diff-engine"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Sub-millisecond 30-60 Hz dual-metric frame change detector, 64-bit dHash perceptual hash, 0-1000 coordinate algebra, adaptive resolution selector, and click-retry backoff engine"
+description = "Sub-millisecond 30-60 Hz dual-metric frame change detector, 64-bit dHash perceptual hash, 0-1000 coordinate algebra, adaptive resolution selector, click-retry backoff, changed-frame ring buffer & keyframe picker, camera read source, display surface registry & DPI geometry, and cross-screen placement router"
 
 [lib]
 name = "frame_diff_engine"
@@ -15,8 +15,16 @@ name = "frame-diff-engine"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 opt-level = 3

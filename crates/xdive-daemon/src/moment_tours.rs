@@ -51,6 +51,7 @@ impl Default for AuthoringConfig {
                 "whats-new".to_string(),
                 "voice-and-gestures".to_string(),
                 "multiplayer".to_string(),
+                "tutor".to_string(),
                 "custom".to_string(),
             ],
             demo_min: 2,
@@ -71,6 +72,7 @@ impl Default for AuthoringConfig {
                 "any-of".to_string(),
                 "all-of".to_string(),
                 "target-interacted".to_string(),
+                "ax-state-changed".to_string(),
                 "answer-given".to_string(),
                 "media-watched".to_string(),
                 "timeout".to_string(),
@@ -875,7 +877,35 @@ fn validate_advance_condition(
     };
 
     match op.as_str() {
-        "tap-next" | "target-interacted" | "answer-given" => Ok(json!({ "op": op, "args": {} })),
+        "tap-next" | "answer-given" => Ok(json!({ "op": op, "args": {} })),
+        "target-interacted" => {
+            let mut out_args = Map::new();
+            for key in ["target_label", "target_role", "ax_id"] {
+                let val = clean_text(raw_args.get(key));
+                if !val.is_empty() {
+                    out_args.insert(key.to_string(), Value::String(val));
+                }
+            }
+            Ok(json!({ "op": "target-interacted", "args": Value::Object(out_args) }))
+        }
+        "ax-state-changed" => {
+            let mut out_args = Map::new();
+            for key in ["ax_id", "target_label", "target_role", "attribute"] {
+                let val = clean_text(raw_args.get(key));
+                if !val.is_empty() {
+                    out_args.insert(key.to_string(), Value::String(val));
+                }
+            }
+            if let Some(ev) = raw_args.get("expected_value").filter(|v| !v.is_null()) {
+                out_args.insert("expected_value".to_string(), ev.clone());
+            }
+            if out_args.is_empty() {
+                return Err(format!(
+                    "Step {step_id} ax-state-changed requires at least one of ax_id, target_label, or attribute"
+                ));
+            }
+            Ok(json!({ "op": "ax-state-changed", "args": Value::Object(out_args) }))
+        }
         "surface-completed" => {
             let cref = clean_text(raw_args.get("completion_ref"));
             if cref.is_empty() {
@@ -998,6 +1028,9 @@ pub fn compile_moment_tour(
     authored_by: Option<&str>,
     read_data_dir: Option<&str>,
 ) -> Result<Value, String> {
+    if is_tutor_spec(spec) {
+        return compile_tutor_tour(spec, earlier, authored_by, read_data_dir);
+    }
     let cfg = load_authoring_config(read_data_dir);
     let Some(spec_obj) = spec.as_object() else {
         return Err("tour spec must be an object".to_string());
@@ -1310,11 +1343,761 @@ pub fn compile_moment_tour(
     }))
 }
 
+// ------------------------------------------------------------------ 4. Live Private Software Tutor Preset
+
+#[derive(Clone, Debug)]
+pub struct TutorPresetConfig {
+    pub schema_version: String,
+    pub mode: String,
+    pub category: String,
+    pub id_prefix: String,
+    pub input_mode: String,
+    pub click_allowed: bool,
+    pub steal_cursor: bool,
+    pub one_step_at_a_time: bool,
+    pub max_visible_highlights: usize,
+    pub highlight_style: String,
+    pub why_note_max_sentences: usize,
+    pub why_note_max_chars: usize,
+    pub allowed_advance_ops: Vec<String>,
+    pub forbidden_advance_ops: HashSet<String>,
+    pub forbidden_input_verbs: HashSet<String>,
+    pub default_undo_shortcut: String,
+    pub wrong_click_hint_template: String,
+    pub wrong_click_named_hint_template: String,
+    pub wrong_click_hint_max_chars: usize,
+    pub system_directive: String,
+    pub output_contract: Value,
+}
+
+impl Default for TutorPresetConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: "1.0.0".to_string(),
+            mode: "tutor".to_string(),
+            category: "tutor".to_string(),
+            id_prefix: "tutor:".to_string(),
+            input_mode: "guide".to_string(),
+            click_allowed: false,
+            steal_cursor: false,
+            one_step_at_a_time: true,
+            max_visible_highlights: 1,
+            highlight_style: "circle".to_string(),
+            why_note_max_sentences: 1,
+            why_note_max_chars: 180,
+            allowed_advance_ops: vec![
+                "target-interacted".to_string(),
+                "ax-state-changed".to_string(),
+                "surface-completed".to_string(),
+                "owner-readback".to_string(),
+                "all-of".to_string(),
+                "any-of".to_string(),
+            ],
+            forbidden_advance_ops: ["timeout", "tap-next"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            forbidden_input_verbs: [
+                "click", "double", "drag", "type", "el_press", "el_type", "el_focus", "press",
+                "hold", "scroll", "open",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            default_undo_shortcut: "Cmd+Z".to_string(),
+            wrong_click_hint_template: "Undo ({undo_shortcut}) and try \"{target_label}\" instead."
+                .to_string(),
+            wrong_click_named_hint_template:
+                "Undo ({undo_shortcut}) — you clicked \"{clicked_label}\". Try \"{target_label}\" instead."
+                    .to_string(),
+            wrong_click_hint_max_chars: 160,
+            system_directive: "Act as a live private software tutor in strict guide mode (input_mode='guide', click_allowed=false, never steal the cursor). Show strictly ONE step at a time, circle ONE next control, explain why in a single plain-English sentence, and advance ONLY when the human performs the target click or AX state change. If the human clicks a different control, never act for them — show an instant 1-line undo-and-try-here hint pointing back to the target control.".to_string(),
+            output_contract: json!({
+                "kind": "walkthrough-definition",
+                "mode": "tutor",
+                "input_mode": "guide",
+                "click_allowed": false,
+                "one_step_at_a_time": true,
+                "required_fields": ["title", "steps"],
+                "step_shape": {
+                    "id": "unique slug (optional, auto-derived if omitted)",
+                    "title": "short action title",
+                    "why": "1-sentence plain-English reason this control is next",
+                    "target_control": {
+                        "label": "exact visible control label",
+                        "role": "AXButton | AXMenuItem | AXTextField | ...",
+                        "ax_id": "optional AX identifier",
+                        "bounds": "optional { x, y, width, height } for circle overlay",
+                        "highlight": "circle"
+                    },
+                    "undo_hint": "optional 1-line hint shown if the user clicks a different element",
+                    "advance_condition": "{ op: 'target-interacted', args: { target_label: '<label>', target_role: '<role>' } }"
+                }
+            }),
+        }
+    }
+}
+
+fn tutor_preset_cache() -> &'static Mutex<HashMap<String, (u128, TutorPresetConfig)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (u128, TutorPresetConfig)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn parse_tutor_preset(raw: &Value) -> TutorPresetConfig {
+    let mut cfg = TutorPresetConfig::default();
+    let Some(obj) = raw.as_object() else {
+        return cfg;
+    };
+    if let Some(s) = obj.get("schema_version").and_then(|v| v.as_str()) {
+        cfg.schema_version = s.to_string();
+    }
+    if let Some(s) = obj.get("id_prefix").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        cfg.id_prefix = s.to_string();
+    }
+    if let Some(s) = obj.get("highlight_style").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        cfg.highlight_style = s.to_string();
+    }
+    if let Some(n) = obj.get("why_note_max_sentences").and_then(|v| v.as_u64()).filter(|&n| n >= 1) {
+        cfg.why_note_max_sentences = (n as usize).min(1);
+    }
+    if let Some(n) = obj.get("why_note_max_chars").and_then(|v| v.as_u64()).filter(|&n| n >= 40) {
+        cfg.why_note_max_chars = n as usize;
+    }
+    if let Some(n) = obj.get("wrong_click_hint_max_chars").and_then(|v| v.as_u64()).filter(|&n| n >= 40) {
+        cfg.wrong_click_hint_max_chars = n as usize;
+    }
+    if let Some(s) = obj.get("default_undo_shortcut").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        cfg.default_undo_shortcut = s.to_string();
+    }
+    if let Some(s) = obj.get("wrong_click_hint_template").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        cfg.wrong_click_hint_template = s.to_string();
+    }
+    if let Some(s) = obj.get("wrong_click_named_hint_template").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        cfg.wrong_click_named_hint_template = s.to_string();
+    }
+    if let Some(s) = obj.get("system_directive").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        cfg.system_directive = s.to_string();
+    }
+    if let Some(oc) = obj.get("output_contract").filter(|v| v.is_object()) {
+        cfg.output_contract = oc.clone();
+    }
+    cfg.allowed_advance_ops = str_list(obj.get("allowed_advance_ops"), cfg.allowed_advance_ops);
+    if let Some(arr) = obj.get("forbidden_advance_ops").and_then(|v| v.as_array()) {
+        let parsed: HashSet<String> = arr.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+        if !parsed.is_empty() {
+            cfg.forbidden_advance_ops = parsed;
+        }
+    }
+    if let Some(arr) = obj.get("forbidden_input_verbs").and_then(|v| v.as_array()) {
+        let parsed: HashSet<String> = arr.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+        if !parsed.is_empty() {
+            cfg.forbidden_input_verbs = parsed;
+        }
+    }
+    // Immutable tutor safety invariants (never relax even if edited in DATA):
+    cfg.mode = "tutor".to_string();
+    cfg.category = "tutor".to_string();
+    cfg.input_mode = "guide".to_string();
+    cfg.click_allowed = false;
+    cfg.steal_cursor = false;
+    cfg.one_step_at_a_time = true;
+    cfg.max_visible_highlights = 1;
+    cfg
+}
+
+pub fn load_tutor_preset(read_data_dir: Option<&str>) -> TutorPresetConfig {
+    let Some(dir) = read_data_dir.filter(|s| !s.trim().is_empty()) else {
+        return TutorPresetConfig::default();
+    };
+    let path = Path::new(dir).join("tutor-preset.json");
+    let Ok(meta) = fs::metadata(&path) else {
+        return TutorPresetConfig::default();
+    };
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let key = path.to_string_lossy().to_string();
+    if let Ok(guard) = tutor_preset_cache().lock() {
+        if let Some((cached_mtime, cached_cfg)) = guard.get(&key) {
+            if *cached_mtime == mtime_ns {
+                return cached_cfg.clone();
+            }
+        }
+    }
+    let Ok(raw_str) = fs::read_to_string(&path) else {
+        return TutorPresetConfig::default();
+    };
+    let Ok(raw) = serde_json::from_str::<Value>(&raw_str) else {
+        return TutorPresetConfig::default();
+    };
+    let cfg = parse_tutor_preset(&raw);
+    if let Ok(mut guard) = tutor_preset_cache().lock() {
+        guard.insert(key, (mtime_ns, cfg.clone()));
+    }
+    cfg
+}
+
+pub fn tutor_preset_json(read_data_dir: Option<&str>) -> Value {
+    let p = load_tutor_preset(read_data_dir);
+    json!({
+        "schema_version": p.schema_version,
+        "mode": p.mode,
+        "category": p.category,
+        "id_prefix": p.id_prefix,
+        "input_mode": p.input_mode,
+        "click_allowed": p.click_allowed,
+        "steal_cursor": p.steal_cursor,
+        "one_step_at_a_time": p.one_step_at_a_time,
+        "max_visible_highlights": p.max_visible_highlights,
+        "highlight_style": p.highlight_style,
+        "why_note_max_sentences": p.why_note_max_sentences,
+        "why_note_max_chars": p.why_note_max_chars,
+        "allowed_advance_ops": p.allowed_advance_ops,
+        "default_undo_shortcut": p.default_undo_shortcut,
+        "wrong_click_hint_template": p.wrong_click_hint_template,
+        "system_directive": p.system_directive,
+        "output_contract": p.output_contract,
+    })
+}
+
+fn is_tutor_spec(spec: &Value) -> bool {
+    let Some(obj) = spec.as_object() else {
+        return false;
+    };
+    let mode = clean_text(obj.get("mode")).to_ascii_lowercase();
+    let preset = clean_text(obj.get("preset")).to_ascii_lowercase();
+    let category = clean_text(obj.get("category")).to_ascii_lowercase();
+    mode == "tutor" || preset == "tutor" || category == "tutor"
+}
+
+fn count_sentences(text: &str) -> usize {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut sentences = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '.' || ch == '!' || ch == '?' {
+            // Skip decimal numbers or version tokens like 2.0 / v1.5
+            let is_decimal = ch == '.'
+                && i > 0
+                && i + 1 < chars.len()
+                && chars[i - 1].is_ascii_digit()
+                && chars[i + 1].is_ascii_digit();
+            if !is_decimal {
+                let at_end = i + 1 >= chars.len();
+                let next_is_boundary =
+                    !at_end && (chars[i + 1].is_whitespace() || matches!(chars[i + 1], '"' | '\'' | ')' | ']'));
+                if at_end || next_is_boundary {
+                    sentences += 1;
+                    while i + 1 < chars.len() && matches!(chars[i + 1], '.' | '!' | '?') {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    // Text without terminal punctuation still counts as 1 sentence; text with trailing words after a terminator counts +1.
+    let ends_with_term = chars
+        .iter()
+        .rev()
+        .find(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ')' | ']'))
+        .map(|c| matches!(c, '.' | '!' | '?'))
+        .unwrap_or(false);
+    if sentences == 0 {
+        1
+    } else if !ends_with_term {
+        sentences + 1
+    } else {
+        sentences
+    }
+}
+
+fn validate_tutor_advance_condition(
+    condition: &Value,
+    step_id: &str,
+    preset: &TutorPresetConfig,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 6 {
+        return Err(format!("Tutor step {step_id} advance_condition exceeds max depth"));
+    }
+    let Some(obj) = condition.as_object() else {
+        return Err(format!("Tutor step {step_id} advance_condition must be an object"));
+    };
+    let op = clean_text(obj.get("op"));
+    if preset.forbidden_advance_ops.contains(&op) {
+        return Err(format!(
+            "Tutor step {step_id} forbids advance_condition op \"{op}\"; tutor steps advance only on user target click or AX state change"
+        ));
+    }
+    if !preset.allowed_advance_ops.iter().any(|a| a == &op) {
+        return Err(format!(
+            "Tutor step {step_id} uses disallowed tutor advance op \"{op}\"; allowed: {}",
+            preset.allowed_advance_ops.join(", ")
+        ));
+    }
+    if matches!(op.as_str(), "all-of" | "any-of") {
+        let Some(children) = obj.get("args").and_then(|a| a.get("of")).and_then(|v| v.as_array()) else {
+            return Err(format!("Tutor step {step_id} {op} requires non-empty args.of"));
+        };
+        if children.is_empty() {
+            return Err(format!("Tutor step {step_id} {op} requires non-empty args.of"));
+        }
+        for child in children {
+            validate_tutor_advance_condition(child, step_id, preset, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
+fn format_tutor_undo_hint(preset: &TutorPresetConfig, target_label: &str) -> String {
+    preset
+        .wrong_click_hint_template
+        .replace("{undo_shortcut}", &preset.default_undo_shortcut)
+        .replace("{target_label}", target_label)
+        .replace(['\n', '\r'], " ")
+        .trim()
+        .chars()
+        .take(preset.wrong_click_hint_max_chars)
+        .collect()
+}
+
+pub fn build_tutor_brief(
+    capabilities: &[Value],
+    person_profile: Option<&Value>,
+    current_context: Option<&Value>,
+    read_data_dir: Option<&str>,
+) -> Result<Value, String> {
+    let preset = load_tutor_preset(read_data_dir);
+    let mut base = build_personal_unlock_brief(
+        capabilities,
+        person_profile,
+        current_context,
+        Some(1),
+        read_data_dir,
+    )?;
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("mode".to_string(), Value::String(preset.mode.clone()));
+        obj.insert("input_mode".to_string(), Value::String(preset.input_mode.clone()));
+        obj.insert("click_allowed".to_string(), Value::Bool(false));
+        obj.insert("steal_cursor".to_string(), Value::Bool(false));
+        obj.insert("one_step_at_a_time".to_string(), Value::Bool(true));
+        obj.insert("max_visible_highlights".to_string(), json!(1));
+        obj.insert("highlight_style".to_string(), Value::String(preset.highlight_style.clone()));
+        obj.insert("why_note_max_sentences".to_string(), json!(preset.why_note_max_sentences));
+        obj.insert("system_directive".to_string(), Value::String(preset.system_directive.clone()));
+        obj.insert("output_contract".to_string(), preset.output_contract.clone());
+        obj.insert("tutor_preset".to_string(), tutor_preset_json(read_data_dir));
+        let existing_prompt = obj.get("prompt_text").and_then(|v| v.as_str()).unwrap_or("");
+        obj.insert(
+            "prompt_text".to_string(),
+            Value::String(format!(
+                "{}\n\n[TUTOR MODE RULES: input_mode=guide, click_allowed=false, one_step_at_a_time=true, circle 1 control + 1-sentence why, advance only on user target click/AX state change]\n\n{}",
+                preset.system_directive, existing_prompt
+            )),
+        );
+    }
+    Ok(base)
+}
+
+/// Compile and validate a Live Private Software Tutor walkthrough.
+/// Enforces:
+/// - `input_mode: "guide"` and `click_allowed: false` (never steals cursor)
+/// - `one_step_at_a_time: true` and strictly ONE circled `target_control` per step
+/// - 1-sentence plain-English `"why"` note per step
+/// - Advance ONLY on user target click or AX state change (no `timeout` / `tap-next` bypass)
+/// - Instant 1-line `"undo and try here"` guidance hint attached per step
+pub fn compile_tutor_tour(
+    spec: &Value,
+    earlier: Option<&Value>,
+    authored_by: Option<&str>,
+    read_data_dir: Option<&str>,
+) -> Result<Value, String> {
+    let cfg = load_authoring_config(read_data_dir);
+    let preset = load_tutor_preset(read_data_dir);
+    let Some(spec_obj) = spec.as_object() else {
+        return Err("tutor tour spec must be an object".to_string());
+    };
+    assert_no_forbidden_keys(spec, "tutor_tour", &cfg.forbidden_step_keys, 0)?;
+
+    // Hard fail-closed enforcement: tutor mode NEVER clicks or steals the cursor.
+    if spec_obj.get("click_allowed").and_then(|v| v.as_bool()) == Some(true) {
+        return Err(
+            "tutor mode strictly enforces click_allowed=false (never steals cursor)".to_string(),
+        );
+    }
+    if spec_obj.get("steal_cursor").and_then(|v| v.as_bool()) == Some(true) {
+        return Err("tutor mode strictly enforces steal_cursor=false".to_string());
+    }
+    if spec_obj.get("one_step_at_a_time").and_then(|v| v.as_bool()) == Some(false) {
+        return Err("tutor mode strictly enforces one_step_at_a_time=true".to_string());
+    }
+    let req_input_mode = clean_text(spec_obj.get("input_mode"));
+    if !req_input_mode.is_empty() && req_input_mode != "guide" {
+        return Err(format!(
+            "tutor mode requires input_mode=\"guide\", refused \"{req_input_mode}\""
+        ));
+    }
+
+    let title = clean_text(spec_obj.get("title"));
+    if title.is_empty() {
+        return Err("tutor tour requires a non-empty title".to_string());
+    }
+    if title.chars().count() > cfg.title_max_chars {
+        return Err(format!("tutor tour title exceeds {} chars", cfg.title_max_chars));
+    }
+    let summary = clean_text(spec_obj.get("summary"));
+    if summary.chars().count() > cfg.summary_max_chars {
+        return Err(format!("tutor tour summary exceeds {} chars", cfg.summary_max_chars));
+    }
+
+    let raw_steps = spec_obj
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if raw_steps.len() < cfg.steps_min || raw_steps.len() > cfg.steps_max {
+        return Err(format!(
+            "tutor tour requires between {} and {} steps",
+            cfg.steps_min, cfg.steps_max
+        ));
+    }
+
+    let raw_id = clean_text(spec_obj.get("id"));
+    let id_slug = slugify_raw(if raw_id.is_empty() { &title } else { &raw_id }, 48);
+    if id_slug.is_empty() {
+        return Err("tutor tour id or title must produce a valid slug".to_string());
+    }
+    let id = if !raw_id.is_empty() && raw_id.starts_with(&preset.id_prefix) {
+        raw_id
+    } else {
+        format!("{}{id_slug}", preset.id_prefix)
+    };
+
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut compiled_steps: Vec<Value> = Vec::with_capacity(raw_steps.len());
+    for (idx, raw_step) in raw_steps.iter().enumerate() {
+        let Some(step_obj) = raw_step.as_object() else {
+            return Err(format!("Tutor step at index {idx} must be an object"));
+        };
+        assert_no_forbidden_keys(raw_step, &format!("steps[{idx}]"), &cfg.forbidden_step_keys, 0)?;
+
+        let step_id = {
+            let explicit = clean_text(step_obj.get("id"));
+            if explicit.is_empty() {
+                format!("step-{}", idx + 1)
+            } else {
+                slugify_raw(&explicit, 64)
+            }
+        };
+        if step_id.is_empty() {
+            return Err(format!("Tutor step at index {idx} has an invalid id"));
+        }
+        if !seen_ids.insert(step_id.clone()) {
+            return Err(format!("Duplicate tutor step id \"{step_id}\" refused"));
+        }
+
+        // Refuse step-level click attempts or multi-control highlights
+        if step_obj.get("click_allowed").and_then(|v| v.as_bool()) == Some(true) {
+            return Err(format!(
+                "Tutor step {step_id} refused: click_allowed=true is forbidden in tutor mode"
+            ));
+        }
+        let step_action = clean_text(step_obj.get("action")).to_ascii_lowercase();
+        if !step_action.is_empty() && preset.forbidden_input_verbs.contains(&step_action) {
+            return Err(format!(
+                "Tutor step {step_id} refused: action \"{step_action}\" steals cursor/input; tutor mode is guide-only"
+            ));
+        }
+        if let Some(multi) = step_obj.get("target_controls").and_then(|v| v.as_array()) {
+            if multi.len() != 1 {
+                return Err(format!(
+                    "Tutor step {step_id} must highlight exactly ONE control, got {}",
+                    multi.len()
+                ));
+            }
+        }
+
+        let target_val = step_obj
+            .get("target_control")
+            .or_else(|| {
+                step_obj
+                    .get("target_controls")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+            })
+            .ok_or_else(|| {
+                format!("Tutor step {step_id} requires target_control naming the single control to circle")
+            })?;
+        let Some(target_obj) = target_val.as_object() else {
+            return Err(format!("Tutor step {step_id} target_control must be an object"));
+        };
+        let target_label = clean_text(target_obj.get("label"));
+        if target_label.is_empty() {
+            return Err(format!(
+                "Tutor step {step_id} target_control requires a non-empty label"
+            ));
+        }
+        let target_role = clean_text(target_obj.get("role"));
+        let target_ax_id = clean_text(target_obj.get("ax_id"));
+
+        let mut compiled_target = Map::new();
+        compiled_target.insert("label".to_string(), Value::String(target_label.clone()));
+        if !target_role.is_empty() {
+            compiled_target.insert("role".to_string(), Value::String(target_role.clone()));
+        }
+        if !target_ax_id.is_empty() {
+            compiled_target.insert("ax_id".to_string(), Value::String(target_ax_id.clone()));
+        }
+        if let Some(bounds) = target_obj.get("bounds").filter(|v| v.is_object()) {
+            compiled_target.insert("bounds".to_string(), bounds.clone());
+        }
+        compiled_target.insert("highlight".to_string(), Value::String(preset.highlight_style.clone()));
+        compiled_target.insert("max_highlights".to_string(), json!(1));
+
+        // 1-sentence plain-English "why" note
+        let why_raw = {
+            let w = clean_text(step_obj.get("why"));
+            if !w.is_empty() {
+                w
+            } else {
+                clean_text(step_obj.get("body"))
+            }
+        };
+        if why_raw.is_empty() {
+            return Err(format!(
+                "Tutor step {step_id} requires a 1-sentence plain-English \"why\" note"
+            ));
+        }
+        if why_raw.contains('\n') || why_raw.contains('\r') {
+            return Err(format!(
+                "Tutor step {step_id} \"why\" note must be a single line (1 sentence)"
+            ));
+        }
+        if why_raw.chars().count() > preset.why_note_max_chars {
+            return Err(format!(
+                "Tutor step {step_id} \"why\" note exceeds {} chars",
+                preset.why_note_max_chars
+            ));
+        }
+        let sc = count_sentences(&why_raw);
+        if sc > preset.why_note_max_sentences {
+            return Err(format!(
+                "Tutor step {step_id} \"why\" note must be at most {} sentence (found {sc})",
+                preset.why_note_max_sentences
+            ));
+        }
+
+        let step_title = {
+            let t = clean_text(step_obj.get("title"));
+            if !t.is_empty() {
+                t
+            } else {
+                format!("Click {target_label}")
+            }
+        };
+        if step_title.chars().count() > cfg.step_title_max_chars {
+            return Err(format!(
+                "Tutor step {step_id} title exceeds {} chars",
+                cfg.step_title_max_chars
+            ));
+        }
+
+        let undo_hint = {
+            let custom = clean_text(step_obj.get("undo_hint"));
+            if custom.is_empty() {
+                format_tutor_undo_hint(&preset, &target_label)
+            } else if custom.contains('\n') || custom.contains('\r') {
+                return Err(format!(
+                    "Tutor step {step_id} undo_hint must be a single line"
+                ));
+            } else if custom.chars().count() > preset.wrong_click_hint_max_chars {
+                return Err(format!(
+                    "Tutor step {step_id} undo_hint exceeds {} chars",
+                    preset.wrong_click_hint_max_chars
+                ));
+            } else {
+                custom
+            }
+        };
+
+        let advance_condition = match step_obj.get("advance_condition") {
+            None => {
+                let mut args = Map::new();
+                args.insert("target_label".to_string(), Value::String(target_label.clone()));
+                if !target_role.is_empty() {
+                    args.insert("target_role".to_string(), Value::String(target_role.clone()));
+                }
+                if !target_ax_id.is_empty() {
+                    args.insert("ax_id".to_string(), Value::String(target_ax_id.clone()));
+                }
+                json!({
+                    "op": "target-interacted",
+                    "args": Value::Object(args),
+                })
+            }
+            Some(raw_cond) => {
+                let validated = validate_advance_condition(raw_cond, &step_id, &cfg, 0)?;
+                validate_tutor_advance_condition(&validated, &step_id, &preset, 0)?;
+                validated
+            }
+        };
+
+        let mut compiled = Map::new();
+        compiled.insert("id".to_string(), Value::String(step_id));
+        compiled.insert("title".to_string(), Value::String(step_title));
+        compiled.insert("why".to_string(), Value::String(why_raw.clone()));
+        compiled.insert("body".to_string(), Value::String(why_raw));
+        compiled.insert("target_control".to_string(), Value::Object(compiled_target));
+        compiled.insert("undo_hint".to_string(), Value::String(undo_hint));
+        compiled.insert("undo_shortcut".to_string(), Value::String(preset.default_undo_shortcut.clone()));
+        compiled.insert("input_mode".to_string(), Value::String("guide".to_string()));
+        compiled.insert("click_allowed".to_string(), Value::Bool(false));
+        compiled.insert("one_step_at_a_time".to_string(), Value::Bool(true));
+        compiled.insert("advance_condition".to_string(), advance_condition);
+        compiled_steps.push(Value::Object(compiled));
+    }
+
+    let entry_step = match spec_obj.get("entry_step") {
+        None => compiled_steps[0]["id"].as_str().unwrap_or("").to_string(),
+        Some(v) => clean_text(Some(v)),
+    };
+    if !seen_ids.contains(&entry_step) {
+        return Err(format!(
+            "entry_step \"{entry_step}\" does not match any step id"
+        ));
+    }
+
+    let earlier_rev = earlier
+        .and_then(|e| e.get("revision"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let author = {
+        let s = clean_text(spec_obj.get("authored_by"));
+        if !s.is_empty() {
+            s
+        } else {
+            authored_by
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .unwrap_or("ai:tutor")
+                .to_string()
+        }
+    };
+
+    let mut tour = Map::new();
+    tour.insert("kind".to_string(), Value::String("walkthrough-definition".to_string()));
+    tour.insert("id".to_string(), Value::String(id.clone()));
+    tour.insert("revision".to_string(), json!(earlier_rev + 1));
+    tour.insert("mode".to_string(), Value::String("tutor".to_string()));
+    tour.insert("input_mode".to_string(), Value::String("guide".to_string()));
+    tour.insert("click_allowed".to_string(), Value::Bool(false));
+    tour.insert("steal_cursor".to_string(), Value::Bool(false));
+    tour.insert("one_step_at_a_time".to_string(), Value::Bool(true));
+    tour.insert("max_visible_highlights".to_string(), json!(1));
+    tour.insert("highlight_style".to_string(), Value::String(preset.highlight_style.clone()));
+    tour.insert("title".to_string(), Value::String(title));
+    if !summary.is_empty() {
+        tour.insert("summary".to_string(), Value::String(summary));
+    }
+    tour.insert("category".to_string(), Value::String("tutor".to_string()));
+    tour.insert("returnable".to_string(), Value::Bool(true));
+    tour.insert("escapable".to_string(), Value::Bool(true));
+    tour.insert("entry_step".to_string(), Value::String(entry_step));
+    tour.insert("steps".to_string(), Value::Array(compiled_steps));
+    tour.insert(
+        "triggers".to_string(),
+        json!([
+            {
+                "reason": "asked-by-name",
+                "on_event": { "event_kind": "walkthrough-requested", "match": { "walkthrough_id": id } }
+            },
+            {
+                "reason": "returnable-category:tutor",
+                "on_event": { "event_kind": "guide-requested", "match": { "walkthrough_id": id } }
+            }
+        ]),
+    );
+    tour.insert("authored_by".to_string(), Value::String(author));
+    tour.insert("created_at".to_string(), Value::String(now_iso_utc()));
+    tour.insert(
+        "tutor_policy".to_string(),
+        json!({
+            "input_mode": "guide",
+            "click_allowed": false,
+            "steal_cursor": false,
+            "one_step_at_a_time": true,
+            "max_visible_highlights": 1,
+            "highlight_style": preset.highlight_style,
+            "why_note_max_sentences": preset.why_note_max_sentences,
+            "default_undo_shortcut": preset.default_undo_shortcut,
+        }),
+    );
+
+    let tour_val = Value::Object(tour);
+    let serialized_len = serde_json::to_string(&tour_val).map(|s| s.len()).unwrap_or(0);
+    if serialized_len > cfg.tour_chars_max {
+        return Err(format!(
+            "Compiled tutor tour is {serialized_len} chars, exceeding max {}; split it",
+            cfg.tour_chars_max
+        ));
+    }
+
+    Ok(json!({
+        "tour": tour_val,
+        "mode": "tutor",
+        "category": "tutor",
+        "input_mode": "guide",
+        "click_allowed": false,
+        "one_step_at_a_time": true,
+        "returnable": true,
+    }))
+}
+
 // ------------------------------------------------------------------ JSON Dispatch Entry
 
 pub fn dispatch_moment_tours_op(op: &str, req: &Value) -> Option<Value> {
     let read_data_dir = req.get("read_data_dir").and_then(|v| v.as_str());
     match op {
+        "moment_tours_tutor_preset" => Some(json!({
+            "ok": true,
+            "preset": tutor_preset_json(read_data_dir),
+        })),
+        "moment_tours_tutor_brief" => {
+            let caps = if let Some(arr) = req.get("capabilities").and_then(|v| v.as_array()) {
+                arr.clone()
+            } else if let Some(td) = req.get("tools_dir").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                match discover_installed_capabilities(td) {
+                    Ok(v) => v,
+                    Err(e) => return Some(json!({ "ok": false, "error": e })),
+                }
+            } else {
+                Vec::new()
+            };
+            let person_profile = req.get("person_profile").filter(|v| !v.is_null());
+            let current_context = req.get("current_context").filter(|v| !v.is_null());
+            match build_tutor_brief(&caps, person_profile, current_context, read_data_dir) {
+                Ok(brief) => Some(json!({ "ok": true, "result": brief })),
+                Err(e) => Some(json!({ "ok": false, "error": e })),
+            }
+        }
+        "moment_tours_tutor_compile" => {
+            let spec = req.get("spec").unwrap_or(&Value::Null);
+            let earlier = req.get("earlier").filter(|v| !v.is_null());
+            let authored_by = req.get("authored_by").and_then(|v| v.as_str());
+            match compile_tutor_tour(spec, earlier, authored_by, read_data_dir) {
+                Ok(compiled) => Some(json!({ "ok": true, "result": compiled })),
+                Err(e) => Some(json!({ "ok": false, "error": e })),
+            }
+        }
         "moment_tours_discover" => {
             let tools_dir = req.get("tools_dir").and_then(|v| v.as_str()).unwrap_or("");
             match discover_installed_capabilities(tools_dir) {
@@ -1339,6 +2122,12 @@ pub fn dispatch_moment_tours_op(op: &str, req: &Value) -> Option<Value> {
             };
             let person_profile = req.get("person_profile").filter(|v| !v.is_null());
             let current_context = req.get("current_context").filter(|v| !v.is_null());
+            if is_tutor_spec(req) {
+                return match build_tutor_brief(&caps, person_profile, current_context, read_data_dir) {
+                    Ok(brief) => Some(json!({ "ok": true, "result": brief })),
+                    Err(e) => Some(json!({ "ok": false, "error": e })),
+                };
+            }
             let max_demos = req.get("max_demos").and_then(|v| v.as_u64()).map(|n| n as usize);
             match build_personal_unlock_brief(
                 &caps,
@@ -1476,5 +2265,141 @@ mod tests {
         assert_eq!(ok["returnable"], true);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tutor_preset_loads_from_read_data_and_enforces_zero_click_one_step_invariants() {
+        let rd = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/let-an-ai-write-a-guided-tour-for-the-moment/read-data");
+        let rd_str = rd.to_string_lossy().to_string();
+        let preset = load_tutor_preset(Some(&rd_str));
+        assert_eq!(preset.mode, "tutor");
+        assert_eq!(preset.input_mode, "guide");
+        assert!(!preset.click_allowed);
+        assert!(!preset.steal_cursor);
+        assert!(preset.one_step_at_a_time);
+        assert_eq!(preset.max_visible_highlights, 1);
+        assert_eq!(preset.highlight_style, "circle");
+
+        // Refuses click_allowed=true
+        let err_click = compile_tutor_tour(
+            &json!({
+                "title": "Export PDF",
+                "click_allowed": true,
+                "steps": [{
+                    "title": "Click File",
+                    "why": "Open the File menu to reach Export.",
+                    "target_control": { "label": "File", "role": "AXMenuBarItem" }
+                }]
+            }),
+            None,
+            None,
+            Some(&rd_str),
+        );
+        assert!(err_click.is_err());
+
+        // Refuses non-guide input_mode
+        let err_mode = compile_tutor_tour(
+            &json!({
+                "title": "Export PDF",
+                "input_mode": "drive",
+                "steps": [{
+                    "title": "Click File",
+                    "why": "Open the File menu to reach Export.",
+                    "target_control": { "label": "File", "role": "AXMenuBarItem" }
+                }]
+            }),
+            None,
+            None,
+            Some(&rd_str),
+        );
+        assert!(err_mode.is_err());
+
+        // Refuses multi-sentence why note
+        let err_why = compile_tutor_tour(
+            &json!({
+                "title": "Export PDF",
+                "steps": [{
+                    "title": "Click File",
+                    "why": "Open the File menu. Then pick Export.",
+                    "target_control": { "label": "File", "role": "AXMenuBarItem" }
+                }]
+            }),
+            None,
+            None,
+            Some(&rd_str),
+        );
+        assert!(err_why.is_err());
+
+        // Refuses timeout / tap-next bypass
+        let err_timeout = compile_tutor_tour(
+            &json!({
+                "title": "Export PDF",
+                "steps": [{
+                    "title": "Click File",
+                    "why": "Open the File menu to reach Export.",
+                    "target_control": { "label": "File", "role": "AXMenuBarItem" },
+                    "advance_condition": { "op": "timeout", "args": { "ms": 2000 } }
+                }]
+            }),
+            None,
+            None,
+            Some(&rd_str),
+        );
+        assert!(err_timeout.is_err());
+
+        // Valid tutor tour via compile_moment_tour(mode="tutor")
+        let compiled = compile_moment_tour(
+            &json!({
+                "mode": "tutor",
+                "title": "Learn Figma Auto Layout",
+                "steps": [
+                    {
+                        "id": "open-panel",
+                        "title": "Click Auto Layout",
+                        "why": "This turns your selected layers into a responsive stack.",
+                        "target_control": { "label": "Auto Layout", "role": "AXButton", "ax_id": "btn_auto_layout" }
+                    },
+                    {
+                        "id": "set-gap",
+                        "title": "Set Gap to 12",
+                        "why": "This keeps equal spacing between every card automatically.",
+                        "target_control": { "label": "Gap", "role": "AXTextField", "ax_id": "field_gap" },
+                        "advance_condition": {
+                            "op": "ax-state-changed",
+                            "args": { "ax_id": "field_gap", "attribute": "AXValue", "expected_value": "12" }
+                        }
+                    }
+                ]
+            }),
+            None,
+            Some("ai:tutor"),
+            Some(&rd_str),
+        )
+        .unwrap();
+
+        let tour = &compiled["tour"];
+        assert_eq!(tour["mode"], "tutor");
+        assert_eq!(tour["input_mode"], "guide");
+        assert_eq!(tour["click_allowed"], false);
+        assert_eq!(tour["one_step_at_a_time"], true);
+        assert_eq!(tour["max_visible_highlights"], 1);
+        assert_eq!(tour["steps"][0]["target_control"]["highlight"], "circle");
+        assert_eq!(
+            tour["steps"][0]["why"],
+            "This turns your selected layers into a responsive stack."
+        );
+        assert!(tour["steps"][0]["undo_hint"]
+            .as_str()
+            .unwrap()
+            .contains("Undo (Cmd+Z)"));
+        assert_eq!(
+            tour["steps"][0]["advance_condition"]["op"],
+            "target-interacted"
+        );
+        assert_eq!(
+            tour["steps"][1]["advance_condition"]["op"],
+            "ax-state-changed"
+        );
     }
 }

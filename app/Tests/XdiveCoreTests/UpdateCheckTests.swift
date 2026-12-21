@@ -135,14 +135,16 @@ import Testing
             == ["-m", "xdive.cli", "update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"])
         #expect(UpdateCheck.downloadArguments(current: "0.2.0", to: "/p/Updates").suffix(2) == ["--to", "/p/Updates"])
         let bundle = "/Applications/xdive.app"
-        let bundled = try BrainLaunch.pythonCommand(UpdateCheck.module, install: nil, bundlePath: bundle, uvCandidates: [],
-                                                    exists: { $0 == BrainLaunch.bundledPython(bundlePath: bundle) })
-        let r = UpdateCheck.Runner(command: bundled, environment: [:])
-        #expect(r.prefix == ["-I", "-B", "-u"])
-        let venv = try BrainLaunch.pythonCommand(UpdateCheck.module, install: .init(python: "/r/.venv/bin/python", root: "/r"),
-                                                 bundlePath: bundle, uvCandidates: [],
-                                                 exists: { ["/r/.venv/bin/python", "/r/pyproject.toml"].contains($0) })
-        #expect(UpdateCheck.Runner(command: venv, environment: [:]).prefix == ["-I"])
+        let legacyPy = bundle + "/Contents/Resources/brain/python/bin/python3"
+        #expect(throws: BrainLaunch.LaunchError.notInstalled) {
+            try BrainLaunch.pythonCommand(UpdateCheck.module, install: nil, bundlePath: bundle, uvCandidates: [],
+                                          exists: { $0 == legacyPy })
+        }
+        #expect(throws: BrainLaunch.LaunchError.notInstalled) {
+            try BrainLaunch.pythonCommand(UpdateCheck.module, install: .init(python: "/r/.venv/bin/python", root: "/r"),
+                                          bundlePath: bundle, uvCandidates: [],
+                                          exists: { ["/r/.venv/bin/python", "/r/pyproject.toml"].contains($0) })
+        }
     }
 
     @Test func runnerReadsJSONAndProgressFromAProcess() throws {

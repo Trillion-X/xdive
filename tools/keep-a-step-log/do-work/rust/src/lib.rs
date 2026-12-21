@@ -5,6 +5,18 @@
 //! - DATA-driven presence/heartbeat merge, dedupe, anonymous transport filter, on-call derivation,
 //!   and stale-actor GC reducer (driven by `read-data/presence-policy.json`).
 
+pub mod audit_ledger;
+pub mod claim_verifier;
+pub mod config;
+pub mod disk_budget;
+pub mod errors;
+pub mod eval_harness;
+pub mod history_timeline;
+pub mod owner_parity;
+pub mod progress_tab;
+pub mod step_check_view;
+pub mod watch;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -123,8 +135,8 @@ pub fn read_step_day(req: &ReadDayRequest) -> Result<ReadDayResponse, String> {
             let row_day = match obj.get("day").and_then(|v| v.as_str()) {
                 Some(d) if !d.is_empty() => d.to_string(),
                 _ => {
-                    if at_str.len() >= 10 {
-                        at_str[..10].to_string()
+                    if at_str.chars().count() >= 10 {
+                        at_str.chars().take(10).collect()
                     } else {
                         req.day.clone()
                     }
@@ -552,12 +564,19 @@ pub fn reduce_presence(req: &PresenceReduceRequest) -> PresenceReduceResponse {
 
 fn into_c_string(s: String) -> *mut c_char {
     CString::new(s)
-        .unwrap_or_else(|_| CString::new("{\"error\":\"nul byte in response\"}").unwrap())
+        .unwrap_or_else(|_| CString::new("{\"ok\":false,\"error\":\"nul byte in response\"}").unwrap())
         .into_raw()
 }
 
 fn json_err(msg: &str) -> *mut c_char {
-    into_c_string(serde_json::json!({ "error": msg }).to_string())
+    into_c_string(serde_json::json!({ "ok": false, "error": msg }).to_string())
+}
+
+fn ffi_catch<F: FnOnce() -> *mut c_char>(f: F) -> *mut c_char {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(ptr) => ptr,
+        Err(_) => json_err("internal_panic"),
+    }
 }
 
 unsafe fn read_c_str(ptr: *const c_char) -> Result<String, String> {
@@ -572,109 +591,273 @@ unsafe fn read_c_str(ptr: *const c_char) -> Result<String, String> {
 
 #[no_mangle]
 pub unsafe extern "C" fn step_log_append_json(req_ptr: *const c_char) -> *mut c_char {
-    let raw = match read_c_str(req_ptr) {
-        Ok(s) => s,
-        Err(e) => return json_err(&e),
-    };
-    let req: AppendStepRequest = match serde_json::from_str(&raw) {
-        Ok(r) => r,
-        Err(e) => return json_err(&format!("invalid request: {e}")),
-    };
-    match append_ndjson_value(&req.path, &req.row) {
-        Ok(bytes_written) => into_c_string(
-            serde_json::to_string(&AppendStepResponse {
-                ok: true,
-                bytes_written,
-            })
-            .unwrap_or_default(),
-        ),
-        Err(e) => json_err(&e),
-    }
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: AppendStepRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match append_ndjson_value(&req.path, &req.row) {
+            Ok(bytes_written) => into_c_string(
+                serde_json::to_string(&AppendStepResponse {
+                    ok: true,
+                    bytes_written,
+                })
+                .unwrap_or_default(),
+            ),
+            Err(e) => json_err(&e),
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn step_log_read_day_json(req_ptr: *const c_char) -> *mut c_char {
-    let raw = match read_c_str(req_ptr) {
-        Ok(s) => s,
-        Err(e) => return json_err(&e),
-    };
-    let req: ReadDayRequest = match serde_json::from_str(&raw) {
-        Ok(r) => r,
-        Err(e) => return json_err(&format!("invalid request: {e}")),
-    };
-    match read_step_day(&req) {
-        Ok(resp) => into_c_string(serde_json::to_string(&resp).unwrap_or_default()),
-        Err(e) => json_err(&e),
-    }
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: ReadDayRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match read_step_day(&req) {
+            Ok(resp) => into_c_string(serde_json::to_string(&resp).unwrap_or_default()),
+            Err(e) => json_err(&e),
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn step_log_sql_lit_json(req_ptr: *const c_char) -> *mut c_char {
-    let raw = match read_c_str(req_ptr) {
-        Ok(s) => s,
-        Err(e) => return json_err(&e),
-    };
-    let req: SqlLitRequest = match serde_json::from_str(&raw) {
-        Ok(r) => r,
-        Err(e) => return json_err(&format!("invalid request: {e}")),
-    };
-    let literal = sql_literal(&req.value);
-    into_c_string(
-        serde_json::to_string(&SqlLitResponse { ok: true, literal }).unwrap_or_default(),
-    )
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: SqlLitRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        let literal = sql_literal(&req.value);
+        into_c_string(
+            serde_json::to_string(&SqlLitResponse { ok: true, literal }).unwrap_or_default(),
+        )
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn step_log_event_append_json(req_ptr: *const c_char) -> *mut c_char {
-    let raw = match read_c_str(req_ptr) {
-        Ok(s) => s,
-        Err(e) => return json_err(&e),
-    };
-    let req: EventAppendRequest = match serde_json::from_str(&raw) {
-        Ok(r) => r,
-        Err(e) => return json_err(&format!("invalid request: {e}")),
-    };
-    match append_event(&req) {
-        Ok(resp) => into_c_string(serde_json::to_string(&resp).unwrap_or_default()),
-        Err(e) => json_err(&e),
-    }
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: EventAppendRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match append_event(&req) {
+            Ok(resp) => into_c_string(serde_json::to_string(&resp).unwrap_or_default()),
+            Err(e) => json_err(&e),
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn step_log_event_load_json(req_ptr: *const c_char) -> *mut c_char {
-    let raw = match read_c_str(req_ptr) {
-        Ok(s) => s,
-        Err(e) => return json_err(&e),
-    };
-    let req: EventLoadRequest = match serde_json::from_str(&raw) {
-        Ok(r) => r,
-        Err(e) => return json_err(&format!("invalid request: {e}")),
-    };
-    match load_events(&req) {
-        Ok(resp) => into_c_string(serde_json::to_string(&resp).unwrap_or_default()),
-        Err(e) => json_err(&e),
-    }
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: EventLoadRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        match load_events(&req) {
+            Ok(resp) => into_c_string(serde_json::to_string(&resp).unwrap_or_default()),
+            Err(e) => json_err(&e),
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn step_log_reduce_presence_json(req_ptr: *const c_char) -> *mut c_char {
-    let raw = match read_c_str(req_ptr) {
-        Ok(s) => s,
-        Err(e) => return json_err(&e),
-    };
-    let req: PresenceReduceRequest = match serde_json::from_str(&raw) {
-        Ok(r) => r,
-        Err(e) => return json_err(&format!("invalid request: {e}")),
-    };
-    let resp = reduce_presence(&req);
-    into_c_string(serde_json::to_string(&resp).unwrap_or_default())
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: PresenceReduceRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        let resp = reduce_presence(&req);
+        into_c_string(serde_json::to_string(&resp).unwrap_or_default())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_audit_op_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: audit_ledger::AuditOpRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(audit_ledger::handle_audit_op(&req).to_string())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_claim_verify_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: claim_verifier::ClaimVerifyRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(claim_verifier::handle_claim_verify(&req).to_string())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_disk_budget_op_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: disk_budget::DiskBudgetOpRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(disk_budget::handle_disk_budget_op(&req).to_string())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_eval_harness_op_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: eval_harness::EvalHarnessOpRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(eval_harness::handle_eval_harness_op(&req).to_string())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_history_timeline_op_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: history_timeline::HistoryTimelineOpRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(history_timeline::handle_history_timeline_op(&req).to_string())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_owner_parity_op_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: owner_parity::OwnerParityOpRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(owner_parity::handle_owner_parity_op(&req).to_string())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_progress_tab_op_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: progress_tab::ProgressTabOpRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(progress_tab::handle_progress_tab_op(&req).to_string())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_progress_switch_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: progress_tab::ProgressSwitchOpRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(progress_tab::handle_progress_switch_op(&req).to_string())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_step_check_op_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: step_check_view::StepCheckOpRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(step_check_view::handle_step_check_op(&req).to_string())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn step_log_watch_op_json(req_ptr: *const c_char) -> *mut c_char {
+    ffi_catch(|| {
+        let raw = match read_c_str(req_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(&e),
+        };
+        let req: watch::WatchOpRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(&format!("invalid request: {e}")),
+        };
+        into_c_string(watch::handle_watch_op(&req).to_string())
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn step_log_free_string(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        let _ = CString::from_raw(ptr);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !ptr.is_null() {
+            let _ = CString::from_raw(ptr);
+        }
+    }));
 }
 
 // ---------------------------------------------------------------------------
@@ -689,6 +872,56 @@ mod tests {
     fn load_presence_policy() -> PresencePolicy {
         let raw = include_str!("../../../read-data/presence-policy.json");
         serde_json::from_str(raw).expect("presence-policy.json parses")
+    }
+
+    #[test]
+    fn pattern_5_suite_config_loads_and_validates_all_read_data() {
+        let cfg = config::StepLogSuiteConfig::from_embedded_defaults();
+        cfg.validate().expect("embedded suite config must validate");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../read-data");
+        let from_disk = config::StepLogSuiteConfig::load_from_dir(&dir)
+            .expect("read-data directory must load and validate");
+        assert_eq!(from_disk.audit_table.target_table, "action_audit_log");
+    }
+
+    #[test]
+    fn c_abi_json_exports_round_trip_audit_claim_and_watch() {
+        unsafe {
+            let audit_req = CString::new(
+                json!({
+                    "op": "record_batch",
+                    "actions": [{
+                        "action_id": "ffi-1",
+                        "actor_id": "agent:neon",
+                        "actor_kind": "agent",
+                        "action_kind": "test",
+                        "target_resource": "crate:step-log-engine",
+                        "decision": "recorded"
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let ptr = step_log_audit_op_json(audit_req.as_ptr());
+            let out: Value = serde_json::from_str(CStr::from_ptr(ptr).to_str().unwrap()).unwrap();
+            step_log_free_string(ptr);
+            assert_eq!(out["ok"], true);
+            assert_eq!(out["rows"].as_array().unwrap().len(), 1);
+
+            let claim_req = CString::new(
+                json!({
+                    "text": "Verified src/lib.rs:10 on record:audit:1 at 2026-12-20T12:00:00Z.",
+                    "enforce": true
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let cptr = step_log_claim_verify_json(claim_req.as_ptr());
+            let cout: Value = serde_json::from_str(CStr::from_ptr(cptr).to_str().unwrap()).unwrap();
+            step_log_free_string(cptr);
+            assert_eq!(cout["ok"], true);
+            assert_eq!(cout["verdict"]["passed"], true);
+        }
     }
 
     #[test]
@@ -836,5 +1069,63 @@ mod tests {
         assert_eq!(neon["working_on"], "rust");
         assert_eq!(neon["on_call"], true);
         assert_eq!(neon["dissolving"], false);
+    }
+
+    #[test]
+    fn read_step_day_handles_multibyte_utf8_at_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("utf8-step-log.jsonl");
+        let path_str = path.to_string_lossy().to_string();
+
+        // 4-byte emoji characters make byte length >= 10 while char index 10 splits UTF-8 if byte-sliced!
+        append_ndjson_value(
+            &path_str,
+            &json!({
+                "at": "🔥2026-12-20T10:00:00Z",
+                "agent": "Neon",
+                "step": "utf8 check",
+                "outcome": "done"
+            }),
+        )
+        .unwrap();
+        append_ndjson_value(
+            &path_str,
+            &json!({
+                "at": "🚀🚀🚀",
+                "agent": "Neon",
+                "step": "short multibyte fallback day",
+                "outcome": "done"
+            }),
+        )
+        .unwrap();
+
+        let resp = read_step_day(&ReadDayRequest {
+            path: path_str,
+            day: "2026-12-20".into(),
+            default_outcome: "done".into(),
+        })
+        .unwrap();
+        // Second row has char count 3 (< 10) -> falls back to req.day without panicking on byte 10!
+        assert_eq!(resp.rows.len(), 1);
+        assert_eq!(resp.rows[0].step, "short multibyte fallback day");
+    }
+
+    #[test]
+    fn ffi_catch_handles_panic_and_null_inputs_cleanly() {
+        unsafe {
+            let ptr = ffi_catch(|| panic!("simulated step_log ffi panic"));
+            let v: Value = serde_json::from_str(CStr::from_ptr(ptr).to_str().unwrap()).unwrap();
+            step_log_free_string(ptr);
+            assert_eq!(v["ok"], false);
+            assert_eq!(v["error"], "internal_panic");
+
+            let null_ptr = step_log_read_day_json(std::ptr::null());
+            let nv: Value =
+                serde_json::from_str(CStr::from_ptr(null_ptr).to_str().unwrap()).unwrap();
+            step_log_free_string(null_ptr);
+            assert_eq!(nv["ok"], false);
+            assert_eq!(nv["error"], "null json pointer");
+            step_log_free_string(std::ptr::null_mut());
+        }
     }
 }

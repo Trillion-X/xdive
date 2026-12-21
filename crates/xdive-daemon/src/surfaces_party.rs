@@ -1,0 +1,4286 @@
+//! Native Pure-Rust WebRTC Shared-Surface, Grants, PartyRoom, Roster, and DropEnvelope Engine
+//! (`crates/xdive-daemon/src/surfaces_party.rs`).
+//!
+//! Replaces legacy Python shared-surface hooks in `xdive-daemon` with zero Python `:8767` dependency:
+//! - Shared-surface ops: `surface_share`, `surface_list`, `surface_routes`, `surface_stop`,
+//!   `surface_revoke`, `surface_publish`, `surface_join`, `surface_draw`, `share_grant`,
+//!   `share_revoke`, `share_access`, `share_list`
+//! - Party/Roster/Drop ops: `party_status`, `party_set_mode`, `party_knock`, `party_respond`,
+//!   `roster_list`, `roster_upsert`, `roster_presence`, `drop_send`, `drop_list`, `drop_ack`
+//! - Open DATA-driven global reachability ladder (`share-transports.json`), fail-closed
+//!   `classify_origin_reach_scope`, Decide-Once probe cache, zero-knowledge `#t=...&k=...` E2EE
+//!   fragment minting, and `<500 ms` `DELETE /rooms/:id` revocation loaded from
+//!   `tools/share-live-screens-and-surfaces/read-data/*.json` (plus app bundle Resources) with safe
+//!   built-in defaults. Zero closed transport enums, zero hardcoded `127.0.0.1:8765/surface-signal`.
+
+use crate::state::{now_epoch_ms, sha256_hex, DaemonError, DaemonState};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static RAND_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn random_bytes(bytes_len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; bytes_len];
+    if let Ok(mut f) = fs::File::open("/dev/urandom") {
+        if f.read_exact(&mut buf).is_ok() {
+            return buf;
+        }
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(1);
+    let mut s = (nanos as u64)
+        ^ ((nanos >> 64) as u64)
+        ^ ((std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        ^ RAND_SEQ.fetch_add(1, Ordering::Relaxed);
+    for b in &mut buf {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *b = (s >> 56) as u8;
+    }
+    buf
+}
+
+fn random_hex(bytes_len: usize) -> String {
+    hex_encode(&random_bytes(bytes_len))
+}
+
+fn base64url_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() * 4 + 2) / 3);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i] as u32;
+        let b1 = if i + 1 < bytes.len() { bytes[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < bytes.len() { bytes[i + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if i + 1 < bytes.len() {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        }
+        if i + 2 < bytes.len() {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        }
+        i += 3;
+    }
+    out
+}
+
+fn random_e2ee_root_key() -> String {
+    base64url_encode(&random_bytes(32))
+}
+
+fn build_fragment_join_url(origin: &str, room_id: &str, token: &str, e2ee_key: &str, mode: Option<&str>) -> String {
+    let base = origin.trim().trim_end_matches('/');
+    let mut url = format!("{base}/r/{room_id}#t={token}&k={e2ee_key}");
+    if let Some(m) = mode {
+        if !m.is_empty() && m != "viewer" {
+            url.push_str("&m=");
+            url.push_str(m);
+        }
+    }
+    url
+}
+
+fn append_e2ee_key_to_url(url: &str, e2ee_key: &str) -> String {
+    if e2ee_key.is_empty() {
+        return url.to_string();
+    }
+    if url.contains("#") {
+        if url.contains("&k=") || url.contains("#k=") {
+            url.to_string()
+        } else {
+            format!("{url}&k={e2ee_key}")
+        }
+    } else {
+        format!("{url}#k={e2ee_key}")
+    }
+}
+
+// ------------------------------------------------------------------ Fail-Closed Reach Scope Classifier & Decide-Once Ladder
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OriginClassification {
+    pub reach_scope: String,
+    pub allowed_for_remote: bool,
+    pub allow_default_copy_link: bool,
+    pub normalized_origin: Option<String>,
+    pub hostname: Option<String>,
+    pub protocol: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProbeOutcome {
+    pub ok: bool,
+    pub status: u16,
+    pub latency_ms: u64,
+    pub reason: String,
+}
+
+pub type ProbeFn = Arc<dyn Fn(&str, &str, u64) -> ProbeOutcome + Send + Sync>;
+
+fn classify_ipv4(ip: Ipv4Addr) -> &'static str {
+    let [a, b, _, _] = ip.octets();
+    if a == 127 || a == 0 {
+        return "loopback";
+    }
+    if a == 10
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 169 && b == 254)
+        || (a == 100 && (64..=127).contains(&b))
+    {
+        return "lan";
+    }
+    "public"
+}
+
+fn classify_ipv6(ip: Ipv6Addr) -> &'static str {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return classify_ipv4(v4);
+    }
+    if ip.is_loopback() || ip.is_unspecified() {
+        return "loopback";
+    }
+    let seg0 = ip.segments()[0];
+    if (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80 {
+        return "lan";
+    }
+    "public"
+}
+
+/// Fail-closed origin reachability classifier matching `reachability_ladder.mjs#classifyOriginReachScope`.
+pub fn classify_origin_reach_scope(input_url: &str) -> OriginClassification {
+    let trimmed = input_url.trim();
+    if trimmed.is_empty() {
+        return OriginClassification {
+            reach_scope: "invalid".to_string(),
+            allowed_for_remote: false,
+            allow_default_copy_link: false,
+            normalized_origin: None,
+            hostname: None,
+            protocol: None,
+            reason: "EMPTY_ORIGIN_URL".to_string(),
+        };
+    }
+
+    let Some((scheme_raw, rest)) = trimmed.split_once("://") else {
+        return OriginClassification {
+            reach_scope: "invalid".to_string(),
+            allowed_for_remote: false,
+            allow_default_copy_link: false,
+            normalized_origin: None,
+            hostname: None,
+            protocol: None,
+            reason: "MALFORMED_ORIGIN_URL".to_string(),
+        };
+    };
+    let scheme = scheme_raw.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return OriginClassification {
+            reach_scope: "invalid".to_string(),
+            allowed_for_remote: false,
+            allow_default_copy_link: false,
+            normalized_origin: None,
+            hostname: None,
+            protocol: Some(format!("{scheme}:")),
+            reason: "UNSUPPORTED_PROTOCOL".to_string(),
+        };
+    }
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        return OriginClassification {
+            reach_scope: "invalid".to_string(),
+            allowed_for_remote: false,
+            allow_default_copy_link: false,
+            normalized_origin: None,
+            hostname: None,
+            protocol: Some(format!("{scheme}:")),
+            reason: "MALFORMED_ORIGIN_URL".to_string(),
+        };
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let (raw_host, port_opt): (&str, Option<&str>) = if let Some(after_open) = host_port.strip_prefix('[') {
+        let Some((v6_host, after_close)) = after_open.split_once(']') else {
+            return OriginClassification {
+                reach_scope: "invalid".to_string(),
+                allowed_for_remote: false,
+                allow_default_copy_link: false,
+                normalized_origin: None,
+                hostname: None,
+                protocol: Some(format!("{scheme}:")),
+                reason: "INVALID_IPV6_HOST".to_string(),
+            };
+        };
+        let port = after_close.strip_prefix(':').filter(|p| !p.is_empty());
+        (v6_host, port)
+    } else if let Some((h, p)) = host_port.rsplit_once(':') {
+        if !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() {
+            (h, Some(p))
+        } else {
+            (host_port, None)
+        }
+    } else {
+        (host_port, None)
+    };
+
+    let host_clean = raw_host.trim().to_ascii_lowercase().trim_end_matches('.').to_string();
+    if host_clean.is_empty() {
+        return OriginClassification {
+            reach_scope: "invalid".to_string(),
+            allowed_for_remote: false,
+            allow_default_copy_link: false,
+            normalized_origin: None,
+            hostname: None,
+            protocol: Some(format!("{scheme}:")),
+            reason: "MALFORMED_ORIGIN_URL".to_string(),
+        };
+    }
+
+    let norm_host = if host_clean.contains(':') {
+        format!("[{host_clean}]")
+    } else {
+        host_clean.clone()
+    };
+    let normalized_origin = match port_opt {
+        Some("80") if scheme == "http" => format!("{scheme}://{norm_host}"),
+        Some("443") if scheme == "https" => format!("{scheme}://{norm_host}"),
+        Some(p) => format!("{scheme}://{norm_host}:{p}"),
+        None => format!("{scheme}://{norm_host}"),
+    };
+    let proto_colon = format!("{scheme}:");
+
+    if host_clean == "localhost"
+        || host_clean.ends_with(".localhost")
+        || host_clean == "0.0.0.0"
+        || host_clean == "::"
+        || host_clean == "::1"
+    {
+        return OriginClassification {
+            reach_scope: "loopback".to_string(),
+            allowed_for_remote: false,
+            allow_default_copy_link: false,
+            normalized_origin: Some(normalized_origin),
+            hostname: Some(host_clean),
+            protocol: Some(proto_colon),
+            reason: "LOOPBACK_REFUSED_FOR_REMOTE".to_string(),
+        };
+    }
+
+    if let Ok(ip4) = host_clean.parse::<Ipv4Addr>() {
+        return match classify_ipv4(ip4) {
+            "loopback" => OriginClassification {
+                reach_scope: "loopback".to_string(),
+                allowed_for_remote: false,
+                allow_default_copy_link: false,
+                normalized_origin: Some(normalized_origin),
+                hostname: Some(host_clean),
+                protocol: Some(proto_colon),
+                reason: "LOOPBACK_REFUSED_FOR_REMOTE".to_string(),
+            },
+            "lan" => OriginClassification {
+                reach_scope: "lan".to_string(),
+                allowed_for_remote: false,
+                allow_default_copy_link: true,
+                normalized_origin: Some(normalized_origin),
+                hostname: Some(host_clean),
+                protocol: Some(proto_colon),
+                reason: "LAN_ONLY_ORIGIN".to_string(),
+            },
+            _ if scheme != "https" => OriginClassification {
+                reach_scope: "insecure_public_http".to_string(),
+                allowed_for_remote: false,
+                allow_default_copy_link: false,
+                normalized_origin: Some(normalized_origin),
+                hostname: Some(host_clean),
+                protocol: Some(proto_colon),
+                reason: "PUBLIC_HTTP_TLS_REQUIRED".to_string(),
+            },
+            _ => OriginClassification {
+                reach_scope: "global".to_string(),
+                allowed_for_remote: true,
+                allow_default_copy_link: true,
+                normalized_origin: Some(normalized_origin),
+                hostname: Some(host_clean),
+                protocol: Some(proto_colon),
+                reason: "PUBLIC_HTTPS_ORIGIN".to_string(),
+            },
+        };
+    }
+
+    if host_clean.contains(':') {
+        let stripped_zone = host_clean.split('%').next().unwrap_or(&host_clean);
+        if let Ok(ip6) = stripped_zone.parse::<Ipv6Addr>() {
+            return match classify_ipv6(ip6) {
+                "loopback" => OriginClassification {
+                    reach_scope: "loopback".to_string(),
+                    allowed_for_remote: false,
+                    allow_default_copy_link: false,
+                    normalized_origin: Some(normalized_origin),
+                    hostname: Some(host_clean),
+                    protocol: Some(proto_colon),
+                    reason: "LOOPBACK_REFUSED_FOR_REMOTE".to_string(),
+                },
+                "lan" => OriginClassification {
+                    reach_scope: "lan".to_string(),
+                    allowed_for_remote: false,
+                    allow_default_copy_link: true,
+                    normalized_origin: Some(normalized_origin),
+                    hostname: Some(host_clean),
+                    protocol: Some(proto_colon),
+                    reason: "LAN_ONLY_ORIGIN".to_string(),
+                },
+                _ if scheme != "https" => OriginClassification {
+                    reach_scope: "insecure_public_http".to_string(),
+                    allowed_for_remote: false,
+                    allow_default_copy_link: false,
+                    normalized_origin: Some(normalized_origin),
+                    hostname: Some(host_clean),
+                    protocol: Some(proto_colon),
+                    reason: "PUBLIC_HTTP_TLS_REQUIRED".to_string(),
+                },
+                _ => OriginClassification {
+                    reach_scope: "global".to_string(),
+                    allowed_for_remote: true,
+                    allow_default_copy_link: true,
+                    normalized_origin: Some(normalized_origin),
+                    hostname: Some(host_clean),
+                    protocol: Some(proto_colon),
+                    reason: "PUBLIC_HTTPS_ORIGIN".to_string(),
+                },
+            };
+        }
+        return OriginClassification {
+            reach_scope: "invalid".to_string(),
+            allowed_for_remote: false,
+            allow_default_copy_link: false,
+            normalized_origin: None,
+            hostname: Some(host_clean),
+            protocol: Some(proto_colon),
+            reason: "INVALID_IPV6_HOST".to_string(),
+        };
+    }
+
+    if host_clean.ends_with(".local")
+        || host_clean.ends_with(".lan")
+        || host_clean.ends_with(".internal")
+        || host_clean.ends_with(".home.arpa")
+        || !host_clean.contains('.')
+    {
+        return OriginClassification {
+            reach_scope: "lan".to_string(),
+            allowed_for_remote: false,
+            allow_default_copy_link: true,
+            normalized_origin: Some(normalized_origin),
+            hostname: Some(host_clean),
+            protocol: Some(proto_colon),
+            reason: "LAN_LOCAL_HOSTNAME".to_string(),
+        };
+    }
+
+    if scheme != "https" {
+        return OriginClassification {
+            reach_scope: "insecure_public_http".to_string(),
+            allowed_for_remote: false,
+            allow_default_copy_link: false,
+            normalized_origin: Some(normalized_origin),
+            hostname: Some(host_clean),
+            protocol: Some(proto_colon),
+            reason: "PUBLIC_HTTP_TLS_REQUIRED".to_string(),
+        };
+    }
+
+    OriginClassification {
+        reach_scope: "global".to_string(),
+        allowed_for_remote: true,
+        allow_default_copy_link: true,
+        normalized_origin: Some(normalized_origin),
+        hostname: Some(host_clean),
+        protocol: Some(proto_colon),
+        reason: "PUBLIC_HTTPS_ORIGIN".to_string(),
+    }
+}
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn write_ephemeral_curl_config(bearer_token: Option<&str>) -> Option<TempFileGuard> {
+    let token = bearer_token.map(str::trim).filter(|s| !s.is_empty())?;
+    let path = std::env::temp_dir().join(format!(
+        "xdive-share-hdr-{}-{}.cfg",
+        std::process::id(),
+        random_hex(6)
+    ));
+    let safe = token.replace(['"', '\n', '\r'], "");
+    let cfg = format!("header = \"Authorization: Bearer {safe}\"\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            if f.write_all(cfg.as_bytes()).is_ok() {
+                return Some(TempFileGuard(path));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if fs::write(&path, cfg).is_ok() {
+            return Some(TempFileGuard(path));
+        }
+    }
+    None
+}
+
+fn http_json_request(
+    method: &str,
+    url: &str,
+    bearer_token: Option<&str>,
+    body: Option<&Value>,
+    timeout_ms: u64,
+) -> Result<(u16, Value), String> {
+    let secs = ((timeout_ms.max(400)) as f64 / 1000.0).min(15.0);
+    let secs_str = format!("{secs:.2}");
+    let _cfg_guard = write_ephemeral_curl_config(bearer_token);
+
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args([
+        "-sS",
+        "--max-redirs",
+        "0",
+        "--connect-timeout",
+        &secs_str,
+        "--max-time",
+        &secs_str,
+        "-X",
+        method,
+        "-H",
+        "Accept: application/json",
+        "-w",
+        "\n%{http_code}",
+    ]);
+    if let Some(ref guard) = _cfg_guard {
+        cmd.arg("--config").arg(&guard.0);
+    }
+    let body_bytes = if let Some(val) = body {
+        cmd.args(["-H", "Content-Type: application/json", "--data-binary", "@-"]);
+        Some(serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec()))
+    } else {
+        None
+    };
+    cmd.arg(url);
+    cmd.stdin(if body_bytes.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("spawn curl: {e}"))?;
+    if let Some(bytes) = body_bytes {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&bytes);
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("wait curl: {e}"))?;
+    if !out.status.success() && out.stdout.is_empty() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("curl exit {}", out.status)
+        } else {
+            stderr
+        });
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (raw_body, code_str) = text
+        .rsplit_once('\n')
+        .unwrap_or(("", text.trim()));
+    let status = code_str.trim().parse::<u16>().unwrap_or(0);
+    let parsed = serde_json::from_str::<Value>(raw_body.trim()).unwrap_or(Value::Null);
+    Ok((status, parsed))
+}
+
+fn default_health_probe(origin: &str, health_path: &str, timeout_ms: u64) -> ProbeOutcome {
+    let start = now_epoch_ms().max(0) as u64;
+    let target = format!("{}{}", origin.trim_end_matches('/'), health_path);
+    match http_json_request("GET", &target, None, None, timeout_ms) {
+        Ok((200, body)) => {
+            let latency_ms = (now_epoch_ms().max(0) as u64).saturating_sub(start);
+            if body.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                ProbeOutcome {
+                    ok: true,
+                    status: 200,
+                    latency_ms,
+                    reason: "OK".to_string(),
+                }
+            } else {
+                ProbeOutcome {
+                    ok: false,
+                    status: 200,
+                    latency_ms,
+                    reason: "HEALTHZ_NOT_OK".to_string(),
+                }
+            }
+        }
+        Ok((status, _)) => ProbeOutcome {
+            ok: false,
+            status,
+            latency_ms: (now_epoch_ms().max(0) as u64).saturating_sub(start),
+            reason: format!("HTTP_{status}"),
+        },
+        Err(err) => ProbeOutcome {
+            ok: false,
+            status: 0,
+            latency_ms: (now_epoch_ms().max(0) as u64).saturating_sub(start),
+            reason: err,
+        },
+    }
+}
+
+fn locate_signal_server_script(roots: &[PathBuf]) -> Option<PathBuf> {
+    let rels = [
+        "tools/share-live-screens-and-surfaces/do-work/signal_server.mjs",
+        "Contents/Resources/brain/tools/share-live-screens-and-surfaces/do-work/signal_server.mjs",
+    ];
+    for root in roots {
+        for rel in &rels {
+            let cand = root.join(rel);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for up in [
+                dir.join("../Resources/brain/tools/share-live-screens-and-surfaces/do-work/signal_server.mjs"),
+                dir.join("../../tools/share-live-screens-and-surfaces/do-work/signal_server.mjs"),
+            ] {
+                if up.is_file() {
+                    return Some(up);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn detect_local_lan_ipv4() -> Option<String> {
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                if let std::net::IpAddr::V4(v4) = addr.ip() {
+                    if classify_ipv4(v4) == "lan" {
+                        return Some(v4.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn spawn_ephemeral_signal_server(
+    roots: &[PathBuf],
+    bind_host: &str,
+    public_origin_host: Option<&str>,
+) -> Result<(Child, String), String> {
+    let script = locate_signal_server_script(roots)
+        .ok_or_else(|| "tools/share-live-screens-and-surfaces/do-work/signal_server.mjs not found".to_string())?;
+    let mut cmd = Command::new("node");
+    cmd.arg(&script)
+        .arg("--host")
+        .arg(bind_host)
+        .arg("--port")
+        .arg("0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn signal_server.mjs: {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "signal_server.mjs stdout unavailable".to_string())?;
+    let mut reader = BufReader::new(stdout);
+    let mut buf = String::new();
+    let mut depth: i32 = 0;
+    let mut started = false;
+    for _ in 0..64 {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                for ch in line.chars() {
+                    if ch == '{' {
+                        depth += 1;
+                        started = true;
+                    } else if ch == '}' {
+                        depth -= 1;
+                    }
+                }
+                buf.push_str(&line);
+                if started && depth <= 0 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let parsed: Value = serde_json::from_str(buf.trim()).map_err(|e| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("parse signal_server.mjs ready JSON: {e}")
+    })?;
+    let port = parsed
+        .pointer("/listening/port")
+        .and_then(|v| v.as_u64())
+        .filter(|&p| p > 0)
+        .ok_or_else(|| {
+            let _ = child.kill();
+            let _ = child.wait();
+            "signal_server.mjs did not report an ephemeral listening port".to_string()
+        })?;
+    let effective_host = public_origin_host
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("127.0.0.1");
+    let url = format!("http://{effective_host}:{port}");
+    Ok((child, url))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn now_iso_utc() -> String {
+    // Simple RFC 3339 UTC timestamp from epoch seconds (zero chrono dep)
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    epoch_secs_to_iso(secs)
+}
+
+fn epoch_secs_to_iso(secs: u64) -> String {
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    let h = rem / 3600;
+    let m = (rem % 3600) / 60;
+    let s = rem % 60;
+    // Civil date from days since 1970-01-01 (Howard Hinnant algorithm)
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let yr = if mo <= 2 { y + 1 } else { y };
+    format!("{yr:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
+}
+
+fn clean_target_id(raw: &str) -> String {
+    raw.trim().replace('/', ":")
+}
+
+fn share_grant_address(target_type: &str, target_id: &str) -> String {
+    let tt = target_type.trim();
+    let tid = clean_target_id(target_id);
+    format!("grant:{tt}:{tid}")
+}
+
+// ------------------------------------------------------------------ DATA Structures
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShareGrantRecord {
+    pub grant: String,
+    pub target_type: String,
+    pub target_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub principals: Vec<String>,
+    #[serde(default)]
+    pub actor_capabilities: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub until: Option<String>,
+    #[serde(default)]
+    pub link_key_digest: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishedSurface {
+    pub surface_id: String,
+    pub title: String,
+    pub kind: String,
+    pub width: f64,
+    pub height: f64,
+    pub acl_mode: String,
+    pub owner_actor: String,
+    #[serde(default)]
+    pub layer_path: String,
+    #[serde(default)]
+    pub provider_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SurfaceInvite {
+    pub actor_id: String,
+    pub acl_mode: String,
+    pub token_digest: String,
+    pub join_url: String,
+    #[serde(default)]
+    pub allowed_surfaces: Option<Vec<String>>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SharedSurfaceRoom {
+    room_id: String,
+    signal_url: String,
+    transport_id: String,
+    reach_scope: String,
+    allow_default_copy_link: bool,
+    plain_status: String,
+    host_actor: String,
+    host_token: String,
+    e2ee_key: String,
+    host_url: String,
+    public_url: Option<String>,
+    remote_backed: bool,
+    revoked: bool,
+    invites: BTreeMap<String, SurfaceInvite>,
+    surfaces: BTreeMap<String, PublishedSurface>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedReachabilityVerdict {
+    cache_key: String,
+    route_id: String,
+    route_label: String,
+    route_kind: String,
+    origin: Option<String>,
+    reach_scope: String,
+    allowed_for_remote: bool,
+    allow_default_copy_link: bool,
+    plain_status: String,
+    primary_action: String,
+    secondary_action: Option<String>,
+    decided_at_ms: u64,
+    expires_at_ms: u64,
+    available_routes: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedGrantsFile {
+    records: BTreeMap<String, ShareGrantRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct PersistedPartyFile {
+    schema_version: String,
+    rooms: BTreeMap<String, Value>,
+    knocks: BTreeMap<String, Value>,
+    roster: BTreeMap<String, Value>,
+    grants: BTreeMap<String, Value>,
+    sessions: BTreeMap<String, BTreeMap<String, Value>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct PersistedDropsFile {
+    schema_version: String,
+    drops: Vec<Value>,
+    refusals: Vec<Value>,
+}
+
+struct SurfacesPartyInner {
+    room: Option<SharedSurfaceRoom>,
+    local_signal_child: Option<Child>,
+    grants: BTreeMap<String, ShareGrantRecord>,
+    party: PersistedPartyFile,
+    drops: PersistedDropsFile,
+    grants_path: PathBuf,
+    party_path: PathBuf,
+    drops_path: PathBuf,
+    discovery_roots: Vec<PathBuf>,
+    share_transports: Value,
+    surface_policies: Value,
+    party_policies: Value,
+    drop_channels: Value,
+    reachability_cache: Option<CachedReachabilityVerdict>,
+    total_probes_executed: u64,
+    probe_override: Option<ProbeFn>,
+}
+
+impl Drop for SurfacesPartyInner {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.local_signal_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub struct SurfacesPartyStore {
+    inner: Mutex<SurfacesPartyInner>,
+}
+
+impl SurfacesPartyStore {
+    pub fn new(data_dir: &Path, discovery_roots: &[PathBuf]) -> Self {
+        let grants_path = data_dir.join("share-grants.json");
+        let party_path = data_dir.join("party-state.json");
+        let drops_path = data_dir.join("drops-state.json");
+
+        let share_transports =
+            load_read_data_json(discovery_roots, "share-transports.json").unwrap_or_else(default_share_transports);
+        let surface_policies =
+            load_read_data_json(discovery_roots, "surface-policies.json").unwrap_or_else(default_surface_policies);
+        let party_policies =
+            load_read_data_json(discovery_roots, "party-policies.json").unwrap_or_else(default_party_policies);
+        let drop_channels =
+            load_read_data_json(discovery_roots, "drop-channels.json").unwrap_or_else(default_drop_channels);
+
+        let grants = fs::read_to_string(&grants_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<PersistedGrantsFile>(&s).ok())
+            .map(|f| f.records)
+            .unwrap_or_default();
+
+        let party = fs::read_to_string(&party_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<PersistedPartyFile>(&s).ok())
+            .unwrap_or_else(|| PersistedPartyFile {
+                schema_version: "party-state-v1".to_string(),
+                ..Default::default()
+            });
+
+        let drops = fs::read_to_string(&drops_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<PersistedDropsFile>(&s).ok())
+            .unwrap_or_else(|| PersistedDropsFile {
+                schema_version: "drops-state-v1".to_string(),
+                ..Default::default()
+            });
+
+        Self {
+            inner: Mutex::new(SurfacesPartyInner {
+                room: None,
+                local_signal_child: None,
+                grants,
+                party,
+                drops,
+                grants_path,
+                party_path,
+                drops_path,
+                discovery_roots: discovery_roots.to_vec(),
+                share_transports,
+                surface_policies,
+                party_policies,
+                drop_channels,
+                reachability_cache: None,
+                total_probes_executed: 0,
+                probe_override: None,
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_test_transports_and_probe(
+        data_dir: &Path,
+        discovery_roots: &[PathBuf],
+        share_transports: Value,
+        probe: ProbeFn,
+    ) -> Self {
+        let store = Self::new(data_dir, discovery_roots);
+        if let Ok(mut g) = store.inner.lock() {
+            g.share_transports = share_transports;
+            g.probe_override = Some(probe);
+            g.reachability_cache = None;
+        }
+        store
+    }
+
+    // ------------------------------------------------------------------ Shared Surface & Share Ops
+
+    pub fn dispatch_surface_op(
+        &self,
+        state: &DaemonState,
+        op: &str,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        match op {
+            "surface_share" => self.op_surface_share(state, req),
+            "surface_list" => self.op_surface_list(req),
+            "surface_routes" => self.op_surface_routes(req),
+            "surface_stop" | "surface_revoke" => self.op_surface_stop(),
+            "surface_publish" => self.op_surface_publish(state, req),
+            "surface_join" => self.op_surface_join(req),
+            "surface_draw" => self.op_surface_draw(state, req, client),
+            "share_grant" => self.op_share_grant(req),
+            "share_revoke" => self.op_share_revoke(req),
+            "share_access" => self.op_share_access(req),
+            "share_list" => self.op_share_list(),
+            _ => Err(DaemonError::BadRequest(format!("unknown surface op: {op}"))),
+        }
+    }
+
+    fn resolve_reachability(
+        &self,
+        preferred_route_id: Option<&str>,
+        custom_origin: Option<&str>,
+        force_probe: bool,
+    ) -> Result<(CachedReachabilityVerdict, bool, u64), DaemonError> {
+        let now_ms = now_epoch_ms().max(0) as u64;
+        let cache_key = format!(
+            "route={}|custom={}",
+            preferred_route_id.unwrap_or(""),
+            custom_origin.unwrap_or("")
+        );
+
+        let (transports, probe_fn) = {
+            let g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+            if !force_probe {
+                if let Some(ref cached) = g.reachability_cache {
+                    if cached.cache_key == cache_key && now_ms < cached.expires_at_ms {
+                        return Ok((cached.clone(), true, g.total_probes_executed));
+                    }
+                }
+            }
+            (g.share_transports.clone(), g.probe_override.clone())
+        };
+
+        let policy = transports.get("probe_policy");
+        let ttl_ms = policy
+            .and_then(|p| p.get("decide_once_cache_ttl_ms"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(300_000);
+        let timeout_ms = policy
+            .and_then(|p| p.get("probe_timeout_ms"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1_800);
+        let health_path = policy
+            .and_then(|p| p.get("health_path"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("/healthz");
+
+        let mut routes: Vec<Value> = transports
+            .get("routes")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| {
+                r.get("id").and_then(|v| v.as_str()).is_some()
+                    && r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true)
+                    && !r
+                        .get("auto_select_only_on_promotion")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+            })
+            .collect();
+        routes.sort_by_key(|r| r.get("priority").and_then(|v| v.as_i64()).unwrap_or(999));
+
+        if let Some(pref) = preferred_route_id.map(str::trim).filter(|s| !s.is_empty() && *s != "auto") {
+            routes.sort_by_key(|r| {
+                if r.get("id").and_then(|v| v.as_str()) == Some(pref) {
+                    (0, r.get("priority").and_then(|v| v.as_i64()).unwrap_or(999))
+                } else {
+                    (1, r.get("priority").and_then(|v| v.as_i64()).unwrap_or(999))
+                }
+            });
+        }
+
+        struct EvalRoute {
+            route: Value,
+            classification: OriginClassification,
+            effective_scope: String,
+        }
+
+        let evaluated: Vec<EvalRoute> = routes
+            .into_iter()
+            .map(|route| {
+                let editable = route
+                    .get("user_editable_origin")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let env_val = route
+                    .get("origin_env")
+                    .and_then(|v| v.as_str())
+                    .and_then(|k| std::env::var(k).ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let raw_origin = if editable {
+                    custom_origin
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .or(env_val)
+                        .or_else(|| route.get("origin").and_then(|v| v.as_str()).map(String::from))
+                } else {
+                    env_val.or_else(|| route.get("origin").and_then(|v| v.as_str()).map(String::from))
+                };
+
+                let classification = match raw_origin {
+                    Some(ref u) => classify_origin_reach_scope(u),
+                    None => {
+                        let conf_scope = route
+                            .get("reach_scope")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unconfigured");
+                        OriginClassification {
+                            reach_scope: if conf_scope == "loopback" {
+                                "loopback".to_string()
+                            } else {
+                                "unconfigured".to_string()
+                            },
+                            allowed_for_remote: false,
+                            allow_default_copy_link: false,
+                            normalized_origin: None,
+                            hostname: None,
+                            protocol: None,
+                            reason: "NO_ORIGIN_CONFIGURED".to_string(),
+                        }
+                    }
+                };
+                let effective_scope = classification.reach_scope.clone();
+                EvalRoute {
+                    route,
+                    classification,
+                    effective_scope,
+                }
+            })
+            .collect();
+
+        let mut probes_run: u64 = 0;
+        let mut probe_map: BTreeMap<String, ProbeOutcome> = BTreeMap::new();
+        let mut run_probe = |route_id: &str, origin: &str| -> ProbeOutcome {
+            probes_run += 1;
+            let outcome = match probe_fn {
+                Some(ref f) => f(origin, health_path, timeout_ms),
+                None => default_health_probe(origin, health_path, timeout_ms),
+            };
+            probe_map.insert(route_id.to_string(), outcome.clone());
+            outcome
+        };
+
+        let mut winner_idx: Option<usize> = None;
+
+        // 1. Check global HTTPS candidates in priority order (preferred route first)
+        for (idx, item) in evaluated.iter().enumerate() {
+            if item.effective_scope == "global" {
+                if let Some(ref origin) = item.classification.normalized_origin {
+                    let rid = item.route.get("id").and_then(|v| v.as_str()).unwrap_or("route");
+                    let out = run_probe(rid, origin);
+                    if out.ok {
+                        winner_idx = Some(idx);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 2. If no global route answered, check configured LAN candidates
+        if winner_idx.is_none() {
+            for (idx, item) in evaluated.iter().enumerate() {
+                if item.effective_scope == "lan" {
+                    if let Some(ref origin) = item.classification.normalized_origin {
+                        let rid = item.route.get("id").and_then(|v| v.as_str()).unwrap_or("route");
+                        let out = run_probe(rid, origin);
+                        if out.ok {
+                            winner_idx = Some(idx);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let (route_id, route_label, route_kind, origin, reach_scope, allow_default_copy_link) =
+            if let Some(idx) = winner_idx {
+                let item = &evaluated[idx];
+                let rid = item
+                    .route
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("custom")
+                    .to_string();
+                let rlabel = item
+                    .route
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&rid)
+                    .to_string();
+                let rkind = item
+                    .route
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("custom")
+                    .to_string();
+                let route_allow = item
+                    .route
+                    .get("allow_default_copy_link")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let scope_allow = transports
+                    .pointer(&format!("/reach_scopes/{}/allow_default_copy_link", item.effective_scope))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(item.effective_scope != "loopback");
+                let allow_copy = item.effective_scope != "loopback"
+                    && route_allow
+                    && scope_allow
+                    && item.classification.allow_default_copy_link;
+                (
+                    rid,
+                    rlabel,
+                    rkind,
+                    item.classification.normalized_origin.clone(),
+                    item.effective_scope.clone(),
+                    allow_copy,
+                )
+            } else {
+                // H1 Hard Loopback Refusal fallback
+                (
+                    "loopback_this_mac_only".to_string(),
+                    "This Mac only".to_string(),
+                    "loopback_only".to_string(),
+                    None,
+                    "loopback".to_string(),
+                    false,
+                )
+            };
+
+        let scope_meta = transports
+            .pointer(&format!("/reach_scopes/{reach_scope}"))
+            .or_else(|| transports.pointer("/reach_scopes/loopback"));
+        let plain_status = scope_meta
+            .and_then(|s| s.get("plain_status"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(if reach_scope == "global" {
+                "Live • Anyone with link can join"
+            } else if reach_scope == "lan" {
+                "Same Wi-Fi only — teammates outside your network cannot open this link"
+            } else {
+                "This Mac only — connect internet relay to share remotely"
+            })
+            .to_string();
+        let primary_action = scope_meta
+            .and_then(|s| s.get("primary_action"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(if reach_scope == "global" {
+                "Copy link"
+            } else if reach_scope == "lan" {
+                "Copy Wi-Fi link"
+            } else {
+                "Retry connection"
+            })
+            .to_string();
+        let secondary_action = scope_meta
+            .and_then(|s| s.get("secondary_action").or_else(|| s.get("secondary_opt_in_action")))
+            .and_then(|v| v.as_str())
+            .map(String::from);
+
+        let available_routes: Vec<Value> = evaluated
+            .iter()
+            .map(|item| {
+                let rid = item.route.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                json!({
+                    "id": rid,
+                    "label": item.route.get("label").and_then(|v| v.as_str()).unwrap_or(rid),
+                    "description": item.route.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+                    "kind": item.route.get("kind").and_then(|v| v.as_str()).unwrap_or("custom"),
+                    "priority": item.route.get("priority").and_then(|v| v.as_i64()).unwrap_or(999),
+                    "configured_reach_scope": item.route.get("reach_scope").and_then(|v| v.as_str()).unwrap_or("global"),
+                    "effective_reach_scope": item.effective_scope,
+                    "origin": item.classification.normalized_origin,
+                    "user_editable_origin": item.route.get("user_editable_origin").and_then(|v| v.as_bool()).unwrap_or(false),
+                    "default_visible": item.route.get("default_visible").and_then(|v| v.as_bool()).unwrap_or(false),
+                    "probe": probe_map.get(rid).map(|p| serde_json::to_value(p).unwrap_or(Value::Null)).unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+
+        let verdict = CachedReachabilityVerdict {
+            cache_key,
+            route_id,
+            route_label,
+            route_kind,
+            origin,
+            reach_scope: reach_scope.clone(),
+            allowed_for_remote: reach_scope == "global",
+            allow_default_copy_link,
+            plain_status,
+            primary_action,
+            secondary_action,
+            decided_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(ttl_ms),
+            available_routes,
+        };
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        g.total_probes_executed = g.total_probes_executed.saturating_add(probes_run);
+        g.reachability_cache = Some(verdict.clone());
+        Ok((verdict, false, g.total_probes_executed))
+    }
+
+    fn op_surface_routes(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let preferred_route_id = req
+            .get("preferred_route_id")
+            .or_else(|| req.get("route_id"))
+            .and_then(|v| v.as_str());
+        let custom_origin = req.get("custom_origin").and_then(|v| v.as_str());
+        let force_probe = req
+            .get("force_probe")
+            .or_else(|| req.get("retry_connection"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let (verdict, from_cache, total_probes) =
+            self.resolve_reachability(preferred_route_id, custom_origin, force_probe)?;
+
+        Ok(json!({
+            "ok": true,
+            "transport_id": verdict.route_id,
+            "route_id": verdict.route_id,
+            "route_label": verdict.route_label,
+            "route_kind": verdict.route_kind,
+            "origin": verdict.origin,
+            "reach_scope": verdict.reach_scope,
+            "allowed_for_remote": verdict.allowed_for_remote,
+            "allow_default_copy_link": verdict.allow_default_copy_link,
+            "plain_status": verdict.plain_status,
+            "primary_action": verdict.primary_action,
+            "secondary_action": verdict.secondary_action,
+            "from_cache": from_cache,
+            "decided_at_ms": verdict.decided_at_ms,
+            "expires_at_ms": verdict.expires_at_ms,
+            "total_probes_executed": total_probes,
+            "available_routes": verdict.available_routes,
+        }))
+    }
+
+    fn op_surface_share(
+        &self,
+        _state: &DaemonState,
+        req: &Map<String, Value>,
+    ) -> Result<Value, DaemonError> {
+        let host_actor = req
+            .get("host_actor")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("host")
+            .to_string();
+        let peer_actor = req
+            .get("peer_actor")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("peer")
+            .to_string();
+        let peer_acl = req
+            .get("peer_acl")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("draw")
+            .to_string();
+
+        let requested_room_id = req
+            .get("room_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        let preferred_route_id = req
+            .get("preferred_route_id")
+            .or_else(|| req.get("route_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "auto");
+        let custom_origin = req
+            .get("custom_origin")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let explicit_signal_url = req
+            .get("signal_url")
+            .or_else(|| req.get("public_url"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let force_probe = req
+            .get("force_probe")
+            .or_else(|| req.get("retry_connection"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let spawn_local_requested = req
+            .get("spawn_local_signal")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || matches!(
+                preferred_route_id,
+                Some("lan_local_network") | Some("loopback_this_mac_only")
+            );
+
+        // Tear down any previous spawned local signal server before starting a fresh share
+        let discovery_roots = {
+            let mut g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+            if let Some(mut old_child) = g.local_signal_child.take() {
+                let _ = old_child.kill();
+                let _ = old_child.wait();
+            }
+            g.discovery_roots.clone()
+        };
+
+        let (verdict, _, _) =
+            self.resolve_reachability(preferred_route_id, custom_origin, force_probe)?;
+
+        let mut spawned_child: Option<Child> = None;
+        let (mut signal_origin, mut transport_id, mut reach_scope, mut allow_default_copy_link, mut plain_status) =
+            if let Some(explicit) = explicit_signal_url {
+                let cls = classify_origin_reach_scope(&explicit);
+                let scope = cls.reach_scope.clone();
+                let allow_copy = scope != "loopback" && cls.allow_default_copy_link;
+                let status_str = match scope.as_str() {
+                    "global" => "Live • Anyone with link can join".to_string(),
+                    "lan" => "Same Wi-Fi only — teammates outside your network cannot open this link".to_string(),
+                    _ => "This Mac only — connect internet relay to share remotely".to_string(),
+                };
+                (
+                    cls.normalized_origin.unwrap_or(explicit),
+                    if scope == "global" {
+                        "custom_self_hosted_relay".to_string()
+                    } else if scope == "lan" {
+                        "lan_local_network".to_string()
+                    } else {
+                        "loopback_this_mac_only".to_string()
+                    },
+                    if scope == "global" || scope == "lan" {
+                        scope
+                    } else {
+                        "loopback".to_string()
+                    },
+                    allow_copy,
+                    status_str,
+                )
+            } else if let Some(ref origin) = verdict.origin {
+                (
+                    origin.clone(),
+                    verdict.route_id.clone(),
+                    verdict.reach_scope.clone(),
+                    verdict.allow_default_copy_link,
+                    verdict.plain_status.clone(),
+                )
+            } else if spawn_local_requested {
+                let is_lan = preferred_route_id == Some("lan_local_network");
+                let lan_ip = if is_lan { detect_local_lan_ipv4() } else { None };
+                let (bind_host, pub_host, scope, allow_copy, tid, status_str) =
+                    if let Some(ref ip) = lan_ip {
+                        (
+                            "0.0.0.0",
+                            Some(ip.as_str()),
+                            "lan".to_string(),
+                            true,
+                            "lan_local_network".to_string(),
+                            "Same Wi-Fi only — teammates outside your network cannot open this link"
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            "127.0.0.1",
+                            Some("127.0.0.1"),
+                            "loopback".to_string(),
+                            false,
+                            "loopback_this_mac_only".to_string(),
+                            "This Mac only — connect internet relay to share remotely".to_string(),
+                        )
+                    };
+                match spawn_ephemeral_signal_server(&discovery_roots, bind_host, pub_host) {
+                    Ok((child, local_url)) => {
+                        spawned_child = Some(child);
+                        (local_url, tid, scope, allow_copy, status_str)
+                    }
+                    Err(_) => (
+                        String::new(),
+                        "loopback_this_mac_only".to_string(),
+                        "loopback".to_string(),
+                        false,
+                        "This Mac only — connect internet relay to share remotely".to_string(),
+                    ),
+                }
+            } else {
+                // H1 Hard Loopback Refusal — NEVER fabricate 127.0.0.1:8765/surface-signal!
+                (
+                    String::new(),
+                    verdict.route_id.clone(),
+                    "loopback".to_string(),
+                    false,
+                    "This Mac only — connect internet relay to share remotely".to_string(),
+                )
+            };
+
+        // Zero-knowledge 256-bit E2EE root key minted locally — NEVER transmitted to any signaling server!
+        let e2ee_key = random_e2ee_root_key();
+        let mut room_id = requested_room_id.unwrap_or_else(|| format!("room_{}", random_hex(6)));
+        let mut host_token = format!("htok_{}", random_hex(16));
+        let mut peer_token = format!("ptok_{}", random_hex(16));
+        let mut remote_backed = false;
+        let mut host_url = String::new();
+        let mut peer_join_url = String::new();
+
+        // Mint room against the real resolved signaling server (HTTPS relay or spawned ephemeral signal_server.mjs)
+        if !signal_origin.is_empty() {
+            let create_url = format!("{}/rooms", signal_origin.trim_end_matches('/'));
+            let create_body = json!({
+                "room_id": room_id,
+                "host_actor": host_actor,
+                "host_actor_kind": "person",
+                "signaling_origin": signal_origin,
+                "invites": [{
+                    "actor_id": peer_actor,
+                    "acl_mode": peer_acl,
+                }],
+            });
+            if let Ok((status, resp)) = http_json_request("POST", &create_url, None, Some(&create_body), 4_000) {
+                if (200..300).contains(&status) {
+                    remote_backed = true;
+                    if let Some(rid) = resp.get("room_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        room_id = rid.to_string();
+                    }
+                    if let Some(ht) = resp.get("host_token").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        host_token = ht.to_string();
+                    }
+                    if let Some(pt) = resp
+                        .pointer(&format!("/invites/{peer_actor}/token"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        peer_token = pt.to_string();
+                    }
+                    let server_host_url = resp
+                        .get("host_url")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|u| append_e2ee_key_to_url(u, &e2ee_key))
+                        .unwrap_or_else(|| {
+                            build_fragment_join_url(&signal_origin, &room_id, &host_token, &e2ee_key, Some("host"))
+                        });
+                    let server_peer_url = resp
+                        .pointer(&format!("/invites/{peer_actor}/join_url"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|u| append_e2ee_key_to_url(u, &e2ee_key))
+                        .unwrap_or_else(|| {
+                            build_fragment_join_url(&signal_origin, &room_id, &peer_token, &e2ee_key, None)
+                        });
+                    host_url = server_host_url;
+                    peer_join_url = server_peer_url;
+                } else {
+                    // Fail-closed: if configured global relay failed to mint, refuse global status (H1)
+                    signal_origin.clear();
+                    transport_id = "loopback_this_mac_only".to_string();
+                    reach_scope = "loopback".to_string();
+                    allow_default_copy_link = false;
+                    plain_status = "This Mac only — connect internet relay to share remotely".to_string();
+                }
+            } else {
+                signal_origin.clear();
+                transport_id = "loopback_this_mac_only".to_string();
+                reach_scope = "loopback".to_string();
+                allow_default_copy_link = false;
+                plain_status = "This Mac only — connect internet relay to share remotely".to_string();
+            }
+        }
+
+        if host_url.is_empty() {
+            if !signal_origin.is_empty() {
+                host_url = build_fragment_join_url(&signal_origin, &room_id, &host_token, &e2ee_key, Some("host"));
+                peer_join_url = build_fragment_join_url(&signal_origin, &room_id, &peer_token, &e2ee_key, None);
+            } else {
+                // Offline loopback refusal: zero 127.0.0.1:8765/surface-signal sham, zero public_url!
+                peer_join_url = format!("xdive-local://this-mac-only/r/{room_id}#t={peer_token}&k={e2ee_key}");
+            }
+        }
+
+        let public_url: Option<String> = if allow_default_copy_link && !signal_origin.is_empty() {
+            Some(peer_join_url.clone())
+        } else {
+            None
+        };
+
+        let ts = now_iso_utc();
+
+        // Publish initial surfaces to remote signaling relay if remote_backed
+        let mut surfaces_to_publish_remote: Vec<Value> = Vec::new();
+        let (published, share_res, webrtc_cfg) = {
+            let mut g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+            g.local_signal_child = spawned_child;
+
+            let mut invites = BTreeMap::new();
+            invites.insert(
+                peer_actor.clone(),
+                SurfaceInvite {
+                    actor_id: peer_actor.clone(),
+                    acl_mode: peer_acl.clone(),
+                    token_digest: format!("sha256:{}", sha256_hex(peer_token.as_bytes())),
+                    join_url: peer_join_url.clone(),
+                    allowed_surfaces: None,
+                    created_at: ts.clone(),
+                },
+            );
+
+            g.room = Some(SharedSurfaceRoom {
+                room_id: room_id.clone(),
+                signal_url: signal_origin.clone(),
+                transport_id: transport_id.clone(),
+                reach_scope: reach_scope.clone(),
+                allow_default_copy_link,
+                plain_status: plain_status.clone(),
+                host_actor: host_actor.clone(),
+                host_token: host_token.clone(),
+                e2ee_key: e2ee_key.clone(),
+                host_url: host_url.clone(),
+                public_url: public_url.clone(),
+                remote_backed,
+                revoked: false,
+                invites,
+                surfaces: BTreeMap::new(),
+            });
+
+            let mut published = Vec::new();
+            if let Some(arr) = req.get("surfaces").and_then(|v| v.as_array()) {
+                for s in arr {
+                    if let Some(obj) = s.as_object() {
+                        let surf = publish_surface_locked(&mut g, obj)?;
+                        let val = serde_json::to_value(&surf).unwrap_or(Value::Null);
+                        surfaces_to_publish_remote.push(val.clone());
+                        published.push(val);
+                    }
+                }
+            }
+
+            let target_type = req
+                .get("target_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("surface-room");
+            let caps = req
+                .get("capabilities")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_else(|| resolve_preset_caps(&g.surface_policies, &peer_acl));
+            let title = req
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| format!("Shared surface {room_id}"));
+            let until = req.get("until").and_then(|v| v.as_str()).map(String::from);
+
+            let share_res = upsert_grant_locked(
+                &mut g,
+                target_type,
+                &room_id,
+                &[peer_actor.clone()],
+                &[],
+                Some(&peer_acl),
+                Some(&caps),
+                None,
+                Some(&title),
+                until.as_deref(),
+                false,
+            );
+            let webrtc_cfg = g.surface_policies.get("webrtc").cloned().unwrap_or(Value::Null);
+            (published, share_res, webrtc_cfg)
+        };
+
+        if remote_backed && !signal_origin.is_empty() {
+            let surf_endpoint = format!("{}/rooms/{room_id}/surfaces", signal_origin.trim_end_matches('/'));
+            for surf_val in &surfaces_to_publish_remote {
+                let _ = http_json_request("POST", &surf_endpoint, Some(&host_token), Some(surf_val), 3_000);
+            }
+        }
+
+        let mut invites_json = Map::new();
+        invites_json.insert(
+            peer_actor,
+            json!({
+                "token": peer_token,
+                "acl_mode": peer_acl,
+                "join_url": peer_join_url,
+            }),
+        );
+
+        Ok(json!({
+            "ok": true,
+            "room_id": room_id,
+            "signal_url": signal_origin,
+            "public_url": public_url,
+            "transport_id": transport_id,
+            "route_id": transport_id,
+            "reach_scope": reach_scope,
+            "allow_default_copy_link": allow_default_copy_link,
+            "plain_status": plain_status,
+            "revoked": false,
+            "remote_backed": remote_backed,
+            "host_actor": host_actor,
+            "host_token": host_token,
+            "e2ee_key": e2ee_key,
+            "host_url": host_url,
+            "invites": Value::Object(invites_json),
+            "surfaces": published,
+            "available_routes": verdict.available_routes,
+            "grant": share_res["grant"],
+            "share": share_res,
+            "webrtc": webrtc_cfg,
+        }))
+    }
+
+    fn op_surface_list(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let preferred_route_id = req
+            .get("preferred_route_id")
+            .or_else(|| req.get("route_id"))
+            .and_then(|v| v.as_str());
+        let custom_origin = req.get("custom_origin").and_then(|v| v.as_str());
+        let force_probe = req
+            .get("force_probe")
+            .or_else(|| req.get("retry_connection"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        // Decide-Once reachability read (cached; probes at most once until TTL expiry or explicit invalidation)
+        let (verdict, from_cache, total_probes) =
+            self.resolve_reachability(preferred_route_id, custom_origin, force_probe)?;
+
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let grants = list_grants_locked(&g);
+        let Some(ref room) = g.room else {
+            return Ok(json!({
+                "active": false,
+                "room_id": Value::Null,
+                "signal_url": "",
+                "public_url": Value::Null,
+                "transport_id": verdict.route_id,
+                "route_id": verdict.route_id,
+                "reach_scope": verdict.reach_scope,
+                "allow_default_copy_link": verdict.allow_default_copy_link,
+                "plain_status": verdict.plain_status,
+                "revoked": false,
+                "from_cache": from_cache,
+                "total_probes_executed": total_probes,
+                "available_routes": verdict.available_routes,
+                "surfaces": [],
+                "invites": {},
+                "grants": grants,
+            }));
+        };
+        let mut invites_out = Map::new();
+        for (k, v) in &room.invites {
+            invites_out.insert(
+                k.clone(),
+                json!({
+                    "acl_mode": v.acl_mode,
+                    "join_url": v.join_url,
+                }),
+            );
+        }
+        let surfaces_out: Vec<Value> = room
+            .surfaces
+            .values()
+            .map(|s| {
+                json!({
+                    "surface_id": s.surface_id,
+                    "title": s.title,
+                    "kind": s.kind,
+                    "width": s.width,
+                    "height": s.height,
+                    "acl_mode": s.acl_mode,
+                    "owner_actor": s.owner_actor,
+                    "layer_path": s.layer_path,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "active": !room.revoked,
+            "room_id": room.room_id,
+            "signal_url": room.signal_url,
+            "public_url": room.public_url,
+            "transport_id": room.transport_id,
+            "route_id": room.transport_id,
+            "reach_scope": room.reach_scope,
+            "allow_default_copy_link": room.allow_default_copy_link,
+            "plain_status": room.plain_status,
+            "revoked": room.revoked,
+            "remote_backed": room.remote_backed,
+            "host_url": room.host_url,
+            "host_token": room.host_token,
+            "e2ee_key": room.e2ee_key,
+            "from_cache": from_cache,
+            "total_probes_executed": total_probes,
+            "available_routes": verdict.available_routes,
+            "invites": Value::Object(invites_out),
+            "surfaces": surfaces_out,
+            "grants": grants,
+        }))
+    }
+
+    fn op_surface_stop(&self) -> Result<Value, DaemonError> {
+        let (stopped_room, spawned_child) = {
+            let mut g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+            let child = g.local_signal_child.take();
+            let taken = if let Some(room) = g.room.take() {
+                let grant_addr = share_grant_address("surface-room", &room.room_id);
+                if let Some(rec) = g.grants.get_mut(&grant_addr) {
+                    rec.active = false;
+                    rec.updated_at = now_iso_utc();
+                }
+                save_grants_locked(&g);
+                Some(room)
+            } else {
+                None
+            };
+            (taken, child)
+        };
+
+        let mut relay_revoked = false;
+        let mut relay_status: Option<u16> = None;
+        let mut room_id_out: Value = Value::Null;
+
+        if let Some(room) = stopped_room {
+            room_id_out = Value::String(room.room_id.clone());
+            // Gate H7: Call DELETE /rooms/:id on the active signaling relay (<500 ms) so future joins get 410 Gone
+            if room.remote_backed && !room.signal_url.is_empty() {
+                let del_url = format!("{}/rooms/{}", room.signal_url.trim_end_matches('/'), room.room_id);
+                if let Ok((status, _)) =
+                    http_json_request("DELETE", &del_url, Some(&room.host_token), None, 2_000)
+                {
+                    relay_status = Some(status);
+                    relay_revoked = status == 200 || status == 410;
+                }
+            }
+            if let Some(mut child) = spawned_child {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Ok(json!({
+                "ok": true,
+                "stopped": true,
+                "revoked": true,
+                "room_id": room_id_out,
+                "relay_revoked": relay_revoked,
+                "relay_status": relay_status,
+            }));
+        }
+
+        if let Some(mut child) = spawned_child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        Ok(json!({
+            "ok": true,
+            "stopped": false,
+            "revoked": false,
+            "room_id": room_id_out,
+            "relay_revoked": false,
+            "relay_status": Value::Null,
+        }))
+    }
+
+    fn op_surface_publish(
+        &self,
+        state: &DaemonState,
+        req: &Map<String, Value>,
+    ) -> Result<Value, DaemonError> {
+        let (surf, remote_pub) = {
+            let mut g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+            let surf = publish_surface_locked(&mut g, req)?;
+            let remote_info = g.room.as_ref().and_then(|r| {
+                if r.remote_backed && !r.signal_url.is_empty() {
+                    Some((r.signal_url.clone(), r.room_id.clone(), r.host_token.clone()))
+                } else {
+                    None
+                }
+            });
+            (surf, remote_info)
+        };
+        let surf_val = serde_json::to_value(&surf).unwrap_or(Value::Null);
+        if let Some((origin, room_id, host_token)) = remote_pub {
+            let endpoint = format!("{}/rooms/{room_id}/surfaces", origin.trim_end_matches('/'));
+            let _ = http_json_request("POST", &endpoint, Some(&host_token), Some(&surf_val), 3_000);
+        }
+        // Register the surface's layer in DaemonState's space-layer hierarchy so layer filters see it.
+        let mut layer_req = Map::new();
+        layer_req.insert("path".to_string(), Value::String(surf.layer_path.clone()));
+        layer_req.insert("name".to_string(), Value::String(surf.title.clone()));
+        let _ = state.mutate_layers(&layer_req, "create");
+
+        Ok(surf_val)
+    }
+
+    fn op_surface_join(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let actor_id = req
+            .get("actor_id")
+            .or_else(|| req.get("peer_actor"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("surface_join requires actor_id".to_string()))?
+            .to_string();
+        let acl_mode = req
+            .get("acl_mode")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("draw")
+            .to_string();
+        let allowed_surfaces = req.get("allowed_surfaces").and_then(|v| v.as_array()).map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect::<Vec<_>>()
+        });
+        let ttl_seconds = req.get("ttl_seconds").and_then(|v| v.as_u64());
+
+        let (room_id, signal_url, host_token, e2ee_key, remote_backed, reach_scope, allow_default_copy_link) = {
+            let g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+            match g.room.as_ref() {
+                Some(r) => (
+                    r.room_id.clone(),
+                    r.signal_url.clone(),
+                    r.host_token.clone(),
+                    r.e2ee_key.clone(),
+                    r.remote_backed,
+                    r.reach_scope.clone(),
+                    r.allow_default_copy_link,
+                ),
+                None => {
+                    return Err(DaemonError::BadRequest(
+                        "no active shared surface room; call surface_share first".to_string(),
+                    ));
+                }
+            }
+        };
+
+        let mut token = format!("ptok_{}", random_hex(16));
+        let mut join_url = if !signal_url.is_empty() {
+            build_fragment_join_url(&signal_url, &room_id, &token, &e2ee_key, None)
+        } else {
+            format!("xdive-local://this-mac-only/r/{room_id}#t={token}&k={e2ee_key}")
+        };
+
+        if remote_backed && !signal_url.is_empty() {
+            let invite_url = format!("{}/rooms/{room_id}/invite", signal_url.trim_end_matches('/'));
+            let mut invite_body = Map::new();
+            invite_body.insert("actor_id".to_string(), Value::String(actor_id.clone()));
+            invite_body.insert("acl_mode".to_string(), Value::String(acl_mode.clone()));
+            if let Some(ref allowed) = allowed_surfaces {
+                invite_body.insert(
+                    "allowed_surfaces".to_string(),
+                    Value::Array(allowed.iter().cloned().map(Value::String).collect()),
+                );
+            }
+            if let Some(ttl) = ttl_seconds {
+                invite_body.insert("ttl_seconds".to_string(), Value::Number(ttl.into()));
+            }
+            if let Ok((status, resp)) = http_json_request(
+                "POST",
+                &invite_url,
+                Some(&host_token),
+                Some(&Value::Object(invite_body)),
+                3_000,
+            ) {
+                if (200..300).contains(&status) {
+                    if let Some(t) = resp.get("token").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        token = t.to_string();
+                    }
+                    join_url = resp
+                        .get("join_url")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|u| append_e2ee_key_to_url(u, &e2ee_key))
+                        .unwrap_or_else(|| {
+                            build_fragment_join_url(&signal_url, &room_id, &token, &e2ee_key, None)
+                        });
+                }
+            }
+        }
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let invite = SurfaceInvite {
+            actor_id: actor_id.clone(),
+            acl_mode: acl_mode.clone(),
+            token_digest: format!("sha256:{}", sha256_hex(token.as_bytes())),
+            join_url: join_url.clone(),
+            allowed_surfaces,
+            created_at: now_iso_utc(),
+        };
+        if let Some(ref mut r) = g.room {
+            r.invites.insert(actor_id.clone(), invite);
+        }
+
+        let target_type = req
+            .get("target_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("surface-room");
+        let caps = req
+            .get("capabilities")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| resolve_preset_caps(&g.surface_policies, &acl_mode));
+        let until = req.get("until").and_then(|v| v.as_str());
+        let grant_res = upsert_grant_locked(
+            &mut g,
+            target_type,
+            &room_id,
+            &[actor_id.clone()],
+            &[],
+            Some(&acl_mode),
+            Some(&caps),
+            None,
+            None,
+            until,
+            false,
+        );
+
+        Ok(json!({
+            "ok": true,
+            "room_id": room_id,
+            "actor_id": actor_id,
+            "acl_mode": acl_mode,
+            "token": token,
+            "join_url": join_url,
+            "reach_scope": reach_scope,
+            "allow_default_copy_link": allow_default_copy_link,
+            "grant": grant_res["grant"],
+        }))
+    }
+
+    fn op_surface_draw(
+        &self,
+        state: &DaemonState,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let actor_id = req
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .or(client)
+            .unwrap_or("peer")
+            .to_string();
+        let acl_mode = req
+            .get("acl_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("draw")
+            .to_ascii_lowercase();
+        let is_owner = req.get("is_owner").and_then(|v| v.as_bool()).unwrap_or(false);
+        let draw_kind = req
+            .get("draw_kind")
+            .or_else(|| req.get("kind"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("circle")
+            .to_ascii_lowercase();
+
+        let (surface, room_id, can_draw, can_cursor) = {
+            let g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+            let Some(ref room) = g.room else {
+                return Err(DaemonError::BadRequest(
+                    "no active shared surface room; call surface_share first".to_string(),
+                ));
+            };
+
+            let acl_row = g
+                .surface_policies
+                .get("acl_modes")
+                .and_then(|m| m.get(&acl_mode));
+            let can_draw = is_owner
+                || acl_row
+                    .and_then(|r| r.get("can_draw_own_layer"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            let can_cursor = is_owner
+                || acl_row
+                    .and_then(|r| r.get("can_send_cursor"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+
+            let sid = req
+                .get("surface_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let surf = match sid {
+                Some(id) => room.surfaces.get(id).cloned(),
+                None => room.surfaces.values().next().cloned(),
+            };
+            let Some(surf) = surf else {
+                return Err(DaemonError::BadRequest(
+                    "surface_draw requires a published surface_id".to_string(),
+                ));
+            };
+            (surf, room.room_id.clone(), can_draw, can_cursor)
+        };
+
+        // Fail-closed ACL check
+        if draw_kind == "cursor" {
+            if !can_cursor {
+                return Err(DaemonError::Forbidden(format!(
+                    "acl_mode '{acl_mode}' does not permit cursor projection"
+                )));
+            }
+        } else if !can_draw {
+            return Err(DaemonError::Forbidden(format!(
+                "acl_mode '{acl_mode}' does not permit drawing on surface '{}'",
+                surface.surface_id
+            )));
+        }
+
+        // Pixel-locked normalized (u, v) -> surface pixel (x, y) mapping
+        let u = req
+            .get("u")
+            .or_else(|| req.get("x_norm"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.5)
+            .clamp(0.0, 1.0);
+        let v = req
+            .get("v")
+            .or_else(|| req.get("y_norm"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.5)
+            .clamp(0.0, 1.0);
+        let px = req
+            .get("x")
+            .and_then(|val| val.as_f64())
+            .unwrap_or_else(|| (u * surface.width).round());
+        let py = req
+            .get("y")
+            .and_then(|val| val.as_f64())
+            .unwrap_or_else(|| (v * surface.height).round());
+
+        let mut draw_lines: Vec<String> = Vec::new();
+        match draw_kind.as_str() {
+            "circle" => {
+                let r = req.get("radius").and_then(|v| v.as_f64()).unwrap_or(28.0);
+                draw_lines.push(format!("circle {} {} {}", px as i64, py as i64, r as i64));
+            }
+            "box" | "rect" => {
+                let w = req.get("width").and_then(|v| v.as_f64()).unwrap_or(120.0);
+                let h = req.get("height").and_then(|v| v.as_f64()).unwrap_or(80.0);
+                draw_lines.push(format!(
+                    "box {} {} {} {}",
+                    px as i64, py as i64, w as i64, h as i64
+                ));
+            }
+            "arrow" => {
+                let u2 = req.get("u2").and_then(|v| v.as_f64()).unwrap_or((u + 0.1).min(1.0));
+                let v2 = req.get("v2").and_then(|v| v.as_f64()).unwrap_or((v + 0.1).min(1.0));
+                let x2 = req.get("x2").and_then(|v| v.as_f64()).unwrap_or((u2 * surface.width).round());
+                let y2 = req.get("y2").and_then(|v| v.as_f64()).unwrap_or((v2 * surface.height).round());
+                draw_lines.push(format!(
+                    "arrow {} {} {} {}",
+                    px as i64, py as i64, x2 as i64, y2 as i64
+                ));
+            }
+            "label" | "text" => {
+                let text = req
+                    .get("text")
+                    .or_else(|| req.get("label"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("note")
+                    .replace('"', "\\\"");
+                draw_lines.push(format!("label {} {} \"{text}\"", px as i64, py as i64));
+            }
+            "clear" => {
+                draw_lines.push("clear".to_string());
+            }
+            _ => {
+                draw_lines.push(format!("mark {} {}", px as i64, py as i64));
+            }
+        }
+
+        // Dispatch onto connected `/v1/session` if live
+        let mut dispatched_act = false;
+        if !draw_lines.is_empty() && state.computer_rpc().has_active_session() {
+            let mut act_req = Map::new();
+            act_req.insert(
+                "lines".to_string(),
+                Value::Array(draw_lines.iter().cloned().map(Value::String).collect()),
+            );
+            act_req.insert("by".to_string(), Value::String(actor_id.clone()));
+            if state.computer_rpc().op_act(state, &act_req).is_ok() {
+                dispatched_act = true;
+            }
+        }
+
+        Ok(json!({
+            "ok": true,
+            "room_id": room_id,
+            "surface_id": surface.surface_id,
+            "actor_id": actor_id,
+            "acl_mode": acl_mode,
+            "kind": draw_kind,
+            "layer_path": format!("/surfaces/{}/{}", surface.surface_id, actor_id),
+            "pixel_coords": { "x": px, "y": py, "u": u, "v": v },
+            "draw_lines": draw_lines,
+            "dispatched_act": dispatched_act,
+        }))
+    }
+
+    fn op_share_grant(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let target_type = req
+            .get("target_type")
+            .or_else(|| req.get("scope"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("screen")
+            .to_string();
+        let target_id = req
+            .get("target_id")
+            .or_else(|| req.get("surface_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| g.room.as_ref().map(|r| r.room_id.clone()))
+            .unwrap_or_else(|| "primary".to_string());
+
+        let mut actor_ids: Vec<String> = req
+            .get("actor_ids")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if actor_ids.is_empty() {
+            if let Some(single) = req
+                .get("actor_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                actor_ids.push(single.to_string());
+            }
+        }
+        let group_ids: Vec<String> = req
+            .get("group_ids")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let preset = req.get("preset").and_then(|v| v.as_str());
+        let capabilities = req.get("capabilities").and_then(|v| v.as_array()).map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect::<Vec<_>>()
+        });
+        let actor_caps = req
+            .get("actor_capabilities")
+            .and_then(|v| v.as_object())
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| {
+                        let list = v
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str().map(String::from))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        (k.clone(), list)
+                    })
+                    .collect::<BTreeMap<String, Vec<String>>>()
+            });
+        let title = req.get("title").and_then(|v| v.as_str());
+        let until = req.get("until").and_then(|v| v.as_str());
+        let link = req.get("link").and_then(|v| v.as_bool()).unwrap_or(false);
+
+        Ok(upsert_grant_locked(
+            &mut g,
+            &target_type,
+            &target_id,
+            &actor_ids,
+            &group_ids,
+            preset,
+            capabilities.as_deref(),
+            actor_caps.as_ref(),
+            title,
+            until,
+            link,
+        ))
+    }
+
+    fn op_share_revoke(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let grant_addr = req
+            .get("grant")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                let tt = req
+                    .get("target_type")
+                    .or_else(|| req.get("scope"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("screen");
+                let tid = req
+                    .get("target_id")
+                    .or_else(|| req.get("surface_id"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| g.room.as_ref().map(|r| r.room_id.clone()))
+                    .unwrap_or_else(|| "primary".to_string());
+                share_grant_address(tt, &tid)
+            });
+
+        let actor_id = req
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut revoked = false;
+        if let Some(rec) = g.grants.get_mut(&grant_addr) {
+            if let Some(aid) = actor_id {
+                let prev_len = rec.principals.len();
+                rec.principals.retain(|p| p != aid);
+                rec.actor_capabilities.remove(aid);
+                revoked = rec.principals.len() != prev_len;
+                if rec.principals.is_empty() && rec.link_key_digest.is_none() {
+                    rec.active = false;
+                }
+            } else {
+                rec.active = false;
+                rec.principals.clear();
+                rec.actor_capabilities.clear();
+                rec.link_key_digest = None;
+                revoked = true;
+            }
+            rec.updated_at = now_iso_utc();
+            save_grants_locked(&g);
+        }
+
+        Ok(json!({
+            "ok": true,
+            "grant": grant_addr,
+            "revoked": revoked,
+            "actor_id": actor_id,
+        }))
+    }
+
+    fn op_share_access(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let grant_addr = req
+            .get("grant")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("share_access requires grant".to_string()))?;
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        if let Some(rec) = g.grants.get(grant_addr) {
+            Ok(grant_record_to_access_json(rec))
+        } else {
+            Ok(json!({
+                "ok": true,
+                "grant": grant_addr,
+                "active": false,
+                "principals": [],
+                "actor_capabilities": {},
+            }))
+        }
+    }
+
+    fn op_share_list(&self) -> Result<Value, DaemonError> {
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        Ok(json!({
+            "grants": list_grants_locked(&g),
+        }))
+    }
+
+    // ------------------------------------------------------------------ Party / Roster / Drop Ops
+
+    pub fn dispatch_party_or_drop_op(
+        &self,
+        state: &DaemonState,
+        op: &str,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        match op {
+            "party_status" => self.op_party_status(req),
+            "party_set_mode" => self.op_party_set_mode(req, client),
+            "party_knock" => self.op_party_knock(req, client),
+            "party_respond" => self.op_party_respond(req, client),
+            "roster_list" => self.op_roster_list(req),
+            "roster_upsert" => self.op_roster_upsert(req, client),
+            "roster_presence" => self.op_roster_presence(req, client),
+            "drop_send" => self.op_drop_send(state, req, client),
+            "drop_list" => self.op_drop_list(req, client),
+            "drop_ack" => self.op_drop_ack(req, client),
+            _ => Err(DaemonError::BadRequest(format!(
+                "unsupported party/drop op: {op}"
+            ))),
+        }
+    }
+
+    fn op_party_status(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let actor_id = req
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sched = req.get("schedule_availability");
+
+        if let Some(aid) = actor_id {
+            let (configured, effective, policy, updated_at) =
+                resolve_actor_posture_locked(&g, aid, sched);
+            let pending_knocks: Vec<Value> = g
+                .party
+                .knocks
+                .values()
+                .filter(|k| {
+                    k.get("to_actor_id").and_then(|v| v.as_str()) == Some(aid)
+                        && k.get("status").and_then(|v| v.as_str()) == Some("pending")
+                })
+                .cloned()
+                .collect();
+            return Ok(json!({
+                "ok": true,
+                "actor_id": aid,
+                "configured_posture": configured,
+                "posture": configured,
+                "effective_posture": effective,
+                "policy": policy,
+                "pending_knocks": pending_knocks,
+                "updated_at": updated_at,
+                "roster_count": g.party.roster.len(),
+            }));
+        }
+
+        let rooms: Vec<Value> = g.party.rooms.values().cloned().collect();
+        let pending_knocks: Vec<Value> = g
+            .party
+            .knocks
+            .values()
+            .filter(|k| k.get("status").and_then(|v| v.as_str()) == Some("pending"))
+            .cloned()
+            .collect();
+        Ok(json!({
+            "ok": true,
+            "rooms": rooms,
+            "pending_knocks": pending_knocks,
+            "roster_count": g.party.roster.len(),
+            "grants_count": g.party.grants.len(),
+        }))
+    }
+
+    fn op_party_set_mode(
+        &self,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let actor_id = req
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .or(client)
+            .unwrap_or("actor:local")
+            .trim()
+            .to_string();
+        if actor_id.is_empty() {
+            return Err(DaemonError::BadRequest("actor_id is required".to_string()));
+        }
+        let raw_posture = req
+            .get("posture")
+            .or_else(|| req.get("mode"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("posture is required".to_string()))?;
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let configured = normalize_posture_token(&g.party_policies, raw_posture);
+        let sched = req.get("schedule_availability").cloned();
+        let effective = resolve_effective_posture(&g.party_policies, &configured, sched.as_ref());
+        let policy = posture_policy_of(&g.party_policies, &effective);
+        let ts = req
+            .get("now")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(now_iso_utc);
+
+        let record = json!({
+            "actor_id": actor_id,
+            "posture": configured,
+            "schedule_availability": sched,
+            "effective_posture": effective,
+            "updated_at": ts,
+        });
+        g.party.rooms.insert(actor_id.clone(), record);
+        if let Some(Value::Object(roster_row)) = g.party.roster.get_mut(&actor_id) {
+            roster_row.insert("posture".to_string(), Value::String(configured.clone()));
+            roster_row.insert(
+                "effective_posture".to_string(),
+                Value::String(effective.clone()),
+            );
+            roster_row.insert("updated_at".to_string(), Value::String(ts.clone()));
+        }
+        save_party_locked(&g);
+
+        Ok(json!({
+            "ok": true,
+            "actor_id": actor_id,
+            "configured_posture": configured,
+            "posture": configured,
+            "schedule_availability": sched,
+            "effective_posture": effective,
+            "policy": policy,
+            "updated_at": ts,
+        }))
+    }
+
+    fn op_party_knock(
+        &self,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let from_actor = req
+            .get("from_actor_id")
+            .and_then(|v| v.as_str())
+            .or(client)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("from_actor_id is required".to_string()))?
+            .to_string();
+        let to_actor = req
+            .get("to_actor_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("to_actor_id is required".to_string()))?
+            .to_string();
+        let note = req
+            .get("note")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let grant_scope = req
+            .get("grant_scope")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let ts = req
+            .get("now")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(now_iso_utc);
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+
+        let (_, effective, policy, _) =
+            resolve_actor_posture_locked(&g, &to_actor, req.get("schedule_availability"));
+        let allow_knock = policy
+            .get("allow_knock")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let auto_join = policy
+            .get("auto_join_with_grant")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let offer_inbox = policy
+            .get("offer_inbox")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        let knock_id = format!("knock:{}", random_hex(6));
+        let (has_grant, grant_ref) =
+            has_valid_party_or_share_grant_locked(&g, &from_actor, &to_actor, req.get("grant"));
+
+        let (status, reason, room_session_id) = if !allow_knock {
+            let msg = policy
+                .get("refusal_message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Recipient is unavailable; please leave an inbox drop instead.")
+                .to_string();
+            ("refused", msg, None)
+        } else if auto_join && has_grant {
+            let sid = format!("psess:{}", random_hex(6));
+            g.party
+                .sessions
+                .entry(to_actor.clone())
+                .or_default()
+                .insert(
+                    from_actor.clone(),
+                    json!({
+                        "session_id": sid,
+                        "peer_actor_id": from_actor,
+                        "opened_at": ts,
+                        "grant_ref": grant_ref,
+                    }),
+                );
+            ("accepted", "auto_joined_open_room_with_grant".to_string(), Some(sid))
+        } else {
+            ("pending", "awaiting_recipient_response".to_string(), None)
+        };
+
+        let knock = json!({
+            "knock_id": knock_id,
+            "from_actor_id": from_actor,
+            "to_actor_id": to_actor,
+            "note": note,
+            "status": status,
+            "effective_posture": effective,
+            "grant_scope": grant_scope,
+            "grant_ref": grant_ref,
+            "inbox_available": offer_inbox,
+            "reason": reason,
+            "created_at": ts,
+            "updated_at": ts,
+            "expires_at": Value::Null,
+            "made_by": from_actor,
+            "responded_by": Value::Null,
+            "room_session_id": room_session_id,
+        });
+        g.party.knocks.insert(knock_id, knock.clone());
+        save_party_locked(&g);
+
+        Ok(json!({
+            "ok": true,
+            "knock": knock,
+        }))
+    }
+
+    fn op_party_respond(
+        &self,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let knock_id = req
+            .get("knock_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("knock_id is required".to_string()))?;
+        let accept = req.get("accept").and_then(|v| v.as_bool()).unwrap_or(false);
+        let grant_scope = req
+            .get("grant_scope")
+            .and_then(|v| v.as_str())
+            .unwrap_or("view_draw")
+            .to_string();
+        let responded_by = req
+            .get("responded_by")
+            .and_then(|v| v.as_str())
+            .or(client)
+            .map(String::from);
+        let ts = req
+            .get("now")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(now_iso_utc);
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let Some(mut knock) = g.party.knocks.get(knock_id).cloned() else {
+            return Err(DaemonError::NotFound(format!("unknown knock_id: {knock_id}")));
+        };
+        let from_actor = knock
+            .get("from_actor_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let to_actor = knock
+            .get("to_actor_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let responder = responded_by.unwrap_or_else(|| to_actor.clone());
+
+        if let Some(obj) = knock.as_object_mut() {
+            obj.insert(
+                "status".to_string(),
+                Value::String(if accept { "accepted" } else { "declined" }.to_string()),
+            );
+            obj.insert("responded_by".to_string(), Value::String(responder.clone()));
+            obj.insert("updated_at".to_string(), Value::String(ts.clone()));
+            if accept {
+                let grant_ref = format!("pgrant:{to_actor}<-{from_actor}");
+                let sid = format!("psess:{}", random_hex(6));
+                let caps = resolve_grant_scope_caps(&g.party_policies, &grant_scope);
+                g.party.grants.insert(
+                    format!("{to_actor}<-{from_actor}"),
+                    json!({
+                        "grant_ref": grant_ref,
+                        "owner_actor_id": to_actor,
+                        "peer_actor_id": from_actor,
+                        "grant_scope": grant_scope,
+                        "capabilities": caps,
+                        "active": true,
+                        "made_by": responder,
+                        "created_at": ts,
+                    }),
+                );
+                g.party
+                    .sessions
+                    .entry(to_actor.clone())
+                    .or_default()
+                    .insert(
+                        from_actor.clone(),
+                        json!({
+                            "session_id": sid,
+                            "peer_actor_id": from_actor,
+                            "opened_at": ts,
+                            "grant_ref": grant_ref,
+                        }),
+                    );
+                obj.insert("grant_scope".to_string(), Value::String(grant_scope));
+                obj.insert("grant_ref".to_string(), Value::String(grant_ref));
+                obj.insert("room_session_id".to_string(), Value::String(sid));
+                obj.insert("reason".to_string(), Value::String("accepted".to_string()));
+            } else {
+                obj.insert("reason".to_string(), Value::String("declined".to_string()));
+            }
+        }
+        g.party.knocks.insert(knock_id.to_string(), knock.clone());
+        save_party_locked(&g);
+
+        Ok(json!({
+            "ok": true,
+            "knock": knock,
+        }))
+    }
+
+    fn op_roster_list(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let kind_filter = req
+            .get("actor_kind")
+            .or_else(|| req.get("filter_kind"))
+            .or_else(|| req.get("kind"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let rel_filter = req
+            .get("relationship")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let status_filter = req
+            .get("status")
+            .or_else(|| req.get("presence_status"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let online_only = req
+            .get("online_only")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let tag_filter = req
+            .get("tag")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut entries: Vec<Value> = Vec::new();
+        for row in g.party.roster.values() {
+            if let Some(kf) = kind_filter {
+                if row.get("kind").and_then(|v| v.as_str()) != Some(kf) {
+                    continue;
+                }
+            }
+            if let Some(rf) = rel_filter {
+                if row.get("relationship").and_then(|v| v.as_str()) != Some(rf) {
+                    continue;
+                }
+            }
+            if let Some(sf) = status_filter {
+                if row.get("presence_status").and_then(|v| v.as_str()) != Some(sf) {
+                    continue;
+                }
+            }
+            if online_only && row.get("online").and_then(|v| v.as_bool()) != Some(true) {
+                continue;
+            }
+            if let Some(tf) = tag_filter {
+                let has_tag = row
+                    .get("tags")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().any(|t| t.as_str() == Some(tf)))
+                    .unwrap_or(false);
+                if !has_tag {
+                    continue;
+                }
+            }
+            entries.push(row.clone());
+        }
+        let count = entries.len();
+        Ok(json!({
+            "ok": true,
+            "roster": entries,
+            "count": count,
+        }))
+    }
+
+    fn op_roster_upsert(
+        &self,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let actor_id = req
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("actor_id is required".to_string()))?
+            .to_string();
+        let ts = req
+            .get("now")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(now_iso_utc);
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let mut row = g
+            .party
+            .roster
+            .get(&actor_id)
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+
+        row.insert("actor_id".to_string(), Value::String(actor_id.clone()));
+        let display_name = req
+            .get("display_name")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| row.get("display_name").and_then(|v| v.as_str()).map(String::from))
+            .unwrap_or_else(|| actor_id.clone());
+        row.insert("display_name".to_string(), Value::String(display_name));
+
+        let actor_kind = req
+            .get("actor_kind")
+            .or_else(|| req.get("kind"))
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| row.get("kind").and_then(|v| v.as_str()).map(String::from))
+            .unwrap_or_else(|| "actor".to_string());
+        row.insert("kind".to_string(), Value::String(actor_kind));
+
+        if let Some(rel) = req.get("relationship").and_then(|v| v.as_str()) {
+            row.insert("relationship".to_string(), Value::String(rel.to_string()));
+        }
+        let presence = req
+            .get("presence_status")
+            .or_else(|| req.get("status"))
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| {
+                row.get("presence_status")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "online".to_string());
+        let is_online = g
+            .party_policies
+            .get("presence_statuses")
+            .and_then(|m| m.get(&presence))
+            .and_then(|r| r.get("online"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(presence != "offline");
+        row.insert("presence_status".to_string(), Value::String(presence));
+        row.insert("online".to_string(), Value::Bool(is_online));
+
+        if let Some(act) = req.get("activity").and_then(|v| v.as_str()) {
+            row.insert("activity".to_string(), Value::String(act.to_string()));
+        }
+        let posture = req
+            .get("posture")
+            .or_else(|| req.get("mode"))
+            .and_then(|v| v.as_str())
+            .map(|p| normalize_posture_token(&g.party_policies, p))
+            .or_else(|| row.get("posture").and_then(|v| v.as_str()).map(String::from))
+            .unwrap_or_else(|| "knock".to_string());
+        let effective = resolve_effective_posture(
+            &g.party_policies,
+            &posture,
+            req.get("schedule_availability"),
+        );
+        row.insert("posture".to_string(), Value::String(posture));
+        row.insert("effective_posture".to_string(), Value::String(effective));
+
+        if let Some(tags) = req.get("tags") {
+            row.insert("tags".to_string(), tags.clone());
+        } else if !row.contains_key("tags") {
+            row.insert("tags".to_string(), Value::Array(Vec::new()));
+        }
+        if let Some(meta) = req.get("metadata") {
+            row.insert("metadata".to_string(), meta.clone());
+        }
+        if let Some(sl) = req.get("share_link") {
+            row.insert("share_link".to_string(), sl.clone());
+        }
+        let made_by = req
+            .get("made_by")
+            .and_then(|v| v.as_str())
+            .or(client)
+            .unwrap_or("actor:local")
+            .to_string();
+        row.insert("made_by".to_string(), Value::String(made_by));
+        row.insert("updated_at".to_string(), Value::String(ts));
+
+        let entry = Value::Object(row);
+        g.party.roster.insert(actor_id, entry.clone());
+        save_party_locked(&g);
+
+        Ok(json!({
+            "ok": true,
+            "entry": entry,
+        }))
+    }
+
+    fn op_roster_presence(
+        &self,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let mut up = req.clone();
+        if !up.contains_key("actor_id") {
+            if let Some(c) = client {
+                up.insert("actor_id".to_string(), Value::String(c.to_string()));
+            }
+        }
+        if !up.contains_key("presence_status") && !up.contains_key("status") {
+            up.insert(
+                "presence_status".to_string(),
+                Value::String("online".to_string()),
+            );
+        }
+        self.op_roster_upsert(&up, client)
+    }
+
+    fn op_drop_send(
+        &self,
+        state: &DaemonState,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let sender = req
+            .get("from_actor_id")
+            .and_then(|v| v.as_str())
+            .or(client)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("from_actor_id is required".to_string()))?
+            .to_string();
+        let recipient = req
+            .get("to_actor_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("to_actor_id is required".to_string()))?
+            .to_string();
+        let payload_kind = req
+            .get("payload_kind")
+            .or_else(|| req.get("kind"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("payload_kind is required".to_string()))?
+            .to_string();
+        let payload = req.get("payload").cloned().unwrap_or(Value::Null);
+        let preferred_channel = req
+            .get("preferred_channel")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "screen_layer".to_string());
+        let ts = req
+            .get("now")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(now_iso_utc);
+
+        let (envelope, screen_layer_put) = {
+            let mut g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+
+            // 1. Fail-closed grant verification
+            let (granted, grant_ref) =
+                has_valid_party_or_share_grant_locked(&g, &sender, &recipient, req.get("grant"));
+            if !granted {
+                let reason = format!("actor '{sender}' has no valid grant for recipient '{recipient}'");
+                let refusal = json!({
+                    "receipt_id": format!("refusal:{}", random_hex(6)),
+                    "evaluated_at": ts,
+                    "from_actor_id": sender,
+                    "to_actor_id": recipient,
+                    "made_by": sender,
+                    "payload_kind": payload_kind,
+                    "preferred_channel": preferred_channel,
+                    "grant_verified": false,
+                    "reason": reason,
+                });
+                g.drops.refusals.push(refusal);
+                save_drops_locked(&g);
+                return Err(DaemonError::Forbidden(reason));
+            }
+
+            // 2. Resolve recipient effective posture (lock > dnd > knock > open)
+            let effective_posture = if let Some(rp) = req
+                .get("recipient_posture")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let norm = normalize_posture_token(&g.party_policies, rp);
+                resolve_effective_posture(&g.party_policies, &norm, req.get("schedule_availability"))
+            } else {
+                resolve_actor_posture_locked(&g, &recipient, req.get("schedule_availability")).1
+            };
+            let posture_pol = posture_policy_of(&g.party_policies, &effective_posture);
+
+            // 3. Route channel via DATA policy
+            let fallback_channel = g
+                .drop_channels
+                .get("fallback_channel")
+                .and_then(|v| v.as_str())
+                .unwrap_or("inbox")
+                .to_ascii_lowercase();
+            let chan_cfg = g
+                .drop_channels
+                .get("channels")
+                .and_then(|c| c.get(&preferred_channel));
+            let requires_open = chan_cfg
+                .and_then(|c| c.get("requires_open_or_live_session"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(preferred_channel == "screen_layer");
+
+            let mut delivered_channel = preferred_channel.clone();
+            let mut diverted = false;
+            let mut divert_reason: Option<String> = None;
+
+            if requires_open {
+                let allow_direct = posture_pol
+                    .get("allow_screen_drop")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || (posture_pol
+                        .get("allow_screen_drop_in_live_session")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                        && has_live_session_locked(&g, &sender, &recipient));
+                if !allow_direct {
+                    delivered_channel = posture_pol
+                        .get("divert_drop_to_channel")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_else(|| fallback_channel.clone());
+                    diverted = delivered_channel != preferred_channel;
+                    divert_reason = Some(format!(
+                        "Recipient posture '{effective_posture}' does not permit live screen interruption; diverted cleanly to '{delivered_channel}'."
+                    ));
+                }
+            }
+
+            // 4. Build DropEnvelope + optional screen_layer_put
+            let drop_id = format!("drop:{}", random_hex(6));
+            let sl_put = if delivered_channel == "screen_layer" {
+                let defaults = g.drop_channels.get("default_screen_placement");
+                let p_obj = payload.as_object();
+                let title = p_obj
+                    .and_then(|o| o.get("title").or_else(|| o.get("label")))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("{payload_kind} from {sender}"));
+                let layer_prefix = defaults
+                    .and_then(|d| d.get("layer_prefix"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("/drops")
+                    .trim_end_matches('/');
+                let safe_seg: String = sender
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                            c
+                        } else {
+                            '-'
+                        }
+                    })
+                    .take(64)
+                    .collect();
+                let layer_path = p_obj
+                    .and_then(|o| o.get("layer_path"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("{layer_prefix}/{safe_seg}"));
+                Some(json!({
+                    "id": format!("drop:{drop_id}"),
+                    "kind": payload_kind,
+                    "title": title,
+                    "x": p_obj.and_then(|o| o.get("x")).and_then(|v| v.as_f64()).unwrap_or(160.0),
+                    "y": p_obj.and_then(|o| o.get("y")).and_then(|v| v.as_f64()).unwrap_or(140.0),
+                    "width": p_obj.and_then(|o| o.get("width")).and_then(|v| v.as_f64()).unwrap_or(320.0),
+                    "height": p_obj.and_then(|o| o.get("height")).and_then(|v| v.as_f64()).unwrap_or(220.0),
+                    "layer_path": layer_path,
+                    "made_by": sender,
+                    "data": {
+                        "drop_id": drop_id,
+                        "from_actor_id": sender,
+                        "to_actor_id": recipient,
+                        "payload_kind": payload_kind,
+                        "payload": payload,
+                    },
+                }))
+            } else {
+                None
+            };
+
+            let canonical = serde_json::to_string(&json!({
+                "payload_kind": payload_kind,
+                "payload": payload,
+            }))
+            .unwrap_or_default();
+            let digest = sha256_hex(canonical.as_bytes());
+
+            let env = json!({
+                "drop_id": drop_id,
+                "from_actor_id": sender,
+                "to_actor_id": recipient,
+                "made_by": sender,
+                "payload_kind": payload_kind,
+                "payload": payload,
+                "preferred_channel": preferred_channel,
+                "delivered_channel": delivered_channel,
+                "diverted": diverted,
+                "divert_reason": divert_reason,
+                "recipient_effective_posture": effective_posture,
+                "grant_ref": grant_ref,
+                "screen_layer_put": sl_put,
+                "acked": false,
+                "acked_at": Value::Null,
+                "acked_by": Value::Null,
+                "created_at": ts,
+                "audit_receipt": {
+                    "receipt_id": format!("receipt:{}", random_hex(6)),
+                    "evaluated_at": ts,
+                    "from_actor_id": sender,
+                    "to_actor_id": recipient,
+                    "made_by": sender,
+                    "grant_verified": true,
+                    "grant_ref": grant_ref,
+                    "preferred_channel": preferred_channel,
+                    "delivered_channel": delivered_channel,
+                    "diverted": diverted,
+                    "divert_reason": divert_reason,
+                    "recipient_effective_posture": effective_posture,
+                    "payload_digest_sha256": digest,
+                }
+            });
+
+            g.drops.drops.push(env.clone());
+            save_drops_locked(&g);
+            (env, sl_put)
+        };
+
+        // If delivered directly to screen_layer, place it onto DaemonState's screen-layer items!
+        if let Some(Value::Object(ref put_obj)) = screen_layer_put {
+            let _ = state.put_placed_item(put_obj, &sender);
+        }
+
+        let drop_id = envelope
+            .get("drop_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        Ok(json!({
+            "ok": true,
+            "drop_id": drop_id,
+            "drop": envelope,
+        }))
+    }
+
+    fn op_drop_list(
+        &self,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let actor_id = req
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .or(client)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("actor_id is required".to_string()))?;
+        let channel = req
+            .get("channel")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let unread_only = req
+            .get("unread_only")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let include_sent = req
+            .get("include_sent")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let drops: Vec<Value> = g
+            .drops
+            .drops
+            .iter()
+            .filter(|row| {
+                let matches_actor = row.get("to_actor_id").and_then(|v| v.as_str()) == Some(actor_id)
+                    || (include_sent
+                        && row.get("from_actor_id").and_then(|v| v.as_str()) == Some(actor_id));
+                if !matches_actor {
+                    return false;
+                }
+                if let Some(ref ch) = channel {
+                    if row
+                        .get("delivered_channel")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .as_deref()
+                        != Some(ch.as_str())
+                    {
+                        return false;
+                    }
+                }
+                if unread_only && row.get("acked").and_then(|v| v.as_bool()) == Some(true) {
+                    return false;
+                }
+                true
+            })
+            .cloned()
+            .collect();
+        let count = drops.len();
+        Ok(json!({
+            "ok": true,
+            "drops": drops,
+            "count": count,
+        }))
+    }
+
+    fn op_drop_ack(
+        &self,
+        req: &Map<String, Value>,
+        client: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let drop_id = req
+            .get("drop_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("drop_id is required".to_string()))?;
+        let actor_id = req
+            .get("actor_id")
+            .and_then(|v| v.as_str())
+            .or(client)
+            .unwrap_or("actor:local")
+            .to_string();
+        let ts = req
+            .get("now")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(now_iso_utc);
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let mut found: Option<Value> = None;
+        for row in g.drops.drops.iter_mut() {
+            if row.get("drop_id").and_then(|v| v.as_str()) == Some(drop_id) {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("acked".to_string(), Value::Bool(true));
+                    obj.insert("acked_at".to_string(), Value::String(ts.clone()));
+                    obj.insert("acked_by".to_string(), Value::String(actor_id.clone()));
+                }
+                found = Some(row.clone());
+                break;
+            }
+        }
+        let Some(drop_row) = found else {
+            return Err(DaemonError::NotFound(format!("unknown drop_id: {drop_id}")));
+        };
+        save_drops_locked(&g);
+        Ok(json!({
+            "ok": true,
+            "drop": drop_row,
+        }))
+    }
+}
+
+// ------------------------------------------------------------------ Internal Locked Helpers
+
+fn publish_surface_locked(
+    g: &mut SurfacesPartyInner,
+    spec: &Map<String, Value>,
+) -> Result<PublishedSurface, DaemonError> {
+    let Some(ref mut room) = g.room else {
+        return Err(DaemonError::BadRequest(
+            "no active shared surface room; call surface_share first".to_string(),
+        ));
+    };
+    let surface_id = spec
+        .get("surface_id")
+        .or_else(|| spec.get("id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("surf_{}", random_hex(5)));
+    let kind = spec
+        .get("surface_kind")
+        .or_else(|| spec.get("kind"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("display")
+        .to_string();
+    let title = spec
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("{kind}:{surface_id}"));
+    let width = spec
+        .get("width")
+        .and_then(|v| v.as_f64())
+        .filter(|&v| v > 0.0)
+        .unwrap_or(1440.0);
+    let height = spec
+        .get("height")
+        .and_then(|v| v.as_f64())
+        .filter(|&v| v > 0.0)
+        .unwrap_or(900.0);
+    let acl_mode = spec
+        .get("acl_mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("draw")
+        .to_string();
+    let owner_actor = spec
+        .get("owner_actor")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| room.host_actor.clone());
+    let layer_path = spec
+        .get("layer_path")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| format!("/surfaces/{surface_id}"));
+    let provider_id = spec
+        .get("provider_id")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| kind.clone());
+
+    let surf = PublishedSurface {
+        surface_id: surface_id.clone(),
+        title,
+        kind,
+        width,
+        height,
+        acl_mode,
+        owner_actor,
+        layer_path,
+        provider_id,
+    };
+    room.surfaces.insert(surface_id, surf.clone());
+    Ok(surf)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn upsert_grant_locked(
+    g: &mut SurfacesPartyInner,
+    target_type: &str,
+    target_id: &str,
+    actor_ids: &[String],
+    group_ids: &[String],
+    preset: Option<&str>,
+    capabilities: Option<&[String]>,
+    actor_capabilities: Option<&BTreeMap<String, Vec<String>>>,
+    title: Option<&str>,
+    until: Option<&str>,
+    link: bool,
+) -> Value {
+    let clean_id = clean_target_id(target_id);
+    let grant_addr = share_grant_address(target_type, &clean_id);
+    let ts = now_iso_utc();
+
+    let default_caps: Vec<String> = if let Some(caps) = capabilities {
+        caps.to_vec()
+    } else if let Some(p) = preset {
+        resolve_preset_caps(&g.surface_policies, p)
+    } else {
+        vec!["view".to_string()]
+    };
+
+    let mut principals: Vec<String> = Vec::new();
+    for raw in actor_ids.iter().chain(group_ids.iter()) {
+        let p = raw.trim();
+        if !p.is_empty() && !principals.iter().any(|x| x == p) {
+            principals.push(p.to_string());
+        }
+    }
+
+    let raw_link_key = if link {
+        Some(format!("sk_{}", random_hex(24)))
+    } else {
+        None
+    };
+    let link_digest = raw_link_key
+        .as_ref()
+        .map(|k| format!("sha256:{}", sha256_hex(k.as_bytes())));
+
+    let rec = g
+        .grants
+        .entry(grant_addr.clone())
+        .or_insert_with(|| ShareGrantRecord {
+            grant: grant_addr.clone(),
+            target_type: target_type.to_string(),
+            target_id: clean_id.clone(),
+            title: title.unwrap_or("").to_string(),
+            principals: Vec::new(),
+            actor_capabilities: BTreeMap::new(),
+            until: until.map(String::from),
+            link_key_digest: None,
+            active: true,
+            created_at: ts.clone(),
+            updated_at: ts.clone(),
+        });
+
+    rec.active = true;
+    rec.updated_at = ts;
+    if let Some(t) = title {
+        rec.title = t.to_string();
+    }
+    if let Some(u) = until {
+        rec.until = Some(u.to_string());
+    }
+    for p in &principals {
+        if !rec.principals.iter().any(|x| x == p) {
+            rec.principals.push(p.clone());
+        }
+        let caps_for_actor = actor_capabilities
+            .and_then(|m| m.get(p))
+            .cloned()
+            .unwrap_or_else(|| default_caps.clone());
+        rec.actor_capabilities.insert(p.clone(), caps_for_actor);
+    }
+    if let Some(d) = link_digest {
+        rec.link_key_digest = Some(d);
+        rec.actor_capabilities
+            .insert("link".to_string(), default_caps.clone());
+    }
+
+    let mut out = grant_record_to_access_json(rec);
+    if let Some(raw_k) = raw_link_key {
+        out["link_key"] = Value::String(raw_k);
+    }
+    save_grants_locked(g);
+    out
+}
+
+fn grant_record_to_access_json(rec: &ShareGrantRecord) -> Value {
+    json!({
+        "ok": true,
+        "grant": rec.grant,
+        "active": rec.active,
+        "target": {
+            "type": rec.target_type,
+            "id": rec.target_id,
+        },
+        "title": rec.title,
+        "principals": rec.principals,
+        "actor_capabilities": rec.actor_capabilities,
+        "until": rec.until,
+        "has_link": rec.link_key_digest.is_some(),
+        "created_at": rec.created_at,
+        "updated_at": rec.updated_at,
+    })
+}
+
+fn list_grants_locked(g: &SurfacesPartyInner) -> Vec<Value> {
+    g.grants
+        .values()
+        .map(grant_record_to_access_json)
+        .collect()
+}
+
+fn has_valid_party_or_share_grant_locked(
+    g: &SurfacesPartyInner,
+    sender: &str,
+    recipient: &str,
+    inline_grant: Option<&Value>,
+) -> (bool, Option<String>) {
+    if sender == recipient {
+        return (true, Some(format!("self:{sender}")));
+    }
+    // 1. Check PartyRoomStore pairwise grants
+    let pair_key = format!("{recipient}<-{sender}");
+    if let Some(gr) = g.party.grants.get(&pair_key) {
+        if gr.get("active").and_then(|v| v.as_bool()).unwrap_or(true) {
+            let gref = gr
+                .get("grant_ref")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .or_else(|| Some(pair_key));
+            return (true, gref);
+        }
+    }
+    // 2. Check ShareAnything grants covering sender on recipient's target or any active grant listing sender
+    for rec in g.grants.values() {
+        if rec.active && rec.principals.iter().any(|p| p == sender) {
+            return (true, Some(rec.grant.clone()));
+        }
+    }
+    // 3. Check explicit inline grant reference matching an active grant in either store
+    if let Some(ig) = inline_grant {
+        if let Some(gstr) = ig.as_str() {
+            if let Some(rec) = g.grants.get(gstr) {
+                if rec.active {
+                    return (true, Some(rec.grant.clone()));
+                }
+            }
+            if g.party
+                .grants
+                .values()
+                .any(|v| v.get("grant_ref").and_then(|x| x.as_str()) == Some(gstr))
+            {
+                return (true, Some(gstr.to_string()));
+            }
+        } else if let Some(obj) = ig.as_object() {
+            if obj.get("active").and_then(|v| v.as_bool()) == Some(true)
+                || obj.get("verified").and_then(|v| v.as_bool()) == Some(true)
+            {
+                let gref = obj
+                    .get("grant")
+                    .or_else(|| obj.get("grant_ref"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("inline:{sender}"));
+                return (true, Some(gref));
+            }
+        }
+    }
+    (false, None)
+}
+
+fn has_live_session_locked(g: &SurfacesPartyInner, sender: &str, recipient: &str) -> bool {
+    g.party
+        .sessions
+        .get(recipient)
+        .map(|m| m.contains_key(sender))
+        .unwrap_or(false)
+        || g.party
+            .sessions
+            .get(sender)
+            .map(|m| m.contains_key(recipient))
+            .unwrap_or(false)
+}
+
+fn resolve_actor_posture_locked(
+    g: &SurfacesPartyInner,
+    actor_id: &str,
+    explicit_sched: Option<&Value>,
+) -> (String, String, Value, Option<String>) {
+    let default_posture = g
+        .party_policies
+        .get("default_posture")
+        .and_then(|v| v.as_str())
+        .unwrap_or("knock");
+    let room = g.party.rooms.get(actor_id);
+    let configured = room
+        .and_then(|r| r.get("posture"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(default_posture)
+        .to_string();
+    let sched = explicit_sched.or_else(|| room.and_then(|r| r.get("schedule_availability")));
+    let effective = resolve_effective_posture(&g.party_policies, &configured, sched);
+    let policy = posture_policy_of(&g.party_policies, &effective);
+    let updated_at = room
+        .and_then(|r| r.get("updated_at"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    (configured, effective, policy, updated_at)
+}
+
+fn normalize_posture_token(policies: &Value, raw: &str) -> String {
+    let tok = raw.trim().to_ascii_lowercase();
+    if let Some(mapped) = policies
+        .get("schedule_aliases")
+        .and_then(|m| m.get(&tok))
+        .and_then(|v| v.as_str())
+    {
+        return mapped.trim().to_ascii_lowercase();
+    }
+    tok
+}
+
+fn posture_priority(policies: &Value, posture: &str) -> i64 {
+    if let Some(p) = policies
+        .get("posture_priority")
+        .and_then(|m| m.get(posture))
+        .and_then(|v| v.as_i64())
+    {
+        return p;
+    }
+    match posture {
+        "lock" => 400,
+        "dnd" => 300,
+        "knock" => 200,
+        "open" => 100,
+        _ => 200,
+    }
+}
+
+fn resolve_effective_posture(policies: &Value, base: &str, schedule: Option<&Value>) -> String {
+    let mut winner = normalize_posture_token(policies, base);
+    let mut winner_prio = posture_priority(policies, &winner);
+    let mut cands = Vec::new();
+    if let Some(s) = schedule {
+        extract_schedule_postures(policies, s, &mut cands);
+    }
+    for cand in cands {
+        let prio = posture_priority(policies, &cand);
+        if prio > winner_prio {
+            winner = cand;
+            winner_prio = prio;
+        }
+    }
+    winner
+}
+
+fn extract_schedule_postures(policies: &Value, val: &Value, out: &mut Vec<String>) {
+    match val {
+        Value::String(s) if !s.trim().is_empty() => {
+            out.push(normalize_posture_token(policies, s));
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                extract_schedule_postures(policies, item, out);
+            }
+        }
+        Value::Object(obj) => {
+            if obj.get("lock").and_then(|v| v.as_bool()) == Some(true)
+                || obj.get("locked").and_then(|v| v.as_bool()) == Some(true)
+            {
+                out.push("lock".to_string());
+            }
+            if obj.get("dnd").and_then(|v| v.as_bool()) == Some(true)
+                || obj.get("do_not_disturb").and_then(|v| v.as_bool()) == Some(true)
+            {
+                out.push("dnd".to_string());
+            }
+            for k in [
+                "effective_posture",
+                "party_posture",
+                "posture",
+                "availability",
+                "mode",
+                "state",
+            ] {
+                if let Some(s) = obj.get(k).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty())
+                {
+                    out.push(normalize_posture_token(policies, s));
+                }
+            }
+            for lk in ["active_windows", "windows", "rules", "schedules"] {
+                if let Some(v) = obj.get(lk) {
+                    extract_schedule_postures(policies, v, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn posture_policy_of(policies: &Value, posture: &str) -> Value {
+    if let Some(row) = policies.get("postures").and_then(|m| m.get(posture)) {
+        return row.clone();
+    }
+    policies
+        .get("postures")
+        .and_then(|m| m.get("knock"))
+        .cloned()
+        .unwrap_or_else(|| json!({ "priority": 200, "allow_knock": true, "allow_screen_drop": false }))
+}
+
+fn resolve_preset_caps(surface_policies: &Value, preset: &str) -> Vec<String> {
+    let key = preset.trim().to_ascii_lowercase();
+    let Some(row) = surface_policies.get("acl_modes").and_then(|m| m.get(&key)) else {
+        return vec![if key.is_empty() { "view".to_string() } else { key }];
+    };
+    let mut caps = Vec::new();
+    if row.get("can_view_stream").and_then(|v| v.as_bool()).unwrap_or(true) {
+        caps.push("view".to_string());
+    }
+    if row.get("can_draw_own_layer").and_then(|v| v.as_bool()).unwrap_or(false) {
+        caps.push("draw".to_string());
+    }
+    if row.get("can_send_cursor").and_then(|v| v.as_bool()).unwrap_or(false) {
+        caps.push("cursor".to_string());
+    }
+    if row.get("can_control_host_input").and_then(|v| v.as_bool()).unwrap_or(false) {
+        caps.push("control".to_string());
+    }
+    if caps.is_empty() {
+        vec![key]
+    } else {
+        caps
+    }
+}
+
+fn resolve_grant_scope_caps(party_policies: &Value, scope: &str) -> Vec<String> {
+    if let Some(arr) = party_policies
+        .get("grant_scopes")
+        .and_then(|m| m.get(scope).or_else(|| m.get(&scope.to_ascii_lowercase())))
+        .and_then(|v| v.as_array())
+    {
+        let caps: Vec<String> = arr
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect();
+        if !caps.is_empty() {
+            return caps;
+        }
+    }
+    vec![scope.to_string()]
+}
+
+fn atomic_write_json<T: Serialize>(path: &Path, val: &T) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", now_epoch_ms()));
+    if let Ok(s) = serde_json::to_string_pretty(val) {
+        if fs::write(&tmp, format!("{s}\n")).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn save_grants_locked(g: &SurfacesPartyInner) {
+    let f = PersistedGrantsFile {
+        records: g.grants.clone(),
+    };
+    atomic_write_json(&g.grants_path, &f);
+}
+
+fn save_party_locked(g: &SurfacesPartyInner) {
+    atomic_write_json(&g.party_path, &g.party);
+}
+
+fn save_drops_locked(g: &SurfacesPartyInner) {
+    atomic_write_json(&g.drops_path, &g.drops);
+}
+
+fn load_read_data_json(roots: &[PathBuf], file_name: &str) -> Option<Value> {
+    let relative_candidates = [
+        PathBuf::from("tools")
+            .join("share-live-screens-and-surfaces")
+            .join("read-data")
+            .join(file_name),
+        PathBuf::from("Contents")
+            .join("Resources")
+            .join("brain")
+            .join("tools")
+            .join("share-live-screens-and-surfaces")
+            .join("read-data")
+            .join(file_name),
+        PathBuf::from("app")
+            .join("Sources")
+            .join("XdiveClient")
+            .join("Resources")
+            .join("Tokens")
+            .join(file_name),
+        PathBuf::from("Tokens").join(file_name),
+    ];
+    for root in roots {
+        for rel in &relative_candidates {
+            let cand = root.join(rel);
+            if let Ok(raw) = fs::read_to_string(&cand) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for cand in [
+                dir.join("../Resources/brain/tools/share-live-screens-and-surfaces/read-data").join(file_name),
+                dir.join("../Resources/Tokens").join(file_name),
+            ] {
+                if let Ok(raw) = fs::read_to_string(&cand) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn default_share_transports() -> Value {
+    json!({
+        "schema": "trillion.share-transports.v1",
+        "probe_policy": {
+            "decide_once_cache_ttl_ms": 300000,
+            "probe_timeout_ms": 1800,
+            "parallel_global_race": true,
+            "health_path": "/healthz"
+        },
+        "reach_scopes": {
+            "global": {
+                "id": "global",
+                "label": "Global internet",
+                "plain_status": "Live • Anyone with link can join",
+                "allow_default_copy_link": true,
+                "primary_action": "Copy link",
+                "secondary_action": "Stop",
+                "requires_https": true
+            },
+            "lan": {
+                "id": "lan",
+                "label": "Same Wi-Fi only",
+                "plain_status": "Same Wi-Fi only — teammates outside your network cannot open this link",
+                "allow_default_copy_link": true,
+                "primary_action": "Copy Wi-Fi link",
+                "secondary_action": "Retry connection",
+                "requires_https": false
+            },
+            "loopback": {
+                "id": "loopback",
+                "label": "This Mac only",
+                "plain_status": "This Mac only — connect internet relay to share remotely",
+                "allow_default_copy_link": false,
+                "primary_action": "Retry connection",
+                "requires_https": false
+            }
+        },
+        "routes": [
+            {
+                "id": "managed_goxdive_rendezvous",
+                "priority": 10,
+                "enabled": true,
+                "default_visible": true,
+                "user_editable_origin": false,
+                "reach_scope": "global",
+                "kind": "https_rendezvous",
+                "origin": "https://join.goxdive.com",
+                "origin_env": "XDIVE_LIVE_SHARE_ORIGIN",
+                "label": "Managed global relay"
+            },
+            {
+                "id": "custom_self_hosted_relay",
+                "priority": 30,
+                "enabled": true,
+                "default_visible": false,
+                "user_editable_origin": true,
+                "reach_scope": "global",
+                "kind": "https_rendezvous",
+                "origin": null,
+                "origin_env": "XDIVE_CUSTOM_RELAY_URL",
+                "label": "Custom self-hosted HTTPS relay"
+            },
+            {
+                "id": "lan_local_network",
+                "priority": 80,
+                "enabled": true,
+                "default_visible": false,
+                "reach_scope": "lan",
+                "kind": "local_lan",
+                "origin": null,
+                "origin_env": "XDIVE_LAN_SIGNAL_URL",
+                "label": "Same Wi-Fi network"
+            },
+            {
+                "id": "loopback_this_mac_only",
+                "priority": 99,
+                "enabled": true,
+                "default_visible": false,
+                "reach_scope": "loopback",
+                "kind": "loopback_only",
+                "origin": null,
+                "allow_default_copy_link": false,
+                "label": "This Mac only"
+            }
+        ]
+    })
+}
+
+fn default_surface_policies() -> Value {
+    json!({
+        "acl_modes": {
+            "view": { "can_view_stream": true, "can_send_cursor": false, "can_draw_own_layer": false, "can_control_host_input": false },
+            "draw": { "can_view_stream": true, "can_send_cursor": true, "can_draw_own_layer": true, "can_control_host_input": false },
+            "control": { "can_view_stream": true, "can_send_cursor": true, "can_draw_own_layer": true, "can_control_host_input": true }
+        },
+        "webrtc": {
+            "ice_servers": [{ "urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }]
+        }
+    })
+}
+
+fn default_party_policies() -> Value {
+    json!({
+        "default_posture": "knock",
+        "posture_priority": { "lock": 400, "dnd": 300, "knock": 200, "open": 100 },
+        "schedule_aliases": {
+            "locked": "lock", "private": "lock", "busy": "dnd", "focus": "dnd", "meeting": "dnd", "available": "open", "free": "open"
+        },
+        "postures": {
+            "open": { "priority": 100, "auto_join_with_grant": true, "allow_knock": true, "allow_screen_drop": true, "allow_screen_drop_in_live_session": true, "offer_inbox": true },
+            "knock": { "priority": 200, "auto_join_with_grant": false, "allow_knock": true, "allow_screen_drop": false, "allow_screen_drop_in_live_session": true, "divert_drop_to_channel": "inbox", "offer_inbox": true },
+            "dnd": { "priority": 300, "auto_join_with_grant": false, "allow_knock": false, "allow_screen_drop": false, "allow_screen_drop_in_live_session": false, "divert_drop_to_channel": "inbox", "offer_inbox": true, "refusal_message": "Recipient is in Do Not Disturb; please leave an inbox drop instead." },
+            "lock": { "priority": 400, "auto_join_with_grant": false, "allow_knock": false, "allow_screen_drop": false, "allow_screen_drop_in_live_session": false, "divert_drop_to_channel": "inbox", "offer_inbox": true, "refusal_message": "Room is locked right now; you can leave an inbox drop instead." }
+        },
+        "grant_scopes": {
+            "view": ["view", "inbox"],
+            "view_draw": ["view", "draw", "cursor", "drop", "inbox"],
+            "control": ["view", "draw", "cursor", "control", "drop", "inbox"]
+        }
+    })
+}
+
+fn default_drop_channels() -> Value {
+    json!({
+        "default_channel": "screen_layer",
+        "fallback_channel": "inbox",
+        "channels": {
+            "screen_layer": { "requires_open_or_live_session": true, "divert_to_when_unavailable": "inbox", "emits_screen_layer_put": true },
+            "inbox": { "requires_open_or_live_session": false, "emits_screen_layer_put": false }
+        },
+        "default_screen_placement": { "x": 160.0, "y": 140.0, "width": 320.0, "height": 220.0, "layer_prefix": "/drops" }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DaemonConfig;
+    use std::sync::atomic::AtomicUsize;
+
+    fn test_state(_dir: &Path) -> DaemonState {
+        DaemonState::new(DaemonConfig::default())
+    }
+
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("xdive repo root")
+            .to_path_buf()
+    }
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("xdive-surfaces-party-{tag}-{}", random_hex(5)));
+        let _ = fs::create_dir_all(&p);
+        p
+    }
+
+    #[test]
+    fn h4_origin_classifier_fail_closed_security() {
+        for loopback in [
+            "http://127.0.0.1:8765",
+            "http://127.0.0.1:49152/r/abc",
+            "http://localhost:8791",
+            "https://foo.localhost",
+            "http://[::1]:8791",
+            "http://0.0.0.0:8791",
+        ] {
+            let cls = classify_origin_reach_scope(loopback);
+            assert_eq!(cls.reach_scope, "loopback", "failed for {loopback}");
+            assert!(!cls.allow_default_copy_link, "must refuse copy for {loopback}");
+            assert!(!cls.allowed_for_remote);
+        }
+
+        for lan in [
+            "http://192.168.1.42:8791",
+            "http://10.0.0.15:8791",
+            "http://172.16.4.2:8791",
+            "http://macbook.local:8791",
+        ] {
+            let cls = classify_origin_reach_scope(lan);
+            assert_eq!(cls.reach_scope, "lan", "failed for {lan}");
+            assert!(cls.allow_default_copy_link);
+            assert!(!cls.allowed_for_remote);
+        }
+
+        let insecure = classify_origin_reach_scope("http://join.goxdive.com");
+        assert_eq!(insecure.reach_scope, "insecure_public_http");
+        assert!(!insecure.allow_default_copy_link);
+        assert!(!insecure.allowed_for_remote);
+
+        let global = classify_origin_reach_scope("https://join.goxdive.com");
+        assert_eq!(global.reach_scope, "global");
+        assert!(global.allow_default_copy_link);
+        assert!(global.allowed_for_remote);
+    }
+
+    #[test]
+    fn h1_loopback_hard_refusal_blocks_default_copy_and_forbids_8765_sham() {
+        let dir = temp_test_dir("h1");
+        let state = test_state(&dir);
+        let blackhole: ProbeFn = Arc::new(|_, _, _| ProbeOutcome {
+            ok: false,
+            status: 0,
+            latency_ms: 1,
+            reason: "BLACKHOLED".to_string(),
+        });
+        let store = SurfacesPartyStore::with_test_transports_and_probe(
+            &dir,
+            &[repo_root()],
+            default_share_transports(),
+            blackhole,
+        );
+
+        let req: Map<String, Value> = serde_json::from_value(json!({
+            "host_actor": "host",
+            "peer_actor": "link",
+            "peer_acl": "draw"
+        }))
+        .unwrap();
+        let res = store.dispatch_surface_op(&state, "surface_share", &req, None).unwrap();
+        let serialized = res.to_string();
+
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["reach_scope"], "loopback");
+        assert_eq!(res["allow_default_copy_link"], false);
+        assert_eq!(res["transport_id"], "loopback_this_mac_only");
+        assert!(res["public_url"].is_null(), "loopback must never emit public_url: {res}");
+        assert!(
+            res["plain_status"]
+                .as_str()
+                .unwrap_or("")
+                .contains("This Mac only"),
+            "unexpected plain_status: {res}"
+        );
+        assert!(
+            !serialized.contains("127.0.0.1:8765/surface-signal"),
+            "legacy 404 sham leaked: {serialized}"
+        );
+        assert!(
+            !serialized.contains("?token="),
+            "query token leaked: {serialized}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn h3_synthetic_data_route_selected_without_recompilation() {
+        let dir = temp_test_dir("h3");
+        let state = test_state(&dir);
+        let custom_transports = json!({
+            "schema": "trillion.share-transports.v1",
+            "probe_policy": { "decide_once_cache_ttl_ms": 300000, "probe_timeout_ms": 500, "health_path": "/healthz" },
+            "reach_scopes": {
+                "global": { "id": "global", "plain_status": "Live • Anyone with link can join", "allow_default_copy_link": true, "primary_action": "Copy link" },
+                "loopback": { "id": "loopback", "plain_status": "This Mac only — connect internet relay to share remotely", "allow_default_copy_link": false, "primary_action": "Retry connection" }
+            },
+            "routes": [
+                {
+                    "id": "synthetic_corp_relay",
+                    "priority": 5,
+                    "enabled": true,
+                    "reach_scope": "global",
+                    "kind": "custom_enterprise_mesh",
+                    "origin": "https://corp-relay.example.test",
+                    "label": "Synthetic Corp Relay"
+                },
+                {
+                    "id": "managed_goxdive_rendezvous",
+                    "priority": 10,
+                    "enabled": true,
+                    "reach_scope": "global",
+                    "kind": "https_rendezvous",
+                    "origin": "https://join.goxdive.com",
+                    "label": "Managed global relay"
+                }
+            ]
+        });
+
+        let probe: ProbeFn = Arc::new(|origin, _, _| ProbeOutcome {
+            ok: origin == "https://corp-relay.example.test",
+            status: if origin == "https://corp-relay.example.test" { 200 } else { 503 },
+            latency_ms: 4,
+            reason: "OK".to_string(),
+        });
+
+        let store = SurfacesPartyStore::with_test_transports_and_probe(
+            &dir,
+            &[repo_root()],
+            custom_transports,
+            probe,
+        );
+
+        let res = store
+            .dispatch_surface_op(&state, "surface_routes", &Map::new(), None)
+            .unwrap();
+        assert_eq!(res["transport_id"], "synthetic_corp_relay");
+        assert_eq!(res["reach_scope"], "global");
+        assert_eq!(res["allow_default_copy_link"], true);
+        assert_eq!(res["origin"], "https://corp-relay.example.test");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn h10_decide_once_cache_probes_exactly_once_over_100_surface_list_calls() {
+        let dir = temp_test_dir("h10");
+        let state = test_state(&dir);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let transports = json!({
+            "schema": "trillion.share-transports.v1",
+            "probe_policy": { "decide_once_cache_ttl_ms": 300000, "probe_timeout_ms": 500, "health_path": "/healthz" },
+            "reach_scopes": {
+                "global": { "id": "global", "plain_status": "Live • Anyone with link can join", "allow_default_copy_link": true, "primary_action": "Copy link" },
+                "loopback": { "id": "loopback", "plain_status": "This Mac only — connect internet relay to share remotely", "allow_default_copy_link": false, "primary_action": "Retry connection" }
+            },
+            "routes": [
+                {
+                    "id": "managed_goxdive_rendezvous",
+                    "priority": 10,
+                    "enabled": true,
+                    "reach_scope": "global",
+                    "kind": "https_rendezvous",
+                    "origin": "https://join.goxdive.com",
+                    "label": "Managed global relay"
+                }
+            ]
+        });
+        let probe: ProbeFn = Arc::new(move |_, _, _| {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            ProbeOutcome {
+                ok: true,
+                status: 200,
+                latency_ms: 2,
+                reason: "OK".to_string(),
+            }
+        });
+        let store = SurfacesPartyStore::with_test_transports_and_probe(
+            &dir,
+            &[repo_root()],
+            transports,
+            probe,
+        );
+
+        for _ in 0..100 {
+            let listed = store
+                .dispatch_surface_op(&state, "surface_list", &Map::new(), None)
+                .unwrap();
+            assert_eq!(listed["reach_scope"], "global");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "Decide-Once must probe exactly once");
+
+        let mut force_req = Map::new();
+        force_req.insert("force_probe".to_string(), Value::Bool(true));
+        let _ = store.dispatch_surface_op(&state, "surface_list", &force_req, None).unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "force_probe invalidates cache once");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_signal_server_mint_fragment_e2ee_and_delete_410_revocation() {
+        let dir = temp_test_dir("signal_e2e");
+        let root = repo_root();
+        let script = locate_signal_server_script(&[root.clone()]);
+        if script.is_none() || Command::new("node").arg("-v").output().is_err() {
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let (mut child, server_url) =
+            spawn_ephemeral_signal_server(&[root.clone()], "127.0.0.1", Some("127.0.0.1"))
+                .expect("spawn ephemeral signal_server.mjs");
+
+        let state = test_state(&dir);
+        let blackhole: ProbeFn = Arc::new(|_, _, _| ProbeOutcome {
+            ok: false,
+            status: 0,
+            latency_ms: 1,
+            reason: "OFFLINE".to_string(),
+        });
+        let store = SurfacesPartyStore::with_test_transports_and_probe(
+            &dir,
+            &[root],
+            default_share_transports(),
+            blackhole,
+        );
+
+        let req: Map<String, Value> = serde_json::from_value(json!({
+            "host_actor": "host-mac",
+            "peer_actor": "link",
+            "peer_acl": "draw",
+            "signal_url": server_url,
+            "surfaces": [{
+                "surface_id": "surf-main-display",
+                "kind": "display",
+                "title": "Main Display",
+                "width": 1440,
+                "height": 900,
+                "acl_mode": "draw"
+            }]
+        }))
+        .unwrap();
+
+        let shared = store.dispatch_surface_op(&state, "surface_share", &req, None).unwrap();
+        assert_eq!(shared["ok"], true);
+        assert_eq!(shared["remote_backed"], true);
+        // Loopback origin is strictly classified loopback even when live!
+        assert_eq!(shared["reach_scope"], "loopback");
+        assert_eq!(shared["allow_default_copy_link"], false);
+        let room_id = shared["room_id"].as_str().unwrap().to_string();
+        let peer_token = shared["invites"]["link"]["token"].as_str().unwrap().to_string();
+        let join_url = shared["invites"]["link"]["join_url"].as_str().unwrap().to_string();
+        assert!(join_url.contains(&format!("/r/{room_id}#t=")), "expected fragment #t=: {join_url}");
+        assert!(join_url.contains("&k="), "expected local E2EE #k=: {join_url}");
+        assert!(!join_url.contains("?token="), "forbidden query token: {join_url}");
+
+        // Snapshot works with Bearer token while active
+        let snap_url = format!("{server_url}/rooms/{room_id}/snapshot");
+        let (st_active, snap_body) = http_json_request("GET", &snap_url, Some(&peer_token), None, 2_000).unwrap();
+        assert_eq!(st_active, 200, "active snapshot failed: {snap_body}");
+
+        // Gate H7: surface_revoke / surface_stop calls DELETE /rooms/:id -> 410 Gone in <500 ms
+        let t0 = now_epoch_ms();
+        let stopped = store.dispatch_surface_op(&state, "surface_revoke", &Map::new(), None).unwrap();
+        let elapsed_ms = now_epoch_ms().saturating_sub(t0);
+        assert_eq!(stopped["stopped"], true);
+        assert_eq!(stopped["revoked"], true);
+        assert_eq!(stopped["relay_revoked"], true);
+        assert_eq!(stopped["relay_status"], 200);
+        assert!(elapsed_ms < 500, "revocation took {elapsed_ms}ms (>= 500ms)");
+
+        let (st_after, _) = http_json_request("GET", &snap_url, Some(&peer_token), None, 2_000).unwrap();
+        assert_eq!(st_after, 410, "revoked room must return 410 Gone");
+
+        let viewer_url = format!("{server_url}/r/{room_id}");
+        let (st_viewer, _) = http_json_request("GET", &viewer_url, None, None, 2_000).unwrap();
+        assert_eq!(st_viewer, 410, "revoked viewer route must return 410 Gone");
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

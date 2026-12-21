@@ -137,6 +137,130 @@ struct CoordinatorDeskWindowTests {
 
         let themeScript = CoordinatorDeskWindowController.scriptForSetTheme(isDark: true)
         #expect(themeScript == "window.xdiveDeskBridge?.setTheme(\"dark\");")
+
+        let signalScript = CoordinatorDeskWindowController.scriptForSetVoiceSignal(
+            level: 0.64,
+            bands: [0.2, 0.5, 0.8, 0.6]
+        )
+        #expect(signalScript?.contains("window.xdiveDeskBridge?.setVoiceSignal?.(") == true)
+        #expect(signalScript?.contains("\"level\":0.64") == true)
+    }
+
+    @Test func handsFreeEndpointTrackerAutoSendsAfterPauseAndNeverDoubleFires() {
+        var tracker = HandsFreeEndpointTracker(
+            speechThreshold: 0.055,
+            silenceThreshold: 0.025,
+            minSpeechDuration: 0.12,
+            pauseBudget: 1.0
+        )
+
+        // Room silence never triggers endpointing
+        #expect(tracker.sample(level: 0.01, now: 10.0) == false)
+        #expect(tracker.sample(level: 0.015, now: 12.0) == false)
+        #expect(tracker.hasPendingSpeech == false)
+
+        // Speech onset arms after minSpeechDuration (0.12 s)
+        #expect(tracker.sample(level: 0.42, now: 20.0) == false)
+        #expect(tracker.sample(level: 0.55, now: 20.15) == false)
+        #expect(tracker.hasPendingSpeech == true)
+
+        // Short mid-sentence breath (0.4 s) does NOT endpoint yet
+        #expect(tracker.sample(level: 0.005, now: 20.20) == false)
+        #expect(tracker.sample(level: 0.005, now: 20.60) == false)
+
+        // Sustained pause >= pauseBudget (1.0 s) triggers automatic send ONCE
+        #expect(tracker.sample(level: 0.004, now: 21.25) == true)
+        #expect(tracker.hasPendingSpeech == false)
+        #expect(tracker.sample(level: 0.004, now: 23.00) == false)
+
+        // When daemon already endpointed via input.audio.ended, client tracker disarms cleanly
+        #expect(tracker.sample(level: 0.48, now: 30.0) == false)
+        #expect(tracker.sample(level: 0.51, now: 30.2) == false)
+        #expect(tracker.hasPendingSpeech == true)
+        tracker.noteDaemonEndpointed()
+        #expect(tracker.hasPendingSpeech == false)
+        #expect(tracker.sample(level: 0.0, now: 30.3) == false)
+        #expect(tracker.sample(level: 0.0, now: 32.5) == false)
+    }
+
+    @Test func deskHandsFreeVoiceStartsLiveStopsCleanlyAndAutoEndpointsOnPause() throws {
+        final class TestMic: MicrophoneStreaming {
+            var onChunk: ((Data) -> Void)?
+            var onLevel: ((Double) -> Void)?
+            var onBands: (([Double]) -> Void)?
+            var deviceID: UInt32?
+            private(set) var starts = 0
+            private(set) var stops = 0
+            func start() throws { starts += 1 }
+            func stop() { stops += 1 }
+        }
+
+        let suite = "ai.xdive.desk-handsfree-tests.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        store.removePersistentDomain(forName: suite)
+        defer { store.removePersistentDomain(forName: suite) }
+
+        let mic = TestMic()
+        let state = AppState(store: store, mic: mic)
+        var now: TimeInterval = 50.0
+        state.audioClock = { now }
+        state.startAudioWatch = { _ in {} }
+        state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
+        state.recordReadiness = { _ in }
+        state.voiceLocal = true
+        state.speechModel = "parakeet:v3"
+        state.session = ClientSession(config: SessionConfig())
+        state.status = .connected
+
+        var autoEndpoints = 0
+        state.onHandsFreeAutoEndpoint = { autoEndpoints += 1 }
+
+        let controller = CoordinatorDeskWindowController(
+            state: state,
+            onOpenSurfaceViewer: { _ in }
+        )
+
+        // 1. Clicking Talk/Mic in Coordinator Desk starts local cascaded Live hands-free voice
+        controller.handleScriptMessage(body: [
+            "type": "desk:mic",
+            "payload": ["active": true],
+        ])
+        #expect(state.live == true)
+        #expect(mic.starts == 1)
+
+        // 2. Speaking and then pausing past pauseBudget auto-endpoints WITHOUT closing the mic
+        mic.onLevel?(0.45)
+        now += 0.20
+        mic.onLevel?(0.52)
+        now += 0.10
+        mic.onLevel?(0.005)
+        now += 1.20
+        mic.onLevel?(0.004)
+        #expect(autoEndpoints == 1, "hands-free live mode must auto-endpoint after pause without manual send")
+        #expect(state.live == true, "microphone must stay open in hands-free mode after auto-endpoint")
+
+        // 3. Clicking Stop in Coordinator Desk cleanly stops Live mode (previously ignored by stopListening guard)
+        controller.handleScriptMessage(body: [
+            "type": "desk:mic",
+            "payload": ["active": false],
+        ])
+        #expect(state.live == false)
+        #expect(state.listening == false)
+        #expect(mic.stops == 1)
+    }
+
+    @Test func recordCoordinatorMessageDeduplicatesByIDAndReplacesPartialVoice() {
+        let state = onboardingState()
+        state.daemonCoordinatorName = "Coordinator"
+        state.recordCoordinatorMessage(id: "turn-u1", role: "user", text: "Check", partial: true, modality: "voice")
+        state.recordCoordinatorMessage(id: "turn-u2", role: "user", text: "Check the build", partial: false, modality: "voice")
+        #expect(state.coordinatorMessages.count == 1)
+        #expect(state.coordinatorMessages[0].text == "Check the build")
+
+        state.recordCoordinatorMessage(id: "turn-a1", role: "assistant", text: "Running tests.", partial: false, modality: "voice")
+        state.recordCoordinatorMessage(id: "turn-a1", role: "assistant", text: "Running tests. All green.", partial: false, modality: "voice")
+        #expect(state.coordinatorMessages.count == 2)
+        #expect(state.coordinatorMessages[1].text == "Running tests. All green.")
     }
 
     @Test func usesCompactDrawerSizeAndAnchorsBelowMenuBar() {

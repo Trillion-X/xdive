@@ -18,7 +18,6 @@ use std::time::Duration;
 
 const MAX_CONTROL_LINE_BYTES: usize = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
-const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 const PRESENT_POLL_TIMEOUT: Duration = Duration::from_millis(50);
 
 pub struct SocketServer {
@@ -70,10 +69,12 @@ impl SocketServer {
 struct PresentGuard {
     state: Arc<DaemonState>,
     client: String,
+    handle_id: u64,
 }
 
 impl Drop for PresentGuard {
     fn drop(&mut self) {
+        self.state.unregister_present_handle(self.handle_id);
         self.state.release_present(&self.client);
     }
 }
@@ -144,12 +145,6 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         .remove("where")
         .and_then(|v| v.as_object().cloned());
 
-    if let Some(ref c) = client {
-        if !c.trim().is_empty() {
-            state.touch_client(c, kind.as_deref(), where_map.as_ref());
-        }
-    }
-
     let op = req
         .get("op")
         .and_then(|v| v.as_str())
@@ -158,83 +153,60 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         .to_string();
 
     if op == "present" {
-        handle_present(stream, state, shutdown, client, &req, &line);
+        if let Some(ref k) = kind {
+            req.entry("kind".to_string())
+                .or_insert_with(|| Value::String(k.clone()));
+        }
+        if let Some(ref w) = where_map {
+            req.insert("where".to_string(), Value::Object(w.clone()));
+        }
+        handle_present(stream, state, shutdown, client, &req);
         return;
     }
 
-    if matches!(op.as_str(), "actors" | "actors_live") {
-        if let Some(ref upstream_sock) = state.config().upstream_socket {
-            let forward_line = if op == "actors" {
-                let mut forwarded = req.clone();
-                forwarded.insert("op".to_string(), Value::String("actors_live".to_string()));
-                serde_json::to_string(&Value::Object(forwarded)).unwrap_or_else(|_| line.clone())
-            } else {
-                line.clone()
-            };
-            if let Some(raw_reply) = forward_socket_line(upstream_sock, &forward_line) {
-                if !raw_reply.contains("\"error\"") {
-                    let _ = stream.write_all(raw_reply.as_bytes());
-                    if !raw_reply.ends_with('\n') {
-                        let _ = stream.write_all(b"\n");
-                    }
-                    let _ = stream.flush();
-                    return;
+    let is_kick_control_op = matches!(
+        op.as_str(),
+        "kick"
+            | "actor_kick"
+            | "actor_leave"
+            | "unkick"
+            | "actor_unkick"
+            | "reinvite"
+            | "actor_reinvite"
+            | "invite"
+            | "actor_invite"
+    );
+    let has_explicit_target = ["actor_id", "id", "name", "thread_id", "session_id"]
+        .iter()
+        .any(|k| {
+            req.get(*k)
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+        });
+    if is_kick_control_op {
+        if !has_explicit_target {
+            if let Some(ref c) = client {
+                if !c.trim().is_empty() {
+                    req.insert("client".to_string(), Value::String(c.clone()));
                 }
             }
+        }
+        if let Some(ref w) = where_map {
+            req.entry("where".to_string())
+                .or_insert_with(|| Value::Object(w.clone()));
+        }
+    } else if let Some(ref c) = client {
+        if !c.trim().is_empty() {
+            state.touch_client(c, kind.as_deref(), where_map.as_ref());
         }
     }
 
     let response = match dispatch_op(&state, &op, &req, client.as_deref(), kind.as_deref()) {
-        Ok(val) => {
-            if matches!(
-                op.as_str(),
-                "put" | "clear_placed" | "decision_put" | "proactive_suggest" | "decision_respond"
-            ) {
-                if let Some(upstream_sock) = state.config().upstream_socket.clone() {
-                    let mirror_line = line.clone();
-                    let _ = thread::Builder::new()
-                        .name("xdive-sock-mirror".to_string())
-                        .spawn(move || {
-                            let _ = forward_socket_line(&upstream_sock, &mirror_line);
-                        });
-                }
-            }
-            json!({ "value": val })
-        }
-        Err(err) => {
-            if err.message().starts_with("unknown op:") {
-                if let Some(ref upstream_sock) = state.config().upstream_socket {
-                    if let Some(raw_reply) = forward_socket_line(upstream_sock, &line) {
-                        let _ = stream.write_all(raw_reply.as_bytes());
-                        if !raw_reply.ends_with('\n') {
-                            let _ = stream.write_all(b"\n");
-                        }
-                        let _ = stream.flush();
-                        return;
-                    }
-                }
-            }
-            json!({ "error": err.message() })
-        }
+        Ok(val) => json!({ "value": val }),
+        Err(err) => json!({ "error": err.message() }),
     };
     write_json_line(&mut stream, &response);
-}
-
-pub(crate) fn forward_socket_line(upstream_path: &std::path::Path, raw_line: &str) -> Option<String> {
-    let mut upstream = UnixStream::connect(upstream_path).ok()?;
-    let _ = upstream.set_read_timeout(Some(UPSTREAM_TIMEOUT));
-    let _ = upstream.set_write_timeout(Some(READ_TIMEOUT));
-    upstream.write_all(raw_line.as_bytes()).ok()?;
-    if !raw_line.ends_with('\n') {
-        upstream.write_all(b"\n").ok()?;
-    }
-    upstream.flush().ok()?;
-    let mut reader = BufReader::new(upstream.take(MAX_CONTROL_LINE_BYTES as u64));
-    let mut reply = String::new();
-    match reader.read_line(&mut reply) {
-        Ok(n) if n > 0 => Some(reply),
-        _ => None,
-    }
 }
 
 fn handle_present(
@@ -243,67 +215,65 @@ fn handle_present(
     shutdown: Arc<AtomicBool>,
     client: Option<String>,
     req: &Map<String, Value>,
-    raw_line: &str,
 ) {
     let Some(client_id) = client.filter(|c| !c.trim().is_empty()) else {
         write_json_line(&mut stream, &json!({ "error": "present needs a client" }));
         return;
     };
 
-    if let Err(err) = state.register_present(&client_id, req) {
-        write_json_line(&mut stream, &json!({ "error": err.message() }));
+    if state.is_kicked_request(Some(&client_id), req) {
+        write_json_line(
+            &mut stream,
+            &json!({
+                "ok": false,
+                "kicked": true,
+                "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+            }),
+        );
         return;
     }
 
+    if let Err(err) = state.register_present(&client_id, req) {
+        match err {
+            DaemonError::Forbidden(_) => write_json_line(
+                &mut stream,
+                &json!({
+                    "ok": false,
+                    "kicked": true,
+                    "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+                }),
+            ),
+            other => write_json_line(&mut stream, &json!({ "error": other.message() })),
+        }
+        return;
+    }
+
+    let cloned_stream = stream.try_clone().ok();
+    let (handle_id, kicked_flag) =
+        state.register_present_handle(&client_id, req, cloned_stream);
     let _guard = PresentGuard {
         state: Arc::clone(&state),
         client: client_id,
+        handle_id,
     };
 
-    // Async non-blocking coherence mirror so upstream Python hearing.py sees present MCP actors.
-    let mirror_stop = Arc::new(AtomicBool::new(false));
-    if let Some(upstream_sock) = state.config().upstream_socket.clone() {
-        let stop_flag = Arc::clone(&mirror_stop);
-        let global_stop = Arc::clone(&shutdown);
-        let mirror_line = raw_line.to_string();
-        let _ = thread::Builder::new()
-            .name("xdive-present-mirror".to_string())
-            .spawn(move || {
-                while !stop_flag.load(Ordering::Acquire) && !global_stop.load(Ordering::Acquire) {
-                    if let Ok(mut up) = UnixStream::connect(&upstream_sock) {
-                        let _ = up.set_write_timeout(Some(READ_TIMEOUT));
-                        let _ = up.set_read_timeout(Some(PRESENT_POLL_TIMEOUT));
-                        if up.write_all(mirror_line.as_bytes()).is_ok() {
-                            if !mirror_line.ends_with('\n') {
-                                let _ = up.write_all(b"\n");
-                            }
-                            let _ = up.flush();
-                            let mut b = [0u8; 256];
-                            while !stop_flag.load(Ordering::Acquire) && !global_stop.load(Ordering::Acquire) {
-                                match up.read(&mut b) {
-                                    Ok(0) => break,
-                                    Ok(_) => continue,
-                                    Err(ref e)
-                                        if e.kind() == io::ErrorKind::WouldBlock
-                                            || e.kind() == io::ErrorKind::TimedOut =>
-                                    {
-                                        continue;
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                        }
-                    }
-                    thread::sleep(Duration::from_millis(500));
-                }
-            });
+    if kicked_flag.load(Ordering::Acquire) {
+        write_json_line(
+            &mut stream,
+            &json!({
+                "ok": false,
+                "kicked": true,
+                "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+            }),
+        );
+        return;
     }
 
     write_json_line(&mut stream, &json!({ "value": "present" }));
     let _ = stream.set_read_timeout(Some(PRESENT_POLL_TIMEOUT));
 
     let mut buf = [0u8; 256];
-    while !shutdown.load(Ordering::Acquire) {
+    while !shutdown.load(Ordering::Acquire) && !kicked_flag.load(Ordering::Acquire) {
         match stream.read(&mut buf) {
             Ok(0) => break, // client closed its socket
             Ok(_) => continue,
@@ -316,7 +286,6 @@ fn handle_present(
             Err(_) => break,
         }
     }
-    mirror_stop.store(true, Ordering::Release);
 }
 
 pub fn dispatch_op(
@@ -376,6 +345,19 @@ pub fn dispatch_op(
             let fallback_actor = client.unwrap_or("person");
             state.put_placed_item(&put_req, fallback_actor)
         }
+        "place_sticker" => {
+            let fallback_actor = client.unwrap_or("person");
+            state.place_sticker(req, fallback_actor)
+        }
+        "delete_sticker" => {
+            let item_id = req
+                .get("item_id")
+                .or_else(|| req.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            state.delete_sticker(item_id)
+        }
+        "sticker_catalog" => Ok(state.sticker_catalog()),
         "list_placed" | "placed_items" => Ok(state.list_placed_items(req)),
         "clear_placed" => Ok(state.clear_placed_items(req)),
         "decisions_list" => {
@@ -540,6 +522,9 @@ pub fn dispatch_op(
             let resp = crate::harness_attach::dispatch_harness_op("harness_open_actor_in", &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": "actor_open_in failed" }));
             if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                if !crate::hub_ops::kicked_req_keys(req, None).is_empty() {
+                    let _ = state.unkick_actor(req);
+                }
                 Ok(resp)
             } else {
                 Err(DaemonError::BadRequest(
@@ -629,7 +614,12 @@ pub fn dispatch_op(
             Ok(crate::flow_dispatch::dispatch_flow_op("flow_filter_actor_surfaces", &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": "filter_actor_surfaces failed" })))
         }
-        "tours_step" | "tours_may_advance" | "tours_find" | "proactive_decide_suggestion" => {
+        "tours_step"
+        | "tours_may_advance"
+        | "tours_find"
+        | "tours_tutor_event"
+        | "tours_tutor_guard"
+        | "proactive_decide_suggestion" => {
             let val = Value::Object(req.clone());
             let resp = crate::tours_engine::dispatch_tours_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
@@ -667,11 +657,17 @@ pub fn dispatch_op(
             Ok(crate::byo::dispatch_byo_op("byo_list_providers", &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": "byo_list_providers failed" })))
         }
-        "capabilities_discover" | "moment_tour_brief" | "moment_tour_compile" => {
+        "capabilities_discover"
+        | "moment_tour_brief"
+        | "moment_tour_compile"
+        | "moment_tours_tutor_preset"
+        | "moment_tours_tutor_brief"
+        | "moment_tours_tutor_compile" => {
             let mapped = match op {
                 "capabilities_discover" => "moment_tours_discover",
                 "moment_tour_brief" => "moment_tours_brief",
-                _ => "moment_tours_compile",
+                "moment_tour_compile" => "moment_tours_compile",
+                other => other,
             };
             let val = Value::Object(req.clone());
             let resp = crate::moment_tours::dispatch_moment_tours_op(mapped, &val)
@@ -683,6 +679,38 @@ pub fn dispatch_op(
                     resp.get("error")
                         .and_then(|v| v.as_str())
                         .unwrap_or("moment_tours op failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "sound_gesture_list"
+        | "sound_gesture_record_start"
+        | "sound_gesture_record_sample"
+        | "sound_gesture_record_save"
+        | "sound_gesture_delete" => state
+            .sound_gestures()
+            .handle_op(op, req)
+            .map_err(DaemonError::BadRequest),
+        "coordinator_instructions_get" => crate::instructions::op_get(&state.data_dir_resolved()),
+        "coordinator_instructions_set" => crate::instructions::op_set(&state.data_dir_resolved(), req),
+        "coordinator_instructions_patch" => crate::instructions::op_patch(&state.data_dir_resolved(), req),
+        "routine_save_from_steps"
+        | "routine_list"
+        | "routine_get"
+        | "routine_delete"
+        | "routine_prepare_replay"
+        | "routine_export"
+        | "routine_match" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::routines::dispatch_routines_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("routine op failed")
                         .to_string(),
                 ))
             }
@@ -755,6 +783,84 @@ pub fn dispatch_op(
         "profile_returnable_setups" => state.profile_stateful_op("returnable_setups", req, kind),
         "voice_gate_set" => state.set_voice_gate(req),
         "voice_gate_get" => Ok(state.get_voice_gate()),
+        "profile_voice_enroll" => state
+            .voice_runtime()
+            .speaker_gate()
+            .enroll_voice_sample(state, req),
+        "observe" => state.computer_rpc().op_observe(req),
+        "find" => state.computer_rpc().op_find(state, req),
+        "check" => state.computer_rpc().op_check(state, req),
+        "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
+        "act" => state.computer_rpc().op_act(state, req),
+        "elements" => state.computer_rpc().op_elements(req),
+        "tasks" => state.computer_rpc().op_tasks(),
+        "task_status" => state.computer_rpc().op_task_status(req),
+        "run_task" => state.computer_rpc().op_run_task(req),
+        "mode" | "set_mode" => state.computer_rpc().op_mode(req),
+        "cancel" | "stop" => state.computer_rpc().op_cancel(req),
+        "set_target" => state.computer_rpc().op_set_target(req),
+        "virtual_display" => state.computer_rpc().op_virtual_display(req),
+        "decide" => state.computer_rpc().op_decide(state, req),
+        "surface_share"
+        | "surface_list"
+        | "surface_stop"
+        | "surface_revoke"
+        | "surface_routes"
+        | "surface_publish"
+        | "surface_join"
+        | "surface_draw"
+        | "share_grant"
+        | "share_revoke"
+        | "share_access"
+        | "share_list" => {
+            let mut prepared = req.clone();
+            if op == "surface_publish" && !prepared.contains_key("kind") {
+                if let Some(sk) = prepared
+                    .get("surface_kind")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| kind.map(String::from))
+                {
+                    prepared.insert("kind".to_string(), Value::String(sk));
+                }
+            } else if op == "surface_draw" && !prepared.contains_key("kind") {
+                if let Some(dk) = prepared
+                    .get("draw_kind")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| kind.map(String::from))
+                {
+                    prepared.insert("kind".to_string(), Value::String(dk));
+                }
+            }
+            state
+                .surfaces_party()
+                .dispatch_surface_op(state, op, &prepared, client)
+        }
+        "party_status"
+        | "party_set_mode"
+        | "party_knock"
+        | "party_respond"
+        | "roster_list"
+        | "roster_upsert"
+        | "roster_presence"
+        | "drop_send"
+        | "drop_list"
+        | "drop_ack" => {
+            let mut prepared = req.clone();
+            if op == "drop_send" && !prepared.contains_key("payload_kind") {
+                if let Some(k) = kind {
+                    prepared.insert("payload_kind".to_string(), Value::String(k.to_string()));
+                }
+            } else if matches!(op, "roster_list" | "roster_upsert") && !prepared.contains_key("kind") {
+                if let Some(k) = kind {
+                    prepared.insert("kind".to_string(), Value::String(k.to_string()));
+                }
+            }
+            state
+                .surfaces_party()
+                .dispatch_party_or_drop_op(state, op, &prepared, client)
+        }
         "moment_tour_publish" => state.moment_tour_publish_stateful(req),
         "byo_models_list" => state.byo_models_stateful_op("list", req),
         "byo_models_save" => state.byo_models_stateful_op("save", req),
@@ -810,7 +916,651 @@ pub fn dispatch_op(
             Ok(crate::cli_ops::dispatch_cli_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": "cli_render_doctor_report failed" })))
         }
+        "voice_readiness" => Ok(state.voice_runtime().readiness_summary()),
+        "listen" => {
+            let timeout_s = req
+                .get("timeout_s")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                .clamp(0.0, 60.0);
+            let actor = req
+                .get("name")
+                .and_then(|v| v.as_str())
+                .or(client);
+            if state.is_kicked_request(actor, req) || state.is_kicked_request(client, req) {
+                return Ok(json!({
+                    "ok": false,
+                    "kicked": true,
+                    "heard": false,
+                    "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+                }));
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs_f64(timeout_s);
+            loop {
+                if state.is_kicked_request(actor, req) || state.is_kicked_request(client, req) {
+                    return Ok(json!({
+                        "ok": false,
+                        "kicked": true,
+                        "heard": false,
+                        "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+                    }));
+                }
+                if let Some(heard) = state.voice_runtime().pop_heard_line(actor) {
+                    return Ok(json!({
+                        "heard": true,
+                        "text": heard.text,
+                        "targets": heard.target_actors,
+                        "ts_ms": heard.ts_ms,
+                    }));
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Ok(Value::Null);
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+        "say" => {
+            let text = req
+                .get("text")
+                .or_else(|| req.get("input"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                return Err(DaemonError::BadRequest("say requires non-empty text".to_string()));
+            }
+            if state.is_kicked_request(client, req) {
+                return Ok(json!({
+                    "ok": false,
+                    "spoken": false,
+                    "kicked": true,
+                    "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+                    "engine": "rust:kokoro",
+                }));
+            }
+            if state.is_actor_muted(client) {
+                return Ok(json!({
+                    "ok": true,
+                    "spoken": false,
+                    "muted": true,
+                    "engine": "rust:kokoro",
+                }));
+            }
+            let explicit_voice = req.get("voice").and_then(|v| v.as_str()).map(String::from);
+            let resolved_voice = explicit_voice.or_else(|| state.resolve_voice_for_client(client));
+            let synthesize_only = req
+                .get("synthesize_only")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let (ok, latency_ms, bytes) =
+                state
+                    .voice_runtime()
+                    .fast_reply()
+                    .speak_kokoro(text, resolved_voice.as_deref(), synthesize_only);
+            Ok(json!({
+                "ok": ok,
+                "spoken": ok,
+                "voice": resolved_voice,
+                "latency_ms": latency_ms,
+                "bytes": bytes,
+                "engine": "rust:kokoro",
+            }))
+        }
+        "actor_mute" | "actor_unmute" => {
+            let actor_id = req
+                .get("actor_id")
+                .or_else(|| req.get("id"))
+                .or_else(|| req.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Ok(state.set_actor_muted(actor_id, op == "actor_mute"))
+        }
+        "kick" | "actor_kick" | "actor_leave" => Ok(state.kick_actor(req)),
+        "unkick" | "actor_unkick" | "reinvite" | "actor_reinvite" | "invite" | "actor_invite" => {
+            Ok(state.unkick_actor(req))
+        }
+        "kicked_actors" | "actors_kicked" => Ok(state.list_kicked_actors()),
+        "capabilities_set_preferences" => Ok(state.save_capabilities_preferences(req)),
+        "profile_set_triggers" => Ok(state.save_profile_field("triggers", req)),
+        "profile_set_chimes" => Ok(state.save_profile_field("chimes", req)),
+        "profile_set_schedules" => Ok(state.save_profile_field("schedules", req)),
+        "space_layer_publish"
+        | "space_layer_grant"
+        | "space_layer_revoke"
+        | "space_layer_sync" => Ok(state.space_layer_control_op(op, req)),
+        "mic" => {
+            let mic_state = req
+                .get("state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("open");
+            Ok(json!({ "ok": true, "state": mic_state }))
+        }
+        "actor_steer" => {
+            let text = req
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                return Err(DaemonError::BadRequest("actor_steer requires text".to_string()));
+            }
+            let mut targets: Vec<String> = req
+                .get("targeted_actor_ids")
+                .or_else(|| req.get("actor_ids"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(single) = req
+                .get("actor_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !targets.iter().any(|t| t == single) {
+                    targets.push(single.to_string());
+                }
+            }
+            let had_explicit_targets = !targets.is_empty();
+            let (allowed_targets, skipped_kicked) = state.filter_kicked_targets(&targets);
+            if had_explicit_targets && allowed_targets.is_empty() {
+                return Ok(json!({
+                    "ok": false,
+                    "kicked": true,
+                    "delivered": false,
+                    "targets": [],
+                    "skipped_kicked": skipped_kicked,
+                    "dispatched": [],
+                    "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+                    "engine": "rust",
+                }));
+            }
+            let modality = req
+                .get("modality")
+                .and_then(|v| v.as_str())
+                .unwrap_or("text");
+            let invoke_bridge = req
+                .get("invoke_bridge")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            state
+                .voice_runtime()
+                .enqueue_heard_line(text, &allowed_targets);
+            let mut ev = Map::new();
+            ev.insert("actor_id".to_string(), Value::String(client.unwrap_or("actor:person").to_string()));
+            ev.insert("actor_name".to_string(), Value::String("You".to_string()));
+            ev.insert("mine".to_string(), Value::Bool(true));
+            ev.insert("modality".to_string(), Value::String(modality.to_string()));
+            ev.insert("text".to_string(), Value::String(text.to_string()));
+            ev.insert("partial".to_string(), Value::Bool(false));
+            let _ = state.append_or_update_desk_event(&ev);
+            let dispatched = if invoke_bridge && !allowed_targets.is_empty() {
+                state.dispatch_wake_or_steer(&allowed_targets, text, modality)
+            } else {
+                Vec::new()
+            };
+            let mut resp = json!({
+                "ok": true,
+                "delivered": true,
+                "targets": allowed_targets,
+                "dispatched": dispatched,
+                "engine": "rust",
+            });
+            if !skipped_kicked.is_empty() {
+                resp["skipped_kicked"] = json!(skipped_kicked);
+            }
+            Ok(resp)
+        }
+        "trigger" => {
+            let dry_run = req.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+            let wait_for_spawns = req.get("wait_for_spawns").and_then(|v| v.as_bool()).unwrap_or(false);
+            let project = req.get("project").and_then(|v| v.as_str());
+            let harness = req.get("harness").and_then(|v| v.as_str());
+            let (trigger, options) = crate::flow_dispatch::build_trigger_request(
+                &Value::Object(req.clone()),
+                client.unwrap_or("person"),
+            );
+            let sessions: Vec<Value> = if let Some(explicit) = req.get("sessions").and_then(|v| v.as_array()) {
+                explicit.clone()
+            } else {
+                let raw_actors = state.list_actors(None)["actors"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let normalized_listeners: Vec<Value> = raw_actors
+                    .into_iter()
+                    .map(|mut row| {
+                        if let Some(obj) = row.as_object_mut() {
+                            if obj.get("client").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+                                if let Some(id) = obj.get("id").and_then(|v| v.as_str()).map(String::from) {
+                                    obj.insert("client".to_string(), Value::String(id));
+                                }
+                            }
+                        }
+                        row
+                    })
+                    .collect();
+                let active_spawns = crate::wake::list_active_spawns(false);
+                crate::flow_dispatch::build_open_session_rows(&normalized_listeners, &active_spawns)
+            };
+            let sessions = state.filter_kicked_sessions(&sessions);
+            let plan = crate::flow_dispatch::decide_dispatch(&trigger, &sessions, &options, None, None);
+            if plan.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                return Err(DaemonError::BadRequest(
+                    plan.get("refused")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("trigger refused")
+                        .to_string(),
+                ));
+            }
+            let actions = plan.get("actions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let mut woken = Vec::new();
+            let mut steered = Vec::new();
+            let mut spawned = Vec::new();
+            if !dry_run {
+                let text = trigger.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let modality = trigger.get("modality").and_then(|v| v.as_str()).unwrap_or("trigger");
+                for act in &actions {
+                    let dec = act.get("decision").and_then(|v| v.as_str()).unwrap_or("");
+                    let sid = act.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let actor = act.get("actor").and_then(|v| v.as_str()).unwrap_or("worker");
+                    match dec {
+                        "wake" | "steer" if !sid.is_empty() => {
+                            let recs = state.dispatch_wake_or_steer(&[sid.to_string()], text, modality);
+                            if dec == "steer" {
+                                steered.extend(recs);
+                            } else {
+                                woken.extend(recs);
+                            }
+                        }
+                        "spawn" => {
+                            let title = act.get("title").and_then(|v| v.as_str()).or(Some(text));
+                            let s = state.spawn_parallel_worker(project, title, harness, text, actor, wait_for_spawns)?;
+                            spawned.push(s);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(json!({
+                "ok": true,
+                "modality": plan.get("modality"),
+                "actions": actions,
+                "woken": woken,
+                "steered": steered,
+                "spawned": spawned,
+            }))
+        }
         "" => Err(DaemonError::BadRequest("missing op".to_string())),
-        other => Err(DaemonError::BadRequest(format!("unknown op: {other}"))),
+        other => {
+            if let Some(resp) =
+                crate::device_sync::handle_socket_op(state.device_sync(), state, other, req)
+            {
+                return Ok(resp);
+            }
+            Err(DaemonError::BadRequest(format!("unknown op: {other}")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DaemonConfig;
+
+    fn temp_state(tag: &str) -> (Arc<DaemonState>, PathBuf) {
+        let short_tag: String = tag.chars().take(3).collect();
+        let dir = PathBuf::from("/tmp").join(format!(
+            "xdk-{short_tag}-{}-{}",
+            std::process::id(),
+            crate::state::now_epoch_ms() % 1_000_000
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut cfg = DaemonConfig::default();
+        cfg.socket_path = dir.join("c.sock");
+        cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
+        cfg.enable_native_engines = false;
+        (Arc::new(DaemonState::new(cfg)), dir)
+    }
+
+    fn send_json_req(sock: &PathBuf, req: &Value) -> Value {
+        let mut stream = UnixStream::connect(sock).expect("connect control sock");
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut line = serde_json::to_vec(req).unwrap();
+        line.push(b'\n');
+        stream.write_all(&line).unwrap();
+        stream.flush().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut resp = String::new();
+        reader.read_line(&mut resp).expect("read json reply");
+        serde_json::from_str(&resp).expect("parse json reply")
+    }
+
+    #[test]
+    fn kick_disconnects_blocks_present_reconnect_and_unkick_restores() {
+        let (state, dir) = temp_state("socket-lifecycle");
+        let sock = dir.join("c.sock");
+        let server = SocketServer::bind(sock.clone()).expect("bind socket");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let srv_state = Arc::clone(&state);
+        let srv_shutdown = Arc::clone(&shutdown);
+        let srv_thread = thread::spawn(move || server.run(srv_state, srv_shutdown));
+
+        // Wait briefly for listener to start accepting
+        let mut present_stream = UnixStream::connect(&sock).expect("connect present");
+        present_stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let present_req = json!({
+            "op": "present",
+            "client": "bot-alpha",
+            "name": "Alpha",
+            "where": { "thread_id": "thread-alpha-1" }
+        });
+        let mut line = serde_json::to_vec(&present_req).unwrap();
+        line.push(b'\n');
+        present_stream.write_all(&line).unwrap();
+        present_stream.flush().unwrap();
+
+        let mut present_reader = BufReader::new(present_stream);
+        let mut first_line = String::new();
+        present_reader.read_line(&mut first_line).expect("present ack");
+        let ack: Value = serde_json::from_str(&first_line).unwrap();
+        assert_eq!(ack["value"], "present");
+
+        // Verify Alpha is listed among active actors
+        let live_before = send_json_req(&sock, &json!({ "op": "actors_live" }));
+        let actors_before = live_before["value"]["actors"].as_array().unwrap();
+        assert!(actors_before.iter().any(|a| a["name"] == "Alpha"));
+
+        // Kick Alpha by client id
+        let kick_res = send_json_req(&sock, &json!({ "op": "kick", "client": "bot-alpha" }));
+        assert_eq!(kick_res["value"]["ok"], true);
+        assert_eq!(kick_res["value"]["kicked"], true);
+        assert_eq!(kick_res["value"]["left"], true);
+        assert_eq!(kick_res["value"]["disconnected_sockets"], 1);
+
+        // Held present socket must be immediately disconnected (EOF / error)
+        let mut eof_buf = [0u8; 64];
+        match present_reader.read(&mut eof_buf) {
+            Ok(0) | Err(_) => {}
+            Ok(n) => panic!("expected kicked present socket closed, read {n} bytes"),
+        }
+
+        // Alpha immediately disappears from active actors
+        let live_after = send_json_req(&sock, &json!({ "op": "actors_live" }));
+        let actors_after = live_after["value"]["actors"].as_array().unwrap();
+        assert!(actors_after.is_empty(), "kicked actor must vanish: {actors_after:?}");
+
+        // Immediate reconnect attempt via op: "present" MUST be REFUSED with kicked: true
+        let retry_same = send_json_req(
+            &sock,
+            &json!({ "op": "present", "client": "bot-alpha", "name": "Alpha" }),
+        );
+        assert_eq!(retry_same["ok"], false);
+        assert_eq!(retry_same["kicked"], true);
+        assert_eq!(retry_same["error"], crate::hub_ops::KICKED_REFUSAL_ERROR);
+
+        // Even a fresh client id carrying the kicked thread_id MUST be refused
+        let retry_thread = send_json_req(
+            &sock,
+            &json!({
+                "op": "present",
+                "client": "bot-alpha-respawn",
+                "where": { "thread_id": "thread-alpha-1" }
+            }),
+        );
+        assert_eq!(retry_thread["ok"], false);
+        assert_eq!(retry_thread["kicked"], true);
+
+        // Still absent from actors_live
+        let live_still = send_json_req(&sock, &json!({ "op": "actors_live" }));
+        assert!(live_still["value"]["actors"].as_array().unwrap().is_empty());
+
+        // Blocklist file exists on disk (runtime data_dir, no hardcoded home path)
+        let kicked_path = dir.join(crate::hub_ops::KICKED_ACTORS_FILENAME);
+        assert!(kicked_path.is_file());
+        let reloaded_cfg = DaemonConfig {
+            socket_path: dir.join("control-reloaded.sock"),
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            enable_native_engines: false,
+            ..DaemonConfig::default()
+        };
+        let reloaded = DaemonState::new(reloaded_cfg);
+        assert!(reloaded.is_actor_kicked("bot-alpha"));
+        assert!(reloaded.is_actor_kicked("thread-alpha-1"));
+
+        // Explicit reinvite / unkick lifts the block
+        let reinvite_res = send_json_req(
+            &sock,
+            &json!({ "op": "reinvite", "actor_id": "bot-alpha" }),
+        );
+        assert_eq!(reinvite_res["value"]["ok"], true);
+        assert_eq!(reinvite_res["value"]["unkicked"], true);
+        assert_eq!(reinvite_res["value"]["removed"], true);
+
+        // Subsequent present succeeds cleanly!
+        let mut rejoin_stream = UnixStream::connect(&sock).expect("connect rejoin");
+        rejoin_stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut rejoin_line = serde_json::to_vec(&present_req).unwrap();
+        rejoin_line.push(b'\n');
+        rejoin_stream.write_all(&rejoin_line).unwrap();
+        rejoin_stream.flush().unwrap();
+        let mut rejoin_reader = BufReader::new(rejoin_stream);
+        let mut rejoin_ack_line = String::new();
+        rejoin_reader.read_line(&mut rejoin_ack_line).unwrap();
+        let rejoin_ack: Value = serde_json::from_str(&rejoin_ack_line).unwrap();
+        assert_eq!(rejoin_ack["value"], "present");
+
+        let live_rejoined = send_json_req(&sock, &json!({ "op": "actors_live" }));
+        assert!(live_rejoined["value"]["actors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["name"] == "Alpha"));
+
+        // Test actor_leave also acts as kick/block
+        let leave_res = send_json_req(
+            &sock,
+            &json!({ "op": "actor_leave", "actor_id": "bot-alpha" }),
+        );
+        assert_eq!(leave_res["value"]["ok"], true);
+        assert_eq!(leave_res["value"]["left"], true);
+        assert_eq!(leave_res["value"]["kicked"], true);
+
+        let retry_after_leave = send_json_req(
+            &sock,
+            &json!({ "op": "present", "client": "bot-alpha" }),
+        );
+        assert_eq!(retry_after_leave["ok"], false);
+        assert_eq!(retry_after_leave["kicked"], true);
+
+        // Clean shutdown
+        shutdown.store(true, Ordering::Release);
+        let _ = UnixStream::connect(&sock);
+        drop(rejoin_reader);
+        let _ = srv_thread.join();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kick_excludes_actor_from_routing_broadcasts_listen_say_and_trigger() {
+        let (state, dir) = temp_state("routing-exclusion");
+
+        // Two actors join via register_present
+        state
+            .register_present(
+                "bot-good",
+                json!({ "name": "GoodBot" }).as_object().unwrap(),
+            )
+            .unwrap();
+        state
+            .register_present(
+                "bot-bad",
+                json!({ "name": "BadBot", "where": { "thread_id": "thr-bad" } })
+                    .as_object()
+                    .unwrap(),
+            )
+            .unwrap();
+
+        // Both targeted initially
+        state
+            .set_targeted_actors(
+                json!({ "targeted_actor_ids": ["bot-good", "bot-bad"] })
+                    .as_object()
+                    .unwrap(),
+            )
+            .unwrap();
+
+        // Kick bot-bad
+        let k = state.kick_actor(json!({ "actor_id": "bot-bad" }).as_object().unwrap());
+        assert_eq!(k["ok"], true);
+        assert_eq!(k["kicked"], true);
+
+        // Removed from targeted_actor_ids, and cannot be re-added while kicked
+        assert_eq!(
+            state.get_targeted_actors()["targeted_actor_ids"],
+            json!(["bot-good"])
+        );
+        let tgt = state
+            .set_targeted_actors(
+                json!({ "targeted_actor_ids": ["bot-good", "bot-bad"] })
+                    .as_object()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(tgt["targeted_actor_ids"], json!(["bot-good"]));
+
+        // actor_steer to ONLY kicked actor is refused and never enqueues broadcast
+        let steer_only_bad = dispatch_op(
+            &state,
+            "actor_steer",
+            json!({
+                "actor_id": "bot-bad",
+                "text": "secret msg",
+                "invoke_bridge": false
+            })
+            .as_object()
+            .unwrap(),
+            Some("person"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(steer_only_bad["ok"], false);
+        assert_eq!(steer_only_bad["kicked"], true);
+        assert_eq!(steer_only_bad["delivered"], false);
+        assert!(state.voice_runtime().pop_heard_line(Some("bot-good")).is_none());
+
+        // actor_steer to BOTH delivers only to bot-good and skips bot-bad
+        let steer_both = dispatch_op(
+            &state,
+            "actor_steer",
+            json!({
+                "actor_ids": ["bot-good", "bot-bad"],
+                "text": "team update",
+                "invoke_bridge": false
+            })
+            .as_object()
+            .unwrap(),
+            Some("person"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(steer_both["ok"], true);
+        assert_eq!(steer_both["targets"], json!(["bot-good"]));
+        assert_eq!(steer_both["skipped_kicked"], json!(["bot-bad"]));
+
+        // Kicked actor polling `listen` is refused even for broadcasts
+        let listen_bad = dispatch_op(
+            &state,
+            "listen",
+            json!({ "timeout_s": 0.0, "name": "BadBot" })
+                .as_object()
+                .unwrap(),
+            Some("bot-bad"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(listen_bad["ok"], false);
+        assert_eq!(listen_bad["kicked"], true);
+        assert_eq!(listen_bad["heard"], false);
+
+        // Good actor still receives the routed message
+        let listen_good = dispatch_op(
+            &state,
+            "listen",
+            json!({ "timeout_s": 0.0 }).as_object().unwrap(),
+            Some("bot-good"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(listen_good["heard"], true);
+        assert_eq!(listen_good["text"], "team update");
+
+        // Kicked actor trying `say` is refused
+        let say_bad = dispatch_op(
+            &state,
+            "say",
+            json!({ "text": "let me back in", "synthesize_only": true })
+                .as_object()
+                .unwrap(),
+            Some("bot-bad"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(say_bad["ok"], false);
+        assert_eq!(say_bad["kicked"], true);
+        assert_eq!(say_bad["spoken"], false);
+
+        // send_desk_message targeting only kicked actor does NOT turn into a broadcast
+        let desk_only_bad = state
+            .send_desk_message(
+                json!({
+                    "text": "private to kicked",
+                    "target_actor_ids": ["bot-bad"]
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(desk_only_bad["target_actor_ids"], json!([]));
+        assert_eq!(desk_only_bad["skipped_kicked"], json!(["bot-bad"]));
+        assert!(state.voice_runtime().pop_heard_line(Some("bot-good")).is_none());
+
+        // dispatch_wake_or_steer skips kicked actor cleanly
+        let receipts = state.dispatch_wake_or_steer(&["bot-bad".to_string()], "hi", "voice");
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0]["mode"], "skipped_kicked");
+        assert_eq!(receipts[0]["kicked"], true);
+
+        // trigger dry_run excludes kicked actor even when explicitly passed in sessions
+        let filtered_sessions = state.filter_kicked_sessions(&[
+            json!({ "id": "bot-good", "client": "bot-good", "name": "GoodBot" }),
+            json!({ "id": "bot-bad", "client": "bot-bad", "name": "BadBot" }),
+            json!({ "id": "bot-clone", "thread_id": "thr-bad", "name": "Clone" }),
+        ]);
+        assert_eq!(filtered_sessions.len(), 1);
+        assert_eq!(filtered_sessions[0]["id"], "bot-good");
+
+        // Unkick via `invite` restores eligibility
+        let inv = dispatch_op(
+            &state,
+            "invite",
+            json!({ "actor_id": "bot-bad" }).as_object().unwrap(),
+            Some("person"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(inv["ok"], true);
+        assert_eq!(inv["unkicked"], true);
+        assert_eq!(inv["removed"], true);
+        assert!(state
+            .register_present("bot-bad", json!({ "name": "BadBot" }).as_object().unwrap())
+            .is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

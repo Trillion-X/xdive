@@ -126,54 +126,29 @@ private struct CoordinatorDeskShellView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 6) {
+        let iconShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+        return HStack(spacing: 6) {
             Spacer().frame(width: SurfaceViewerChrome.trafficLightLeadingClearance)
 
             XdiveMark(size: 13)
 
-            Text(isVoiceLive ? "Live" : "Desk")
+            Text(state.coordinatorDisplayName)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(isVoiceLive ? P.landed : P.ink)
+                .foregroundStyle(P.ink)
                 .lineLimit(1)
 
             Spacer(minLength: 6)
 
             Button {
-                if isVoiceLive {
-                    state.stopListening()
-                } else {
-                    state.startListening()
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isVoiceLive ? "mic.fill" : "mic")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Text(isVoiceLive ? "End" : "Mic")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .fixedSize()
-                }
-                .foregroundStyle(isVoiceLive ? P.landed : P.ink2)
-                .padding(.horizontal, 7)
-                .frame(height: 21)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(isVoiceLive ? P.landedSoft : P.glassWell)
-                )
-            }
-            .buttonStyle(.plain)
-            .xdiveTooltip(isVoiceLive ? "End live voice (Esc)" : "Start live voice")
-
-            Button {
                 onToggleExpanded()
             } label: {
                 Image(systemName: chrome.isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(P.ink2)
-                    .frame(width: 22, height: 21)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(P.glassWell)
-                    )
+                    .frame(width: 24, height: 22)
+                    .background(iconShape.fill(P.glassWell))
+                    .overlay(iconShape.strokeBorder(P.glassBorder, lineWidth: 0.5))
+                    .contentShape(iconShape)
             }
             .buttonStyle(.plain)
             .xdiveTooltip(chrome.isExpanded ? "Compact drawer (380×420)" : "Expand drawer (480×600)")
@@ -182,13 +157,12 @@ private struct CoordinatorDeskShellView: View {
                 onOpenSurfaceViewer(strip.visible)
             } label: {
                 Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(P.ink2)
-                    .frame(width: 22, height: 21)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(P.glassWell)
-                    )
+                    .frame(width: 24, height: 22)
+                    .background(iconShape.fill(P.glassWell))
+                    .overlay(iconShape.strokeBorder(P.glassBorder, lineWidth: 0.5))
+                    .contentShape(iconShape)
             }
             .buttonStyle(.plain)
             .xdiveTooltip("Open live actor surfaces")
@@ -310,6 +284,7 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
         if let existing = window {
             existing.appearance = state.appearanceMode.nsAppearance
             existing.orderFront(nil)
+            state.setCoordinatorDeskVisible(true)
             probeAndUpgradeToLiveDaemon(Self.resolveDeskURL())
             syncAllStateToWebView()
             return
@@ -354,6 +329,7 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
         }
 
         panel.orderFront(nil)
+        state.setCoordinatorDeskVisible(true)
     }
 
     func toggle() {
@@ -366,6 +342,7 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
 
     func close() {
         window?.orderOut(nil)
+        state.setCoordinatorDeskVisible(false)
     }
 
     private func makeWebView() -> CoordinatorDeskWebView {
@@ -412,6 +389,25 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
                 self.syncTheme(isDark: self.isDarkAppearance(nsApp))
             }
             .store(in: &cancellables)
+        state.$daemonCoordinatorName
+            .combineLatest(state.$daemonCoordinatorProvider, state.$daemonCoordinatorModel)
+            .combineLatest(state.$provider, state.$model)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _, _ in
+                self?.syncCoordinatorIdentity()
+            }
+            .store(in: &cancellables)
+
+        state.overlay.model.audioMeter.$bands
+            .combineLatest(state.overlay.model.audioMeter.$level)
+            .throttle(for: .milliseconds(33), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] bands, level in
+                guard let self else { return }
+                let voiceLive = self.state.listening || self.state.live
+                guard self.window?.isVisible == true, voiceLive else { return }
+                self.syncVoiceSignal(level: level, bands: bands)
+            }
+            .store(in: &cancellables)
     }
 
     private func isDarkAppearance(_ appearance: NSAppearance?) -> Bool {
@@ -424,7 +420,24 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
     private func syncAllStateToWebView() {
         syncTheme(isDark: isDarkAppearance(state.appearanceMode.nsAppearance))
         syncActors(state.actors)
+        syncCoordinatorIdentity()
         syncVoiceState(listening: state.listening, live: state.live, label: state.label.rawValue)
+    }
+
+    func syncCoordinatorIdentity() {
+        var payload: [String: Any] = [
+            "id": "coordinator:local",
+            "name": state.coordinatorDisplayName,
+        ]
+        if let prov = state.resolvedCoordinatorProvider {
+            payload["provider"] = prov
+        }
+        if let model = state.daemonCoordinatorModel {
+            payload["model"] = model
+        }
+        if let json = ScreenLayerHostController.encodeJSON(payload) {
+            evaluate("window.xdiveDeskBridge?.setCoordinator?.(\(json));")
+        }
     }
 
     private func probeAndUpgradeToLiveDaemon(_ url: URL) {
@@ -459,8 +472,8 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
         guard !trimmed.isEmpty else { return }
         let mine = role == "user"
         var event: [String: Any] = [
-            "actor_id": mine ? "user" : "coordinator",
-            "actor_name": mine ? "You" : "Coordinator",
+            "actor_id": mine ? "user" : (state.coordinatorActor?.id ?? "coordinator:local"),
+            "actor_name": mine ? "You" : state.coordinatorDisplayName,
             "mine": mine,
             "modality": modality,
             "text": trimmed,
@@ -487,6 +500,22 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
         if let script = Self.scriptForSetVoiceState(listening: listening, live: live, label: label) {
             evaluate(script)
         }
+        if !listening && !live {
+            syncVoiceSignal(level: 0, bands: Array(repeating: 0, count: AudioSignalMeter.bandCount))
+        }
+    }
+
+    func syncVoiceSignal(level: Double, bands: [Double]) {
+        if let script = Self.scriptForSetVoiceSignal(level: level, bands: bands) {
+            evaluate(script)
+        }
+    }
+
+    func pushStatusNotice(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let encoded = ScreenLayerHostController.encodeJSONString(trimmed) else { return }
+        evaluate("window.xdiveDeskBridge?.setStatusNotice?.(\(encoded));")
     }
 
     func syncTheme(isDark: Bool) {
@@ -581,14 +610,34 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
 
         case "desk:mic":
             let active = (payload["active"] as? Bool) ?? !(state.listening || state.live)
+            let cancel = (payload["cancel"] as? Bool) ?? false
             if let override = onDeskMicOverride {
                 override(active)
                 return
             }
             if active {
-                state.startListening()
+                state.startDeskHandsFreeVoice()
+            } else if cancel {
+                state.cancelDeskVoice()
             } else {
-                state.stopListening()
+                state.stopDeskVoice()
+            }
+            syncVoiceState(listening: state.listening, live: state.live, label: state.label.rawValue)
+
+        case "desk:attach":
+            let panel = NSOpenPanel()
+            panel.allowsMultipleSelection = true
+            panel.canChooseDirectories = false
+            panel.canChooseFiles = true
+            panel.prompt = "Attach"
+            panel.begin { [weak self] response in
+                guard response == .OK else { return }
+                let paths = panel.urls.map(\.path)
+                guard !paths.isEmpty else { return }
+                let joined = paths.joined(separator: "\n")
+                Task { @MainActor [weak self] in
+                    self?.state.ask("Attached file(s):\n\(joined)")
+                }
             }
 
         case "worker:focus":
@@ -673,6 +722,27 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
         ]
         guard let json = ScreenLayerHostController.encodeJSON(payload) else { return nil }
         return "window.xdiveDeskBridge?.setVoiceState(\(json));"
+    }
+
+    static func scriptForSetVoiceSignal(level: Double, bands: [Double]) -> String? {
+        let clampedLevel = level.isFinite ? min(1.0, max(0.0, level)) : 0.0
+        let count = AudioSignalMeter.bandCount
+        let normalizedBands: [Double]
+        if bands.isEmpty {
+            normalizedBands = Array(repeating: 0.0, count: count)
+        } else {
+            normalizedBands = (0..<count).map { idx in
+                let raw = bands[idx % bands.count]
+                let clamped = raw.isFinite ? min(1.0, max(0.0, raw)) : 0.0
+                return (clamped * 1000.0).rounded() / 1000.0
+            }
+        }
+        let payload: [String: Any] = [
+            "level": (clampedLevel * 1000.0).rounded() / 1000.0,
+            "bands": normalizedBands,
+        ]
+        guard let json = ScreenLayerHostController.encodeJSON(payload) else { return nil }
+        return "window.xdiveDeskBridge?.setVoiceSignal?.(\(json));"
     }
 
     static func scriptForSetTheme(isDark: Bool) -> String? {

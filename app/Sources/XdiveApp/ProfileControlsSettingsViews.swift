@@ -1,5 +1,7 @@
 import AppKit
+import AVFoundation
 import SwiftUI
+import UniformTypeIdentifiers
 import XdiveClient
 import XdiveCore
 
@@ -132,6 +134,233 @@ struct PartyPresencePill: View {
 
 // MARK: - Settings Section 1: Profile Triggers (Right-Aligned Controls via Shared Screen Look Primitives)
 
+private struct SoundGesturePresetChip: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let defaultOperation: String
+    let isCustom: Bool
+}
+
+private enum SoundGestureRecorderBridge {
+    static let canonicalCatalogRelativePath = "tools/capture-and-play-live-audio/read-data/sound-gestures.json"
+
+    /// Dynamically loads built-in sound gesture templates from daemon `sound_gesture_list` RPC
+    /// (falling back to canonical `read-data/sound-gestures.json` DATA — zero hardcoded preset tables).
+    static func loadBuiltinPresets() -> [SoundGesturePresetChip] {
+        var result: [SoundGesturePresetChip] = []
+        var seen = Set<String>()
+
+        if let data = OpenToolDataLocator.discoverJSON(relativePath: canonicalCatalogRelativePath),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let templates = json["templates"] as? [[String: Any]] {
+            for item in templates {
+                guard let id = item["id"] as? String, !id.isEmpty, seen.insert(id).inserted else { continue }
+                let label = (item["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id.replacingOccurrences(of: "_", with: " ").capitalized
+                let action = (item["action"] as? String) ?? ""
+                let kind = (item["kind"] as? String) ?? "builtin"
+                result.append(SoundGesturePresetChip(id: id, label: label, defaultOperation: action, isCustom: kind != "builtin"))
+            }
+        }
+        return result
+    }
+
+    static func loadAllPresets(includeDaemonRPC: Bool = false) -> [SoundGesturePresetChip] {
+        var result: [SoundGesturePresetChip] = []
+        var seen = Set<String>()
+
+        if includeDaemonRPC,
+           let resp = sendControlOp(["op": "sound_gesture_list"]),
+           let val = resp["value"] as? [String: Any],
+           let templates = val["templates"] as? [[String: Any]] {
+            for item in templates {
+                guard let id = item["id"] as? String, !id.isEmpty, seen.insert(id).inserted else { continue }
+                let label = (item["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id.replacingOccurrences(of: "_", with: " ").capitalized
+                let action = (item["action"] as? String) ?? (item["operation"] as? String) ?? ""
+                let kind = (item["kind"] as? String) ?? "builtin"
+                result.append(SoundGesturePresetChip(id: id, label: label, defaultOperation: action, isCustom: kind != "builtin"))
+            }
+        }
+
+        if result.isEmpty {
+            for chip in loadBuiltinPresets() where seen.insert(chip.id).inserted {
+                result.append(chip)
+            }
+        }
+
+        let path = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".xdive/sound-gestures.json")
+        guard let data = try? Data(contentsOf: path),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let templates = json["templates"] as? [[String: Any]] else {
+            return result
+        }
+        for item in templates {
+            guard let id = item["id"] as? String, !id.isEmpty, seen.insert(id).inserted else { continue }
+            let label = (item["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id.replacingOccurrences(of: "_", with: " ")
+            let action = (item["action"] as? String) ?? ""
+            result.append(SoundGesturePresetChip(id: id, label: label, defaultOperation: action, isCustom: true))
+        }
+        return result
+    }
+
+    static func isBuiltinID(_ id: String, in presets: [SoundGesturePresetChip]) -> Bool {
+        presets.contains(where: { $0.id == id && !$0.isCustom })
+    }
+
+    static func slugify(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        var out = ""
+        var prevUnderscore = false
+        for ch in lower {
+            if ch.isLetter || ch.isNumber {
+                out.append(ch)
+                prevUnderscore = false
+            } else if !prevUnderscore && !out.isEmpty {
+                out.append("_")
+                prevUnderscore = true
+            }
+        }
+        while out.hasSuffix("_") { out.removeLast() }
+        return out
+    }
+
+    /// Capture one short 16 kHz mono PCM16 take (~0.95 s) via AVAudioEngine with live RMS feedback.
+    static func captureTakePCM16(
+        durationSeconds: Double = 0.95,
+        onLevel: @escaping @Sendable (Float) -> Void
+    ) async -> Data? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let engine = AVAudioEngine()
+                let input = engine.inputNode
+                let inputFormat = input.outputFormat(forBus: 0)
+                guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
+                      let targetFormat = AVAudioFormat(
+                          commonFormat: .pcmFormatInt16,
+                          sampleRate: 16_000,
+                          channels: 1,
+                          interleaved: true
+                      ),
+                      let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                let lock = NSLock()
+                var pcmData = Data()
+                input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
+                    let ratio = 16_000.0 / inputFormat.sampleRate
+                    let outFrames = AVAudioFrameCount(max(64, Int(ceil(Double(buffer.frameLength) * ratio)) + 32))
+                    guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outFrames) else { return }
+                    var err: NSError?
+                    var consumed = false
+                    let status = converter.convert(to: outBuf, error: &err) { _, outStatus in
+                        if consumed {
+                            outStatus.pointee = .noDataNow
+                            return nil
+                        }
+                        consumed = true
+                        outStatus.pointee = .haveData
+                        return buffer
+                    }
+                    if status != .error, let ch = outBuf.int16ChannelData?[0], outBuf.frameLength > 0 {
+                        let count = Int(outBuf.frameLength)
+                        var sumSq: Float = 0
+                        for i in 0..<count {
+                            let v = Float(ch[i]) / 32768.0
+                            sumSq += v * v
+                        }
+                        let rms = sqrt(sumSq / Float(max(1, count)))
+                        onLevel(min(1.0, rms * 5.0))
+                        let chunk = Data(bytes: ch, count: count * MemoryLayout<Int16>.size)
+                        lock.lock()
+                        pcmData.append(chunk)
+                        lock.unlock()
+                    }
+                }
+
+                do {
+                    engine.prepare()
+                    try engine.start()
+                    Thread.sleep(forTimeInterval: durationSeconds)
+                    input.removeTap(onBus: 0)
+                    engine.stop()
+                    onLevel(0)
+                    lock.lock()
+                    let finalData = pcmData
+                    lock.unlock()
+                    continuation.resume(returning: finalData.isEmpty ? nil : finalData)
+                } catch {
+                    input.removeTap(onBus: 0)
+                    engine.stop()
+                    onLevel(0)
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    /// Send a single JSON-line control op to local `xdive-daemon` Unix socket (`~/.xdive/control-8765.sock`).
+    @discardableResult
+    static func sendControlOp(_ payload: [String: Any]) -> [String: Any]? {
+        let sockPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".xdive/control-8765.sock").path
+        var req = payload
+        let tokenPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".xdive/control-8765.token").path
+        if let token = try? String(contentsOfFile: tokenPath, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !token.isEmpty {
+            req["token"] = token
+        }
+        guard var encoded = try? JSONSerialization.data(withJSONObject: req) else { return nil }
+        encoded.append(0x0A)
+
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = Array(sockPath.utf8CString)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        guard pathBytes.count <= maxLen else { return nil }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: maxLen) { dst in
+                for i in 0..<pathBytes.count {
+                    dst[i] = pathBytes[i]
+                }
+            }
+        }
+        let connectRes = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.connect(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connectRes == 0 else { return nil }
+
+        let sent = encoded.withUnsafeBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return -1 }
+            return Darwin.send(fd, base, encoded.count, 0)
+        }
+        guard sent == encoded.count else { return nil }
+
+        var respData = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = Darwin.recv(fd, &buf, buf.count, 0)
+            if n <= 0 { break }
+            respData.append(buf, count: n)
+            if buf[..<n].contains(0x0A) { break }
+        }
+        return (try? JSONSerialization.jsonObject(with: respData) as? [String: Any])
+    }
+}
+
 struct ProfileTriggersSettingsSection: View {
     @ObservedObject var store: ProfileTriggersStore
 
@@ -142,7 +371,152 @@ struct ProfileTriggersSettingsSection: View {
     @ViewState private var draftKey = ""
     @ViewState private var draftOperation = ""
 
+    @ViewState private var soundPresets: [SoundGesturePresetChip] = SoundGestureRecorderBridge.loadAllPresets()
+    @ViewState private var soundRecordTakes = 0
+    @ViewState private var soundRecordingNow = false
+    @ViewState private var soundCaptureLevel: Float = 0
+    @ViewState private var soundRecordStatus = ""
+
     private let suggestedModalities = ["voice_phrase", "silent_speech", "hand_gesture", "hotkey", "sound"]
+
+    private var isSoundModality: Bool {
+        draftModality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "sound"
+    }
+
+    private func resetSoundRecording() {
+        soundRecordTakes = 0
+        soundRecordingNow = false
+        soundCaptureLevel = 0
+        soundRecordStatus = ""
+    }
+
+    private func recordNextSoundTake() {
+        guard !soundRecordingNow else { return }
+        let targetID: String = {
+            let fromKey = SoundGestureRecorderBridge.slugify(draftKey)
+            if !fromKey.isEmpty && !SoundGestureRecorderBridge.isBuiltinID(fromKey, in: soundPresets) {
+                return fromKey
+            }
+            let fromLabel = SoundGestureRecorderBridge.slugify(draftLabel)
+            if !fromLabel.isEmpty { return fromLabel }
+            return "custom_sound_\(Int(Date().timeIntervalSince1970) % 10_000)"
+        }()
+        let targetLabel = draftLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? targetID.replacingOccurrences(of: "_", with: " ").capitalized
+            : draftLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let takeNumber = soundRecordTakes + 1
+        soundRecordingNow = true
+        soundRecordStatus = "Make sound \(takeNumber)/3…"
+
+        Task {
+            if takeNumber == 1 {
+                _ = await Task.detached(priority: .userInitiated) {
+                    SoundGestureRecorderBridge.sendControlOp([
+                        "op": "sound_gesture_record_start",
+                        "id": targetID,
+                        "label": targetLabel,
+                        "operation": draftOperation.trimmingCharacters(in: .whitespacesAndNewlines),
+                        "required_takes": 3,
+                        "sample_rate": 16_000,
+                    ])
+                }.value
+            }
+
+            let captured = await SoundGestureRecorderBridge.captureTakePCM16 { level in
+                Task { @MainActor in
+                    soundCaptureLevel = level
+                }
+            }
+
+            guard let pcmData = captured else {
+                await MainActor.run {
+                    soundRecordingNow = false
+                    soundCaptureLevel = 0
+                    soundRecordStatus = "Mic unavailable — try again"
+                }
+                return
+            }
+
+            let b64 = pcmData.base64EncodedString()
+            let sampleResp = await Task.detached(priority: .userInitiated) {
+                SoundGestureRecorderBridge.sendControlOp([
+                    "op": "sound_gesture_record_sample",
+                    "pcm16_b64": b64,
+                    "sample_rate": 16_000,
+                ])
+            }.value
+
+            if let err = sampleResp?["error"] as? String {
+                await MainActor.run {
+                    soundRecordingNow = false
+                    soundCaptureLevel = 0
+                    soundRecordStatus = err
+                }
+                return
+            }
+
+            if takeNumber >= 3 {
+                let saveResp = await Task.detached(priority: .userInitiated) {
+                    SoundGestureRecorderBridge.sendControlOp([
+                        "op": "sound_gesture_record_save",
+                        "id": targetID,
+                        "label": targetLabel,
+                        "operation": draftOperation.trimmingCharacters(in: .whitespacesAndNewlines),
+                    ])
+                }.value
+
+                await MainActor.run {
+                    soundRecordingNow = false
+                    soundCaptureLevel = 0
+                    soundRecordTakes = 3
+                    if draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || SoundGestureRecorderBridge.isBuiltinID(draftKey, in: soundPresets) {
+                        draftKey = targetID
+                    }
+                    if draftLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        draftLabel = targetLabel
+                    }
+                    soundPresets = SoundGestureRecorderBridge.loadAllPresets(includeDaemonRPC: true)
+                    if let val = saveResp?["value"] as? [String: Any],
+                       let score = val["self_consistency"] as? Double {
+                        soundRecordStatus = "Saved (\(Int((score * 100).rounded()))% match)"
+                    } else {
+                        soundRecordStatus = "Saved custom sound"
+                    }
+                }
+            } else {
+                await MainActor.run {
+                    soundRecordingNow = false
+                    soundCaptureLevel = 0
+                    soundRecordTakes = takeNumber
+                    soundRecordStatus = "Take \(takeNumber)/3 captured — tap again"
+                }
+            }
+        }
+    }
+
+    private static func displayTriggerMatchKey(_ raw: String, modality: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let mod = modality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mod == "voice_phrase" || mod == "silent_speech" {
+            return "\"\(trimmed)\""
+        }
+        if trimmed.contains("_") || trimmed.contains(".") || trimmed.contains(":") {
+            return MultimodalGazeLabels.actionLabel(for: trimmed)
+        }
+        return trimmed
+    }
+
+    private static func displayTriggerOperation(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains(".") {
+            return MultimodalGazeLabels.actionLabel(for: trimmed)
+        }
+        return ScreenLookLabels.triggerOperation(trimmed)
+    }
 
     var body: some View {
         SettingsSection(title: "Triggers") {
@@ -152,7 +526,7 @@ struct ProfileTriggersSettingsSection: View {
                 } else {
                     ScreenLookSettingsRow(
                         title: item.label,
-                        subtitle: "\(ScreenLookLabels.triggerModality(item.modality)) · \"\(item.match_key)\" → \(ScreenLookLabels.triggerOperation(item.operation))"
+                        subtitle: "\(ScreenLookLabels.triggerModality(item.modality)) · \(Self.displayTriggerMatchKey(item.match_key, modality: item.modality)) → \(Self.displayTriggerOperation(item.operation))"
                     ) {
                         HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
                             ScreenLookTactileButton(
@@ -166,6 +540,8 @@ struct ProfileTriggersSettingsSection: View {
                                 draftKey = item.match_key
                                 draftOperation = item.operation
                                 showingAddForm = false
+                                soundPresets = SoundGestureRecorderBridge.loadAllPresets()
+                                resetSoundRecording()
                             }
 
                             if item.custom {
@@ -208,6 +584,8 @@ struct ProfileTriggersSettingsSection: View {
                         draftModality = "voice_phrase"
                         draftKey = ""
                         draftOperation = ""
+                        soundPresets = SoundGestureRecorderBridge.loadAllPresets()
+                        resetSoundRecording()
                         withAnimation(Theme.Motion.snappy) {
                             showingAddForm = true
                         }
@@ -221,17 +599,125 @@ struct ProfileTriggersSettingsSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 ScreenLookTextField(placeholder: "Name (e.g. Float bar)", text: $draftLabel)
-                ScreenLookTextField(placeholder: "Modality (e.g. voice_phrase)", text: $draftModality)
+                ScreenLookTextField(placeholder: "Input (e.g. Voice phrase)", text: $draftModality)
                     .frame(width: 156)
             }
             HStack(spacing: 8) {
-                ScreenLookTextField(placeholder: "When (e.g. undock)", text: $draftKey)
-                ScreenLookTextField(placeholder: "Run operation (e.g. undock)", text: $draftOperation)
+                ScreenLookTextField(
+                    placeholder: isSoundModality ? "Sound name (e.g. Single snap)" : "When (e.g. Float bar)",
+                    text: $draftKey
+                )
+                ScreenLookTextField(placeholder: "Action (e.g. Float popover)", text: $draftOperation)
             }
+
+            if isSoundModality {
+                VStack(alignment: .leading, spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(soundPresets) { preset in
+                                let selected = draftKey.trimmingCharacters(in: .whitespacesAndNewlines) == preset.id
+                                Button {
+                                    draftKey = preset.id
+                                    if draftLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        draftLabel = preset.label
+                                    }
+                                    if draftOperation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                       !preset.defaultOperation.isEmpty {
+                                        draftOperation = preset.defaultOperation
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: preset.isCustom ? "waveform.badge.plus" : "waveform")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                        Text(preset.label)
+                                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(selected ? P.canopy : P.ink2)
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 22)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                            .fill(selected ? P.glassHover : P.glassWell)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                            .strokeBorder(selected ? P.canopy.opacity(0.45) : P.glassBorder, lineWidth: 0.5)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .xdiveTooltip(
+                                    preset.defaultOperation.isEmpty
+                                        ? "Custom recorded sound: \(preset.label)"
+                                        : "\(preset.label) → \(Self.displayTriggerOperation(preset.defaultOperation))"
+                                )
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        let recordTitle = soundRecordingNow
+                            ? "Listening (\(min(soundRecordTakes + 1, 3))/3)…"
+                            : "Record sound (\(min(soundRecordTakes, 3))/3)"
+                        ScreenLookTactileButton(
+                            title: recordTitle,
+                            symbol: soundRecordingNow ? "mic.fill" : "waveform",
+                            variant: .secondary,
+                            isActive: soundRecordingNow || soundRecordTakes == 3,
+                            height: 26,
+                            tooltip: "Record 3 short takes of any custom sound (snap, clap, whistle, knock, click)",
+                            accessibilityLabelText: recordTitle
+                        ) {
+                            if soundRecordTakes >= 3 {
+                                resetSoundRecording()
+                            }
+                            recordNextSoundTake()
+                        }
+                        .disabled(soundRecordingNow)
+
+                        if soundRecordingNow {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(P.glassWell)
+                                    Capsule()
+                                        .fill(P.canopy)
+                                        .frame(width: max(4, geo.size.width * CGFloat(soundCaptureLevel)))
+                                }
+                            }
+                            .frame(width: 56, height: 6)
+                        }
+
+                        if !soundRecordStatus.isEmpty {
+                            Text(soundRecordStatus)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(soundRecordTakes == 3 ? P.landed : P.ink3)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if soundRecordTakes > 0 && !soundRecordingNow {
+                            ScreenLookTactileButton(
+                                symbol: "arrow.counterclockwise",
+                                variant: .subtle,
+                                height: 24,
+                                tooltip: "Reset recorded takes",
+                                accessibilityLabelText: "Reset sound recording"
+                            ) {
+                                resetSoundRecording()
+                            }
+                        }
+                    }
+                }
+            }
+
             HStack(spacing: 6) {
                 ForEach(suggestedModalities, id: \.self) { mod in
-                    Button(mod.replacingOccurrences(of: "_", with: " ")) {
+                    Button(ScreenLookLabels.triggerModality(mod)) {
                         draftModality = mod
+                        if mod == "sound" {
+                            soundPresets = SoundGestureRecorderBridge.loadAllPresets()
+                        }
                     }
                     .buttonStyle(LinkButton(color: draftModality == mod ? P.canopy : P.ink3))
                 }
@@ -239,11 +725,13 @@ struct ProfileTriggersSettingsSection: View {
                 ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     showingAddForm = false
                     editingID = nil
+                    resetSoundRecording()
                 }
                 ScreenLookTactileButton(title: isNew ? "Add" : "Save", variant: .primary) {
                     if isNew {
                         store.add(label: draftLabel, modality: draftModality, matchKey: draftKey, operation: draftOperation)
                         showingAddForm = false
+                        resetSoundRecording()
                     } else if let itemID, var existing = store.bindings.first(where: { $0.id == itemID }) {
                         existing.label = draftLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? existing.label : draftLabel
                         existing.modality = draftModality.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? existing.modality : draftModality
@@ -251,6 +739,7 @@ struct ProfileTriggersSettingsSection: View {
                         existing.operation = draftOperation.trimmingCharacters(in: .whitespacesAndNewlines)
                         store.update(existing)
                         editingID = nil
+                        resetSoundRecording()
                     }
                 }
                 .disabled(draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draftOperation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -261,10 +750,37 @@ struct ProfileTriggersSettingsSection: View {
     }
 }
 
-// MARK: - Settings Section 2: Chimes & Schedules (Preview Playback, Sound Library & Generator, Aligned Controls)
+// MARK: - Settings Section 2: Unified Sound Effects, Chimes & Quiet Schedules (Single Owner)
+
+enum SoundEffectsSettingsActions {
+    @MainActor
+    @discardableResult
+    static func selectPack(_ nextPackID: String, on engine: SoundFeedbackEngine) -> Bool {
+        let changed = engine.packID != nextPackID
+        engine.packID = nextPackID
+        guard changed,
+              engine.enabled,
+              nextPackID.lowercased() != SoundFeedbackEngine.silentPackID else {
+            return false
+        }
+        let previewEvent = engine.catalogEvents.first?.eventID ?? .coordinatorReply
+        return engine.preview(previewEvent)
+    }
+
+    static func cleanPlayRuleLabel(_ descriptor: SoundCuePlayRuleDescriptor) -> String {
+        switch descriptor.id.lowercased() {
+        case "when_chat_closed": return "When chat is closed"
+        case "when_chat_open": return "When chat is open"
+        case "always": return "Always"
+        case "off": return "Off"
+        default: return descriptor.label
+        }
+    }
+}
 
 struct ChimesAndSchedulesSettingsSection: View {
     @ObservedObject var store: ChimesAndSchedulesStore
+    @ObservedObject var engine: SoundFeedbackEngine = .shared
 
     @ViewState private var presets: [ChimePresetDescriptor] = ChimeAudioCatalog.loadPresets()
     @ViewState private var generators: [SoundGeneratorDescriptor] = ChimeAudioCatalog.loadGenerators()
@@ -292,6 +808,67 @@ struct ChimesAndSchedulesSettingsSection: View {
         ("silent", "Silent"),
     ]
 
+    private var packOptions: [ScreenLookDropdownOption<String>] {
+        let builtIns = engine.availablePacks.filter(\.isBuiltIn)
+        let customPacks = engine.availablePacks.filter { !$0.isBuiltIn }
+        var opts = builtIns.map { pack in
+            ScreenLookDropdownOption(
+                value: pack.id,
+                label: pack.label,
+                subtitle: pack.description,
+                symbol: pack.isSilent ? "speaker.slash" : (pack.id == SoundFeedbackEngine.customPackID ? "folder" : "music.note")
+            )
+        }
+        for (idx, pack) in customPacks.enumerated() {
+            opts.append(
+                ScreenLookDropdownOption(
+                    value: pack.id,
+                    label: pack.label,
+                    subtitle: pack.description,
+                    symbol: "folder.badge.plus",
+                    isDividerBefore: idx == 0
+                )
+            )
+        }
+        return opts
+    }
+
+    private var globalRuleOptions: [ScreenLookDropdownOption<SoundCuePlayRuleID>] {
+        engine.catalogPlayRules.map { rule in
+            ScreenLookDropdownOption(
+                value: rule.ruleID,
+                label: SoundEffectsSettingsActions.cleanPlayRuleLabel(rule),
+                subtitle: rule.description,
+                symbol: rule.symbol
+            )
+        }
+    }
+
+    private func perEventRuleOptions() -> [ScreenLookDropdownOption<SoundCueEventRuleSelection>] {
+        let globalDesc = engine.catalogPlayRuleDescriptor(for: engine.globalPlayRule)
+        let globalLabel = SoundEffectsSettingsActions.cleanPlayRuleLabel(globalDesc)
+        var opts: [ScreenLookDropdownOption<SoundCueEventRuleSelection>] = [
+            ScreenLookDropdownOption(
+                value: .inheritGlobal,
+                label: "Same as above",
+                subtitle: "Matches your global Sound Effects setting (\(globalLabel))",
+                symbol: "arrow.uturn.backward"
+            )
+        ]
+        for (idx, rule) in engine.catalogPlayRules.enumerated() {
+            opts.append(
+                ScreenLookDropdownOption(
+                    value: .explicit(rule.ruleID),
+                    label: SoundEffectsSettingsActions.cleanPlayRuleLabel(rule),
+                    subtitle: rule.description,
+                    symbol: rule.symbol,
+                    isDividerBefore: idx == 0
+                )
+            )
+        }
+        return opts
+    }
+
     private func displayAssetLabel(for rule: ChimeRuleItem) -> String {
         if rule.sound_mode == "silent" { return "Silent" }
         if rule.sound_asset.hasPrefix("generate:") {
@@ -309,7 +886,7 @@ struct ChimesAndSchedulesSettingsSection: View {
 
     private func previewChime(_ rule: ChimeRuleItem) {
         guard rule.sound_mode != "silent" else { return }
-        _ = ChimeAudioPreviewPlayer.shared.preview(rule: rule, presets: presets)
+        _ = engine.preview(rule: rule, presets: presets)
         withAnimation(Theme.Motion.snappy) {
             previewingRuleID = rule.id
         }
@@ -325,8 +902,102 @@ struct ChimesAndSchedulesSettingsSection: View {
     }
 
     var body: some View {
+        let isMuted = !engine.enabled || engine.packID == SoundFeedbackEngine.silentPackID
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsSection(title: "Chimes") {
+            SettingsSection(title: "Sound Effects") {
+                SettingsToggleRow(
+                    title: "Enable sound effects",
+                    help: SettingsHelpCatalog.soundEffects,
+                    isOn: $engine.enabled
+                )
+
+                SettingsRow(
+                    title: "Sound pack",
+                    subtitle: "Built-in packs or your own audio files"
+                ) {
+                    ScreenLookDropdown(
+                        selection: Binding(
+                            get: { engine.packID },
+                            set: { nextPackID in
+                                SoundEffectsSettingsActions.selectPack(nextPackID, on: engine)
+                            }
+                        ),
+                        options: packOptions,
+                        placeholder: "Crisp Glass",
+                        minWidth: 168,
+                        maxWidth: 236,
+                        popoverMinWidth: 264,
+                        accessibilityLabel: "Sound pack"
+                    )
+                }
+                .disabled(!engine.enabled)
+                .opacity(engine.enabled ? 1.0 : 0.52)
+
+                ScreenLookSliderRow(
+                    title: "Volume",
+                    value: $engine.volume,
+                    range: 0...1,
+                    minLabel: "0%",
+                    maxLabel: "100%",
+                    valueText: "\(Int((engine.volume * 100).rounded()))%",
+                    sliderWidth: 132,
+                    accessibilityLabel: "Sound effects volume"
+                )
+                .disabled(isMuted)
+                .opacity(isMuted ? 0.52 : 1.0)
+
+                SettingsRow(
+                    title: "When sounds play",
+                    subtitle: engine.catalogPlayRuleDescriptor(for: engine.globalPlayRule).description
+                ) {
+                    ScreenLookDropdown(
+                        selection: $engine.globalPlayRule,
+                        options: globalRuleOptions,
+                        placeholder: "When chat is closed",
+                        minWidth: 176,
+                        maxWidth: 236,
+                        popoverMinWidth: 264,
+                        accessibilityLabel: "When sound effects play"
+                    )
+                }
+                .disabled(isMuted)
+                .opacity(isMuted ? 0.52 : 1.0)
+
+                ForEach(engine.catalogEvents) { eventDesc in
+                    soundCueEventRow(for: eventDesc, muted: isMuted)
+                }
+
+                SettingsRow(
+                    title: "Custom sounds folder",
+                    subtitle: "Drop your own audio files here"
+                ) {
+                    HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                        ScreenLookTactileButton(
+                            title: "Rescan",
+                            symbol: "arrow.clockwise",
+                            variant: .secondary,
+                            tooltip: "Reload custom packs and audio files"
+                        ) {
+                            engine.refreshAvailablePacks()
+                            engine.preloadActivePack()
+                            localSoundFiles = ChimeAudioCatalog.discoverLocalSoundFiles()
+                        }
+                        ScreenLookTactileButton(
+                            title: "Open folder",
+                            symbol: "folder",
+                            variant: .secondary,
+                            tooltip: "Open your custom sounds folder in Finder"
+                        ) {
+                            engine.openUserSoundsFolder()
+                        }
+                    }
+                }
+            }
+            .onAppear {
+                engine.refreshAvailablePacks()
+            }
+
+            SettingsSection(title: "Actor & custom event chimes") {
                 ForEach(store.chimes) { rule in
                     let isSilent = rule.sound_mode == "silent"
                     let isPlaying = previewingRuleID == rule.id
@@ -409,7 +1080,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                 if showingAddChime {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            ScreenLookTextField(placeholder: "Event (e.g. build_failed)", text: $chimeEventDraft)
+                            ScreenLookTextField(placeholder: "Event (e.g. Build failed)", text: $chimeEventDraft)
                             ScreenLookTextField(placeholder: "Actor scope (* = all)", text: $chimeScopeDraft)
                                 .frame(width: 136)
                         }
@@ -452,7 +1123,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                 } else {
                     ScreenLookSettingsRow(
                         title: "Custom event chime",
-                        subtitle: "Play a chime, local file from ~/.xdive/sounds, or generated sound effect"
+                        subtitle: "Play a chime, your own audio file, or a generated sound effect"
                     ) {
                         ScreenLookTactileButton(
                             title: "+ Add chime",
@@ -504,7 +1175,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
                             ScreenLookTextField(placeholder: "Window name (e.g. Out of office)", text: $schedLabelDraft)
-                            ScreenLookTextField(placeholder: "Posture (dnd / lock)", text: $schedPostureDraft)
+                            ScreenLookTextField(placeholder: "Mode (Do Not Disturb)", text: $schedPostureDraft)
                                 .frame(width: 132)
                         }
                         HStack(spacing: 8) {
@@ -624,7 +1295,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                             .buttonStyle(.plain)
 
                             ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, height: 24, accessibilityLabelText: "Preview \(preset.label)") {
-                                _ = ChimeAudioPreviewPlayer.shared.playProceduralPreset(preset)
+                                _ = engine.playProceduralPreset(preset)
                             }
                         }
                     }
@@ -644,7 +1315,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                     updated.sound_mode = "custom_file"
                                     updated.sound_asset = file.path
                                     store.updateChime(updated)
-                                    _ = ChimeAudioPreviewPlayer.shared.playFile(atPath: file.path)
+                                    _ = engine.playFile(atPath: file.path)
                                 } label: {
                                     HStack(spacing: 6) {
                                         Image(systemName: "waveform")
@@ -676,7 +1347,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                 .buttonStyle(.plain)
 
                                 ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, height: 24, accessibilityLabelText: "Preview \(file.name)") {
-                                    _ = ChimeAudioPreviewPlayer.shared.playFile(atPath: file.path)
+                                    _ = engine.playFile(atPath: file.path)
                                 }
                             }
                         }
@@ -716,6 +1387,84 @@ struct ChimesAndSchedulesSettingsSection: View {
         }
         .padding(12)
         .frame(width: 312)
+    }
+
+    @ViewBuilder
+    private func soundCueEventRow(for eventDesc: SoundCueEventDescriptor, muted: Bool) -> some View {
+        let event = eventDesc.eventID
+        let source = engine.resolveSource(for: event)
+        let hasCustomFile = engine.customEventFiles[event.rawValue] != nil
+        let hasOverride = engine.hasCustomOverride(for: event)
+        ScreenLookSettingsRow(
+            title: eventDesc.label,
+            subtitle: hasCustomFile ? source.displayLabel : nil,
+            preventTitleTruncation: true
+        ) {
+            HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                ScreenLookDropdown(
+                    selection: Binding(
+                        get: { engine.ruleSelection(for: event) },
+                        set: { engine.setRuleSelection($0, for: event) }
+                    ),
+                    options: perEventRuleOptions(),
+                    placeholder: "Same as above",
+                    minWidth: 144,
+                    maxWidth: 176,
+                    popoverMinWidth: 264,
+                    accessibilityLabel: "\(eventDesc.label) play rule"
+                )
+                .disabled(muted)
+
+                ScreenLookTactileButton(
+                    symbol: "play.fill",
+                    variant: .secondary,
+                    tooltip: "Preview \(eventDesc.label.lowercased())",
+                    accessibilityLabelText: "Test \(eventDesc.label)"
+                ) {
+                    _ = engine.preview(event)
+                }
+                .disabled(engine.packID == SoundFeedbackEngine.silentPackID && !hasCustomFile)
+
+                ScreenLookTactileButton(
+                    title: "Choose file",
+                    variant: .secondary,
+                    tooltip: "Pick an audio file for \(eventDesc.label.lowercased())"
+                ) {
+                    chooseCustomAudioFile(for: eventDesc)
+                }
+
+                if hasOverride {
+                    ScreenLookTactileButton(
+                        title: "Reset",
+                        variant: .secondary,
+                        tooltip: "Reset to pack sound and global play rule for \(eventDesc.label.lowercased())"
+                    ) {
+                        engine.resetEvent(event)
+                    }
+                }
+            }
+        }
+        .opacity(muted ? 0.56 : 1.0)
+    }
+
+    private func chooseCustomAudioFile(for eventDesc: SoundCueEventDescriptor) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Sound for \(eventDesc.label)"
+        panel.prompt = "Choose Sound"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [
+            .wav,
+            .mp3,
+            .aiff,
+            .mpeg4Audio,
+            UTType(filenameExtension: "caf") ?? .audio,
+        ]
+        if panel.runModal() == .OK, let url = panel.url {
+            engine.setCustomFile(url, for: eventDesc.eventID)
+            _ = engine.preview(eventDesc.eventID)
+        }
     }
 
     private func pickAudioFile(completion: @escaping (String) -> Void) {
@@ -821,14 +1570,14 @@ struct PermissionsAndSpendSettingsSection: View {
                         HStack(spacing: 8) {
                             ScreenLookTextField(placeholder: "Actor (* = all)", text: $ruleActorDraft)
                                 .frame(width: 120)
-                            ScreenLookTextField(placeholder: "Tool ID (e.g. git_push)", text: $ruleToolDraft)
+                            ScreenLookTextField(placeholder: "Tool name (e.g. Terminal)", text: $ruleToolDraft)
                             ScreenLookTextField(placeholder: "Label", text: $ruleLabelDraft)
                         }
                         HStack(spacing: 8) {
                             SettingsSegmentedControl(
                                 selection: $ruleDecisionDraft,
                                 options: decisionOptions,
-                                accessibilityLabel: "Default permission for new rule"
+                                accessibilityLabel: "Permission for new rule"
                             )
                             .frame(width: 180)
                             Spacer()

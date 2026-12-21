@@ -1,0 +1,31 @@
+[package]
+name = "model-router"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure-Rust open-DATA model routing engine: V68 action execution ladder, live HTTP/TLS catalog parser/ranker/cache with circuit breaker, instant fast-path router, secret/PII redaction boundary, one-pass act benchmark registry, commercial-clean video model licence gate, and pluggable TransportAdapterRegistry"
+
+[lib]
+name = "model_router"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fancy-regex = "0.13"
+regex = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+rustls-pki-types = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
