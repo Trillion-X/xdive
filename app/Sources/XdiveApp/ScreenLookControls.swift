@@ -249,6 +249,7 @@ struct ScreenLookDropdownOption<Value: Hashable>: Identifiable {
     let label: String
     var subtitle: String? = nil
     var symbol: String? = nil
+    var statusDotColor: Color? = nil
     var isDividerBefore: Bool = false
 
     var id: Value { value }
@@ -324,7 +325,12 @@ struct ScreenLookDropdown<Selection: Hashable>: View {
             isPresented.toggle()
         } label: {
             HStack(spacing: 6) {
-                if let activeSymbol {
+                if let dot = selectedOption?.statusDotColor {
+                    Circle()
+                        .fill(dot)
+                        .frame(width: 6.5, height: 6.5)
+                        .accessibilityHidden(true)
+                } else if let activeSymbol {
                     Image(systemName: activeSymbol)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(P.ink2)
@@ -391,7 +397,13 @@ struct ScreenLookDropdown<Selection: Hashable>: View {
                     isPresented = false
                 } label: {
                     HStack(alignment: .center, spacing: 8) {
-                        if let sym = option.symbol {
+                        if let dot = option.statusDotColor {
+                            Circle()
+                                .fill(dot)
+                                .frame(width: 7, height: 7)
+                                .frame(width: 15)
+                                .accessibilityHidden(true)
+                        } else if let sym = option.symbol {
                             Image(systemName: sym)
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(isSelected ? P.canopy : P.ink2)

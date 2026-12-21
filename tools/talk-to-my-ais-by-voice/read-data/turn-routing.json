@@ -4,6 +4,46 @@
   "conversation_s": 180.0,
   "fast_tier_policy": "ack_and_deliver",
   "anonymous_mcp_default_policy": "fallback_only",
+  "default_ai_interruption_mode": "watchful",
+  "ai_interruption_modes": [
+    {
+      "id": "polite",
+      "label": "Polite (wait till I finish)",
+      "description": "Never talks over you; waits until you stop speaking.",
+      "allow_mid_sentence_interjection": false,
+      "min_pause_ms": 0,
+      "max_interjection_words": 0,
+      "trigger_kinds": []
+    },
+    {
+      "id": "watchful",
+      "label": "Watchful (warn me if needed)",
+      "description": "Only jumps in mid-sentence if you're about to make a mistake or ask something urgent.",
+      "allow_mid_sentence_interjection": true,
+      "min_pause_ms": 350,
+      "max_interjection_words": 12,
+      "trigger_kinds": [
+        "mistake_warning",
+        "safety_alert",
+        "urgent_correction"
+      ]
+    },
+    {
+      "id": "banter",
+      "label": "Banter (natural back-and-forth)",
+      "description": "Real human back-and-forth — can playfully jump in mid-sentence while keeping your mic live so you can cut back too.",
+      "allow_mid_sentence_interjection": true,
+      "min_pause_ms": 200,
+      "max_interjection_words": 10,
+      "trigger_kinds": [
+        "mistake_warning",
+        "safety_alert",
+        "urgent_correction",
+        "conversational_banter",
+        "direct_pushback"
+      ]
+    }
+  ],
   "turn_release": {
     "about": "DATA-driven Turn-Release Policy across all voice surfaces (live voice calls, coding/turn-based agent chats, multiplayer rooms, deliberate dictation). Open profile map with zero closed enums: users, profiles, or surfaces can select any profile id or supply custom profiles/overrides in DATA.",
     "default_profile": "snappy",

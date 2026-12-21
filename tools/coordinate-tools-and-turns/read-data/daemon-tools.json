@@ -2210,6 +2210,109 @@
           }
         }
       }
+    },
+    {
+      "id": "voice__list_stack",
+      "canonical_uri": "xdive://mcp/voice__list_stack",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "voice_list_stack",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "List available Open-DATA speech recognition (STT) engines, text-to-speech (TTS) engines with voices/tones/languages/reachability, AI interruption modes, and currently active voice-stack selections.",
+      "progress_label_template": "Loading voice stack…",
+      "tags": [
+        "voice",
+        "ears",
+        "stt",
+        "tts",
+        "language",
+        "interruption",
+        "stack",
+        "list"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "voice_stack",
+        "verb": "read_only",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_read",
+        "supports_parallel": true,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "id": "voice__configure_stack",
+      "canonical_uri": "xdive://mcp/voice__configure_stack",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "voice_configure_stack",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Atomically update any subset of voice-stack settings (STT engine, TTS engine/URL/voice/tone/language, AI interruption mode, or LLM base_url/model) and hot-reload the live voice runtime with no restart.",
+      "progress_label_template": "Updating voice stack…",
+      "tags": [
+        "voice",
+        "ears",
+        "stt",
+        "tts",
+        "language",
+        "interruption",
+        "configure",
+        "stack"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "voice_stack",
+        "verb": "configure",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "stt_engine_id": {
+            "type": "string",
+            "description": "Authoritative STT engine ID from voice-engines.json."
+          },
+          "tts_engine_id": {
+            "type": "string",
+            "description": "TTS engine ID from tts-engines.json."
+          },
+          "tts_url": {
+            "type": "string",
+            "description": "Optional OpenAI-compatible TTS base URL."
+          },
+          "tts_voice": {
+            "type": "string",
+            "description": "Speaker voice ID supported by the selected TTS engine."
+          },
+          "tts_tone": {
+            "type": "string",
+            "description": "Optional tone/style supported by the selected TTS engine."
+          },
+          "tts_language": {
+            "type": "string",
+            "description": "Optional ISO language code supported by the selected TTS engine."
+          },
+          "ai_interruption_mode": {
+            "type": "string",
+            "description": "Open-DATA AI interruption mode ID from turn-routing.json (e.g. polite, watchful, banter)."
+          },
+          "base_url": {
+            "type": "string",
+            "description": "Optional Coordinator LLM base URL."
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional Coordinator LLM model ID."
+          }
+        }
+      }
     }
   ]
 }

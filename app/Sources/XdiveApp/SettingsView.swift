@@ -1564,7 +1564,9 @@ struct SettingsView: View {
                 }
             }
 
-            SpeechRecognitionSection(state: state)
+            VoiceStackSettingsSection(state: state)
+
+            VoiceSpeechPrivacyAndModelsSection(state: state)
 
             SettingsSection(title: "Coordinator voice engine & nuance") {
                 SettingsRow(
@@ -1909,6 +1911,123 @@ struct SettingsView: View {
                         }
                         .buttonStyle(SecondaryButton())
                     }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Voice Privacy & Local Models (avoids duplicating VoiceStackSettingsSection STT picker)
+
+private struct VoiceSpeechPrivacyAndModelsSection: View {
+    @ObservedObject var state: AppState
+    @StateObject private var models = SpeechModels()
+
+    var body: some View {
+        let languageOptions = BrainLaunch.Voice.languages.map {
+            ScreenLookDropdownOption(value: $0.code, label: $0.name, symbol: "globe")
+        }
+
+        VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
+            SettingsSection(title: "Speech privacy") {
+                SettingsToggleRow(
+                    title: "Voice stays on this computer",
+                    subtitle: LocalSpeechModel.named(state.speechModel).map { "Using \($0.name) on this computer" },
+                    help: SettingsHelpCatalog.voiceLocal,
+                    isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })
+                )
+
+                ScreenLookSettingsRow(
+                    title: "Recognition language",
+                    help: SettingsHelpCatalog.voiceLanguage
+                ) {
+                    ScreenLookDropdown(
+                        selection: Binding(get: { state.voiceLanguage }, set: { code in
+                            state.voiceLanguage = code
+                            state.brainSettingsChanged()
+                        }),
+                        options: languageOptions,
+                        placeholder: "English",
+                        minWidth: 150,
+                        maxWidth: 220,
+                        accessibilityLabel: "Recognition language"
+                    )
+                }
+            }
+            .onAppear { models.refresh() }
+
+            SettingsSection(title: "Models on this computer") {
+                if models.available {
+                    if models.needsRuntime {
+                        ScreenLookSettingsRow(
+                            title: "On-device speech runtime",
+                            subtitle: "Included in xdive.dmg; for source builds run: make app"
+                        ) {
+                            Text("Unavailable")
+                                .font(T.caption)
+                                .foregroundStyle(P.ink3)
+                        }
+                    }
+                    ForEach(LocalSpeechModel.all) { m in
+                        modelRow(m)
+                    }
+                } else {
+                    ScreenLookSettingsRow(
+                        title: "On-device speech runtime",
+                        subtitle: "Requires Python 3.12 or 3.13, then run: make app"
+                    ) {
+                        Text("Unavailable")
+                            .font(T.caption)
+                            .foregroundStyle(P.ink3)
+                    }
+                }
+            }
+        }
+    }
+
+    private func modelRow(_ m: LocalSpeechModel) -> some View {
+        let modelHelp = SettingHelpContent(
+            id: "settings.speech-model.\(m.id)",
+            title: m.name,
+            summary: m.note
+        )
+        let errorLine: String? = {
+            if case .failed(let why) = models.state(m.id) { return why }
+            return models.removalErrors[m.id]
+        }()
+
+        return ScreenLookSettingsRow(
+            title: m.name,
+            subtitle: errorLine ?? m.size,
+            subtitleColor: errorLine != nil ? P.cutaway : P.ink3,
+            help: modelHelp
+        ) {
+            HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                switch models.state(m.id) {
+                case .checking, .unavailable:
+                    ProgressView().controlSize(.small)
+                case .missing, .failed:
+                    ScreenLookTactileButton(title: "Download", variant: .secondary) {
+                        models.install(m.id) { state.speechModel = m.id }
+                    }
+                    .disabled(models.working != nil || models.needsRuntime)
+                case .downloading(let p):
+                    ProgressView(value: p).frame(width: 90)
+                    Text("\(Int(p * 100))%")
+                        .font(T.mono.monospacedDigit())
+                        .foregroundStyle(P.ink2)
+                    ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
+                        models.cancel()
+                    }
+                case .ready:
+                    if state.speechModel == m.id {
+                        ScreenLookBadgePill(text: "In use", tone: P.landed)
+                    }
+                    ScreenLookTactileButton(title: "Remove", variant: .secondary) {
+                        if state.speechModel == m.id { state.speechModel = "" }
+                        models.remove(m.id)
+                    }
+                    .disabled(models.working != nil)
                 }
             }
         }

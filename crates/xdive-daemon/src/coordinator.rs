@@ -14,6 +14,9 @@
 //!   tools prefix keeping Splash `:8181` warm at `<55 ms` KV-cached TTFT.
 
 use crate::state::{DaemonState, Decision, DecisionChoice};
+use coordinate_tools_and_turns::machine::{
+    is_speculative_or_interjection_taint, is_strictly_readonly_for_speculative,
+};
 use coordinate_tools_and_turns::mount_system_context_by_pointer::{
     CompiledPrefix, ContextMountManager, ContextSourcesCatalog, EnvOverrides, RootTokens,
     UserMountSpec,
@@ -39,6 +42,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 static NEXT_COORD_TURN: AtomicU64 = AtomicU64::new(1);
+static NEXT_CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const DEFAULT_TTS_URL: &str = "http://127.0.0.1:8179/v1/audio/say";
 const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -393,7 +397,23 @@ impl CoordinatorRuntime {
                 let _ = fs::create_dir_all(parent);
             }
             if let Ok(text) = serde_json::to_string_pretty(&updated) {
-                let _ = fs::write(path, text);
+                let seq = NEXT_CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let tmp_name = format!(
+                    "{}.tmp.{}.{}",
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("coordinator.json"),
+                    std::process::id(),
+                    seq
+                );
+                let tmp_path = path.with_file_name(tmp_name);
+                if fs::write(&tmp_path, text).is_ok() {
+                    if fs::rename(&tmp_path, path).is_err() {
+                        let _ = fs::remove_file(&tmp_path);
+                    }
+                } else {
+                    let _ = fs::remove_file(&tmp_path);
+                }
             }
         }
         updated
@@ -661,6 +681,16 @@ impl CoordinatorRuntime {
         ev: &CoordinatorEvent,
         started: Instant,
     ) {
+        self.update_active_turn_from_event_ex(state, ev, started, false);
+    }
+
+    fn update_active_turn_from_event_ex(
+        &self,
+        state: &DaemonState,
+        ev: &CoordinatorEvent,
+        started: Instant,
+        suppress_status_broadcasts: bool,
+    ) {
         let elapsed_ms = started.elapsed().as_millis() as u64;
 
         // 1. Broadcast canonical 11-event envelope (`coordinator:event`)
@@ -744,6 +774,11 @@ impl CoordinatorRuntime {
         };
 
         let is_terminal = matches!(phase, "done" | "error");
+        if suppress_status_broadcasts {
+            // Pattern 65 ephemeral/speculative turns must NOT flash noisy `coordinator:thinking`
+            // or `coordinator:status` UI updates while the user is still speaking.
+            return;
+        }
         if let Ok(mut guard) = self.active_turns.lock() {
             if is_terminal {
                 guard.remove(&ev.turn_id);
@@ -1139,6 +1174,7 @@ impl CoordinatorRuntime {
             max_steps_override: None,
             max_tokens_override: None,
             pre_hydrate_tools: Vec::new(),
+            ephemeral_silent: false,
         };
 
         let rt_obs = Arc::clone(self);
@@ -1247,6 +1283,38 @@ impl CoordinatorRuntime {
     where
         F: FnMut(&str) + Send + 'static,
     {
+        self.run_voice_harness_turn_ex(
+            state,
+            session_id,
+            user_text,
+            speaker_similarity,
+            Vec::new(),
+            None,
+            None,
+            cancel_token,
+            on_text_delta,
+        )
+    }
+
+    /// Extended voice harness turn supporting Pattern 65 `taint_sources` (e.g. `["speculative_early_clause"]`)
+    /// plus bounded `max_tokens_override` / `max_steps_override` for mid-sentence speculative clauses
+    /// and word-capped AI interjections.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_voice_harness_turn_ex<F>(
+        self: &Arc<Self>,
+        state: &Arc<DaemonState>,
+        session_id: &str,
+        user_text: &str,
+        speaker_similarity: Option<f64>,
+        taint_sources: Vec<String>,
+        max_tokens_override: Option<u32>,
+        max_steps_override: Option<usize>,
+        cancel_token: TurnCancelToken,
+        on_text_delta: F,
+    ) -> Result<TurnOutcome, String>
+    where
+        F: FnMut(&str) + Send + 'static,
+    {
         self.note_user_activity();
         self.ensure_loopback_keep_warm();
 
@@ -1263,6 +1331,7 @@ impl CoordinatorRuntime {
         let speaker = resolve_verified_speaker(state, None, speaker_similarity);
         let workspace_snapshot = build_workspace_snapshot(state, &[]);
         let api_key = resolve_api_key(&settings);
+        let ephemeral_silent = is_speculative_or_interjection_taint(&taint_sources);
 
         let turn_req = TurnRequest {
             turn_id: turn_id.clone(),
@@ -1275,7 +1344,7 @@ impl CoordinatorRuntime {
             coordinator_name: coord_name,
             workspace_snapshot,
             speaker,
-            taint_sources: Vec::new(),
+            taint_sources,
             availability_state: Some("open".to_string()),
             endpoint: EndpointSpec {
                 base_url: endpoint.base_url.clone(),
@@ -1284,15 +1353,16 @@ impl CoordinatorRuntime {
                 supports_native_tools: true,
                 disable_thinking_on_loopback: true,
             },
-            max_steps_override: None,
-            max_tokens_override: None,
+            max_steps_override,
+            max_tokens_override,
             pre_hydrate_tools: Vec::new(),
+            ephemeral_silent,
         };
 
         let rt_obs = Arc::clone(self);
         let st_obs = Arc::clone(state);
         let observer: Arc<dyn EventObserver> = Arc::new(move |ev: &CoordinatorEvent| {
-            rt_obs.update_active_turn_from_event(&st_obs, ev, started);
+            rt_obs.update_active_turn_from_event_ex(&st_obs, ev, started, ephemeral_silent);
         });
 
         let executor = DaemonToolExecutor::new(Arc::clone(state));
@@ -1330,6 +1400,27 @@ impl DaemonPolicyGate {
 
 impl ToolPolicyGate for DaemonPolicyGate {
     fn evaluate(&self, req: &ToolPolicyEvalRequest) -> ToolPolicyVerdict {
+        // 0. Pattern 65 Taint Firewall: under `speculative_early_clause` or `ai_interjection_check`
+        //    taint, hard-deny (`"off"`) every non-strictly-read-only tool BEFORE any `"auto"` rule
+        //    or owner fallback promotion can apply.
+        if is_speculative_or_interjection_taint(&req.taint_sources)
+            && !is_strictly_readonly_for_speculative(&req.tool, &req.verb, req.mutating)
+        {
+            return ToolPolicyVerdict {
+                decision: "off".to_string(),
+                matched_rule_id: Some("taint_firewall:speculative_readonly_only".to_string()),
+                reason: format!(
+                    "Pattern 65 taint firewall ({}) hard-denied non-read-only tool '{}' (verb='{}').",
+                    req.taint_sources.join(", "),
+                    req.tool,
+                    req.verb
+                ),
+                confirmation_tier: "tainted_speculative".to_string(),
+                elapsed_us: 1,
+                budget_remaining: Value::Null,
+            };
+        }
+
         // 1. Primary 3-state (`auto | ask | off`) check via `libaction_gate.dylib` (`evaluate_tool_policy_json`)
         let policy_payload = json!({
             "actor": req.actor,
@@ -2202,6 +2293,7 @@ pub(crate) fn build_workspace_snapshot(
 }
 
 /// Helper kept for compatibility with tests verifying byte-identical static prefix + dynamic speaker/workspace injection.
+#[cfg(test)]
 pub(crate) fn build_chat_messages(
     state: &DaemonState,
     coord_name: &str,
@@ -2942,6 +3034,20 @@ fn resolve_api_key(settings: &CoordinatorSettings) -> Option<String> {
     None
 }
 
+pub(crate) fn normalize_tts_say_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return DEFAULT_TTS_URL.to_string();
+    }
+    if trimmed.to_ascii_lowercase().contains("/audio/") {
+        return trimmed.to_string();
+    }
+    if trimmed.to_ascii_lowercase().ends_with("/v1") {
+        return format!("{trimmed}/audio/say");
+    }
+    trimmed.to_string()
+}
+
 fn speak_reply(
     provider: &OpenAiCompatibleProvider,
     state: &DaemonState,
@@ -2959,10 +3065,11 @@ fn speak_reply(
     }
     let est_ms =
         crate::voice::own_voice_echo::TtsEchoTracker::estimate_duration_ms(clean, settings.tts_rate);
-    let tts_url = settings
+    let raw_tts_url = settings
         .tts_url
         .clone()
         .unwrap_or_else(|| DEFAULT_TTS_URL.to_string());
+    let tts_url = normalize_tts_say_url(&raw_tts_url);
     if let Some(parsed) = parse_http_or_https_url(&tts_url) {
         if is_loopback_host(&parsed.host) {
             let mut payload = json!({ "input": clean });
@@ -3910,5 +4017,161 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("data:image/jpeg;base64,/9j/"));
+    }
+
+    #[test]
+    fn daemon_policy_gate_hard_denies_mutating_tools_under_speculative_taint() {
+        let state = make_isolated_test_state();
+        let gate = DaemonPolicyGate::new(Arc::clone(&state), true);
+
+        for (tool, verb, mutating) in [
+            ("act", "act", true),
+            ("screen__act", "act", true),
+            ("shell", "exec_shell", true),
+            ("delete", "delete", true),
+            ("click", "click", true),
+            ("open", "open", true),
+        ] {
+            for taint in ["speculative_early_clause", "ai_interjection_check"] {
+                let verdict = gate.evaluate(&ToolPolicyEvalRequest {
+                    actor: "coordinator:local".to_string(),
+                    tool: tool.to_string(),
+                    verb: verb.to_string(),
+                    cost_usd: 0.0,
+                    availability_state: Some("open".to_string()),
+                    taint_sources: vec![taint.to_string()],
+                    speaker_verified: Some(true),
+                    speaker_similarity: Some(0.95),
+                    approval_grant_id: None,
+                    scope: Some("workspace_write".to_string()),
+                    arguments: json!({}),
+                    mutating,
+                });
+                assert_eq!(
+                    verdict.normalized_decision(),
+                    "off",
+                    "tool={tool} taint={taint} must be hard-denied (got {:?})",
+                    verdict
+                );
+            }
+        }
+
+        for (tool, verb) in [
+            ("screen__check", "check"),
+            ("list_decisions", "list"),
+            ("inspect_teammates", "inspect"),
+        ] {
+            let verdict = gate.evaluate(&ToolPolicyEvalRequest {
+                actor: "coordinator:local".to_string(),
+                tool: tool.to_string(),
+                verb: verb.to_string(),
+                cost_usd: 0.0,
+                availability_state: Some("open".to_string()),
+                taint_sources: vec!["speculative_early_clause".to_string()],
+                speaker_verified: Some(true),
+                speaker_similarity: Some(0.95),
+                approval_grant_id: None,
+                scope: Some("workspace_read".to_string()),
+                arguments: json!({}),
+                mutating: false,
+            });
+            assert_ne!(
+                verdict.normalized_decision(),
+                "off",
+                "read-only tool={tool} must NOT be hard-denied under speculative taint (got {:?})",
+                verdict
+            );
+        }
+    }
+
+    #[test]
+    fn speculative_voice_turn_suppresses_status_broadcasts_and_memory() {
+        let state = make_isolated_test_state();
+        let (base_url, _captured, server_handle) =
+            spawn_mock_openai_sse_server(vec![sse_text_frame("SKIP")]);
+        let mut patch = Map::new();
+        patch.insert("base_url".to_string(), Value::String(base_url));
+        patch.insert("model".to_string(), Value::String("mock-qwen4".to_string()));
+        patch.insert("tts_enabled".to_string(), Value::Bool(false));
+        let _ = state.coordinator_runtime().update_settings(&patch);
+
+        let (sub_id, rx) = state.subscribe_ws();
+        let outcome = state
+            .coordinator_runtime()
+            .run_voice_harness_turn_ex(
+                &state,
+                "sess:spec-silent",
+                "I wonder if we should",
+                Some(0.92),
+                vec!["speculative_early_clause".to_string()],
+                Some(64),
+                Some(2),
+                TurnCancelToken::new(),
+                |_| {},
+            )
+            .expect("speculative voice turn succeeds");
+        server_handle.join().unwrap();
+        state.unsubscribe_ws(sub_id);
+
+        assert_eq!(outcome.final_text, "SKIP");
+        assert_eq!(state.coordinator_runtime().harness().memory.turn_count(), 0);
+        assert!(state.coordinator_runtime().active_turn_status().is_none());
+
+        let mut saw_thinking = false;
+        let mut saw_status = false;
+        while let Ok(raw) = rx.try_recv() {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                match v["type"].as_str() {
+                    Some("coordinator:thinking") => saw_thinking = true,
+                    Some("coordinator:status") => saw_status = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(!saw_thinking, "ephemeral speculative turn must suppress coordinator:thinking");
+        assert!(!saw_status, "ephemeral speculative turn must suppress coordinator:status");
+    }
+
+    #[test]
+    fn normalize_tts_say_url_handles_v1_base_and_preserves_audio_paths() {
+        assert_eq!(
+            normalize_tts_say_url("http://127.0.0.1:8183/v1"),
+            "http://127.0.0.1:8183/v1/audio/say"
+        );
+        assert_eq!(
+            normalize_tts_say_url("http://127.0.0.1:8183/v1/"),
+            "http://127.0.0.1:8183/v1/audio/say"
+        );
+        assert_eq!(
+            normalize_tts_say_url("http://127.0.0.1:8179/v1/audio/say"),
+            "http://127.0.0.1:8179/v1/audio/say"
+        );
+        assert_eq!(
+            normalize_tts_say_url("http://127.0.0.1:8179/v1/audio/speech"),
+            "http://127.0.0.1:8179/v1/audio/speech"
+        );
+    }
+
+    #[test]
+    fn update_settings_writes_coordinator_json_atomically_without_tmp_leftovers() {
+        let seq = NEXT_COORD_TURN.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xdive-coord-atomic-{}-{seq}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let rt = CoordinatorRuntime::new(Some(&dir));
+        let mut patch = Map::new();
+        patch.insert("name".to_string(), Value::String("Helium".to_string()));
+        rt.update_settings(&patch);
+
+        let raw = fs::read_to_string(dir.join("coordinator.json")).expect("coordinator.json must exist");
+        let parsed: CoordinatorSettings = serde_json::from_str(&raw).expect("valid JSON");
+        assert_eq!(parsed.name.as_deref(), Some("Helium"));
+
+        let leftover_tmps: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftover_tmps.is_empty(), "must leave zero .tmp.* files: {:?}", leftover_tmps);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

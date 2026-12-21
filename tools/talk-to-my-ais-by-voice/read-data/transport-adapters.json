@@ -397,6 +397,24 @@
       "provider_prefix": "amphion_live",
       "enabled": true
     },
+    "duplex_qwen3_4b_ws": {
+      "id": "duplex_qwen3_4b_ws",
+      "kind": "external_duplex",
+      "fallback_kind": "cascaded_duplex",
+      "wire_dialect": "openai_realtime_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "Local aradhye/duplex-qwen3-4b (Apache-2.0, 80ms frame-synchronous full-duplex Qwen3-4B) WebSocket bridge.",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "endpoint_env": "XDIVE_DUPLEX_QWEN3_4B_URL",
+      "default_endpoint": "ws://127.0.0.1:8793/duplex",
+      "audio_rate": 24000,
+      "output_audio_rate": 24000,
+      "fps": 1.0,
+      "provider_prefix": "duplex_qwen3_4b",
+      "enabled": true
+    },
     "gander": {
       "id": "gander",
       "kind": "external_duplex",

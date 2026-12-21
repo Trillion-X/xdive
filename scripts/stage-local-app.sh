@@ -35,6 +35,10 @@ security list-keychains -d user -s $OLD_KCS "$LOCAL_KC"
 echo "==> Building release Swift app..."
 swift build -c release --package-path "$ROOT/app"
 
+echo "==> Building release CoreML ANE Parakeet dylib..."
+ANE_PKG="$ROOT/tools/talk-to-my-ais-by-voice/do-work/coreml-ane"
+swift build -c release --package-path "$ANE_PKG" --product xdive_parakeet_ane
+
 echo "==> Stopping running xdive & xdive-daemon..."
 pkill -TERM -x xdive 2>/dev/null || true
 pkill -TERM -x xdive-daemon 2>/dev/null || true
@@ -74,6 +78,7 @@ cp -f "$ROOT/tools/screens/show/built/coordinator-desk."{html,js,css} "$APP/Cont
 cp -f "$ROOT/tools/screens/show/built/screen-layer-host."{html,js,css} "$APP/Contents/Resources/brain/tools/screens/show/built/"
 cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/turn-routing.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
 cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/voice-engines.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
+cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/tts-engines.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
 cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/standing-rule-triggers.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/" 2>/dev/null || true
 cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/transport-adapters.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
 cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/models/"* "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/models/"
@@ -91,6 +96,15 @@ cp -f "$ROOT/tools/tell-our-own-voice-from-what-was-heard/read-data/heard-echo.m
 rm -rf "$APP/Contents/Resources/brain/tools/place-stickers-and-gifs-on-a-layer/read-data"
 cp -R "$ROOT/tools/place-stickers-and-gifs-on-a-layer/read-data" "$APP/Contents/Resources/brain/tools/place-stickers-and-gifs-on-a-layer/read-data"
 python3 "$ROOT/scripts/dmg_brain.py" stage-native --app "$APP"
+ANE_DYLIB="$ANE_PKG/.build/release/libxdive_parakeet_ane.dylib"
+if [ ! -f "$ANE_DYLIB" ]; then
+  echo "FATAL: missing built CoreML ANE dylib at $ANE_DYLIB" >&2
+  exit 1
+fi
+mkdir -p "$APP/Contents/Frameworks"
+cp -f "$ANE_DYLIB" "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
+chmod u+w "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
+install_name_tool -id "@rpath/libxdive_parakeet_ane.dylib" "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
 rm -rf "$APP/Contents/Resources/brain/python" "$APP/Contents/Resources/brain/src"
 find "$APP" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
 find "$APP" -name "*.pyc" -delete 2>/dev/null || true

@@ -1,0 +1,278 @@
+{
+  "schema_version": 1,
+  "registry_id": "tts-engines",
+  "about": "Open BUDAG DATA registry of selectable Text-to-Speech (TTS) engines for Coordinator and AI actors. Zero closed enums in Rust/Swift/TS/Python.",
+  "settings_ui": {
+    "section_id": "tts_engine",
+    "section_label": "Voice Output Engine (TTS)",
+    "section_description": "Choose which local or custom OpenAI-compatible speech synthesis engine speaks replies. Separate from speech recognition (STT) and LLM routing.",
+    "allow_custom_engine_registration": true
+  },
+  "default_selection_policy": {
+    "desktop_macos_arm64": "kokoro-82m",
+    "desktop_linux_windows": "kokoro-82m",
+    "mobile_ios": "system-say",
+    "fallback_engine_id": "system-say",
+    "never_auto_select_paid": true
+  },
+  "engines": [
+    {
+      "id": "caramel-2",
+      "label": "Caramel 2 (Conversational)",
+      "display_name": "Caramel-2 (1.1B Apache-2.0 Expressive Local MLX)",
+      "family": "local_tts_mlx_flow",
+      "hf_repo_id": "naklecha/caramel-2",
+      "spdx_license": "Apache-2.0",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "params_billions": 1.1,
+      "protocol": "openai_audio_speech",
+      "default_base_url": "http://127.0.0.1:8183/v1",
+      "health_path": "/health",
+      "voices_path": "/v1/voices",
+      "speech_path": "/v1/audio/speech",
+      "endpoint_env": "XDIVE_CARAMEL2_TTS_URL",
+      "native_sample_rate_hz": 48000,
+      "default_sample_rate_hz": 24000,
+      "supported_formats": [
+        "wav",
+        "pcm"
+      ],
+      "voices": [
+        "caramel-2-female",
+        "caramel-2-male"
+      ],
+      "default_voice": "caramel-2-female",
+      "tones": [
+        "normal",
+        "thinking",
+        "happy",
+        "excited",
+        "serious",
+        "shout"
+      ],
+      "default_tone": "normal",
+      "languages": [
+        "en"
+      ],
+      "default_language": "en",
+      "supports_speed": true,
+      "supports_streaming": true,
+      "supports_pause_tags": true,
+      "pause_tags": [
+        "<p:200>",
+        "<p:500>",
+        "<p:900>"
+      ],
+      "platforms": [
+        "macos_arm64"
+      ],
+      "min_ram_gb": 8,
+      "local_cache_hint": "~/.cache/huggingface/hub/models--naklecha--caramel-2",
+      "server_script_hint": "tools/voice-local-server/caramel2_server.py",
+      "status": "installed_ready",
+      "enabled": true,
+      "preferred_rank": 10
+    },
+    {
+      "id": "kokoro-82m",
+      "label": "Kokoro (Fast)",
+      "display_name": "Kokoro-82M (Apache-2.0 Fast Multi-Language Local)",
+      "family": "local_tts_lightweight",
+      "hf_repo_id": "mlx-community/Kokoro-82M-bf16",
+      "spdx_license": "Apache-2.0",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "params_billions": 0.082,
+      "protocol": "openai_audio_speech",
+      "default_base_url": "http://127.0.0.1:8179/v1",
+      "health_path": "/health",
+      "voices_path": "/v1/audio/voices",
+      "speech_path": "/v1/audio/speech",
+      "endpoint_env": "XDIVE_KOKORO_TTS_URL",
+      "native_sample_rate_hz": 24000,
+      "default_sample_rate_hz": 24000,
+      "supported_formats": [
+        "wav"
+      ],
+      "voices": [
+        "af_heart",
+        "af_bella",
+        "am_michael",
+        "am_adam",
+        "bf_emma",
+        "bm_george"
+      ],
+      "default_voice": "af_heart",
+      "tones": [
+        "normal"
+      ],
+      "default_tone": "normal",
+      "languages": [
+        "en",
+        "es",
+        "fr",
+        "hi",
+        "it",
+        "ja",
+        "pt",
+        "zh"
+      ],
+      "default_language": "en",
+      "supports_speed": true,
+      "supports_streaming": false,
+      "supports_pause_tags": false,
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64",
+        "linux_arm64",
+        "windows_x86_64"
+      ],
+      "min_ram_gb": 2,
+      "local_cache_hint": "~/.cache/huggingface/hub/models--mlx-community--Kokoro-82M-bf16",
+      "status": "installed_ready",
+      "enabled": true,
+      "preferred_rank": 20
+    },
+    {
+      "id": "ming-3.0-tts-tiny",
+      "label": "Ming Tiny",
+      "display_name": "Ming-3.0-TTS-Tiny BF16 (Apache-2.0 Local MLX Voice Clone)",
+      "family": "local_tts_mlx_clone",
+      "hf_repo_id": "mlx-community/Ming-3.0-tts-tiny-bf16",
+      "spdx_license": "Apache-2.0",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "protocol": "openai_audio_speech",
+      "default_base_url": "http://127.0.0.1:8184/v1",
+      "health_path": "/health",
+      "voices_path": "/v1/voices",
+      "speech_path": "/v1/audio/speech",
+      "endpoint_env": "XDIVE_MING_TTS_URL",
+      "native_sample_rate_hz": 24000,
+      "default_sample_rate_hz": 24000,
+      "supported_formats": [
+        "wav",
+        "pcm"
+      ],
+      "voices": [
+        "default"
+      ],
+      "default_voice": "default",
+      "tones": [
+        "normal"
+      ],
+      "default_tone": "normal",
+      "languages": [
+        "en",
+        "zh"
+      ],
+      "default_language": "en",
+      "supports_speed": true,
+      "supports_streaming": false,
+      "supports_pause_tags": false,
+      "platforms": [
+        "macos_arm64"
+      ],
+      "min_ram_gb": 24,
+      "local_cache_hint": "~/.cache/huggingface/hub/models--mlx-community--Ming-3.0-tts-tiny-bf16",
+      "status": "cached_server_unstarted",
+      "enabled": true,
+      "preferred_rank": 30
+    },
+    {
+      "id": "system-say",
+      "label": "System Voice",
+      "display_name": "macOS System Voice (Native Fallback, Zero Downloads)",
+      "family": "native_macos",
+      "hf_repo_id": null,
+      "spdx_license": "Apple-OS-Builtin",
+      "commercial_safe": true,
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "protocol": "native_macos_say",
+      "default_base_url": null,
+      "native_sample_rate_hz": 22050,
+      "default_sample_rate_hz": 22050,
+      "supported_formats": [
+        "aiff",
+        "wav"
+      ],
+      "voices": [],
+      "default_voice": null,
+      "tones": [
+        "normal"
+      ],
+      "default_tone": "normal",
+      "languages": [
+        "en"
+      ],
+      "default_language": "en",
+      "supports_speed": true,
+      "supports_streaming": false,
+      "supports_pause_tags": false,
+      "platforms": [
+        "macos_arm64",
+        "macos_x86_64"
+      ],
+      "min_ram_gb": 1,
+      "local_cache_hint": null,
+      "status": "installed_ready",
+      "enabled": true,
+      "preferred_rank": 90
+    },
+    {
+      "id": "custom-openai-tts",
+      "label": "Custom TTS",
+      "display_name": "Custom OpenAI-Compatible TTS Endpoint",
+      "family": "custom_openai_tts",
+      "hf_repo_id": null,
+      "spdx_license": "user-provided",
+      "commercial_safe": true,
+      "billing_tier": "user_configured",
+      "requires_explicit_user_pick": true,
+      "protocol": "openai_audio_speech",
+      "default_base_url": null,
+      "health_path": "/health",
+      "voices_path": "/v1/voices",
+      "speech_path": "/v1/audio/speech",
+      "endpoint_env": "XDIVE_CUSTOM_TTS_URL",
+      "api_key_env": "XDIVE_CUSTOM_TTS_API_KEY",
+      "default_sample_rate_hz": 24000,
+      "supported_formats": [
+        "wav",
+        "pcm"
+      ],
+      "voices": [],
+      "default_voice": null,
+      "tones": [
+        "normal"
+      ],
+      "default_tone": "normal",
+      "languages": [
+        "en"
+      ],
+      "default_language": "en",
+      "supports_speed": true,
+      "supports_streaming": false,
+      "supports_pause_tags": false,
+      "platforms": [
+        "macos_arm64",
+        "macos_x86_64",
+        "linux_x86_64",
+        "linux_arm64",
+        "windows_x86_64",
+        "ios_arm64",
+        "web"
+      ],
+      "min_ram_gb": 1,
+      "local_cache_hint": null,
+      "status": "available_custom",
+      "enabled": true,
+      "preferred_rank": 100
+    }
+  ]
+}

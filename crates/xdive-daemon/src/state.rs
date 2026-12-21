@@ -2042,7 +2042,11 @@ impl DaemonState {
             }),
             coordinator: Arc::new(crate::coordinator::CoordinatorRuntime::new(data_dir.as_deref())),
             tts_echo: Arc::clone(&tts_echo),
-            voice_runtime: Arc::new(crate::voice::VoiceRuntime::new(roots, tts_echo)),
+            voice_runtime: Arc::new(crate::voice::VoiceRuntime::new_with_config_path(
+                roots,
+                tts_echo,
+                resolved_data_dir.join("coordinator-config.json"),
+            )),
             computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
             surfaces_party,
             sound_gestures,
@@ -2251,6 +2255,39 @@ impl DaemonState {
             "state": self.http_state_snapshot(),
         }));
         status
+    }
+
+    pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
+        let updated = self.voice_runtime.configure_voice_stack(patch)?;
+        let mut coord_patch = Map::new();
+        if let Some(active) = updated.get("active") {
+            if let Some(raw_tts_url) = active.get("tts_url").and_then(|v| v.as_str()) {
+                let trimmed = raw_tts_url.trim().trim_end_matches('/');
+                let normalized = if trimmed.is_empty() {
+                    String::new()
+                } else if trimmed.ends_with("/audio/say") || trimmed.ends_with("/audio/speech") {
+                    trimmed.to_string()
+                } else {
+                    format!("{trimmed}/audio/say")
+                };
+                coord_patch.insert("tts_url".to_string(), Value::String(normalized));
+            } else if active.get("tts_url").map(|v| v.is_null()).unwrap_or(false) {
+                coord_patch.insert("tts_url".to_string(), Value::String(String::new()));
+            }
+            for key in ["tts_voice", "base_url", "model"] {
+                if let Some(val) = active.get(key).filter(|v| !v.is_null()) {
+                    coord_patch.insert(key.to_string(), val.clone());
+                }
+            }
+        }
+        if !coord_patch.is_empty() {
+            let _ = self.update_coordinator(&coord_patch);
+        }
+        self.broadcast_ws(&json!({
+            "type": "voice_stack:updated",
+            "voice_stack": updated,
+        }));
+        Ok(updated)
     }
 
     pub fn dispatch_coordinator_for_desk_event(

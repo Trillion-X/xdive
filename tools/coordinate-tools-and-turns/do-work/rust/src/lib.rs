@@ -198,15 +198,16 @@ mod tests {
             max_steps_override: None,
             max_tokens_override: None,
             pre_hydrate_tools: Vec::new(),
+            ephemeral_silent: false,
         }
     }
 
     #[test]
-    fn catalog_loads_all_34_mcp_tools_and_searches_under_1ms() {
+    fn catalog_loads_all_36_mcp_tools_and_searches_under_1ms() {
         let cfg = HarnessConfig::default();
         let mut catalog = ToolCatalog::from_embedded_defaults(cfg.bm25, cfg.tier0_tool_ids);
         let mcp = catalog.mcp_tool_definitions();
-        assert_eq!(mcp.len(), 34, "must expose all 34 xdive MCP tools from DATA");
+        assert_eq!(mcp.len(), 36, "must expose all 36 xdive MCP tools from DATA");
         assert_eq!(catalog.tier0_openai_tools().len(), 15);
 
         // Register 120 dynamic tools (zero Rust enums!) to benchmark 150+ descriptor BM25 search

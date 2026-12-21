@@ -381,12 +381,12 @@
       "from": {
         "repo": "https://github.com/Trillion-X/tool-registry.git",
         "path": "tools/check-an-action-before-an-ai-takes-it",
-        "commit": "11c98dd96d3d2c16267b72f231325c15de0dee63"
+        "commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70"
       },
       "synced": true,
-      "copied_at_commit": "11c98dd96d3d2c16267b72f231325c15de0dee63",
-      "copied_at_files_blake3": "b588e87f36bb3718ff50ccc6873434fb236f484f0cfe01d9766f2a4ed5728790",
-      "closure_blake3": "a34915f4fb620e26122b88a9a77d01e3c6c9409a11afbbf81c6b6b07c3fe3417",
+      "copied_at_commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70",
+      "copied_at_files_blake3": "b5cb63ec586ab159eb2877c8c126458c27b309bb5fe6ba76349cbec6f0b64498",
+      "closure_blake3": "72a6a4632707ae04a353196aaf1dc51f0573bfd321a3a0db8787bb44cc0a9b58",
       "needs_tools": [],
       "files": {
         "README.md": "94216d2ed5a2dc2d9205b45f617c4aa33954ae1c651e8304af2e36e3f0ccb8cd",
@@ -427,7 +427,7 @@
         "read-data/rlcd-decision.json": "e94d29e22ae0808ade856da77c38953a5b9fddfa916b285319376b25759a11d1",
         "read-data/security-audit-phase-comparison.json": "c6d4a13efd9e11c0a130610d009e5ab47262ec9fc0918f462ba1026c83886ebf",
         "read-data/shell-patterns.json": "67983f755052b495e1c62c845710a62071af1d63efd7add5ffa450af10e3a9c1",
-        "read-data/tool-policies.json": "36bbb8d21a84e7f9b5d3dd33f1865fb160c4c1c2d67fe93ab3a7cf6a773047ef",
+        "read-data/tool-policies.json": "f821a80cefbf961143134cb98afd7b9987d8d915fa99235cc1db3aec9f89242b",
         "tool.json": "24708be9ee4734fdb0e01e6fe4af774ff32304e2b23ec71b3df088027c31417a",
         "what-this-tool-does-and-how-to-run-it.json": "9592468a291eb5af59964fd4f4be0899f4b0ea0bc3f2b034f9b03e41d9521936"
       },
@@ -484,11 +484,11 @@
       "from": {
         "repo": "https://github.com/Trillion-X/tool-registry.git",
         "path": "tools/coordinate-tools-and-turns",
-        "commit": "11c98dd96d3d2c16267b72f231325c15de0dee63"
+        "commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70"
       },
       "synced": true,
-      "copied_at_commit": "11c98dd96d3d2c16267b72f231325c15de0dee63",
-      "copied_at_files_blake3": "0ea9277e7c2d3b83f9c92499bf25f8b42e5bb10743badcc6c0c4fa069210f247",
+      "copied_at_commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70",
+      "copied_at_files_blake3": "3cd207475005547d7eb6a0a856b7a739eaa4333ea257e4e77e3528c2a159a223",
       "needs_tools": [
         "check-an-action-before-an-ai-takes-it",
         "keep-a-step-log",
@@ -501,17 +501,17 @@
         "do-work/rust/src/catalog.rs": "c4863ff4728156b48e923a2a06f73b769230a40681da75047a010a41475c4116",
         "do-work/rust/src/compaction.rs": "020906a3cad42ba3ef5a604e6124389ac66c51ef6ca9356c3ad2ee643481a256",
         "do-work/rust/src/events.rs": "af6a4fd73f1649ed32d2f91f5cc64302817f9c203a4dbd17a114495b6c73cf45",
-        "do-work/rust/src/lib.rs": "212c95b7f5103bb9c6cdb7204973aa3563746449242b11e896e9c93cbdf1a3bf",
+        "do-work/rust/src/lib.rs": "508e68d4f69b596d3ad32703cd81162483c97d0d97781a4cde1b63437d564609",
         "do-work/rust/src/llm.rs": "ec43cdd607c7089581aeb2d0e536eea97585950031b48ddedc6f1e947a9013f2",
-        "do-work/rust/src/machine.rs": "eaedb24d16fb872dc950542e084a411a47bbdc9f98f201302329acd59443f8b2",
+        "do-work/rust/src/machine.rs": "d10b9823ad89525ab06fd2edeef4b82dfc91f85ad7ea1bf8f615837d296ddf36",
         "do-work/rust/src/memory.rs": "9565cfe5a2ff7aee243c686695129517b5def405e7cca651245cfbd2e8fde8b6",
         "do-work/rust/src/policy.rs": "02cbac5f18ebffa52b7bd35a3ee5f69e7258344fa6c4ab94d3220f83cef69f2d",
         "do-work/rust/src/safety.rs": "2927a98418a5b0f0d1109132ac7f492c585e65c8d1b86be9c1866f60639f152b",
-        "read-data/daemon-tools.json": "0b78c87f4da6ae6f7e6dca1b881882dd764785458c25118aecb77411a6eb56f9",
+        "read-data/daemon-tools.json": "49d3c620a2bc21cf5028e2a6939daa627b5c4bc3a403e4ac0f897e229b1d87c4",
         "read-data/harness-config.json": "9debf0f3ae00abb4d61ad3d127e540dde3282d6aa4128a757a104da24dc88f8a",
         "what-this-tool-does-and-how-to-run-it.json": "4c7aa1f226d1029e5eca7c20d63cab25974977d52253143bb38c5e75ebf1d0f6"
       },
-      "closure_blake3": "ed2e06ce6110166c2c2f0704c4331907624c2a532cc1dbb5f3c2c7381968dcdc"
+      "closure_blake3": "daa65c19f22bde146b759d168723dda9c073932e3454e76fe4a7969953a66bbf"
     },
     "decide-when-a-person-finished-talking": {
       "at": "tools/decide-when-a-person-finished-talking",
@@ -2773,18 +2773,24 @@
       "from": {
         "repo": "https://github.com/Trillion-X/tool-registry.git",
         "path": "tools/talk-to-my-ais-by-voice",
-        "commit": "11c98dd96d3d2c16267b72f231325c15de0dee63"
+        "commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70"
       },
       "synced": true,
-      "copied_at_commit": "11c98dd96d3d2c16267b72f231325c15de0dee63",
-      "copied_at_files_blake3": "e2dd435ddf3b1d6de0a57e5f72684f197bfc79b4d4451f8bd0002aa0bde0175d",
-      "source_files_blake3": "3bb8301fdfcb792e874a43638a2270178e0c9f77695874de2cb8a8248d7d5258",
-      "closure_blake3": "5fa9d390b4da248ef29b68212068aa662f0f4ce315a0c834049199e7013378a8",
+      "copied_at_commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70",
+      "copied_at_files_blake3": "0c417177bd608fab6c535375a197b888d1ff80d24d5a468eb9f0cf9881527e53",
+      "source_files_blake3": "404ac3d706f738b791a03be16109fe4398a95630dd2789f0d6f0fb73032d827e",
+      "closure_blake3": "015c59c54159ff9167556eac169f90b02638b1c7301f2cb4c5b0d4954f4ce2e2",
       "needs_tools": [],
       "files": {
         "README.md": "98fb7b6db7c3a8c6e51b9d8c8344bf6351170d1b3e5b867ac9dd93faa9001d0a",
         "copied-from.json": "cb36f3b6f7bf16aab3a0b85e4a8e2112f8c71532b63405b8d944085b3274ee20",
         "do-work/barge-in.mjs": "ec7de6b3705e0ec113e088431aefaf1670ff0cb7e92cdbbee555f295d4e02acc",
+        "do-work/coreml-ane/Package.swift": "0e76c0c3a65ecdcb5d84c4a313caedb96e95adf162289b26b9cac29d7338b8ba",
+        "do-work/coreml-ane/Sources/ParakeetAneBench/main.swift": "70667b038b7f9ea39e5aeb3811a867e164cd813e30697e493a1a7667b1549426",
+        "do-work/coreml-ane/Sources/XdiveParakeetAne/AlignedTensor.swift": "af9441e163aa013d840c9a68598598fb517a88767cb1de1a00c7891094770cdf",
+        "do-work/coreml-ane/Sources/XdiveParakeetAne/CAPI.swift": "9cb7e8b0b9b85742a1f927968a8aa6a657005b8432fbbd173987aaf776680dc5",
+        "do-work/coreml-ane/Sources/XdiveParakeetAne/ParakeetAneEngine.swift": "528db4539fb7b5de4366c576201dc6b3f79231f687c1158dedecbc99add468f6",
+        "do-work/coreml-ane/include/xdive_parakeet_ane.h": "e76df5b9a6a47849e7bb0013add6dec1c2d6fd4ce6fab58c30e73a085af0c985",
         "do-work/do-on-a-device.mjs": "d1c54a4b5610173c9035d61bf1a1369e90ea2f1222a1aa7a02273a453d642eac",
         "do-work/live.mjs": "28d0120f23ec01169499aa75c82880b53df0ee4781b3d78dfa406836e81ad882",
         "do-work/rust/Cargo.lock": "a0bf2ec96f55e2ea750bf13f257d3f2c5a1208b0896898e1a525e67438dc60fe",
@@ -2818,9 +2824,10 @@
         "read-data/models/slop_lexical_linear.json": "87253f83522e5be3f5c534936c702b0a99f9ea323bc439ef665b42f44a6da424",
         "read-data/realtime-visual.json": "495a8f0ac8e85b4b40e64a792dd915a3efa47582994090a84d9e4dbce188bc9f",
         "read-data/talk-mode-selector.json": "f43c1375a2ba50f64f255ac268a8b1a1b0d7b1b93db59466a4842f1b2fa23121",
-        "read-data/transport-adapters.json": "9fe78ec5ac8d87f0a942ff1d5389c8706e5865b701f647d9992dd9a936525167",
-        "read-data/turn-routing.json": "58a7132b9769b6e86c02e700081c2f1f67f45e695c0735bc96600a5abcec3ac7",
-        "read-data/voice-engines.json": "4c7d51c7ceadcadfae45b86a8a1ab560db91abe5a621db5aecd1ccd3959b26c0",
+        "read-data/transport-adapters.json": "77f9ec70d304269f0c50f52f80124436918e9f47b04fd7c75e9f3e8e26c119e1",
+        "read-data/tts-engines.json": "fbdb37283959c48d649a2a52d793f592497136458cc0a593cad0ed2ae1d02df3",
+        "read-data/turn-routing.json": "b497188243b3ed1e121a877969ce55b72a7a0f107a72c0a4b6606876993b0c5e",
+        "read-data/voice-engines.json": "8b5733b958e36fb38f728d46b66b6129ec1d9cd8123d14992480c00cf7228e6e",
         "what-this-tool-does-and-how-to-run-it.json": "a94332c9c3aea07222c75eb009795a938bf7568b40c61e8567b48343a0303574"
       },
       "source": {
@@ -2867,15 +2874,16 @@
       "from": {
         "repo": "https://github.com/Trillion-X/tool-registry.git",
         "path": "tools/voice-local-server",
-        "commit": "11c98dd96d3d2c16267b72f231325c15de0dee63"
+        "commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70"
       },
       "synced": true,
-      "copied_at_commit": "11c98dd96d3d2c16267b72f231325c15de0dee63",
-      "copied_at_files_blake3": "bd3838b5db7ff90d79e8f5a90d46f43f81aa02ac1e8693e87c9511ec222048e9",
-      "closure_blake3": "96ca9fbb770ef926f5090508f473c6facbfa0570ca48aae9fced037c05b1cfdf",
+      "copied_at_commit": "d9fc320bf0c0d02f642aa73dcae5a2eaf9f67f70",
+      "copied_at_files_blake3": "d086dcec104e096efbafc50de5ae9163b21c952f336336bc86b4e4a07b86a936",
+      "closure_blake3": "ffcdff06d2f4d1c920b6065d04327740a379bc1d8bb0cd4f214d1ed47c648aad",
       "needs_tools": [],
       "files": {
         "README.md": "7c4dc54f389f0732297612087ae4d1af26990ff8b4cc17e1146872161f84ebe8",
+        "caramel2_server.py": "de1c697ab924dab0fab1441a5b30a9b06d701c898c40b78ce3f1c9adb6e3502b",
         "do-work/coreaudio_player.swift": "11bc122b55ff135a475790fc1ddedb2e617b5744a5ec265bb976823c5633165d",
         "do-work/rust/Cargo.lock": "eb1d1436fb191b52c4cdcca2b11ef7d6794d995cb05a10a98b256a40ad7b4d6d",
         "do-work/rust/Cargo.toml": "94fca677f2ce973d1d826f8a28e1664a25c5b468f4277d2c89dad030a6f6dbbd",
@@ -2885,6 +2893,7 @@
         "do-work/rust/src/lib.rs": "552c33eba8794d846fa694b4123f779087fea11193fb3ba9687f57084968e725",
         "do-work/rust/src/speak_client.rs": "6af72063f13c01ccc4c18364d7877ebe023e1cc76c618b2152b2078e57977aba",
         "do-work/rust/src/speech_speed.rs": "89073ffdd0111b176ff38c7dac3e7f6ae4f673fc189e1ed705aca7b2318aca13",
+        "duplex_qwen3_server.py": "0f61ae27ffd2c5bcc296bb202776cc5dfaf1f495d73db26f793655353c02d791",
         "part.json": "b07726be9d6a3827b1f3761b1c2cf47b4424e002cedd1012607b908343fd3193",
         "read-data/playback.json": "e8183279a23cf1f80f8efc2bfe89dac7c545b610961238cafd8ff82e907619e1",
         "read-data/speech-speed.json": "0de79860c332c1c9b739002bf187ceebe4ff3b8356003fd928bc8e8ea1c3b444",

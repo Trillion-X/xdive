@@ -23,6 +23,170 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
+/// Open-DATA AI mid-sentence interruption mode loaded from `turn-routing.json`.
+/// Zero closed enums: new modes (e.g. `"coach_strict"`) can be added purely in JSON DATA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiInterruptionModePolicy {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub allow_mid_sentence_interjection: bool,
+    #[serde(default)]
+    pub min_pause_ms: u64,
+    #[serde(default)]
+    pub max_interjection_words: usize,
+    #[serde(default)]
+    pub trigger_kinds: Vec<String>,
+}
+
+impl Default for AiInterruptionModePolicy {
+    fn default() -> Self {
+        Self::watchful_fallback()
+    }
+}
+
+impl AiInterruptionModePolicy {
+    pub fn polite_fallback() -> Self {
+        Self {
+            id: "polite".to_string(),
+            label: "Polite (wait till I finish)".to_string(),
+            description: "Never talks over you; waits until you stop speaking.".to_string(),
+            allow_mid_sentence_interjection: false,
+            min_pause_ms: 0,
+            max_interjection_words: 0,
+            trigger_kinds: Vec::new(),
+        }
+    }
+
+    pub fn watchful_fallback() -> Self {
+        Self {
+            id: "watchful".to_string(),
+            label: "Watchful (warn me if needed)".to_string(),
+            description: "Only jumps in mid-sentence if you're about to make a mistake or ask something urgent.".to_string(),
+            allow_mid_sentence_interjection: true,
+            min_pause_ms: 350,
+            max_interjection_words: 12,
+            trigger_kinds: vec![
+                "mistake_warning".to_string(),
+                "safety_alert".to_string(),
+                "urgent_correction".to_string(),
+            ],
+        }
+    }
+
+    pub fn banter_fallback() -> Self {
+        Self {
+            id: "banter".to_string(),
+            label: "Banter (natural back-and-forth)".to_string(),
+            description: "Real human back-and-forth — can playfully jump in mid-sentence while keeping your mic live so you can cut back too.".to_string(),
+            allow_mid_sentence_interjection: true,
+            min_pause_ms: 200,
+            max_interjection_words: 10,
+            trigger_kinds: vec![
+                "mistake_warning".to_string(),
+                "safety_alert".to_string(),
+                "urgent_correction".to_string(),
+                "conversational_banter".to_string(),
+                "direct_pushback".to_string(),
+            ],
+        }
+    }
+}
+
+pub fn default_ai_interruption_modes() -> Vec<AiInterruptionModePolicy> {
+    vec![
+        AiInterruptionModePolicy::polite_fallback(),
+        AiInterruptionModePolicy::watchful_fallback(),
+        AiInterruptionModePolicy::banter_fallback(),
+    ]
+}
+
+/// Load open-DATA `ai_interruption_modes` (supporting BOTH array and map JSON shapes)
+/// and `default_ai_interruption_mode` from `turn-routing.json`.
+pub fn load_ai_interruption_modes(discovery_roots: &[PathBuf]) -> (String, Vec<AiInterruptionModePolicy>) {
+    let fallback_default = "watchful".to_string();
+    let Some(path) = find_turn_routing_json(discovery_roots) else {
+        return (fallback_default, default_ai_interruption_modes());
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return (fallback_default, default_ai_interruption_modes());
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return (fallback_default, default_ai_interruption_modes());
+    };
+    parse_ai_interruption_modes_json(&val)
+}
+
+pub fn parse_ai_interruption_modes_json(val: &Value) -> (String, Vec<AiInterruptionModePolicy>) {
+    let mut modes = Vec::new();
+    match val.get("ai_interruption_modes") {
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Ok(mut policy) = serde_json::from_value::<AiInterruptionModePolicy>(item.clone()) {
+                    policy.id = policy.id.trim().to_string();
+                    if !policy.id.is_empty() {
+                        if policy.label.trim().is_empty() {
+                            policy.label = policy.id.clone();
+                        }
+                        modes.push(policy);
+                    }
+                }
+            }
+        }
+        Some(Value::Object(map)) => {
+            for (k, item) in map {
+                let mut cloned = item.clone();
+                if let Some(obj) = cloned.as_object_mut() {
+                    obj.entry("id".to_string()).or_insert_with(|| Value::String(k.clone()));
+                }
+                if let Ok(mut policy) = serde_json::from_value::<AiInterruptionModePolicy>(cloned) {
+                    policy.id = policy.id.trim().to_string();
+                    if !policy.id.is_empty() {
+                        if policy.label.trim().is_empty() {
+                            policy.label = policy.id.clone();
+                        }
+                        modes.push(policy);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if modes.is_empty() {
+        modes = default_ai_interruption_modes();
+    }
+    let default_id = val
+        .get("default_ai_interruption_mode")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && modes.iter().any(|m| m.id == *s))
+        .map(String::from)
+        .unwrap_or_else(|| modes[0].id.clone());
+    (default_id, modes)
+}
+
+/// Resolve an open-DATA AI interruption mode by ID, falling back to `default_ai_interruption_mode`.
+pub fn resolve_ai_interruption_mode(
+    discovery_roots: &[PathBuf],
+    requested_id: Option<&str>,
+) -> AiInterruptionModePolicy {
+    let (default_id, modes) = load_ai_interruption_modes(discovery_roots);
+    if let Some(req) = requested_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = modes.iter().find(|m| m.id == req) {
+            return found.clone();
+        }
+    }
+    modes
+        .iter()
+        .find(|m| m.id == default_id)
+        .or_else(|| modes.first())
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Open-DATA self-correction & side-effect classification rules from `turn-routing.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpeculativeCorrectionConfig {
@@ -144,6 +308,8 @@ pub struct TurnReleaseProfile {
     pub incomplete_trailing_words: Vec<String>,
     #[serde(default)]
     pub mid_clause_trailing_chars: Vec<String>,
+    #[serde(default)]
+    pub ai_interruption_mode: AiInterruptionModePolicy,
 }
 
 fn default_early_pause_ticks() -> Vec<u64> {
@@ -195,6 +361,7 @@ impl Default for TurnReleaseProfile {
                 .into_iter()
                 .map(String::from)
                 .collect(),
+            ai_interruption_mode: AiInterruptionModePolicy::default(),
         }
     }
 }
@@ -1156,6 +1323,14 @@ pub fn load_turn_release_profile(discovery_roots: &[PathBuf], requested_profile:
             }
         }
     }
+    let (default_mode_id, modes) = parse_ai_interruption_modes_json(&val);
+    if let Some(policy) = modes
+        .iter()
+        .find(|m| m.id == default_mode_id)
+        .or_else(|| modes.first())
+    {
+        profile.ai_interruption_mode = policy.clone();
+    }
     profile
 }
 
@@ -1556,5 +1731,48 @@ mod tests {
             prof.evaluate_clause_completeness("check the localhost tab"),
             ClauseCompleteness::ActionableClause { side_effect_class: SideEffectClass::ReadonlyPrefetch }
         ));
+    }
+
+    #[test]
+    fn open_data_custom_ai_interruption_mode_loads_without_enum_changes() {
+        let tmp_dir = std::env::temp_dir().join(format!("xdive_ai_int_mode_{}", std::process::id()));
+        let read_data = tmp_dir.join("tools/talk-to-my-ais-by-voice/read-data");
+        let _ = fs::create_dir_all(&read_data);
+        let cfg = r#"{
+          "default_ai_interruption_mode": "coach_strict",
+          "ai_interruption_modes": [
+            {
+              "id": "polite",
+              "label": "Polite",
+              "description": "Wait.",
+              "allow_mid_sentence_interjection": false,
+              "min_pause_ms": 0,
+              "max_interjection_words": 0,
+              "trigger_kinds": []
+            },
+            {
+              "id": "coach_strict",
+              "label": "Coach Strict",
+              "description": "Interrupt fast to correct technique.",
+              "allow_mid_sentence_interjection": true,
+              "min_pause_ms": 180,
+              "max_interjection_words": 7,
+              "trigger_kinds": ["form_error", "safety_alert"]
+            }
+          ]
+        }"#;
+        fs::write(read_data.join("turn-routing.json"), cfg).unwrap();
+
+        let (def_id, modes) = load_ai_interruption_modes(&[tmp_dir.clone()]);
+        let resolved = resolve_ai_interruption_mode(&[tmp_dir.clone()], Some("coach_strict"));
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        assert_eq!(def_id, "coach_strict");
+        assert_eq!(modes.len(), 2);
+        assert_eq!(resolved.id, "coach_strict");
+        assert!(resolved.allow_mid_sentence_interjection);
+        assert_eq!(resolved.min_pause_ms, 180);
+        assert_eq!(resolved.max_interjection_words, 7);
+        assert_eq!(resolved.trigger_kinds, vec!["form_error", "safety_alert"]);
     }
 }

@@ -28,20 +28,25 @@ pub mod turn_pipeline;
 
 use crate::state::DaemonState;
 use crate::voice::audio_capture::SileroVadModel;
-use crate::voice::fast_reply::FastReplyClient;
+use crate::voice::fast_reply::{
+    default_coordinator_config_path, is_loopback_url_reachable, merge_coordinator_config_at,
+    read_coordinator_config_at, validate_tts_url, FastReplyClient, FastReplyConfig,
+};
 use crate::voice::own_voice_echo::TtsEchoTracker;
 use crate::voice::parakeet_stt::{ParakeetSttEngine, SttResult};
 use crate::voice::smart_turn::SmartTurnOnnxScorer;
 use crate::voice::speaker_gate::{SpeakerGateDecision, SpeakerGateEngine};
 use crate::voice::stt_registry::{EarlybirdSidecarAdapter, FluidAudioCoreMlAdapter, SttRegistry};
 use crate::voice::turn_pipeline::{
-    load_turn_release_profile, PotionTurnClassifier, TurnReleaseProfile,
+    load_ai_interruption_modes, load_turn_release_profile, resolve_ai_interruption_mode,
+    AiInterruptionModePolicy, PotionTurnClassifier, TurnReleaseProfile,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 static ORT_INIT_RESULT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
@@ -155,12 +160,73 @@ pub struct HeardUtterance {
     pub ts_ms: i64,
 }
 
+/// Embedded `tts-engines.json` loaded directly from Open-DATA source of truth (zero inline copy).
+pub const EMBEDDED_FALLBACK_TTS_ENGINES_JSON: &str =
+    include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json");
+
+pub fn find_tts_engines_json(roots: &[PathBuf]) -> Option<PathBuf> {
+    if let Ok(env_p) = std::env::var("XDIVE_TTS_ENGINES_JSON") {
+        let p = PathBuf::from(env_p.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for root in roots {
+        for rel in [
+            "tools/talk-to-my-ais-by-voice/read-data/tts-engines.json",
+            "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/tts-engines.json",
+        ] {
+            let p = root.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn load_tts_engines_manifest(roots: &[PathBuf]) -> Value {
+    if let Some(path) = find_tts_engines_json(roots) {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if val.get("engines").and_then(|v| v.as_array()).is_some() {
+                    return val;
+                }
+            }
+        }
+    }
+    serde_json::from_str(EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_else(|_| json!({ "engines": [] }))
+}
+
+fn tts_backend_for_protocol(protocol: &str) -> &'static str {
+    if protocol == "native_macos_say" {
+        "native_macos_say"
+    } else {
+        "openai_tts_http"
+    }
+}
+
+fn find_tts_engine_entry<'a>(manifest: &'a Value, engine_id: &str) -> Option<&'a Value> {
+    manifest
+        .get("engines")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().find(|e| {
+                e.get("id").and_then(|v| v.as_str()) == Some(engine_id)
+                    && e.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true)
+            })
+        })
+}
+
 /// Shared voice runtime owned by `DaemonState`, lazily loading ONNX sessions on first use
 /// so daemon boot stays < 25 ms while keeping steady-state inference warm in-process.
 pub struct VoiceRuntime {
     discovery_roots: Vec<PathBuf>,
+    config_path: PathBuf,
     tts_echo: Arc<TtsEchoTracker>,
-    fast_reply: FastReplyClient,
+    fast_reply: RwLock<Arc<FastReplyClient>>,
+    ai_interruption_mode: RwLock<AiInterruptionModePolicy>,
+    voice_stack_gen: AtomicU64,
     silero: OnceLock<Option<Arc<SileroVadModel>>>,
     stt_registry: OnceLock<Arc<SttRegistry>>,
     smart_turn: OnceLock<Arc<SmartTurnOnnxScorer>>,
@@ -173,11 +239,104 @@ pub struct VoiceRuntime {
 
 impl VoiceRuntime {
     pub fn new(discovery_roots: Vec<PathBuf>, tts_echo: Arc<TtsEchoTracker>) -> Self {
-        let fast_reply = FastReplyClient::from_env_with_echo(Arc::clone(&tts_echo));
+        Self::new_with_config_path(discovery_roots, tts_echo, default_coordinator_config_path())
+    }
+
+    pub fn new_with_config_path(
+        discovery_roots: Vec<PathBuf>,
+        tts_echo: Arc<TtsEchoTracker>,
+        config_path: PathBuf,
+    ) -> Self {
+        let cfg_val = read_coordinator_config_at(&config_path);
+        let tts_manifest = load_tts_engines_manifest(&discovery_roots);
+        let mut fr_cfg = FastReplyConfig::default();
+        if let Some(engine_id) = cfg_val
+            .get("tts_engine_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(entry) = find_tts_engine_entry(&tts_manifest, engine_id) {
+                let protocol = entry
+                    .get("protocol")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("openai_audio_speech");
+                fr_cfg.tts_backend = tts_backend_for_protocol(protocol).to_string();
+                if fr_cfg.tts_backend == "native_macos_say" {
+                    fr_cfg.kokoro_url.clear();
+                } else if let Some(u) = entry
+                    .get("default_base_url")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if is_loopback_url_reachable(u, 15) {
+                        fr_cfg.kokoro_url = u.trim_end_matches('/').to_string();
+                    }
+                }
+            }
+        }
+        if let Some(backend) = cfg_val
+            .get("tts_backend")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            fr_cfg.tts_backend = backend.to_string();
+            if backend == "native_macos_say" {
+                fr_cfg.kokoro_url.clear();
+            }
+        }
+        if fr_cfg.tts_backend != "native_macos_say" {
+            if let Some(u) = cfg_val
+                .get("tts_url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if is_loopback_url_reachable(u, 15) {
+                    fr_cfg.kokoro_url = u.trim_end_matches('/').to_string();
+                }
+            }
+        }
+        if let Some(v) = cfg_val
+            .get("tts_voice")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            fr_cfg.default_voice = v.to_string();
+        }
+        if let Some(tone) = cfg_val
+            .get("tts_tone")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            fr_cfg.tts_tone = tone.to_string();
+        }
+        if let Some(lang) = cfg_val
+            .get("tts_language")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            fr_cfg.tts_language = lang.to_string();
+        }
+        let requested_mode = cfg_val
+            .get("ai_interruption_mode")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let initial_mode = resolve_ai_interruption_mode(&discovery_roots, requested_mode);
+        let fast_reply = Arc::new(FastReplyClient::new_with_echo(fr_cfg, Arc::clone(&tts_echo)));
         Self {
             discovery_roots,
+            config_path,
             tts_echo,
-            fast_reply,
+            fast_reply: RwLock::new(fast_reply),
+            ai_interruption_mode: RwLock::new(initial_mode),
+            voice_stack_gen: AtomicU64::new(1),
             silero: OnceLock::new(),
             stt_registry: OnceLock::new(),
             smart_turn: OnceLock::new(),
@@ -189,16 +348,423 @@ impl VoiceRuntime {
         }
     }
 
+    pub fn coordinator_config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    pub fn voice_stack_gen(&self) -> u64 {
+        self.voice_stack_gen.load(Ordering::Acquire)
+    }
+
+    pub fn active_ai_interruption_mode(&self) -> AiInterruptionModePolicy {
+        self.ai_interruption_mode
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
     pub fn tts_echo(&self) -> &Arc<TtsEchoTracker> {
         &self.tts_echo
     }
 
-    pub fn fast_reply(&self) -> &FastReplyClient {
-        &self.fast_reply
+    pub fn fast_reply(&self) -> Arc<FastReplyClient> {
+        self.fast_reply
+            .read()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(FastReplyClient::from_env_with_echo(Arc::clone(&self.tts_echo))))
     }
 
     pub fn turn_profile(&self) -> TurnReleaseProfile {
-        load_turn_release_profile(&self.discovery_roots, None)
+        let mut prof = load_turn_release_profile(&self.discovery_roots, None);
+        prof.ai_interruption_mode = self.active_ai_interruption_mode();
+        prof
+    }
+
+    /// Return the full Open-DATA Voice & Ears Stack snapshot (`GET /api/voice-stack`).
+    pub fn voice_stack_status(&self) -> Value {
+        let reg = self.stt_registry();
+        let _ = reg.reload_if_changed();
+        let stt_engines = reg.catalog_entries_json();
+
+        let tts_manifest = load_tts_engines_manifest(&self.discovery_roots);
+        let default_tts_id = tts_manifest
+            .get("default_selection_policy")
+            .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("kokoro-82m")
+            .to_string();
+        let tts_engines: Vec<Value> = tts_manifest
+            .get("engines")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter(|e| e.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true))
+                    .map(|e| {
+                        let id = e.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let raw_display = e
+                            .get("display_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&id);
+                        let label = e
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| {
+                                let d = raw_display.trim();
+                                if d.is_empty() { id.as_str() } else { d }
+                            })
+                            .to_string();
+                        let protocol = e
+                            .get("protocol")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("openai_audio_speech");
+                        let default_base_url = e
+                            .get("default_base_url")
+                            .and_then(|v| v.as_str())
+                            .map(String::from);
+                        let reachable = if protocol == "native_macos_say" {
+                            true
+                        } else if let Some(ref u) = default_base_url {
+                            is_loopback_url_reachable(u, 15)
+                        } else {
+                            false
+                        };
+                        let voices = e.get("voices").cloned().unwrap_or_else(|| json!([]));
+                        let tones = e.get("tones").cloned().unwrap_or_else(|| json!(["normal"]));
+                        let languages = e.get("languages").cloned().unwrap_or_else(|| json!(["en"]));
+                        json!({
+                            "id": id,
+                            "label": label,
+                            "display_name": raw_display,
+                            "protocol": protocol,
+                            "default_base_url": default_base_url,
+                            "voices": voices,
+                            "default_voice": e.get("default_voice").cloned().unwrap_or(Value::Null),
+                            "tones": tones,
+                            "default_tone": e.get("default_tone").cloned().unwrap_or_else(|| json!("normal")),
+                            "languages": languages,
+                            "default_language": e.get("default_language").cloned().unwrap_or_else(|| json!("en")),
+                            "status": e.get("status").cloned().unwrap_or_else(|| json!("available")),
+                            "reachable": reachable,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let (default_int_mode_id, ai_modes) = load_ai_interruption_modes(&self.discovery_roots);
+        let cfg = read_coordinator_config_at(&self.config_path);
+        let fr = self.fast_reply();
+
+        let active_stt_id = cfg
+            .get("stt_engine_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| reg.active_engine_id());
+        let active_tts_id = cfg
+            .get("tts_engine_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or(default_tts_id);
+        let chosen_tts = tts_engines
+            .iter()
+            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(active_tts_id.as_str()));
+
+        let chosen_tts_protocol = chosen_tts
+            .and_then(|e| e.get("protocol").and_then(|v| v.as_str()))
+            .unwrap_or("openai_audio_speech");
+        let active_tts_backend = tts_backend_for_protocol(chosen_tts_protocol);
+        let active_tts_url = if active_tts_backend == "native_macos_say" {
+            String::new()
+        } else {
+            cfg.get("tts_url")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+                .or_else(|| {
+                    chosen_tts
+                        .and_then(|e| e.get("default_base_url").and_then(|v| v.as_str()))
+                        .map(String::from)
+                })
+                .unwrap_or_else(|| fr.config.kokoro_url.clone())
+        };
+        let active_tts_voice = cfg
+            .get("tts_voice")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .or_else(|| {
+                chosen_tts
+                    .and_then(|e| e.get("default_voice").and_then(|v| v.as_str()))
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| fr.config.default_voice.clone());
+        let active_tts_tone = cfg
+            .get("tts_tone")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .or_else(|| {
+                chosen_tts
+                    .and_then(|e| e.get("default_tone").and_then(|v| v.as_str()))
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "normal".to_string());
+        let active_tts_language = cfg
+            .get("tts_language")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .or_else(|| {
+                chosen_tts
+                    .and_then(|e| e.get("default_language").and_then(|v| v.as_str()))
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "en".to_string());
+        let active_int_mode = cfg
+            .get("ai_interruption_mode")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty() && ai_modes.iter().any(|m| m.id == s.trim()))
+            .map(|s| s.trim().to_string())
+            .unwrap_or(default_int_mode_id);
+        let active_base_url = cfg
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
+        let active_model = cfg
+            .get("model")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
+
+        json!({
+            "ok": true,
+            "generation": self.voice_stack_gen(),
+            "stt_engines": stt_engines,
+            "tts_engines": tts_engines,
+            "ai_interruption_modes": ai_modes,
+            "active": {
+                "stt_engine_id": active_stt_id,
+                "tts_engine_id": active_tts_id,
+                "tts_backend": active_tts_backend,
+                "tts_url": active_tts_url,
+                "tts_voice": active_tts_voice,
+                "tts_tone": active_tts_tone,
+                "tts_language": active_tts_language,
+                "ai_interruption_mode": active_int_mode,
+                "base_url": active_base_url,
+                "model": active_model,
+            },
+        })
+    }
+
+    /// Atomically merge a subset of voice-stack settings into `coordinator-config.json` and
+    /// hot-reload live `SttRegistry`, `FastReplyClient`, and `AiInterruptionModePolicy` immediately
+    /// (zero daemon restart required).
+    pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
+        const ALLOWED_KEYS: &[&str] = &[
+            "stt_engine_id",
+            "tts_engine_id",
+            "tts_url",
+            "tts_voice",
+            "tts_tone",
+            "tts_language",
+            "ai_interruption_mode",
+            "base_url",
+            "model",
+        ];
+        let mut clean_patch = Map::new();
+        for &key in ALLOWED_KEYS {
+            if let Some(val) = patch.get(key) {
+                match val {
+                    Value::String(s) => {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            clean_patch.insert(key.to_string(), Value::String(t.to_string()));
+                        }
+                    }
+                    Value::Null => {
+                        clean_patch.insert(key.to_string(), Value::Null);
+                    }
+                    _ => return Err(format!("voice stack field '{key}' must be a string or null")),
+                }
+            }
+        }
+
+        // Validate STT engine against fail-closed SPDX registry before persisting.
+        if let Some(Value::String(stt_id)) = clean_patch.get("stt_engine_id") {
+            let reg = self.stt_registry();
+            let _ = reg.reload_if_changed();
+            reg.set_active_engine(stt_id)?;
+        }
+
+        // Validate AI interruption mode against open-DATA turn-routing.json before persisting.
+        let mut new_int_policy: Option<AiInterruptionModePolicy> = None;
+        if let Some(Value::String(mode_id)) = clean_patch.get("ai_interruption_mode") {
+            let (_, modes) = load_ai_interruption_modes(&self.discovery_roots);
+            let Some(found) = modes.into_iter().find(|m| m.id == *mode_id) else {
+                return Err(format!(
+                    "unknown ai_interruption_mode '{mode_id}' (not present in turn-routing.json)"
+                ));
+            };
+            new_int_policy = Some(found);
+        }
+
+        // Validate TTS engine against loaded tts-engines.json and enforce SSRF/CRLF safety on tts_url.
+        let tts_manifest = load_tts_engines_manifest(&self.discovery_roots);
+        let existing_cfg = read_coordinator_config_at(&self.config_path);
+        let effective_tts_id = clean_patch
+            .get("tts_engine_id")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| {
+                existing_cfg
+                    .get("tts_engine_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            });
+
+        let mut resolved_tts_backend: Option<String> = None;
+        let mut allow_remote_https = false;
+        if let Some(tts_id) = clean_patch
+            .get("tts_engine_id")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+        {
+            let Some(found) = find_tts_engine_entry(&tts_manifest, &tts_id) else {
+                return Err(format!(
+                    "unknown tts_engine_id '{tts_id}' (not present in tts-engines.json)"
+                ));
+            };
+            let protocol = found
+                .get("protocol")
+                .and_then(|v| v.as_str())
+                .unwrap_or("openai_audio_speech");
+            let backend = tts_backend_for_protocol(protocol);
+            resolved_tts_backend = Some(backend.to_string());
+            clean_patch.insert("tts_backend".to_string(), Value::String(backend.to_string()));
+            allow_remote_https = tts_id == "custom-openai-tts"
+                || found.get("billing_tier").and_then(|v| v.as_str()) == Some("user_configured");
+
+            if backend == "native_macos_say" {
+                // Always clear any prior HTTP server URL when switching to native macOS say.
+                clean_patch.insert("tts_url".to_string(), Value::Null);
+            } else if !clean_patch.contains_key("tts_url") {
+                if let Some(u) = found.get("default_base_url").and_then(|v| v.as_str()) {
+                    clean_patch.insert("tts_url".to_string(), Value::String(u.trim().to_string()));
+                } else {
+                    clean_patch.insert("tts_url".to_string(), Value::Null);
+                }
+            }
+            if !clean_patch.contains_key("tts_voice") {
+                if let Some(v) = found.get("default_voice").and_then(|x| x.as_str()) {
+                    clean_patch.insert("tts_voice".to_string(), Value::String(v.trim().to_string()));
+                }
+            }
+        } else if let Some(ref eff_id) = effective_tts_id {
+            if let Some(found) = find_tts_engine_entry(&tts_manifest, eff_id) {
+                allow_remote_https = eff_id == "custom-openai-tts"
+                    || found.get("billing_tier").and_then(|v| v.as_str()) == Some("user_configured");
+            }
+        }
+
+        // Validate any non-null tts_url before persisting (SSRF & CRLF injection guard).
+        if let Some(raw_tts_url) = clean_patch
+            .get("tts_url")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+        {
+            let safe = validate_tts_url(&raw_tts_url, allow_remote_https)?;
+            clean_patch.insert("tts_url".to_string(), Value::String(safe));
+        }
+
+        let merged = merge_coordinator_config_at(&self.config_path, &clean_patch)?;
+
+        // Hot-reload live FastReplyClient config immediately (NO restart!).
+        if let Ok(mut fr_guard) = self.fast_reply.write() {
+            let mut next_cfg = fr_guard.config.clone();
+            if let Some(backend) = resolved_tts_backend.or_else(|| {
+                merged
+                    .get("tts_backend")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            }) {
+                next_cfg.tts_backend = backend;
+            }
+            if next_cfg.tts_backend == "native_macos_say" {
+                next_cfg.kokoro_url.clear();
+            } else if let Some(u) = merged
+                .get("tts_url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                next_cfg.kokoro_url = u.trim_end_matches('/').to_string();
+            } else if merged.get("tts_url").is_none() {
+                next_cfg.kokoro_url.clear();
+            }
+            if let Some(v) = merged
+                .get("tts_voice")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                next_cfg.default_voice = v.to_string();
+            }
+            if let Some(tone) = merged
+                .get("tts_tone")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                next_cfg.tts_tone = tone.to_string();
+            }
+            if let Some(lang) = merged
+                .get("tts_language")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                next_cfg.tts_language = lang.to_string();
+            }
+            if let Some(u) = merged
+                .get("base_url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let trimmed = u.trim_end_matches('/');
+                next_cfg.splash_url = if trimmed.ends_with("/chat/completions") {
+                    trimmed.to_string()
+                } else {
+                    format!("{trimmed}/chat/completions")
+                };
+            }
+            if let Some(m) = merged
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                next_cfg.splash_model = m.to_string();
+            }
+            *fr_guard = Arc::new(FastReplyClient::new_with_echo(next_cfg, Arc::clone(&self.tts_echo)));
+        }
+
+        // Hot-reload live AI interruption mode policy immediately (active WS sessions pick it up next tick!).
+        if let Some(policy) = new_int_policy {
+            if let Ok(mut g) = self.ai_interruption_mode.write() {
+                *g = policy;
+            }
+        }
+        self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+        Ok(self.voice_stack_status())
     }
 
     pub fn register_session(&self, session_id: &str) {
@@ -265,10 +831,19 @@ impl VoiceRuntime {
 
     /// Engine-agnostic Open-DATA STT registry (`voice-engines.json` + fail-closed SPDX gate).
     pub fn stt_registry(&self) -> Arc<SttRegistry> {
-        Arc::clone(
-            self.stt_registry
-                .get_or_init(|| Arc::new(SttRegistry::load_from_roots(&self.discovery_roots))),
-        )
+        Arc::clone(self.stt_registry.get_or_init(|| {
+            let reg = SttRegistry::load_from_roots(&self.discovery_roots);
+            let cfg = read_coordinator_config_at(&self.config_path);
+            if let Some(saved_stt) = cfg
+                .get("stt_engine_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = reg.set_active_engine(saved_stt);
+            }
+            Arc::new(reg)
+        }))
     }
 
     /// Smart Turn v3.2 semantic EOT scorer (`ort` CPU EP, `intra_threads = 1`, `silence_floor_ms: 600`).
@@ -404,8 +979,9 @@ impl VoiceRuntime {
             "potion_loaded": self.potion.get().and_then(|o| o.as_ref()).is_some(),
             "active_sessions": self.active_session_count(),
             "turn_profile": profile,
-            "splash_url": self.fast_reply.config.splash_url,
-            "kokoro_url": self.fast_reply.config.kokoro_url,
+            "splash_url": self.fast_reply().config.splash_url,
+            "kokoro_url": self.fast_reply().config.kokoro_url,
+            "ai_interruption_mode": self.active_ai_interruption_mode(),
             "echo_suppression": self.tts_echo.diagnostics_json(),
         })
     }
@@ -432,4 +1008,127 @@ pub fn discover_wespeaker_path() -> Option<PathBuf> {
             .join("voxceleb_resnet34_LM.onnx"),
     ];
     candidates.into_iter().find(|c| c.is_file())
+}
+
+#[cfg(test)]
+mod voice_stack_tests {
+    use super::*;
+
+    #[test]
+    fn voice_stack_hot_reloads_tts_url_stt_engine_and_custom_open_data_mode() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive_voice_stack_test_{}_{}",
+            std::process::id(),
+            crate::state::now_epoch_ms()
+        ));
+        let rd = tmp.join("tools/talk-to-my-ais-by-voice/read-data");
+        fs::create_dir_all(&rd).unwrap();
+        fs::write(
+            rd.join("turn-routing.json"),
+            r#"{
+              "default_ai_interruption_mode": "watchful",
+              "ai_interruption_modes": [
+                {
+                  "id": "polite",
+                  "label": "Polite (wait till I finish)",
+                  "description": "Waits until done.",
+                  "allow_mid_sentence_interjection": false,
+                  "min_pause_ms": 0,
+                  "max_interjection_words": 0,
+                  "trigger_kinds": []
+                },
+                {
+                  "id": "watchful",
+                  "label": "Watchful (warn me if needed)",
+                  "description": "Warns if urgent.",
+                  "allow_mid_sentence_interjection": true,
+                  "min_pause_ms": 350,
+                  "max_interjection_words": 12,
+                  "trigger_kinds": ["safety_alert"]
+                },
+                {
+                  "id": "coach_strict",
+                  "label": "Coach Strict",
+                  "description": "Interrupts fast to correct mistakes.",
+                  "allow_mid_sentence_interjection": true,
+                  "min_pause_ms": 150,
+                  "max_interjection_words": 6,
+                  "trigger_kinds": ["mistake_warning"]
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let cfg_path = tmp.join("coordinator-config.json");
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
+        let rt = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, cfg_path.clone());
+        let gen0 = rt.voice_stack_gen();
+
+        let initial = rt.voice_stack_status();
+        assert_eq!(initial["ok"], true);
+        assert_eq!(initial["active"]["ai_interruption_mode"], "watchful");
+        assert!(initial["tts_engines"].as_array().unwrap().len() >= 4);
+        assert!(initial["stt_engines"].as_array().unwrap().len() >= 1);
+
+        let mut patch = Map::new();
+        patch.insert("stt_engine_id".to_string(), json!("parakeet-tdt-0.6b-v3"));
+        patch.insert("tts_engine_id".to_string(), json!("caramel-2"));
+        patch.insert("tts_url".to_string(), json!("http://127.0.0.1:8183/v1"));
+        patch.insert("tts_voice".to_string(), json!("caramel-2-male"));
+        patch.insert("tts_language".to_string(), json!("en"));
+        patch.insert("ai_interruption_mode".to_string(), json!("coach_strict"));
+
+        let updated = rt.configure_voice_stack(&patch).expect("configure_voice_stack should succeed");
+        assert!(rt.voice_stack_gen() > gen0);
+        assert_eq!(updated["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
+        assert_eq!(updated["active"]["tts_engine_id"], "caramel-2");
+        assert_eq!(updated["active"]["tts_url"], "http://127.0.0.1:8183/v1");
+        assert_eq!(updated["active"]["tts_voice"], "caramel-2-male");
+        assert_eq!(updated["active"]["ai_interruption_mode"], "coach_strict");
+
+        // Verify live hot-reload took effect immediately without restart!
+        assert_eq!(rt.stt_registry().active_engine_id(), "parakeet-tdt-0.6b-v3");
+        assert_eq!(rt.fast_reply().config.kokoro_url, "http://127.0.0.1:8183/v1");
+        assert_eq!(rt.fast_reply().config.default_voice, "caramel-2-male");
+        assert_eq!(rt.active_ai_interruption_mode().id, "coach_strict");
+        assert_eq!(rt.active_ai_interruption_mode().max_interjection_words, 6);
+
+        // Verify atomic persistence on disk.
+        let disk = read_coordinator_config_at(&cfg_path);
+        assert_eq!(disk["tts_url"], "http://127.0.0.1:8183/v1");
+        assert_eq!(disk["ai_interruption_mode"], "coach_strict");
+
+        // Verify persisted stt_engine_id is restored on startup in a fresh VoiceRuntime.
+        let echo2 = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
+        let rt2 = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo2, cfg_path.clone());
+        assert_eq!(rt2.stt_registry().active_engine_id(), "parakeet-tdt-0.6b-v3");
+        assert_eq!(rt2.fast_reply().config.tts_language, "en");
+
+        // Unknown tts_engine_id must be rejected cleanly.
+        let mut bad_engine = Map::new();
+        bad_engine.insert("tts_engine_id".to_string(), json!("does-not-exist"));
+        assert!(rt.configure_voice_stack(&bad_engine).is_err());
+
+        // SSRF & CRLF injection URLs must be rejected cleanly.
+        let mut bad_ssrf = Map::new();
+        bad_ssrf.insert("tts_url".to_string(), json!("http://169.254.169.254/latest/meta-data"));
+        assert!(rt.configure_voice_stack(&bad_ssrf).is_err());
+
+        let mut bad_crlf = Map::new();
+        bad_crlf.insert("tts_url".to_string(), json!("http://127.0.0.1:8183/v1\r\nX-Injected: 1"));
+        assert!(rt.configure_voice_stack(&bad_crlf).is_err());
+
+        // Switching to system-say clears tts_url and sets native_macos_say backend.
+        let mut sys_patch = Map::new();
+        sys_patch.insert("tts_engine_id".to_string(), json!("system-say"));
+        let sys_updated = rt.configure_voice_stack(&sys_patch).expect("system-say should succeed");
+        assert_eq!(sys_updated["active"]["tts_engine_id"], "system-say");
+        assert_eq!(sys_updated["active"]["tts_backend"], "native_macos_say");
+        assert_eq!(sys_updated["active"]["tts_url"], "");
+        assert_eq!(rt.fast_reply().config.tts_backend, "native_macos_say");
+        assert_eq!(rt.fast_reply().config.kokoro_url, "");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

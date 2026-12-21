@@ -106,7 +106,9 @@
       "web_dom",
       "email_body",
       "screen_ocr",
-      "clipboard_external"
+      "clipboard_external",
+      "speculative_early_clause",
+      "ai_interjection_check"
     ],
     "audio_untrusted_sources": [
       "ambient_audio",

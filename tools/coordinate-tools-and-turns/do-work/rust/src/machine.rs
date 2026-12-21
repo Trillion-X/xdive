@@ -117,7 +117,7 @@ impl SteerQueue {
 }
 
 /// Input request for one Coordinator turn (shared identically by voice AND typed modalities).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnRequest {
     pub turn_id: String,
     pub session_id: String,
@@ -135,6 +135,164 @@ pub struct TurnRequest {
     pub max_steps_override: Option<usize>,
     pub max_tokens_override: Option<u32>,
     pub pre_hydrate_tools: Vec<String>,
+    #[serde(default)]
+    pub ephemeral_silent: bool,
+}
+
+/// Pattern 65 taint firewall check for speculative mid-sentence clauses and AI interjection checks.
+pub fn is_speculative_or_interjection_taint(taint_sources: &[String]) -> bool {
+    taint_sources.iter().any(|t| {
+        let low = t.trim().to_ascii_lowercase();
+        low == "speculative_early_clause" || low == "ai_interjection_check"
+    })
+}
+
+/// Fail-closed read-only check enforced under `speculative_early_clause` and `ai_interjection_check`
+/// taint sources. Returns `true` ONLY for strictly read-only / prefetch tools; returns `false` for
+/// every mutating, side-effecting, or unknown tool/verb so the policy gate hard-denies (`"off"`).
+pub fn is_strictly_readonly_for_speculative(tool_name: &str, verb: &str, mutating: bool) -> bool {
+    if mutating {
+        return false;
+    }
+
+    let tool_low = tool_name.trim().to_ascii_lowercase();
+    let verb_low = verb.trim().to_ascii_lowercase();
+
+    const MUTATING_VERBS: &[&str] = &[
+        "act",
+        "click",
+        "type",
+        "press",
+        "key",
+        "drag",
+        "scroll",
+        "shell",
+        "exec",
+        "run",
+        "write",
+        "edit",
+        "delete",
+        "rm",
+        "send",
+        "post",
+        "steer",
+        "delegate",
+        "resolve",
+        "launch",
+        "open",
+        "draw",
+        "speak",
+        "say",
+        "notify",
+        "publish",
+        "share",
+        "stop",
+        "cancel",
+        "set_mode",
+        "freedom_pause",
+        "escalate",
+        "pay",
+        "buy",
+        "purchase",
+        "grant",
+        "wire",
+        "transfer",
+        "decision",
+        "invoke",
+        "create",
+        "update",
+        "put",
+        "patch",
+        "drop",
+        "start",
+        "restart",
+        "kill",
+        "mutate",
+    ];
+
+    let action_part = tool_low
+        .split_once("__")
+        .map(|(_, action)| action)
+        .or_else(|| tool_low.strip_prefix("xdive_"))
+        .unwrap_or(tool_low.as_str());
+
+    let matches_mutating_token = |s: &str| {
+        if s.is_empty() {
+            return false;
+        }
+        MUTATING_VERBS.iter().any(|bad| {
+            s == *bad
+                || s.starts_with(&format!("{bad}_"))
+                || s.ends_with(&format!("_{bad}"))
+                || s.contains(&format!("_{bad}_"))
+        })
+    };
+
+    if matches_mutating_token(&verb_low) || matches_mutating_token(action_part) {
+        return false;
+    }
+
+    const READONLY_EXACT_TOOLS: &[&str] = &[
+        "catalog__search",
+        "catalog__hydrate",
+        "context__search",
+        "context__read_span",
+        "context__list_mounts",
+        "context__recall",
+        "screen__check",
+        "screen__read",
+        "screen__observe",
+        "screen__elements",
+        "teammates__list",
+        "actor__list",
+        "inspect_teammates",
+        "decisions__list",
+        "decision__list",
+        "list_decisions",
+        "voice__list_stack",
+        "xdive_observe",
+        "xdive_elements",
+        "xdive_tasks",
+        "xdive_listen",
+        "xdive_actors",
+        "xdive_surface_list",
+    ];
+
+    if READONLY_EXACT_TOOLS.contains(&tool_low.as_str()) {
+        return true;
+    }
+
+    const READONLY_PREFIXES: &[&str] = &[
+        "read",
+        "list",
+        "get",
+        "inspect",
+        "check",
+        "search",
+        "find",
+        "snapshot",
+        "status",
+        "observe",
+        "elements",
+        "recall",
+        "hydrate",
+    ];
+
+    let has_readonly_prefix = |s: &str| {
+        READONLY_PREFIXES
+            .iter()
+            .any(|p| s == *p || s.starts_with(&format!("{p}_")) || s.starts_with(&format!("{p}:")))
+    };
+
+    // Require BOTH verb (if non-empty) and/or action name to positively match read-only allowlist.
+    if !verb_low.is_empty() && has_readonly_prefix(&verb_low) {
+        return true;
+    }
+    if has_readonly_prefix(action_part) && (verb_low.is_empty() || verb_low == "read_only") {
+        return true;
+    }
+
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -785,6 +943,19 @@ fn execute_single_tool_call(
         mutating: policy_meta.mutating,
     };
     let mut verdict = runtime.policy_gate.evaluate(&policy_req);
+    let has_speculative_taint = is_speculative_or_interjection_taint(&req.taint_sources);
+    if has_speculative_taint
+        && !is_strictly_readonly_for_speculative(&tc.name, &policy_meta.verb, policy_meta.mutating)
+    {
+        verdict.decision = "off".to_string();
+        verdict.matched_rule_id = Some("taint_firewall:speculative_readonly_only".to_string());
+        verdict.confirmation_tier = "tainted_speculative".to_string();
+        verdict.reason = format!(
+            "Pattern 65 taint firewall ({}) hard-denied non-read-only tool '{}'.",
+            req.taint_sources.join(", "),
+            tc.name
+        );
+    }
     let has_untrusted_context_taint = req
         .taint_sources
         .iter()
@@ -1943,6 +2114,8 @@ impl CoordinatorHarness {
         );
 
         // Emit `turn.started`
+        let req_ephemeral =
+            req.ephemeral_silent || is_speculative_or_interjection_taint(&req.taint_sources);
         let _ = self.wal.emit(
             &turn_id,
             None,
@@ -1960,6 +2133,7 @@ impl CoordinatorHarness {
                 "endpoint_id": req.endpoint.base_url,
                 "cancellable": true,
                 "label": "Thinking…",
+                "ephemeral_silent": req_ephemeral,
             }),
             observer.as_deref(),
         );
@@ -2214,6 +2388,8 @@ impl CoordinatorHarness {
             .map(|r| format!("{} ({})", r.tool_name, r.summary))
             .collect();
 
+        let is_ephemeral = effective_req.ephemeral_silent
+            || is_speculative_or_interjection_taint(&effective_req.taint_sources);
         let completed_ev = terminal_guard.settle_completed(json!({
             "final_text": final_text,
             "reply_event_id": format!("reply:{turn_id}"),
@@ -2227,6 +2403,7 @@ impl CoordinatorHarness {
             "awaiting_approval": final_status == RunStatus::AwaitingApproval,
             "decision_id": ctx.pending_approval_decision_id,
             "spoken": false,
+            "ephemeral_silent": is_ephemeral,
             "completed_at_ms": now_epoch_ms(),
         }));
         let completed_seq = completed_ev
@@ -2234,19 +2411,21 @@ impl CoordinatorHarness {
             .map(|e| e.seq)
             .unwrap_or_else(|| self.wal.current_max_seq());
 
-        self.memory.record_turn_detailed(
-            &effective_req.session_id,
-            completed_seq,
-            &effective_req.modality,
-            effective_req.speaker.clone(),
-            &effective_req.user_text,
-            &final_text,
-            tool_summaries,
-            tool_exchange,
-        );
+        if !is_ephemeral {
+            self.memory.record_turn_detailed(
+                &effective_req.session_id,
+                completed_seq,
+                &effective_req.modality,
+                effective_req.speaker.clone(),
+                &effective_req.user_text,
+                &final_text,
+                tool_summaries,
+                tool_exchange,
+            );
 
-        // Strictly NON-BLOCKING `try_send` watermark notification to background CompactionWorker!
-        self.compaction_worker.notify_if_over_watermark();
+            // Strictly NON-BLOCKING `try_send` watermark notification to background CompactionWorker!
+            self.compaction_worker.notify_if_over_watermark();
+        }
 
         TurnOutcome {
             turn_id,
@@ -2261,5 +2440,307 @@ impl CoordinatorHarness {
             cancelled_reason: None,
             error: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::ChatResponse;
+    use crate::policy::ConfigurableTestGate;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ScriptedProvider {
+        responses: Mutex<VecDeque<ChatResponse>>,
+    }
+
+    impl ScriptedProvider {
+        fn new(responses: Vec<ChatResponse>) -> Self {
+            Self {
+                responses: Mutex::new(responses.into()),
+            }
+        }
+    }
+
+    impl LlmProvider for ScriptedProvider {
+        fn stream_chat(
+            &self,
+            _req: &ChatRequest,
+            _cancel: &TurnCancelToken,
+            on_delta: &mut dyn FnMut(&str),
+        ) -> Result<ChatResponse, String> {
+            let resp = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(ChatResponse {
+                    content: "SKIP".to_string(),
+                    ttft_ms: Some(1),
+                    ..Default::default()
+                });
+            if !resp.content.is_empty() {
+                on_delta(&resp.content);
+            }
+            Ok(resp)
+        }
+    }
+
+    struct CountingExecutor {
+        calls: Mutex<Vec<String>>,
+        exec_count: AtomicUsize,
+    }
+
+    impl CountingExecutor {
+        fn new() -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                exec_count: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl ToolExecutor for CountingExecutor {
+        fn execute(&self, input: &ToolExecutionInput) -> Result<Value, String> {
+            self.exec_count.fetch_add(1, Ordering::AcqRel);
+            self.calls.lock().unwrap().push(input.tool_name.clone());
+            Ok(json!({ "ok": true, "tool": input.tool_name }))
+        }
+    }
+
+    fn test_req(turn_id: &str, taint_sources: Vec<String>, ephemeral_silent: bool) -> TurnRequest {
+        TurnRequest {
+            turn_id: turn_id.to_string(),
+            session_id: "sess:taint-test".to_string(),
+            thread_id: "thread:taint-test".to_string(),
+            user_event_id: format!("ev:{turn_id}"),
+            user_text: "speculative user clause".to_string(),
+            modality: "voice".to_string(),
+            coordinator_id: "coordinator:local".to_string(),
+            coordinator_name: "Coordinator".to_string(),
+            workspace_snapshot: String::new(),
+            speaker: Some(VerifiedSpeaker {
+                display_name: "Jibran".to_string(),
+                actor_id: Some("person:jibran".to_string()),
+                verified_voice_signature: true,
+                similarity: Some(0.95),
+            }),
+            taint_sources,
+            availability_state: Some("open".to_string()),
+            endpoint: EndpointSpec {
+                base_url: "http://127.0.0.1:8181/v1".to_string(),
+                model: "mock".to_string(),
+                api_key: None,
+                supports_native_tools: true,
+                disable_thinking_on_loopback: true,
+            },
+            max_steps_override: Some(4),
+            max_tokens_override: Some(128),
+            pre_hydrate_tools: Vec::new(),
+            ephemeral_silent,
+        }
+    }
+
+    #[test]
+    fn speculative_readonly_filter_denies_mutating_and_allows_readonly() {
+        for bad in [
+            ("act", "act", true),
+            ("act", "act", false),
+            ("screen__act", "act", true),
+            ("shell", "exec_shell", true),
+            ("shell", "run", false),
+            ("delete", "delete", true),
+            ("delete", "delete", false),
+            ("click", "click", false),
+            ("open", "open", false),
+            ("xdive_say", "speak", false),
+            ("unknown_tool", "invoke", false),
+        ] {
+            assert!(
+                !is_strictly_readonly_for_speculative(bad.0, bad.1, bad.2),
+                "expected {:?} to be hard-denied under speculative taint",
+                bad
+            );
+        }
+
+        for ok in [
+            ("screen__check", "check", false),
+            ("screen__read", "read_only", false),
+            ("list_decisions", "list", false),
+            ("inspect_teammates", "inspect", false),
+            ("actor__list", "read_only", false),
+            ("decision__list", "read_only", false),
+            ("voice__list_stack", "list", false),
+            ("screen__observe", "read_only", false),
+        ] {
+            assert!(
+                is_strictly_readonly_for_speculative(ok.0, ok.1, ok.2),
+                "expected {:?} to be allowed under speculative taint",
+                ok
+            );
+        }
+    }
+
+    #[test]
+    fn speculative_taint_hard_denies_mutating_tools_and_keeps_memory_clean() {
+        let harness = CoordinatorHarness::new(HarnessConfig::default(), None);
+        let provider = ScriptedProvider::new(vec![
+            ChatResponse {
+                tool_calls: vec![
+                    ChatToolCall {
+                        id: "tc_bad".to_string(),
+                        name: "screen__act".to_string(),
+                        arguments: r#"{"lines":["click 10 10"]}"#.to_string(),
+                    },
+                    ChatToolCall {
+                        id: "tc_ok_1".to_string(),
+                        name: "actor__list".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                    ChatToolCall {
+                        id: "tc_ok_2".to_string(),
+                        name: "decision__list".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                ],
+                ttft_ms: Some(1),
+                ..Default::default()
+            },
+            ChatResponse {
+                content: "SKIP".to_string(),
+                ttft_ms: Some(1),
+                ..Default::default()
+            },
+        ]);
+        let executor = CountingExecutor::new();
+        let allow_all_gate = ConfigurableTestGate::allow_all();
+
+        let outcome = harness.run_turn(
+            test_req(
+                "turn:spec-1",
+                vec!["speculative_early_clause".to_string()],
+                false,
+            ),
+            &provider,
+            &executor,
+            &allow_all_gate,
+            None,
+            None,
+            None,
+        );
+
+        let bad_receipt = outcome
+            .receipts
+            .iter()
+            .find(|r| r.tool_name == "screen__act")
+            .expect("screen__act receipt must exist");
+        assert!(!bad_receipt.ok);
+        assert_eq!(bad_receipt.denied_by.as_deref(), Some("action_gate"));
+
+        let ok_actor = outcome
+            .receipts
+            .iter()
+            .find(|r| r.tool_name == "actor__list")
+            .expect("actor__list receipt must exist");
+        assert!(ok_actor.ok);
+
+        let ok_dec = outcome
+            .receipts
+            .iter()
+            .find(|r| r.tool_name == "decision__list")
+            .expect("decision__list receipt must exist");
+        assert!(ok_dec.ok);
+
+        let executed = executor.calls.lock().unwrap().clone();
+        assert!(!executed.contains(&"screen__act".to_string()));
+        assert!(executed.contains(&"actor__list".to_string()));
+        assert!(executed.contains(&"decision__list".to_string()));
+
+        // Speculative taint must NOT pollute shared conversation memory!
+        assert_eq!(harness.memory.turn_count(), 0);
+        assert_eq!(harness.memory.total_ui_turn_count(), 0);
+    }
+
+    #[test]
+    fn ephemeral_silent_flag_skips_memory_even_without_taint() {
+        let harness = CoordinatorHarness::new(HarnessConfig::default(), None);
+        let provider = ScriptedProvider::new(vec![
+            ChatResponse {
+                content: "SKIP".to_string(),
+                ttft_ms: Some(1),
+                ..Default::default()
+            },
+            ChatResponse {
+                content: "Real answer.".to_string(),
+                ttft_ms: Some(1),
+                ..Default::default()
+            },
+        ]);
+        let executor = CountingExecutor::new();
+        let gate = ConfigurableTestGate::allow_all();
+
+        let _ = harness.run_turn(
+            test_req("turn:eph-1", Vec::new(), true),
+            &provider,
+            &executor,
+            &gate,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(harness.memory.turn_count(), 0);
+
+        let _ = harness.run_turn(
+            test_req("turn:real-1", Vec::new(), false),
+            &provider,
+            &executor,
+            &gate,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(harness.memory.turn_count(), 1);
+    }
+
+    #[test]
+    fn ai_interjection_check_taint_denies_mutating_and_skips_memory() {
+        let harness = CoordinatorHarness::new(HarnessConfig::default(), None);
+        let provider = ScriptedProvider::new(vec![
+            ChatResponse {
+                tool_calls: vec![ChatToolCall {
+                    id: "tc_mut".to_string(),
+                    name: "decision__respond".to_string(),
+                    arguments: r#"{"decision_id":"d1","choice_id":"approve"}"#.to_string(),
+                }],
+                ttft_ms: Some(1),
+                ..Default::default()
+            },
+            ChatResponse {
+                content: "SKIP".to_string(),
+                ttft_ms: Some(1),
+                ..Default::default()
+            },
+        ]);
+        let executor = CountingExecutor::new();
+        let gate = ConfigurableTestGate::allow_all();
+
+        let outcome = harness.run_turn(
+            test_req(
+                "turn:int-1",
+                vec!["ai_interjection_check".to_string()],
+                true,
+            ),
+            &provider,
+            &executor,
+            &gate,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(outcome.receipts.len(), 1);
+        assert!(!outcome.receipts[0].ok);
+        assert_eq!(outcome.receipts[0].denied_by.as_deref(), Some("action_gate"));
+        assert_eq!(executor.exec_count.load(Ordering::Acquire), 0);
+        assert_eq!(harness.memory.turn_count(), 0);
     }
 }

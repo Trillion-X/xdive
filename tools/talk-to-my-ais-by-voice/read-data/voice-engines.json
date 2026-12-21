@@ -523,6 +523,30 @@
       "enabled": true
     },
     {
+      "id": "duplex_qwen3_4b",
+      "display_name": "Duplex-Qwen3-4B (Apache-2.0 — 80ms Full-Duplex Streaming, arXiv:2612.28729)",
+      "family": "native_full_duplex_local",
+      "hf_repo_id": "aradhye/duplex-qwen3-4b",
+      "transport_adapter_id": "duplex_qwen3_4b_ws",
+      "endpoint_env": "XDIVE_DUPLEX_QWEN3_4B_URL",
+      "default_endpoint": "ws://127.0.0.1:8793/duplex",
+      "local_cache_hint": "~/.cache/huggingface/hub/models--aradhye--duplex-qwen3-4b",
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "duplex_mode": "native_frame_synchronous_80ms",
+      "tool_orchestration_mode": "hybrid_reflex_plus_brain",
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64"
+      ],
+      "min_ram_gb": 8,
+      "license": "Apache-2.0",
+      "spdx_license": "Apache-2.0",
+      "commercial_safe": true,
+      "status": "installed_weights_ready",
+      "enabled": true
+    },
+    {
       "id": "xdive_duplex_2b_local",
       "display_name": "xdive Duplex 2B (Own Fine-Tune: LFM3-Audio-2B + Caramel-2 + Brain Handoff)",
       "family": "custom_local_finetune",

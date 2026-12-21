@@ -9,8 +9,10 @@ pub mod realtime;
 use crate::state::{constant_time_eq, now_epoch_ms, DaemonState, DAEMON_NAME, DAEMON_VERSION};
 use crate::voice::audio_capture::{AudioCapturePipeline, EarlyPauseTick, MediaFrame, MediaKind, VadEvent};
 use crate::voice::clause_fsm::{
-    normalize_tokens, ClauseBoundaryFsm, ClauseFsmAction, ClauseFsmConfig, RollbackOutcome,
-    SessionSpeculativeLedger,
+    AiInterjectionReady, ClauseBoundaryFsm, ClauseFsmAction, ClauseFsmConfig,
+    EarlyPauseDedupDecision, PromotionOutcome, RollbackOutcome, SessionSpeculativeLedger,
+    SideEffectClass, SpeculativeClauseReceipt, SpeculativeResultHandle, SpeculativeWaitOutcome,
+    SPECULATIVE_TAINT_TAG,
 };
 use crate::voice::ring_buffer::SMART_TURN_WINDOW_SAMPLES;
 use crate::voice::turn_pipeline::route_voice_turn;
@@ -213,6 +215,13 @@ impl<T> Drop for SeqTicket<T> {
     }
 }
 
+struct PromotedSpeculativeDelivery {
+    clause_id: String,
+    fallback_text: String,
+    result_handle: SpeculativeResultHandle,
+    cancel_token: TurnCancelToken,
+}
+
 struct QueuedTurn {
     session_id: String,
     voice_override: Option<String>,
@@ -224,6 +233,113 @@ struct QueuedTurn {
     gate_ms: f64,
     gate_score: f64,
     t_pipeline: Instant,
+    promoted_speculative: Option<PromotedSpeculativeDelivery>,
+}
+
+fn dec_active_speakers(active_speakers: &AtomicU64) -> u64 {
+    let mut cur = active_speakers.load(Ordering::Acquire);
+    loop {
+        let next = cur.saturating_sub(1);
+        match active_speakers.compare_exchange_weak(
+            cur,
+            next,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return next,
+            Err(observed) => cur = observed,
+        }
+    }
+}
+
+/// Ref-counted guard coordinating `tts_playing` across main turns and AI interjections so an
+/// interjection finishing NEVER clears `tts_playing` if a main turn started speaking.
+struct TtsSpeakerGuard {
+    tts_playing: Arc<AtomicBool>,
+    active_speakers: Arc<AtomicU64>,
+}
+
+impl TtsSpeakerGuard {
+    fn acquire_and_mark_playing(
+        tts_playing: &Arc<AtomicBool>,
+        active_speakers: &Arc<AtomicU64>,
+    ) -> Self {
+        active_speakers.fetch_add(1, Ordering::AcqRel);
+        tts_playing.store(true, Ordering::Release);
+        Self {
+            tts_playing: Arc::clone(tts_playing),
+            active_speakers: Arc::clone(active_speakers),
+        }
+    }
+
+    fn acquire_observer(
+        tts_playing: &Arc<AtomicBool>,
+        active_speakers: &Arc<AtomicU64>,
+    ) -> Self {
+        active_speakers.fetch_add(1, Ordering::AcqRel);
+        Self {
+            tts_playing: Arc::clone(tts_playing),
+            active_speakers: Arc::clone(active_speakers),
+        }
+    }
+}
+
+impl Drop for TtsSpeakerGuard {
+    fn drop(&mut self) {
+        if dec_active_speakers(&self.active_speakers) == 0 {
+            self.tts_playing.store(false, Ordering::Release);
+        }
+    }
+}
+
+fn cancel_active_interjection(
+    slot: &Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
+    reason: &str,
+) {
+    let tok = slot
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take().map(|(_, t)| t));
+    if let Some(t) = tok {
+        t.cancel(reason);
+    }
+}
+
+struct InterjectionSlotGuard {
+    slot: Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
+    epoch: u64,
+}
+
+impl Drop for InterjectionSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.slot.lock() {
+            if matches!(g.as_ref(), Some((e, _)) if *e == self.epoch) {
+                g.take();
+            }
+        }
+    }
+}
+
+fn rollback_active_speculative_epochs(
+    spec_ledger: &Arc<Mutex<SessionSpeculativeLedger>>,
+    current_epoch: u64,
+    reason: &str,
+) -> Vec<(u64, Vec<RollbackOutcome>)> {
+    let Ok(mut ledger) = spec_ledger.lock() else {
+        return Vec::new();
+    };
+    let mut epochs = ledger.active_epochs();
+    if !epochs.contains(&current_epoch) {
+        epochs.push(current_epoch);
+    }
+    let mut out = Vec::new();
+    for ep in epochs {
+        let rbs = ledger.rollback_epoch(ep, reason);
+        if !rbs.is_empty() {
+            out.push((ep, rbs));
+        }
+    }
+    out
 }
 
 fn build_agents_payload(actors: &Value) -> Value {
@@ -420,7 +536,11 @@ struct SessionRuntimeState {
     synthesize_only_tts: bool,
     clock_offset_s: Option<f64>,
     tasks: HashMap<String, Value>,
+    session_cancel: TurnCancelToken,
     active_utterance_epoch: Arc<AtomicU64>,
+    last_interjection_epoch: Arc<AtomicU64>,
+    active_interjection_cancel: Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
+    tts_active_speakers: Arc<AtomicU64>,
     clause_fsm: Arc<Mutex<ClauseBoundaryFsm>>,
     spec_ledger: Arc<Mutex<SessionSpeculativeLedger>>,
     early_pause_busy: Arc<AtomicBool>,
@@ -507,6 +627,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     let voice_rt = state.voice_runtime();
     let profile = voice_rt.turn_profile();
     let tts_playing = Arc::new(AtomicBool::new(false));
+    let tts_active_speakers = Arc::new(AtomicU64::new(0));
     let barge_in_cancel = Arc::new(AtomicBool::new(false));
     let mic_paused = Arc::new(AtomicBool::new(false));
     let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
@@ -516,6 +637,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         let queue_bg = Arc::clone(&turn_queue);
         let state_bg = Arc::clone(&state);
         let tts_bg = Arc::clone(&tts_playing);
+        let speakers_bg = Arc::clone(&tts_active_speakers);
         let cancel_bg = Arc::clone(&barge_in_cancel);
         let mic_paused_bg = Arc::clone(&mic_paused);
         let tx_bg = tx.clone();
@@ -523,24 +645,47 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
             .name("xdive-session-turn-worker".to_string())
             .spawn(move || {
                 while let Some(job) = queue_bg.pop_next_ready() {
-                    run_routed_reply(
-                        &state_bg,
-                        &job.session_id,
-                        job.voice_override.as_deref(),
-                        job.synthesize_only_tts,
-                        &job.text,
-                        job.turn_id,
-                        job.vad_end_ms,
-                        job.stt_ms,
-                        job.gate_ms,
-                        job.gate_score,
-                        job.t_pipeline,
-                        &tts_bg,
-                        &cancel_bg,
-                        &mic_paused_bg,
-                        &tx_bg,
-                        started,
-                    );
+                    if let Some(promoted) = job.promoted_speculative {
+                        deliver_promoted_speculative_turn(
+                            &state_bg,
+                            &job.session_id,
+                            job.voice_override.as_deref(),
+                            job.synthesize_only_tts,
+                            promoted,
+                            job.turn_id,
+                            job.vad_end_ms,
+                            job.stt_ms,
+                            job.gate_ms,
+                            job.gate_score,
+                            job.t_pipeline,
+                            &tts_bg,
+                            &speakers_bg,
+                            &cancel_bg,
+                            &mic_paused_bg,
+                            &tx_bg,
+                            started,
+                        );
+                    } else {
+                        run_routed_reply(
+                            &state_bg,
+                            &job.session_id,
+                            job.voice_override.as_deref(),
+                            job.synthesize_only_tts,
+                            &job.text,
+                            job.turn_id,
+                            job.vad_end_ms,
+                            job.stt_ms,
+                            job.gate_ms,
+                            job.gate_score,
+                            job.t_pipeline,
+                            &tts_bg,
+                            &speakers_bg,
+                            &cancel_bg,
+                            &mic_paused_bg,
+                            &tx_bg,
+                            started,
+                        );
+                    }
                 }
             })
     };
@@ -563,6 +708,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         turn_release_smart_turn_threshold: profile.turn_release_smart_turn_threshold,
         silence_floor_ms: profile.turn_release_silence_floor_ms,
         hangover_ms: profile.turn_release_hangover_ms,
+        ai_interruption_mode: Some(profile.ai_interruption_mode.clone()),
         ..ClauseFsmConfig::default()
     };
     let tool_pool = Arc::new(ToolWorkerPool::new(
@@ -595,7 +741,11 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         synthesize_only_tts: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
         clock_offset_s: None,
         tasks: HashMap::new(),
+        session_cancel: session_cancel.clone(),
         active_utterance_epoch: Arc::new(AtomicU64::new(0)),
+        last_interjection_epoch: Arc::new(AtomicU64::new(u64::MAX)),
+        active_interjection_cancel: Arc::new(Mutex::new(None)),
+        tts_active_speakers,
         clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(clause_fsm_cfg))),
         spec_ledger: Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel))),
         early_pause_busy: Arc::new(AtomicBool::new(false)),
@@ -719,7 +869,11 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     }
 
     barge_in_cancel.store(true, Ordering::Release);
+    cancel_active_interjection(&sess.active_interjection_cancel, "session_closed");
+    sess.session_cancel.cancel("session_closed");
     sess.live_cancel.cancel("session_closed");
+    let close_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
+    let _ = rollback_active_speculative_epochs(&sess.spec_ledger, close_epoch, "session_closed");
     sess.tool_pool.cancel_all("session_closed");
     sess.frame_mailbox.close();
     if let Some(t) = sess.live_transport.take() {
@@ -840,6 +994,14 @@ fn handle_binary_frame(
                 "decision.dismiss" | "control.emergency_stop" | "audio.mute_all" | "stop_speaking" | "freedom_pause"
             ) {
                 barge_in_cancel.store(true, Ordering::Release);
+                cancel_active_interjection(&sess.active_interjection_cancel, &sev.operation);
+                let cur_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
+                for (ep, rbs) in
+                    rollback_active_speculative_epochs(&sess.spec_ledger, cur_epoch, &sev.operation)
+                {
+                    emit_speculative_rollbacks(state, tx, &sess.session_id, started, ep, &rbs);
+                }
+                let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
             }
             crate::sound_gestures::dispatch_sound_gesture_operation(
                 state,
@@ -851,6 +1013,7 @@ fn handle_binary_frame(
     for ev in events {
         match ev {
             VadEvent::Start { during_tts, .. } => {
+                cancel_active_interjection(&sess.active_interjection_cancel, "speech_start");
                 let new_epoch = sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel) + 1;
                 state.voice_runtime().speaker_gate().clear_epoch_owner_cache(None);
                 if let Ok(mut fsm) = sess.clause_fsm.lock() {
@@ -863,6 +1026,9 @@ fn handle_binary_frame(
                     || tts_playing.load(Ordering::Acquire)
                     || state.tts_echo().is_playing_or_grace();
                 if !tts_guard_active {
+                    // Clear stale barge-in flag on new non-TTS speech so a prior barge-in never
+                    // permanently suppresses subsequent AI interjections.
+                    barge_in_cancel.store(false, Ordering::Release);
                     send_envelope(
                         tx,
                         "live.activity",
@@ -902,6 +1068,7 @@ fn handle_binary_frame(
                     }
                 };
                 if verified_owner {
+                    cancel_active_interjection(&sess.active_interjection_cancel, "voice_barge_in");
                     let prev_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
                     let rollbacks = sess
                         .spec_ledger
@@ -950,6 +1117,7 @@ fn handle_binary_frame(
                 clip_rms,
                 ..
             } => {
+                cancel_active_interjection(&sess.active_interjection_cancel, "vad_end");
                 let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
                 sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
                 if let Ok(mut fsm) = sess.clause_fsm.lock() {
@@ -1004,14 +1172,22 @@ fn handle_binary_frame(
             spawn_early_pause_worker(
                 Arc::clone(state),
                 sess.session_id.clone(),
+                sess.voice_override.clone(),
+                sess.synthesize_only_tts,
                 utt_epoch,
                 tick,
                 pcm_16k,
                 smart_turn_pcm,
                 Arc::clone(&sess.active_utterance_epoch),
+                Arc::clone(&sess.last_interjection_epoch),
+                sess.session_cancel.clone(),
+                Arc::clone(&sess.active_interjection_cancel),
                 Arc::clone(&sess.clause_fsm),
                 Arc::clone(&sess.spec_ledger),
                 Arc::clone(&sess.early_pause_busy),
+                Arc::clone(tts_playing),
+                Arc::clone(&sess.tts_active_speakers),
+                Arc::clone(barge_in_cancel),
                 tx.clone(),
                 started,
             );
@@ -1432,6 +1608,13 @@ fn handle_text_frame(
 
         "live.stop" | "tts.stop" | "audio.stop" | "speech.stop" | "interrupt" => {
             tx.bump_playback_gen();
+            cancel_active_interjection(&sess.active_interjection_cancel, msg_type);
+            let cur_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
+            for (ep, rbs) in
+                rollback_active_speculative_epochs(&sess.spec_ledger, cur_epoch, msg_type)
+            {
+                emit_speculative_rollbacks(state, tx, &sess.session_id, started, ep, &rbs);
+            }
             sess.tool_pool.cancel_all(msg_type);
             barge_in_cancel.store(true, Ordering::Release);
             tts_playing.store(false, Ordering::Release);
@@ -1559,6 +1742,7 @@ fn handle_text_frame(
                 gate_ms: 0.0,
                 gate_score: 1.0,
                 t_pipeline: Instant::now(),
+                promoted_speculative: None,
             });
         }
 
@@ -1568,6 +1752,13 @@ fn handle_text_frame(
                 .and_then(|v| v.as_str())
                 .unwrap_or("user-input");
             // B-12: Stop active speech, commands & tasks on escape/permission/user-input nack!
+            cancel_active_interjection(&sess.active_interjection_cancel, "user_nack");
+            let cur_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
+            for (ep, rbs) in
+                rollback_active_speculative_epochs(&sess.spec_ledger, cur_epoch, "user_nack")
+            {
+                emit_speculative_rollbacks(state, tx, &sess.session_id, started, ep, &rbs);
+            }
             barge_in_cancel.store(true, Ordering::Release);
             tts_playing.store(false, Ordering::Release);
             turn_queue.interrupt_older_turns();
@@ -1937,18 +2128,325 @@ fn emit_speculative_rollbacks(
     }
 }
 
+/// Decide whether `side_effect_class` is allowed to start REAL mid-sentence execution at an
+/// early-pause tick (Pattern 65: strictly `ReadonlyPrefetch` or `ReversibleUiDraft`; NEVER
+/// `IrreversibleMutation` or `ConfirmHeldMutation`).
+fn can_execute_speculatively_live(side_effect_class: SideEffectClass) -> bool {
+    matches!(
+        side_effect_class,
+        SideEffectClass::ReadonlyPrefetch | SideEffectClass::ReversibleUiDraft
+    )
+}
+
+/// Truncate an AI interjection strictly to `max_words` words while preserving clean punctuation.
+fn cap_interjection_words(raw: &str, max_words: usize) -> String {
+    if max_words == 0 {
+        return String::new();
+    }
+    raw.split_whitespace()
+        .take(max_words)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Resolve the text to send to the Coordinator on `FinalCommit` after reconciling speculative clauses.
+/// - Returns `None` when the ENTIRE utterance was already dispatched speculatively (zero double-exec!).
+/// - Returns `Some(delta_with_context)` when a prefix ran speculatively and a continuation tail remains.
+/// - Returns `Some(full_transcript)` when nothing was promoted.
+fn resolve_final_commit_dispatch_text(
+    full_transcript: &str,
+    promo: Option<&PromotionOutcome>,
+    promoted_texts: &[String],
+) -> Option<String> {
+    let trimmed = full_transcript.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let Some(outcome) = promo else {
+        return Some(trimmed.to_string());
+    };
+    if outcome.promoted_clause_ids.is_empty() {
+        return Some(trimmed.to_string());
+    }
+    let delta = outcome.remaining_delta_text.trim();
+    if delta.is_empty() {
+        return None;
+    }
+    let started_summary = promoted_texts
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ");
+    if started_summary.is_empty() {
+        Some(delta.to_string())
+    } else {
+        Some(format!("(already started: {started_summary}) {delta}"))
+    }
+}
+
+/// Execute a speculative clause immediately mid-sentence (with Pattern 65 taint & cancel token)
+/// using the supplied runner (real `CoordinatorHarness::run_voice_harness_turn_ex` in production,
+/// deterministic stub in unit tests).
+///
+/// Lock hygiene: NEVER holds `spec_ledger` across `thread::spawn`, `send_envelope`, or WS broadcasts.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_speculative_clause_with_runner<R>(
+    state: &Arc<DaemonState>,
+    tx: &SessionOutboundTx,
+    session_id: &str,
+    started: Instant,
+    utterance_epoch: u64,
+    receipt: &SpeculativeClauseReceipt,
+    side_effect_class: SideEffectClass,
+    spec_ledger: Option<&Arc<Mutex<SessionSpeculativeLedger>>>,
+    runner: R,
+) -> bool
+where
+    R: FnOnce(String, Vec<String>, TurnCancelToken) -> Result<String, String> + Send + 'static,
+{
+    if !can_execute_speculatively_live(side_effect_class) {
+        return false;
+    }
+    if receipt.cancel_token.is_cancelled() {
+        return false;
+    }
+    let clause_id = receipt.clause_id.clone();
+    if let Some(ledger_arc) = spec_ledger {
+        let marked = ledger_arc
+            .lock()
+            .map(|mut l| l.mark_execution_started(&clause_id))
+            .unwrap_or(false);
+        if !marked {
+            return false;
+        }
+    }
+    let clause_text = receipt.text.clone();
+    let cancel_tok = receipt.cancel_token.clone();
+    let result_handle = receipt.result_handle.clone();
+    let ledger_bg = spec_ledger.cloned();
+    let taint_sources = vec![SPECULATIVE_TAINT_TAG.to_string()];
+    let state_bg = Arc::clone(state);
+    let tx_bg = tx.clone();
+    let sid_bg = session_id.to_string();
+    let cid_bg = clause_id.clone();
+
+    let spawned = thread::Builder::new()
+        .name(format!("xdive-spec-exec-{clause_id}"))
+        .spawn(move || {
+            if cancel_tok.is_cancelled() {
+                result_handle.complete(Err("cancelled".to_string()));
+                return;
+            }
+            let res = runner(clause_text.clone(), taint_sources, cancel_tok.clone());
+            result_handle.complete(res.clone());
+            if let Some(ref l_arc) = ledger_bg {
+                if let Ok(mut l) = l_arc.lock() {
+                    l.mark_completed(&cid_bg, res.clone());
+                }
+            }
+            if cancel_tok.is_cancelled() {
+                return;
+            }
+            let (ok, summary) = match res {
+                Ok(text) => (true, text),
+                Err(err) => (false, err),
+            };
+            let payload = json!({
+                "session_id": sid_bg,
+                "utterance_epoch": utterance_epoch,
+                "clause_id": cid_bg,
+                "text": clause_text,
+                "silent_speculative": true,
+                "ok": ok,
+                "summary": summary,
+            });
+            send_envelope(
+                &tx_bg,
+                "coordinator:speculative_result",
+                Some(&sid_bg),
+                started,
+                payload.clone(),
+            );
+            let mut ws_evt = payload;
+            if let Some(obj) = ws_evt.as_object_mut() {
+                obj.insert(
+                    "type".to_string(),
+                    Value::String("coordinator:speculative_result".to_string()),
+                );
+            }
+            state_bg.broadcast_ws(&ws_evt);
+        })
+        .is_ok();
+
+    if !spawned {
+        receipt
+            .result_handle
+            .complete(Err("speculative_spawn_failed".to_string()));
+        if let Some(ledger_arc) = spec_ledger {
+            if let Ok(mut l) = ledger_arc.lock() {
+                l.mark_execution_failed(&clause_id, "speculative_spawn_failed".to_string());
+            }
+        }
+    }
+    spawned
+}
+
+/// Real non-blocking mid-sentence AI interjection turn (`watchful` / `banter` / custom open-DATA modes;
+/// NEVER called in `polite` mode). Keeps the user's mic open and honors `<250 ms` owner barge-in.
+#[allow(clippy::too_many_arguments)]
+fn spawn_ai_interjection_turn(
+    state: Arc<DaemonState>,
+    tx: SessionOutboundTx,
+    session_id: String,
+    started: Instant,
+    utterance_epoch: u64,
+    active_utterance_epoch: Arc<AtomicU64>,
+    session_cancel: TurnCancelToken,
+    active_interjection_cancel: Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
+    voice_override: Option<String>,
+    synthesize_only_tts: bool,
+    tts_playing: Arc<AtomicBool>,
+    tts_active_speakers: Arc<AtomicU64>,
+    barge_in_cancel: Arc<AtomicBool>,
+    interj: AiInterjectionReady,
+) {
+    if interj.max_interjection_words == 0 {
+        return;
+    }
+    cancel_active_interjection(&active_interjection_cancel, "superseded_interjection");
+    let cancel_tok = session_cancel.child_token();
+    if let Ok(mut slot) = active_interjection_cancel.lock() {
+        *slot = Some((utterance_epoch, cancel_tok.clone()));
+    }
+    let slot_clear = Arc::clone(&active_interjection_cancel);
+    let _ = thread::Builder::new()
+        .name(format!("xdive-ai-interj-{utterance_epoch}"))
+        .spawn(move || {
+            let _slot_guard = InterjectionSlotGuard {
+                slot: slot_clear,
+                epoch: utterance_epoch,
+            };
+            if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch
+                || cancel_tok.is_cancelled()
+            {
+                return;
+            }
+            let prompt = format!(
+                "User paused mid-sentence saying: {:?}. Active interruption mode: {} (allowed triggers: {}). If warranted right now, respond in at most {} words; otherwise respond with the exact word SKIP.",
+                interj.partial_transcript,
+                interj.mode,
+                interj.trigger_kinds.join(", "),
+                interj.max_interjection_words
+            );
+            let max_tokens = ((interj.max_interjection_words as u32) * 3 + 12).min(96);
+            let res = state.coordinator_runtime().run_voice_harness_turn_ex(
+                &state,
+                &session_id,
+                &prompt,
+                None,
+                vec![
+                    SPECULATIVE_TAINT_TAG.to_string(),
+                    "ai_interjection_check".to_string(),
+                ],
+                Some(max_tokens),
+                Some(1),
+                cancel_tok.clone(),
+                |_| {},
+            );
+            let Ok(outcome) = res else {
+                return;
+            };
+            if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch
+                || cancel_tok.is_cancelled()
+                || barge_in_cancel.load(Ordering::Acquire)
+            {
+                return;
+            }
+            let trimmed = outcome.final_text.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("SKIP") {
+                return;
+            }
+            let capped = cap_interjection_words(trimmed, interj.max_interjection_words);
+            if capped.is_empty() {
+                return;
+            }
+            let payload = json!({
+                "session_id": session_id,
+                "utterance_epoch": utterance_epoch,
+                "mode": interj.mode,
+                "text": capped,
+                "max_interjection_words": interj.max_interjection_words,
+                "owner_barge_in_budget_ms": interj.owner_barge_in_budget_ms,
+                "fade_out_ms": interj.fade_out_ms,
+                "keep_mic_open": true,
+            });
+            send_envelope(
+                &tx,
+                "coordinator:ai_interjection",
+                Some(&session_id),
+                started,
+                payload.clone(),
+            );
+            let mut ws_evt = payload;
+            if let Some(obj) = ws_evt.as_object_mut() {
+                obj.insert(
+                    "type".to_string(),
+                    Value::String("coordinator:ai_interjection".to_string()),
+                );
+            }
+            state.broadcast_ws(&ws_evt);
+
+            let coord_settings = state.coordinator_runtime().current_settings();
+            if coord_settings.tts_enabled.unwrap_or(true) {
+                if cancel_tok.is_cancelled() || barge_in_cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                let effective_voice = voice_override
+                    .as_deref()
+                    .filter(|v| !v.trim().is_empty())
+                    .or(coord_settings.tts_voice.as_deref());
+                let _tts_guard = if !synthesize_only_tts {
+                    Some(TtsSpeakerGuard::acquire_and_mark_playing(
+                        &tts_playing,
+                        &tts_active_speakers,
+                    ))
+                } else {
+                    None
+                };
+                if cancel_tok.is_cancelled() || barge_in_cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                let _ = state.voice_runtime().fast_reply().speak_kokoro_with_rate(
+                    &capped,
+                    effective_voice,
+                    coord_settings.tts_rate,
+                    synthesize_only_tts,
+                );
+            }
+        });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_early_pause_worker(
     state: Arc<DaemonState>,
     session_id: String,
+    voice_override: Option<String>,
+    synthesize_only_tts: bool,
     utterance_epoch: u64,
     tick: EarlyPauseTick,
     pcm_16k: Vec<i16>,
     smart_turn_pcm: Vec<i16>,
     active_utterance_epoch: Arc<AtomicU64>,
+    last_interjection_epoch: Arc<AtomicU64>,
+    session_cancel: TurnCancelToken,
+    active_interjection_cancel: Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
     clause_fsm: Arc<Mutex<ClauseBoundaryFsm>>,
     spec_ledger: Arc<Mutex<SessionSpeculativeLedger>>,
     early_pause_busy: Arc<AtomicBool>,
+    tts_playing: Arc<AtomicBool>,
+    tts_active_speakers: Arc<AtomicU64>,
+    barge_in_cancel: Arc<AtomicBool>,
     tx: SessionOutboundTx,
     started: Instant,
 ) {
@@ -2055,10 +2553,65 @@ fn spawn_early_pause_worker(
                 native_eou: hyp.eou_prob.map(|p| p >= 0.85).unwrap_or(false),
                 predictive_stable_steps: if hyp.is_stable { 2 } else { 0 },
             };
-            let action = match clause_fsm.lock() {
-                Ok(mut fsm) => fsm.evaluate_early_pause(gates, completeness),
+            let (action, interjection_ready) = match clause_fsm.lock() {
+                Ok(mut fsm) => {
+                    // Hot-reload open-DATA AI interruption mode policy without restarting the session.
+                    fsm.set_ai_interruption_mode(profile.ai_interruption_mode.clone());
+                    let interj = fsm.evaluate_ai_interjection(gates, &hyp.text);
+                    let act = fsm.evaluate_early_pause(gates, completeness);
+                    (act, interj)
+                }
                 Err(_) => return,
             };
+
+            if let Some(interj) = interjection_ready {
+                let payload = json!({
+                    "session_id": session_id,
+                    "utterance_epoch": utterance_epoch,
+                    "mode": interj.mode,
+                    "max_interjection_words": interj.max_interjection_words,
+                    "trigger_kinds": interj.trigger_kinds,
+                    "partial_transcript": interj.partial_transcript,
+                    "quiet_ms": interj.quiet_ms,
+                    "owner_barge_in_budget_ms": interj.owner_barge_in_budget_ms,
+                    "fade_out_ms": interj.fade_out_ms,
+                });
+                send_envelope(
+                    &tx,
+                    "coordinator:ai_interjection_ready",
+                    Some(&session_id),
+                    started,
+                    payload.clone(),
+                );
+                let mut ws_evt = payload;
+                if let Some(obj) = ws_evt.as_object_mut() {
+                    obj.insert(
+                        "type".to_string(),
+                        Value::String("coordinator:ai_interjection_ready".to_string()),
+                    );
+                }
+                state.broadcast_ws(&ws_evt);
+                // Real non-blocking mid-sentence AI interjection check (at most once per utterance epoch).
+                let prev = last_interjection_epoch.swap(utterance_epoch, Ordering::AcqRel);
+                if prev != utterance_epoch {
+                    spawn_ai_interjection_turn(
+                        Arc::clone(&state),
+                        tx.clone(),
+                        session_id.clone(),
+                        started,
+                        utterance_epoch,
+                        Arc::clone(&active_utterance_epoch),
+                        session_cancel.clone(),
+                        Arc::clone(&active_interjection_cancel),
+                        voice_override.clone(),
+                        synthesize_only_tts,
+                        Arc::clone(&tts_playing),
+                        Arc::clone(&tts_active_speakers),
+                        Arc::clone(&barge_in_cancel),
+                        interj,
+                    );
+                }
+            }
 
             match action {
                 ClauseFsmAction::Hold { .. } | ClauseFsmAction::ReleaseTurn { .. } => {}
@@ -2098,34 +2651,70 @@ fn spawn_early_pause_worker(
                     verdict,
                     taint_tag,
                 } => {
-                    // Deduplicate repeated early-pause ticks carrying the same normalized clause.
-                    let norm_hyp = normalize_tokens(&hyp.text);
-                    let Ok(mut ledger) = spec_ledger.lock() else {
-                        return;
-                    };
-                    if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch {
-                        return;
-                    }
-                    let already_tracked = ledger
-                        .active_receipts()
-                        .iter()
-                        .any(|r| {
-                            r.utterance_epoch == utterance_epoch
-                                && normalize_tokens(&r.text) == norm_hyp
-                        });
-                    if already_tracked {
-                        return;
-                    }
-                    match ledger.dispatch_speculative_clause(
-                        utterance_epoch,
-                        tick.utterance_start,
-                        tick.current_sample,
-                        &hyp.text,
-                        &hyp.engine_id,
-                        side_effect_class,
-                        Vec::new(),
-                    ) {
+                    // Tightly scope `spec_ledger` lock so mutex is DROPPED before thread spawn,
+                    // `send_envelope`, or `state.broadcast_ws` I/O!
+                    let will_execute_live = can_execute_speculatively_live(side_effect_class);
+                    let dispatch_decision = {
+                        let Ok(mut ledger) = spec_ledger.lock() else {
+                            return;
+                        };
+                        if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch {
+                            return;
+                        }
+                        match ledger.evaluate_early_pause_dedup(
+                            utterance_epoch,
+                            &hyp.text,
+                            will_execute_live,
+                        ) {
+                            EarlyPauseDedupDecision::SkipAlreadyCovered { .. }
+                            | EarlyPauseDedupDecision::DeferExtensionToFinal { .. } => {
+                                return;
+                            }
+                            EarlyPauseDedupDecision::Dispatch { text }
+                            | EarlyPauseDedupDecision::SupersededAndDispatch { text, .. } => {
+                                ledger.dispatch_speculative_clause(
+                                    utterance_epoch,
+                                    tick.utterance_start,
+                                    tick.current_sample,
+                                    &text,
+                                    &hyp.engine_id,
+                                    side_effect_class,
+                                    Vec::new(),
+                                )
+                            }
+                        }
+                    }; // <-- MutexGuard dropped BEFORE spawning runner or performing WS I/O!
+
+                    match dispatch_decision {
                         Ok(receipt) => {
+                            let state_exec = Arc::clone(&state);
+                            let sid_exec = session_id.clone();
+                            let execution_started = dispatch_speculative_clause_with_runner(
+                                &state,
+                                &tx,
+                                &session_id,
+                                started,
+                                utterance_epoch,
+                                &receipt,
+                                side_effect_class,
+                                Some(&spec_ledger),
+                                move |text, taint_sources, cancel_tok| {
+                                    state_exec
+                                        .coordinator_runtime()
+                                        .run_voice_harness_turn_ex(
+                                            &state_exec,
+                                            &sid_exec,
+                                            &text,
+                                            None,
+                                            taint_sources,
+                                            None,
+                                            None,
+                                            cancel_tok,
+                                            |_| {},
+                                        )
+                                        .map(|o| o.final_text)
+                                },
+                            );
                             let payload = json!({
                                 "session_id": session_id,
                                 "utterance_epoch": utterance_epoch,
@@ -2137,6 +2726,8 @@ fn spawn_early_pause_worker(
                                 "taint_tag": taint_tag,
                                 "taint_sources": receipt.taint_sources(),
                                 "state": receipt.state,
+                                "execution_started": execution_started,
+                                "silent_speculative": execution_started,
                                 "quiet_ms": tick.quiet_ms,
                                 "smart_turn_prob": st_res.probability,
                                 "smart_turn_backend": st_res.backend,
@@ -2385,12 +2976,33 @@ fn spawn_audio_turn_worker(
             let transcript = merged_text;
 
             // Reconcile any early-pause speculative clauses against the authoritative FinalCommit
-            // transcript: promote verbatim matches (clearing taint, preventing double-execution) and
-            // roll back any mismatched or self-corrected clauses.
+            // transcript: promote verbatim executed matches (clearing taint, preventing double-exec),
+            // release staged holds so ConfirmHeldMutation runs normally, and roll back mismatches.
             let correction_triggers = profile.speculative_correction.all_correction_triggers();
-            let promo = spec_ledger.lock().ok().map(|mut l| {
-                l.reconcile_final_commit(utterance_epoch, &transcript, &correction_triggers)
-            });
+            let (promo, promoted_texts, promoted_delivery) = match spec_ledger.lock() {
+                Ok(mut l) => {
+                    let outcome = l.reconcile_final_commit(
+                        utterance_epoch,
+                        &transcript,
+                        &correction_triggers,
+                    );
+                    let texts: Vec<String> = outcome
+                        .promoted_clause_ids
+                        .iter()
+                        .filter_map(|id| l.get(id).map(|r| r.text.clone()))
+                        .collect();
+                    let delivery = outcome.promoted_clause_ids.last().and_then(|id| {
+                        l.get(id).map(|r| PromotedSpeculativeDelivery {
+                            clause_id: r.clause_id.clone(),
+                            fallback_text: transcript.clone(),
+                            result_handle: r.result_handle.clone(),
+                            cancel_token: r.cancel_token.clone(),
+                        })
+                    });
+                    (Some(outcome), texts, delivery)
+                }
+                Err(_) => (None, Vec::new(), None),
+            };
             if let Some(ref outcome) = promo {
                 if !outcome.rolled_back.is_empty() {
                     emit_speculative_rollbacks(
@@ -2411,6 +3023,30 @@ fn spawn_audio_turn_worker(
                         outcome.taint_cleared,
                         outcome.remaining_delta_text
                     );
+                    let promo_payload = json!({
+                        "session_id": session_id,
+                        "utterance_epoch": utterance_epoch,
+                        "promoted_clause_ids": outcome.promoted_clause_ids,
+                        "released_staged_ids": outcome.released_staged_ids,
+                        "double_exec_prevented": outcome.double_exec_prevented,
+                        "taint_cleared": outcome.taint_cleared,
+                        "remaining_delta_text": outcome.remaining_delta_text,
+                    });
+                    send_envelope(
+                        &tx,
+                        "coordinator:speculative_promoted",
+                        Some(&session_id),
+                        started,
+                        promo_payload.clone(),
+                    );
+                    let mut ws_evt = promo_payload;
+                    if let Some(obj) = ws_evt.as_object_mut() {
+                        obj.insert(
+                            "type".to_string(),
+                            Value::String("coordinator:speculative_promoted".to_string()),
+                        );
+                    }
+                    state.broadcast_ws(&ws_evt);
                 }
             }
 
@@ -2422,19 +3058,193 @@ fn spawn_audio_turn_worker(
                 json!({ "role": "user", "text": transcript, "final": true }),
             );
 
-            ticket.resolve(QueuedTurn {
+            // Deliver promoted speculative turns WITHOUT re-executing the Coordinator/tools;
+            // if only a continuation delta remains, dispatch ONLY the delta; if nothing executed
+            // (e.g. ConfirmHeldMutation Staged), dispatch the full transcript normally!
+            let gate_ms = gate_res.as_ref().map(|g| g.latency_ms).unwrap_or(0.0);
+            let gate_score = gate_res.as_ref().and_then(|g| g.score).unwrap_or(1.0);
+            match resolve_final_commit_dispatch_text(&transcript, promo.as_ref(), &promoted_texts) {
+                None => {
+                    if let Some(pd) = promoted_delivery {
+                        ticket.resolve(QueuedTurn {
+                            session_id,
+                            voice_override,
+                            synthesize_only_tts,
+                            text: transcript,
+                            turn_id,
+                            vad_end_ms,
+                            stt_ms,
+                            gate_ms,
+                            gate_score,
+                            t_pipeline,
+                            promoted_speculative: Some(pd),
+                        });
+                    } else {
+                        ticket.skip();
+                    }
+                }
+                Some(dispatch_text) => {
+                    ticket.resolve(QueuedTurn {
+                        session_id,
+                        voice_override,
+                        synthesize_only_tts,
+                        text: dispatch_text,
+                        turn_id,
+                        vad_end_ms,
+                        stt_ms,
+                        gate_ms,
+                        gate_score,
+                        t_pipeline,
+                        promoted_speculative: None,
+                    });
+                }
+            }
+        });
+}
+
+/// Deliver an already-executed promoted speculative clause to the user (emit `live.transcript`,
+/// speak aloud honoring `tts_enabled` / `synthesize_only_tts`, emit `clock.report` & `coordinator:done`)
+/// with ZERO re-execution of the Coordinator/tools. Falls back cleanly to `run_routed_reply` if the
+/// speculative run errored, returned empty text, or timed out.
+#[allow(clippy::too_many_arguments)]
+fn deliver_promoted_speculative_turn(
+    state: &Arc<DaemonState>,
+    session_id: &str,
+    voice_override: Option<&str>,
+    synthesize_only_tts: bool,
+    promoted: PromotedSpeculativeDelivery,
+    turn_id: u64,
+    vad_end_ms: u64,
+    stt_ms: f64,
+    gate_ms: f64,
+    gate_score: f64,
+    t_pipeline: Instant,
+    tts_playing: &Arc<AtomicBool>,
+    tts_active_speakers: &Arc<AtomicU64>,
+    barge_in_cancel: &Arc<AtomicBool>,
+    mic_paused: &Arc<AtomicBool>,
+    tx: &SessionOutboundTx,
+    started: Instant,
+) {
+    let wait_res = promoted.result_handle.wait_bounded(
+        Duration::from_secs(15),
+        &promoted.cancel_token,
+        barge_in_cancel,
+    );
+    match wait_res {
+        SpeculativeWaitOutcome::Cancelled => {}
+        SpeculativeWaitOutcome::Ready(Ok(final_text)) if !final_text.trim().is_empty() => {
+            let trimmed = final_text.trim().to_string();
+            let voice_rt = state.voice_runtime();
+            let coord_settings = state.coordinator_runtime().current_settings();
+            let mut tts_first_ms = 0.0f64;
+
+            if coord_settings.tts_enabled.unwrap_or(true)
+                && !promoted.cancel_token.is_cancelled()
+                && !barge_in_cancel.load(Ordering::Acquire)
+            {
+                send_envelope(
+                    tx,
+                    "say",
+                    Some(session_id),
+                    started,
+                    json!({ "text": trimmed }),
+                );
+                let effective_voice = voice_override
+                    .filter(|v| !v.trim().is_empty())
+                    .or(coord_settings.tts_voice.as_deref());
+                let _tts_guard = if !synthesize_only_tts {
+                    Some(TtsSpeakerGuard::acquire_and_mark_playing(
+                        tts_playing,
+                        tts_active_speakers,
+                    ))
+                } else {
+                    None
+                };
+                if !promoted.cancel_token.is_cancelled() && !barge_in_cancel.load(Ordering::Acquire)
+                {
+                    let (_ok, lat_ms, _bytes) = voice_rt.fast_reply().speak_kokoro_with_rate(
+                        &trimmed,
+                        effective_voice,
+                        coord_settings.tts_rate,
+                        synthesize_only_tts,
+                    );
+                    tts_first_ms = lat_ms;
+                }
+            }
+
+            send_envelope(
+                tx,
+                "live.transcript",
+                Some(session_id),
+                started,
+                json!({ "role": "agent", "text": trimmed, "final": true }),
+            );
+            let total_wall_ms = t_pipeline.elapsed().as_secs_f64() * 1000.0;
+            let total_first_word_ms = stt_ms + tts_first_ms;
+            send_envelope(
+                tx,
+                "clock.report",
+                Some(session_id),
+                started,
+                json!({
+                    "cmd_id": format!("turn_{turn_id}"),
+                    "obs": stt_ms,
+                    "inf": 0.0,
+                    "disp": tts_first_ms,
+                    "fb": total_first_word_ms,
+                    "vad_end_ms": vad_end_ms,
+                    "stt_ms": stt_ms,
+                    "gate_ms": gate_ms,
+                    "tts_first_ms": tts_first_ms,
+                    "total_first_word_ms": total_first_word_ms,
+                    "total_wall_ms": total_wall_ms,
+                    "speculative_promoted": true,
+                    "clause_id": promoted.clause_id,
+                    "runner_reexecuted": false,
+                }),
+            );
+            state.broadcast_ws(&json!({
+                "type": "coordinator:done",
+                "speculative_promoted": true,
+                "clause_id": promoted.clause_id,
+            }));
+            send_envelope(
+                tx,
+                "computer.label.updated",
+                Some(session_id),
+                started,
+                json!({ "label": "Listening" }),
+            );
+        }
+        SpeculativeWaitOutcome::Ready(Ok(_))
+        | SpeculativeWaitOutcome::Ready(Err(_))
+        | SpeculativeWaitOutcome::TimedOut => {
+            eprintln!(
+                "[voice] turn={turn_id} speculative clause={} fallback_to_routed_reply outcome={wait_res:?}",
+                promoted.clause_id
+            );
+            run_routed_reply(
+                state,
                 session_id,
                 voice_override,
                 synthesize_only_tts,
-                text: transcript,
+                &promoted.fallback_text,
                 turn_id,
                 vad_end_ms,
                 stt_ms,
-                gate_ms: gate_res.as_ref().map(|g| g.latency_ms).unwrap_or(0.0),
-                gate_score: gate_res.as_ref().and_then(|g| g.score).unwrap_or(1.0),
+                gate_ms,
+                gate_score,
                 t_pipeline,
-            });
-        });
+                tts_playing,
+                tts_active_speakers,
+                barge_in_cancel,
+                mic_paused,
+                tx,
+                started,
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2451,6 +3261,7 @@ fn run_routed_reply(
     gate_score: f64,
     t_pipeline: Instant,
     tts_playing: &Arc<AtomicBool>,
+    tts_active_speakers: &Arc<AtomicU64>,
     barge_in_cancel: &Arc<AtomicBool>,
     mic_paused: &Arc<AtomicBool>,
     tx: &SessionOutboundTx,
@@ -2590,6 +3401,7 @@ fn run_routed_reply(
 
     let tx_say = tx.clone();
     let sid_say = session_id.to_string();
+    let _speaker_guard = TtsSpeakerGuard::acquire_observer(tts_playing, tts_active_speakers);
     let outcome = voice_rt.fast_reply().execute_turn(
         state,
         &decision,
@@ -2860,6 +3672,7 @@ mod tests {
         let state = test_daemon_state();
         let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
         let tts_playing = Arc::new(AtomicBool::new(true));
+        let tts_active_speakers = Arc::new(AtomicU64::new(0));
         let barge_in_cancel = Arc::new(AtomicBool::new(false));
         let mic_paused = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
@@ -2880,6 +3693,7 @@ mod tests {
                 1.0,
                 Instant::now(),
                 &tts_playing,
+                &tts_active_speakers,
                 &barge_in_cancel,
                 &mic_paused,
                 &tx,
@@ -2908,6 +3722,7 @@ mod tests {
         let state = test_daemon_state();
         let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
         let tts_playing = Arc::new(AtomicBool::new(false));
+        let tts_active_speakers = Arc::new(AtomicU64::new(0));
         let barge_in_cancel = Arc::new(AtomicBool::new(false));
         let mic_paused = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
@@ -2926,6 +3741,7 @@ mod tests {
             1.0,
             Instant::now(),
             &tts_playing,
+            &tts_active_speakers,
             &barge_in_cancel,
             &mic_paused,
             &tx,
@@ -3021,5 +3837,480 @@ mod tests {
         assert!(is_policy_or_user_denial_value(&json!(["press return (declined)"])));
         assert!(is_policy_or_user_denial_value(&json!(["rm -rf / (blocked: hard_deny)"])));
         assert!(is_policy_or_user_denial_msg("drive mode requires explicit app drive_consent"));
+    }
+
+    #[test]
+    fn speculative_dispatch_invokes_real_executor_and_final_commit_never_double_executes() {
+        let state = test_daemon_state();
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let started = Instant::now();
+        let root_cancel = TurnCancelToken::new();
+        let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(root_cancel)));
+
+        // 1. DispatchSpeculative for ReadonlyPrefetch MUST invoke the real mid-sentence executor!
+        let exec_count = Arc::new(AtomicU64::new(0));
+        let seen_taint = Arc::new(Mutex::new(Vec::<String>::new()));
+        let rec = spec_ledger
+            .lock()
+            .unwrap()
+            .dispatch_speculative_clause(
+                99,
+                0,
+                16_000,
+                "check the localhost tab",
+                "parakeet-ultra",
+                SideEffectClass::ReadonlyPrefetch,
+                vec![],
+            )
+            .expect("readonly_prefetch must be admitted under speculative taint");
+
+        let cnt_bg = Arc::clone(&exec_count);
+        let taint_bg = Arc::clone(&seen_taint);
+        let started_real = dispatch_speculative_clause_with_runner(
+            &state,
+            &tx,
+            "sess-spec-live",
+            started,
+            99,
+            &rec,
+            SideEffectClass::ReadonlyPrefetch,
+            Some(&spec_ledger),
+            move |text, taints, cancel_tok| {
+                assert_eq!(text, "check the localhost tab");
+                assert!(!cancel_tok.is_cancelled());
+                cnt_bg.fetch_add(1, Ordering::AcqRel);
+                *taint_bg.lock().unwrap() = taints;
+                Ok("checked localhost".to_string())
+            },
+        );
+        assert!(started_real, "expected real mid-sentence executor to launch");
+
+        // Wait briefly for the spawned executor thread to emit coordinator:speculative_result.
+        let mut got_result = false;
+        for _ in 0..100 {
+            if exec_count.load(Ordering::Acquire) == 1 {
+                let envs = drain_envelopes(&rx);
+                if envs.iter().any(|e| {
+                    e["type"] == "coordinator:speculative_result"
+                        && e["data"]["clause_id"] == rec.clause_id
+                        && e["data"]["silent_speculative"] == true
+                        && e["data"]["ok"] == true
+                }) {
+                    got_result = true;
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(exec_count.load(Ordering::Acquire), 1);
+        assert_eq!(*seen_taint.lock().unwrap(), vec![SPECULATIVE_TAINT_TAG.to_string()]);
+        assert!(got_result, "expected coordinator:speculative_result envelope");
+
+        // 2. FinalCommit with IDENTICAL transcript MUST return None (ZERO double-execution!).
+        let promo_exact = spec_ledger
+            .lock()
+            .unwrap()
+            .reconcile_final_commit(99, "check the localhost tab", &[]);
+        let promoted_texts = vec!["check the localhost tab".to_string()];
+        assert_eq!(
+            resolve_final_commit_dispatch_text(
+                "check the localhost tab",
+                Some(&promo_exact),
+                &promoted_texts
+            ),
+            None,
+            "identical FinalCommit MUST NOT re-run an already speculatively executed clause!"
+        );
+
+        // 3. FinalCommit with continuation tail MUST forward ONLY the delta with brief context!
+        let rec2 = {
+            let mut l = spec_ledger.lock().unwrap();
+            let r = l
+                .dispatch_speculative_clause(
+                    100,
+                    0,
+                    16_000,
+                    "highlight the header",
+                    "parakeet-ultra",
+                    SideEffectClass::ReversibleUiDraft,
+                    vec![],
+                )
+                .unwrap();
+            assert!(l.mark_execution_started(&r.clause_id));
+            r
+        };
+        assert!(can_execute_speculatively_live(SideEffectClass::ReversibleUiDraft));
+        assert!(!can_execute_speculatively_live(SideEffectClass::ConfirmHeldMutation));
+        assert!(!can_execute_speculatively_live(SideEffectClass::IrreversibleMutation));
+        let promo_tail = spec_ledger.lock().unwrap().reconcile_final_commit(
+            100,
+            "highlight the header and search Greg",
+            &[],
+        );
+        assert_eq!(promo_tail.promoted_clause_ids, vec![rec2.clause_id]);
+        assert_eq!(
+            resolve_final_commit_dispatch_text(
+                "highlight the header and search Greg",
+                Some(&promo_tail),
+                &["highlight the header".to_string()],
+            ),
+            Some("(already started: highlight the header) and search Greg".to_string())
+        );
+
+        // 4. Word-cap helper enforces max_interjection_words cleanly.
+        assert_eq!(
+            cap_interjection_words("one two three four five six", 4),
+            "one two three four"
+        );
+    }
+
+    #[test]
+    fn confirm_held_mutation_open_safari_runs_zero_spec_and_dispatches_on_final_commit() {
+        let state = test_daemon_state();
+        let (tx, _rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let started = Instant::now();
+        let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
+        let exec_count = Arc::new(AtomicU64::new(0));
+
+        let rec = spec_ledger
+            .lock()
+            .unwrap()
+            .dispatch_speculative_clause(
+                201,
+                0,
+                8_000,
+                "open Safari",
+                "parakeet-ultra",
+                SideEffectClass::ConfirmHeldMutation,
+                vec![],
+            )
+            .expect("confirm_held_mutation should stage cleanly");
+        assert!(!rec.execution_started);
+
+        let cnt_bg = Arc::clone(&exec_count);
+        let started_live = dispatch_speculative_clause_with_runner(
+            &state,
+            &tx,
+            "sess-open-safari",
+            started,
+            201,
+            &rec,
+            SideEffectClass::ConfirmHeldMutation,
+            Some(&spec_ledger),
+            move |_, _, _| {
+                cnt_bg.fetch_add(1, Ordering::AcqRel);
+                Ok("should never run".to_string())
+            },
+        );
+        assert!(!started_live, "ConfirmHeldMutation must NEVER execute live speculatively");
+        assert_eq!(exec_count.load(Ordering::Acquire), 0);
+
+        let promo = spec_ledger
+            .lock()
+            .unwrap()
+            .reconcile_final_commit(201, "open Safari", &[]);
+        assert!(promo.promoted_clause_ids.is_empty());
+        assert_eq!(promo.released_staged_ids, vec![rec.clause_id]);
+        assert_eq!(promo.double_exec_prevented, 0);
+        assert_eq!(promo.remaining_delta_text, "open Safari");
+        assert_eq!(
+            resolve_final_commit_dispatch_text("open Safari", Some(&promo), &[]),
+            Some("open Safari".to_string()),
+            "Staged ConfirmHeldMutation MUST dispatch full command on FinalCommit!"
+        );
+    }
+
+    #[test]
+    fn promoted_readonly_prefetch_delivers_final_text_once_and_falls_back_on_error() {
+        let state = test_daemon_state();
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let started = Instant::now();
+        let tts_playing = Arc::new(AtomicBool::new(false));
+        let tts_active_speakers = Arc::new(AtomicU64::new(0));
+        let barge_in_cancel = Arc::new(AtomicBool::new(false));
+        let mic_paused = Arc::new(AtomicBool::new(false));
+        let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
+
+        // 1. Happy path: runner runs ONCE, FinalCommit promotes and delivers final_text cleanly.
+        let runner_calls = Arc::new(AtomicU64::new(0));
+        let rec = spec_ledger
+            .lock()
+            .unwrap()
+            .dispatch_speculative_clause(
+                301,
+                0,
+                16_000,
+                "check redis status",
+                "parakeet-ultra",
+                SideEffectClass::ReadonlyPrefetch,
+                vec![],
+            )
+            .unwrap();
+        let calls_bg = Arc::clone(&runner_calls);
+        assert!(dispatch_speculative_clause_with_runner(
+            &state,
+            &tx,
+            "sess-promo-ok",
+            started,
+            301,
+            &rec,
+            SideEffectClass::ReadonlyPrefetch,
+            Some(&spec_ledger),
+            move |_, _, _| {
+                calls_bg.fetch_add(1, Ordering::AcqRel);
+                thread::sleep(Duration::from_millis(20));
+                Ok("Redis is healthy on port 6379.".to_string())
+            },
+        ));
+        let (promo, delivery) = {
+            let mut l = spec_ledger.lock().unwrap();
+            let p = l.reconcile_final_commit(301, "check redis status", &[]);
+            let r = l.get(&rec.clause_id).unwrap();
+            (
+                p,
+                PromotedSpeculativeDelivery {
+                    clause_id: r.clause_id.clone(),
+                    fallback_text: "check redis status".to_string(),
+                    result_handle: r.result_handle.clone(),
+                    cancel_token: r.cancel_token.clone(),
+                },
+            )
+        };
+        assert_eq!(promo.promoted_clause_ids, vec![rec.clause_id.clone()]);
+        assert_eq!(
+            resolve_final_commit_dispatch_text("check redis status", Some(&promo), &["check redis status".to_string()]),
+            None
+        );
+
+        deliver_promoted_speculative_turn(
+            &state,
+            "sess-promo-ok",
+            None,
+            true,
+            delivery,
+            77,
+            100,
+            12.0,
+            8.0,
+            0.9,
+            Instant::now(),
+            &tts_playing,
+            &tts_active_speakers,
+            &barge_in_cancel,
+            &mic_paused,
+            &tx,
+            started,
+        );
+        assert_eq!(runner_calls.load(Ordering::Acquire), 1, "runner MUST execute exactly once");
+        let envs = drain_envelopes(&rx);
+        assert!(
+            envs.iter().any(|e| {
+                e["type"] == "live.transcript"
+                    && e["data"]["role"] == "agent"
+                    && e["data"]["text"] == "Redis is healthy on port 6379."
+            }),
+            "expected agent live.transcript envelope, got {envs:?}"
+        );
+        assert!(
+            envs.iter().any(|e| {
+                e["type"] == "clock.report"
+                    && e["data"]["speculative_promoted"] == true
+                    && e["data"]["runner_reexecuted"] == false
+            }),
+            "expected speculative_promoted clock.report, got {envs:?}"
+        );
+        assert!(
+            envs.iter().any(|e| e["type"] == "say" && e["data"]["text"] == "Redis is healthy on port 6379."),
+            "expected say envelope for promoted delivery, got {envs:?}"
+        );
+        assert!(!tts_playing.load(Ordering::Acquire));
+
+        // 2. Error fallback path: uses mute command so fallback executes cleanly with zero silence!
+        let err_handle = SpeculativeResultHandle::new();
+        err_handle.complete(Err("speculative boom".to_string()));
+        let err_delivery = PromotedSpeculativeDelivery {
+            clause_id: "turn_302_c1".to_string(),
+            fallback_text: "mute your mic".to_string(),
+            result_handle: err_handle,
+            cancel_token: TurnCancelToken::new(),
+        };
+        deliver_promoted_speculative_turn(
+            &state,
+            "sess-promo-fb",
+            None,
+            true,
+            err_delivery,
+            78,
+            0,
+            0.0,
+            0.0,
+            1.0,
+            Instant::now(),
+            &tts_playing,
+            &tts_active_speakers,
+            &barge_in_cancel,
+            &mic_paused,
+            &tx,
+            started,
+        );
+        assert!(mic_paused.load(Ordering::Acquire), "expected fallback run_routed_reply to execute");
+    }
+
+    #[test]
+    fn consecutive_early_pause_ticks_never_double_execute_overlapping_prefix() {
+        let state = test_daemon_state();
+        let (tx, _rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let started = Instant::now();
+        let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
+
+        // Tick 1: "check the status" starts live and blocks until cancelled.
+        let rec1 = {
+            let mut l = spec_ledger.lock().unwrap();
+            assert_eq!(
+                l.evaluate_early_pause_dedup(401, "check the status", true),
+                EarlyPauseDedupDecision::Dispatch {
+                    text: "check the status".to_string()
+                }
+            );
+            l.dispatch_speculative_clause(
+                401,
+                0,
+                8_000,
+                "check the status",
+                "parakeet-ultra",
+                SideEffectClass::ReadonlyPrefetch,
+                vec![],
+            )
+            .unwrap()
+        };
+        let active_overlap = Arc::new(AtomicU64::new(0));
+        let max_overlap = Arc::new(AtomicU64::new(0));
+        let ov1 = Arc::clone(&active_overlap);
+        let mx1 = Arc::clone(&max_overlap);
+        assert!(dispatch_speculative_clause_with_runner(
+            &state,
+            &tx,
+            "sess-dedup",
+            started,
+            401,
+            &rec1,
+            SideEffectClass::ReadonlyPrefetch,
+            Some(&spec_ledger),
+            move |_, _, tok| {
+                let cur = ov1.fetch_add(1, Ordering::AcqRel) + 1;
+                mx1.fetch_max(cur, Ordering::AcqRel);
+                while !tok.is_cancelled() {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                ov1.fetch_sub(1, Ordering::AcqRel);
+                Err("cancelled".to_string())
+            },
+        ));
+        // Wait until tick 1 enters its runner.
+        for _ in 0..50 {
+            if active_overlap.load(Ordering::Acquire) == 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        // Tick 2: "check the status of redis" supersedes Tick 1 immediately (cancel released <= 5 ms).
+        let rec2 = {
+            let mut l = spec_ledger.lock().unwrap();
+            let d = l.evaluate_early_pause_dedup(401, "check the status of redis", true);
+            assert!(matches!(d, EarlyPauseDedupDecision::SupersededAndDispatch { .. }));
+            l.dispatch_speculative_clause(
+                401,
+                0,
+                16_000,
+                "check the status of redis",
+                "parakeet-ultra",
+                SideEffectClass::ReadonlyPrefetch,
+                vec![],
+            )
+            .unwrap()
+        };
+        // Wait for Tick 1 to observe cancellation before Tick 2 runs so overlap stays strictly 1.
+        for _ in 0..50 {
+            if active_overlap.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(rec1.cancel_token.is_cancelled());
+        let ov2 = Arc::clone(&active_overlap);
+        let mx2 = Arc::clone(&max_overlap);
+        assert!(dispatch_speculative_clause_with_runner(
+            &state,
+            &tx,
+            "sess-dedup",
+            started,
+            401,
+            &rec2,
+            SideEffectClass::ReadonlyPrefetch,
+            Some(&spec_ledger),
+            move |_, _, _| {
+                let cur = ov2.fetch_add(1, Ordering::AcqRel) + 1;
+                mx2.fetch_max(cur, Ordering::AcqRel);
+                ov2.fetch_sub(1, Ordering::AcqRel);
+                Ok("redis ready".to_string())
+            },
+        ));
+        let promo = spec_ledger
+            .lock()
+            .unwrap()
+            .reconcile_final_commit(401, "check the status of redis", &[]);
+        assert!(promo.rolled_back.is_empty(), "Superseded receipt must NOT emit spurious rollback");
+        assert_eq!(promo.promoted_clause_ids, vec![rec2.clause_id]);
+        assert!(promo.remaining_delta_text.is_empty());
+        assert_eq!(max_overlap.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn interjection_cancel_guard_and_tts_speaker_guard_coordinate_cleanly() {
+        // 1. Interjection token is a child of session_cancel and cancelled by cancel_active_interjection.
+        let session_cancel = TurnCancelToken::new();
+        let slot: Arc<Mutex<Option<(u64, TurnCancelToken)>>> = Arc::new(Mutex::new(None));
+        let child1 = session_cancel.child_token();
+        *slot.lock().unwrap() = Some((1, child1.clone()));
+        cancel_active_interjection(&slot, "speech_start");
+        assert!(child1.is_cancelled());
+        assert!(slot.lock().unwrap().is_none());
+
+        let child2 = session_cancel.child_token();
+        *slot.lock().unwrap() = Some((2, child2.clone()));
+        session_cancel.cancel("session_closed");
+        assert!(child2.is_cancelled());
+
+        // 2. TtsSpeakerGuard does NOT clear tts_playing when interjection finishes while main turn speaks.
+        let tts_playing = Arc::new(AtomicBool::new(false));
+        let active_speakers = Arc::new(AtomicU64::new(0));
+        let interj_guard = TtsSpeakerGuard::acquire_and_mark_playing(&tts_playing, &active_speakers);
+        assert!(tts_playing.load(Ordering::Acquire));
+        let main_guard = TtsSpeakerGuard::acquire_observer(&tts_playing, &active_speakers);
+        drop(interj_guard);
+        assert!(tts_playing.load(Ordering::Acquire), "main turn is still active!");
+        drop(main_guard);
+        assert!(!tts_playing.load(Ordering::Acquire), "all speakers finished -> false!");
+
+        // 3. rollback_active_speculative_epochs rolls back active epochs cleanly.
+        let ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
+        let r = ledger
+            .lock()
+            .unwrap()
+            .dispatch_speculative_clause(
+                50,
+                0,
+                4_000,
+                "check tabs",
+                "parakeet-ultra",
+                SideEffectClass::ReadonlyPrefetch,
+                vec![],
+            )
+            .unwrap();
+        let rolled = rollback_active_speculative_epochs(&ledger, 51, "interrupt");
+        assert_eq!(rolled.len(), 1);
+        assert_eq!(rolled[0].0, 50);
+        assert!(r.cancel_token.is_cancelled());
     }
 }

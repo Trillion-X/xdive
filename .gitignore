@@ -24,3 +24,9 @@ tools/*/node_modules/
 rust/target/
 tools/**/target/
 crates/**/target/
+
+# SwiftPM build artifacts
+**/.build/
+.build/
+**/.swiftpm/
+.swiftpm/

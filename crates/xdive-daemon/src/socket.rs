@@ -778,6 +778,10 @@ pub fn dispatch_op(
         "profiles_list" => Ok(state.profiles_list_stateful()),
         "profile_select" => state.profile_stateful_op("select", req, kind),
         "profile_get" => state.profile_stateful_op("get", req, kind),
+        "voice_list_stack" => Ok(state.voice_runtime().voice_stack_status()),
+        "voice_configure_stack" => state
+            .configure_voice_stack(req)
+            .map_err(DaemonError::BadRequest),
         "profile_rename" => state.profile_stateful_op("rename", req, kind),
         "profile_set_calibration" => state.profile_stateful_op("set_calibration", req, kind),
         "profile_returnable_setups" => state.profile_stateful_op("returnable_setups", req, kind),

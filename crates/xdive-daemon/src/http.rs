@@ -1523,6 +1523,18 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
+        ("GET", "/v1/voice-stack") | ("GET", "/api/voice-stack") => {
+            (200, state.voice_runtime().voice_stack_status())
+        }
+        ("POST", "/v1/voice-stack") | ("POST", "/api/voice-stack") => {
+            let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            match state.configure_voice_stack(&map) {
+                Ok(v) => (200, v),
+                Err(msg) => (400, json!({ "ok": false, "error": msg })),
+            }
+        }
         ("GET", "/v1/byo/models") | ("GET", "/api/byo/models") => {
             match state.byo_models_stateful_op("list", &serde_json::Map::new()) {
                 Ok(v) => (200, v),
@@ -1918,6 +1930,8 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/profiles/rename")
         | (_, "/v1/voice-gate")
         | (_, "/api/voice-gate")
+        | (_, "/v1/voice-stack")
+        | (_, "/api/voice-stack")
         | (_, "/v1/byo/models")
         | (_, "/api/byo/models")
         | (_, "/v1/moment-tours/publish")
@@ -2211,14 +2225,14 @@ mod context_http_tests {
         assert_eq!(notif_code, 202);
         assert!(notif_body.is_empty(), "notification must return empty 202 body");
 
-        // 6. tools/list returns all 34 pure-Rust MCP tools
+        // 6. tools/list returns all 36 pure-Rust MCP tools
         let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let (list_code, _, list_body) =
             raw_http_call(addr, "POST", "/mcp", &[], &list_req.to_string());
         assert_eq!(list_code, 200);
         let list_val: Value = serde_json::from_str(&list_body).unwrap();
         let tools = list_val["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 34, "expected all 34 pure-Rust MCP tools");
+        assert_eq!(tools.len(), 36, "expected all 36 pure-Rust MCP tools");
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -2233,6 +2247,8 @@ mod context_http_tests {
             "xdive_surface_share",
             "xdive_party_status",
             "xdive_drop_send",
+            "voice__list_stack",
+            "voice__configure_stack",
         ] {
             assert!(names.contains(&required), "missing tool {required}");
         }
@@ -2314,6 +2330,69 @@ mod context_http_tests {
         let ok_val: Value = serde_json::from_str(&ok_body).unwrap();
         assert_eq!(ok_val["id"], 1);
         assert_eq!(ok_val["result"], json!({}));
+
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_voice_stack_get_and_post_round_trip_and_hot_reload() {
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xvs-{}-{seq}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.socket_path = dir.join("c.sock");
+        cfg.auto_approve_rules_path = dir.join("rules.json");
+        let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
+        let addr = handle.http_addr();
+
+        // 1. GET /api/voice-stack returns dynamic STT, TTS, AI interruption modes & active state.
+        let (g_code, _, g_body) = raw_http_call(addr, "GET", "/api/voice-stack", &[], "");
+        assert_eq!(g_code, 200);
+        let g_val: Value = serde_json::from_str(&g_body).unwrap();
+        assert_eq!(g_val["ok"], true);
+        assert!(g_val["stt_engines"].as_array().unwrap().len() >= 1);
+        assert!(g_val["tts_engines"].as_array().unwrap().len() >= 4);
+        let modes = g_val["ai_interruption_modes"].as_array().unwrap();
+        assert!(modes.iter().any(|m| m["id"] == "polite"));
+        assert!(modes.iter().any(|m| m["id"] == "watchful"));
+        assert!(modes.iter().any(|m| m["id"] == "banter"));
+
+        // 2. POST /api/voice-stack merges a partial patch & hot-reloads without daemon restart.
+        let patch = json!({
+            "stt_engine_id": "parakeet-tdt-0.6b-v3",
+            "tts_engine_id": "caramel-2",
+            "tts_voice": "caramel-2-male",
+            "tts_language": "en",
+            "ai_interruption_mode": "banter"
+        });
+        let (p_code, _, p_body) = raw_http_call(addr, "POST", "/api/voice-stack", &[], &patch.to_string());
+        assert_eq!(p_code, 200);
+        let p_val: Value = serde_json::from_str(&p_body).unwrap();
+        assert_eq!(p_val["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
+        assert_eq!(p_val["active"]["tts_engine_id"], "caramel-2");
+        assert_eq!(p_val["active"]["tts_url"], "http://127.0.0.1:8183/v1");
+        assert_eq!(p_val["active"]["tts_voice"], "caramel-2-male");
+        assert_eq!(p_val["active"]["ai_interruption_mode"], "banter");
+
+        // 3. Subsequent GET preserves the updated active selections.
+        let (g2_code, _, g2_body) = raw_http_call(addr, "GET", "/api/voice-stack", &[], "");
+        assert_eq!(g2_code, 200);
+        let g2_val: Value = serde_json::from_str(&g2_body).unwrap();
+        assert_eq!(g2_val["active"]["ai_interruption_mode"], "banter");
+        assert_eq!(g2_val["active"]["tts_voice"], "caramel-2-male");
+
+        // 4. Unknown interruption mode returns 400 cleanly.
+        let (bad_code, _, _) = raw_http_call(
+            addr,
+            "POST",
+            "/api/voice-stack",
+            &[],
+            &json!({ "ai_interruption_mode": "nonexistent_mode" }).to_string(),
+        );
+        assert_eq!(bad_code, 400);
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);

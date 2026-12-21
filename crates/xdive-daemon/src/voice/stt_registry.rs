@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime};
 
 /// Default static CoreML encoder duration buckets (ms) avoiding dynamic-shape recompilation.
@@ -81,6 +81,9 @@ pub trait SttAdapter: Send + Sync {
         is_final: bool,
     ) -> Result<Option<SttHypothesis>, String>;
     fn reset_utterance(&self);
+    fn is_installed(&self) -> bool {
+        false
+    }
 }
 
 /// Fail-closed SPDX commercial-clean license gate parsed from `voice-engines.json`.
@@ -395,19 +398,238 @@ pub struct DiscoveredModel {
     pub authoritative_for_commit: bool,
 }
 
-/// CoreML ANE adapter descriptor for `moondream/parakeet-ultra` (`*.mlmodelc`).
+/// Direct transcript result returned by [`FluidAudioCoreMlAdapter::transcribe_pcm16`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SttTranscript {
+    pub text: String,
+    pub backend: String,
+    pub latency_ms: f64,
+    pub audio_duration_ms: u64,
+}
+
+#[cfg(target_os = "macos")]
+mod ane_bridge {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    const RTLD_NOW: c_int = 0x2;
+    const RTLD_LOCAL: c_int = 0x4;
+    const TRANSCRIBE_BUF_CAP: usize = 65_536;
+    const DYLIB_NAME: &str = "libxdive_parakeet_ane.dylib";
+    const DEV_BUILD_REL: &str =
+        "tools/talk-to-my-ais-by-voice/do-work/coreml-ane/.build/release/libxdive_parakeet_ane.dylib";
+
+    extern "C" {
+        fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlerror() -> *const c_char;
+    }
+
+    type AneInitFn = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+    type AneTranscribeF32Fn =
+        unsafe extern "C" fn(*mut c_void, *const f32, usize, *mut c_char, usize) -> c_int;
+    type AneFreeFn = unsafe extern "C" fn(*mut c_void);
+
+    unsafe fn last_dlerror() -> String {
+        let err = dlerror();
+        if err.is_null() {
+            "unknown dlopen error".to_string()
+        } else {
+            CStr::from_ptr(err).to_string_lossy().into_owned()
+        }
+    }
+
+    /// Strict search order for `libxdive_parakeet_ane.dylib`:
+    /// 1. `XDIVE_PARAKEET_ANE_DYLIB` env var (if set and non-empty)
+    /// 2. Beside running executable / `../Frameworks/libxdive_parakeet_ane.dylib`
+    /// 3. Relative dev build path resolved dynamically from `current_exe()` / `current_dir()`
+    pub(super) fn candidate_dylib_paths() -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut push_unique = |p: PathBuf| {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        };
+
+        if let Ok(env_path) = std::env::var("XDIVE_PARAKEET_ANE_DYLIB") {
+            let trimmed = env_path.trim();
+            if !trimmed.is_empty() {
+                push_unique(PathBuf::from(trimmed));
+            }
+        }
+
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                push_unique(exe_dir.join(DYLIB_NAME));
+                push_unique(exe_dir.join("..").join("Frameworks").join(DYLIB_NAME));
+            }
+        }
+
+        if let Ok(exe) = std::env::current_exe() {
+            for anc in exe.ancestors().take(7) {
+                push_unique(anc.join(DEV_BUILD_REL));
+            }
+        }
+
+        if let Ok(cwd) = std::env::current_dir() {
+            for anc in cwd.ancestors().take(5) {
+                push_unique(anc.join(DEV_BUILD_REL));
+            }
+        }
+
+        out
+    }
+
+    pub(super) fn discover_dylib_path() -> Option<PathBuf> {
+        candidate_dylib_paths().into_iter().find(|p| p.is_file())
+    }
+
+    pub(super) struct AneBridgeState {
+        // Retained for the process lifetime: macOS Swift dylibs register runtime
+        // metadata that is unsafe to dlclose across hot-reloads.
+        _lib_handle: *mut c_void,
+        model_handle: *mut c_void,
+        transcribe_f32: AneTranscribeF32Fn,
+        free_fn: AneFreeFn,
+        #[allow(dead_code)]
+        pub dylib_path: PathBuf,
+        #[allow(dead_code)]
+        pub model_dir: PathBuf,
+    }
+
+    // Safety: Access is serialized through a `Mutex`; `model_handle` is owned
+    // exclusively by this value and freed exactly once in `Drop`.
+    unsafe impl Send for AneBridgeState {}
+    unsafe impl Sync for AneBridgeState {}
+
+    impl Drop for AneBridgeState {
+        fn drop(&mut self) {
+            if !self.model_handle.is_null() {
+                unsafe {
+                    (self.free_fn)(self.model_handle);
+                }
+                self.model_handle = std::ptr::null_mut();
+            }
+        }
+    }
+
+    impl AneBridgeState {
+        pub(super) fn load(model_dir: &Path) -> Result<Self, String> {
+            let dylib_path = discover_dylib_path().ok_or_else(|| {
+                "libxdive_parakeet_ane.dylib not found in env, app Frameworks, or dev build output"
+                    .to_string()
+            })?;
+            Self::load_from_paths(&dylib_path, model_dir)
+        }
+
+        pub(super) fn load_from_paths(dylib_path: &Path, model_dir: &Path) -> Result<Self, String> {
+            let c_dylib = CString::new(dylib_path.as_os_str().as_bytes())
+                .map_err(|_| format!("invalid dylib path (interior NUL): {}", dylib_path.display()))?;
+            let c_model_dir = CString::new(model_dir.as_os_str().as_bytes())
+                .map_err(|_| format!("invalid model_dir (interior NUL): {}", model_dir.display()))?;
+
+            // Clear any stale dlerror before dlopen/dlsym.
+            unsafe {
+                let _ = dlerror();
+            }
+
+            let lib_handle = unsafe { dlopen(c_dylib.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+            if lib_handle.is_null() {
+                let err = unsafe { last_dlerror() };
+                return Err(format!(
+                    "dlopen failed for {}: {err}",
+                    dylib_path.display()
+                ));
+            }
+
+            let s_init = unsafe { dlsym(lib_handle, c"xdive_parakeet_ane_init".as_ptr()) };
+            let s_transcribe =
+                unsafe { dlsym(lib_handle, c"xdive_parakeet_ane_transcribe_f32".as_ptr()) };
+            let s_free = unsafe { dlsym(lib_handle, c"xdive_parakeet_ane_free".as_ptr()) };
+            if s_init.is_null() || s_transcribe.is_null() || s_free.is_null() {
+                let err = unsafe { last_dlerror() };
+                return Err(format!(
+                    "missing required xdive_parakeet_ane_* symbols in {}: {err}",
+                    dylib_path.display()
+                ));
+            }
+
+            let init_fn: AneInitFn = unsafe { std::mem::transmute(s_init) };
+            let transcribe_f32: AneTranscribeF32Fn = unsafe { std::mem::transmute(s_transcribe) };
+            let free_fn: AneFreeFn = unsafe { std::mem::transmute(s_free) };
+
+            let model_handle = unsafe { init_fn(c_model_dir.as_ptr()) };
+            if model_handle.is_null() {
+                return Err(format!(
+                    "xdive_parakeet_ane_init returned NULL for {}",
+                    model_dir.display()
+                ));
+            }
+
+            Ok(Self {
+                _lib_handle: lib_handle,
+                model_handle,
+                transcribe_f32,
+                free_fn,
+                dylib_path: dylib_path.to_path_buf(),
+                model_dir: model_dir.to_path_buf(),
+            })
+        }
+
+        pub(super) fn transcribe_pcm16(&self, pcm16: &[i16]) -> Result<String, String> {
+            if pcm16.is_empty() {
+                return Ok(String::new());
+            }
+            let samples: Vec<f32> = pcm16.iter().map(|&s| s as f32 / 32768.0).collect();
+            let mut buf = vec![0_u8; TRANSCRIBE_BUF_CAP];
+            let rc = unsafe {
+                (self.transcribe_f32)(
+                    self.model_handle,
+                    samples.as_ptr(),
+                    samples.len(),
+                    buf.as_mut_ptr() as *mut c_char,
+                    buf.len(),
+                )
+            };
+            if rc < 0 {
+                return Err(format!(
+                    "xdive_parakeet_ane_transcribe_f32 failed with code {rc}"
+                ));
+            }
+            let written = (rc as usize).min(buf.len().saturating_sub(1));
+            Ok(String::from_utf8_lossy(&buf[..written]).trim().to_string())
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+enum AneBridgeSlot {
+    Uninitialized,
+    Ready(ane_bridge::AneBridgeState),
+    Unavailable(String),
+}
+
+#[cfg(not(target_os = "macos"))]
+enum AneBridgeSlot {
+    Uninitialized,
+    Unavailable(String),
+}
+
+/// CoreML ANE adapter for `moondream/parakeet-ultra` (`*.mlmodelc`).
 ///
 /// Discovers compiled CoreML bundles on disk (`Encoder.mlmodelc`, `Decoder.mlmodelc`,
-/// `JointDecisionv3.mlmodelc`, `Preprocessor.mlmodelc`). When a Swift FluidAudio C-ABI/XPC
-/// bridge is not linked into this binary, cleanly delegates inference to an optional
-/// authoritative fallback adapter (e.g. INT8 ONNX `parakeet-tdt-0.6b-v3`) while reporting
-/// exact ANE artifact readiness.
+/// `JointDecisionv3.mlmodelc`, `Preprocessor.mlmodelc`) and dynamically loads
+/// `libxdive_parakeet_ane.dylib` via POSIX `dlopen`/`dlsym` on macOS.
+/// Only falls back to the attached authoritative ONNX adapter if the dylib or
+/// `.mlmodelc` directory is unavailable or fails to initialize.
 pub struct FluidAudioCoreMlAdapter {
     pub engine_id: String,
     pub variant_id: String,
     pub model_dir: Option<PathBuf>,
     pub streaming: StreamingCapability,
     fallback: Option<Arc<dyn SttAdapter>>,
+    ane_state: Mutex<AneBridgeSlot>,
 }
 
 impl FluidAudioCoreMlAdapter {
@@ -424,6 +646,7 @@ impl FluidAudioCoreMlAdapter {
             model_dir,
             streaming,
             fallback,
+            ane_state: Mutex::new(AneBridgeSlot::Uninitialized),
         }
     }
 
@@ -446,6 +669,125 @@ impl FluidAudioCoreMlAdapter {
         } else {
             None
         }
+    }
+
+    pub fn discover_ane_dylib_path() -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            ane_bridge::discover_dylib_path()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    /// Run CoreML ANE transcription via the lazily initialized `libxdive_parakeet_ane.dylib`.
+    /// Returns:
+    /// - `Ok(Some(transcript))` when ANE executed successfully.
+    /// - `Ok(None)` when the dylib or `.mlmodelc` dir is unavailable or failed to init
+    ///   (signaling caller to fall back to ONNX if attached).
+    /// - `Err(msg)` when the ANE engine was initialized and inference returned an error.
+    fn try_transcribe_ane(&self, pcm16: &[i16]) -> Result<Option<SttTranscript>, String> {
+        let audio_duration_ms = (pcm16.len() as u64).saturating_mul(1000) / 16_000;
+        let mut slot = self
+            .ane_state
+            .lock()
+            .map_err(|_| "fluidaudio_coreml ANE mutex poisoned".to_string())?;
+
+        #[cfg(target_os = "macos")]
+        {
+            if matches!(*slot, AneBridgeSlot::Uninitialized) {
+                let model_dir = self
+                    .model_dir
+                    .clone()
+                    .or_else(Self::discover_parakeet_ultra_dir);
+                match model_dir {
+                    Some(ref dir) if is_valid_fluidaudio_coreml_dir(dir) => {
+                        match ane_bridge::AneBridgeState::load(dir) {
+                            Ok(state) => {
+                                *slot = AneBridgeSlot::Ready(state);
+                            }
+                            Err(why) => {
+                                *slot = AneBridgeSlot::Unavailable(why);
+                            }
+                        }
+                    }
+                    Some(ref dir) => {
+                        *slot = AneBridgeSlot::Unavailable(format!(
+                            "invalid CoreML ANE model dir: {}",
+                            dir.display()
+                        ));
+                    }
+                    None => {
+                        *slot = AneBridgeSlot::Unavailable(
+                            "parakeet-ultra CoreML ANE model dir not found".to_string(),
+                        );
+                    }
+                }
+            }
+
+            match &*slot {
+                AneBridgeSlot::Ready(state) => {
+                    let t0 = Instant::now();
+                    let text = state.transcribe_pcm16(pcm16)?;
+                    Ok(Some(SttTranscript {
+                        text,
+                        backend: "fluidaudio_coreml_ane".to_string(),
+                        latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                        audio_duration_ms,
+                    }))
+                }
+                AneBridgeSlot::Unavailable(_) | AneBridgeSlot::Uninitialized => Ok(None),
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            if matches!(*slot, AneBridgeSlot::Uninitialized) {
+                *slot = AneBridgeSlot::Unavailable(
+                    "fluidaudio_coreml ANE bridge is only supported on macOS".to_string(),
+                );
+            }
+            let _ = audio_duration_ms;
+            Ok(None)
+        }
+    }
+
+    fn ane_unavailable_reason(&self) -> String {
+        if let Ok(slot) = self.ane_state.lock() {
+            if let AneBridgeSlot::Unavailable(ref why) = *slot {
+                return why.clone();
+            }
+        }
+        "fluidaudio_coreml ANE bridge unavailable".to_string()
+    }
+
+    /// Transcribe 16 kHz mono PCM16 audio on Apple Neural Engine via
+    /// `libxdive_parakeet_ane.dylib`, falling back to the attached ONNX adapter
+    /// only when the dylib or `.mlmodelc` directory is unavailable or fails to init.
+    pub fn transcribe_pcm16(&self, pcm16: &[i16]) -> Result<SttTranscript, String> {
+        let audio_duration_ms = (pcm16.len() as u64).saturating_mul(1000) / 16_000;
+        if let Some(tr) = self.try_transcribe_ane(pcm16)? {
+            return Ok(tr);
+        }
+        if let Some(ref fb) = self.fallback {
+            let t0 = Instant::now();
+            let text = fb
+                .feed_chunk(pcm16, 0, false, true)?
+                .map(|h| h.text)
+                .unwrap_or_default();
+            return Ok(SttTranscript {
+                text,
+                backend: fb.backend().to_string(),
+                latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                audio_duration_ms,
+            });
+        }
+        Err(format!(
+            "{} and no fallback ONNX adapter attached",
+            self.ane_unavailable_reason()
+        ))
     }
 }
 
@@ -489,15 +831,39 @@ impl SttAdapter for FluidAudioCoreMlAdapter {
         if !is_final && audio_ms < self.streaming.min_audio_ms {
             return Ok(None);
         }
+        if let Some(tr) = self.try_transcribe_ane(pcm_16k)? {
+            return Ok(Some(SttHypothesis {
+                engine_id: self.engine_id.clone(),
+                variant_id: self.variant_id.clone(),
+                span_start_sample: span_start,
+                span_end_sample: span_start + pcm_16k.len() as u64,
+                text: tr.text,
+                words: Vec::new(),
+                predicted_next: Vec::new(),
+                eou_prob: None,
+                is_stable: is_final || audio_ms >= self.streaming.min_audio_ms,
+                authoritative_for_commit: self.streaming.authoritative_for_commit,
+                latency_ms: tr.latency_ms,
+            }));
+        }
         if let Some(ref fb) = self.fallback {
             return fb.feed_chunk(pcm_16k, span_start, is_pause_tick, is_final);
         }
-        Err("fluidaudio_coreml C-ABI bridge not linked in this build and no fallback ONNX adapter attached".to_string())
+        Err(format!(
+            "{} and no fallback ONNX adapter attached",
+            self.ane_unavailable_reason()
+        ))
     }
     fn reset_utterance(&self) {
         if let Some(ref fb) = self.fallback {
             fb.reset_utterance();
         }
+    }
+    fn is_installed(&self) -> bool {
+        self.model_dir
+            .as_deref()
+            .map(is_valid_fluidaudio_coreml_dir)
+            .unwrap_or(false)
     }
 }
 
@@ -568,6 +934,10 @@ impl SttAdapter for OnnxTdtAdapter {
     fn compute_unit(&self) -> &str {
         &self.streaming.preferred_compute_unit
     }
+    fn is_installed(&self) -> bool {
+        self.loaded_engine().is_some()
+            || self.model_dir.as_ref().map(|p| p.exists()).unwrap_or(false)
+    }
     fn authoritative_for_commit(&self) -> bool {
         self.streaming.authoritative_for_commit
     }
@@ -635,6 +1005,9 @@ impl SttAdapter for CohereWindowAdapter {
     fn compute_unit(&self) -> &str {
         &self.streaming.preferred_compute_unit
     }
+    fn is_installed(&self) -> bool {
+        self.model_path.as_ref().map(|p| p.exists()).unwrap_or(false)
+    }
     fn authoritative_for_commit(&self) -> bool {
         self.streaming.authoritative_for_commit
     }
@@ -680,6 +1053,9 @@ impl SttAdapter for MoonshineStreamingAdapter {
     }
     fn compute_unit(&self) -> &str {
         &self.streaming.preferred_compute_unit
+    }
+    fn is_installed(&self) -> bool {
+        self.model_path.as_ref().map(|p| p.exists()).unwrap_or(false)
     }
     fn authoritative_for_commit(&self) -> bool {
         self.streaming.authoritative_for_commit
@@ -860,8 +1236,16 @@ impl SttRegistry {
             .map_err(|e| format!("reload voice-engines.json {}: {e}", path.display()))?;
         let val: Value =
             serde_json::from_str(&raw).map_err(|e| format!("reparse voice-engines.json: {e}"))?;
-        let new_state = build_registry_state(&val, Some(path), cur_mtime)?;
+        let mut new_state = build_registry_state(&val, Some(path), cur_mtime)?;
         let mut g = self.inner.write().map_err(|_| "stt_registry lock poisoned")?;
+        let prev_active = g.active_engine_id.clone();
+        if !prev_active.is_empty()
+            && new_state.descriptors.iter().any(|d| {
+                d.id == prev_active && d.enabled && d.streaming_capability.authoritative_for_commit
+            })
+        {
+            new_state.active_engine_id = prev_active;
+        }
         *g = new_state;
         Ok(true)
     }
@@ -975,6 +1359,73 @@ impl SttRegistry {
             .read()
             .map(|g| g.descriptors.iter().map(|d| d.id.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// Return dynamic UI/API catalog entries for all SPDX-admitted STT engines loaded from `voice-engines.json`.
+    pub fn catalog_entries_json(&self) -> Vec<Value> {
+        let Ok(g) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut raw_langs: HashMap<String, Vec<String>> = HashMap::new();
+        if let Some(ref path) = g.source_path {
+            if let Ok(raw) = fs::read_to_string(path) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(arr) = val.get("stt_engines").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let langs = item
+                                .get("languages")
+                                .and_then(|v| v.as_array())
+                                .map(|ls| {
+                                    ls.iter()
+                                        .filter_map(|x| x.as_str().map(String::from))
+                                        .collect::<Vec<_>>()
+                                })
+                                .unwrap_or_default();
+                            raw_langs.insert(id.to_string(), langs);
+                        }
+                    }
+                }
+            }
+        }
+        g.descriptors
+            .iter()
+            .filter(|d| d.enabled)
+            .map(|d| {
+                let adapter = g.adapters.get(&d.id);
+                let discovered = g
+                    .discovered_models
+                    .iter()
+                    .find(|m| m.engine_id == d.id);
+                let installed = discovered.is_some()
+                    || adapter.map(|a| a.is_installed()).unwrap_or(false);
+                let ready = installed && d.streaming_capability.authoritative_for_commit;
+                let backend = adapter
+                    .map(|a| a.backend().to_string())
+                    .or_else(|| d.backend.clone())
+                    .unwrap_or_else(|| "onnx_asr".to_string());
+                let label = if d.display_name.trim().is_empty() {
+                    d.id.clone()
+                } else {
+                    d.display_name.clone()
+                };
+                let languages = raw_langs.remove(&d.id).unwrap_or_default();
+                json!({
+                    "id": d.id,
+                    "label": label,
+                    "display_name": label,
+                    "backend": backend,
+                    "installed": installed,
+                    "ready": ready,
+                    "status": if ready { "installed_ready" } else if installed { "installed" } else { if d.status.is_empty() { "available_downloadable" } else { d.status.as_str() } },
+                    "authoritative_for_commit": d.streaming_capability.authoritative_for_commit,
+                    "spdx_license": d.spdx_license,
+                    "languages": languages,
+                })
+            })
+            .collect()
     }
 
     pub fn readiness_json(&self) -> Value {
@@ -1720,5 +2171,143 @@ mod tests {
         let file_reg = SttRegistry::load_from_path(&tmp_path).unwrap();
         assert_eq!(file_reg.active_engine_id(), "parakeet-tdt-0.6b-v3");
         let _ = fs::remove_file(&tmp_path);
+    }
+
+    #[test]
+    fn reload_if_changed_preserves_active_stt_engine_id() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "xdive_voice_engines_reload_test_{}.json",
+            std::process::id()
+        ));
+        let mut parsed: Value = serde_json::from_str(SttRegistry::embedded_default_json()).unwrap();
+        parsed["stt_selection_policy"]["active_engine_id"] = json!("parakeet-ultra");
+        fs::write(&tmp_path, serde_json::to_string(&parsed).unwrap()).unwrap();
+
+        let reg = SttRegistry::load_from_path(&tmp_path).unwrap();
+        assert_eq!(reg.active_engine_id(), "parakeet-ultra");
+        reg.set_active_engine("parakeet-tdt-0.6b-v3").unwrap();
+        assert_eq!(reg.active_engine_id(), "parakeet-tdt-0.6b-v3");
+
+        // Bump manifest mtime/content while keeping manifest default at parakeet-ultra.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        parsed["about"] = json!("reloaded");
+        fs::write(&tmp_path, serde_json::to_string(&parsed).unwrap()).unwrap();
+        let reloaded = reg.reload_if_changed().unwrap();
+        assert!(reloaded);
+        assert_eq!(reg.active_engine_id(), "parakeet-tdt-0.6b-v3");
+
+        // If the active engine is removed from the manifest, fall back to the new default.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if let Some(arr) = parsed["stt_engines"].as_array_mut() {
+            arr.retain(|e| e.get("id").and_then(|v| v.as_str()) != Some("parakeet-tdt-0.6b-v3"));
+        }
+        fs::write(&tmp_path, serde_json::to_string(&parsed).unwrap()).unwrap();
+        let reloaded2 = reg.reload_if_changed().unwrap();
+        assert!(reloaded2);
+        assert_eq!(reg.active_engine_id(), "parakeet-ultra");
+
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    #[test]
+    fn fluidaudio_coreml_ane_bridge_transcribes_or_falls_back_cleanly() {
+        struct StubFallback;
+        impl SttAdapter for StubFallback {
+            fn engine_id(&self) -> &str {
+                "stub-onnx"
+            }
+            fn variant_id(&self) -> &str {
+                "int8"
+            }
+            fn backend(&self) -> &str {
+                "onnx_asr"
+            }
+            fn compute_unit(&self) -> &str {
+                "cpu"
+            }
+            fn authoritative_for_commit(&self) -> bool {
+                true
+            }
+            fn mode(&self) -> SttMode {
+                StreamingCapability::default().to_stt_mode()
+            }
+            fn feed_chunk(
+                &self,
+                pcm_16k: &[i16],
+                span_start: u64,
+                _is_pause_tick: bool,
+                _is_final: bool,
+            ) -> Result<Option<SttHypothesis>, String> {
+                Ok(Some(SttHypothesis {
+                    engine_id: "stub-onnx".to_string(),
+                    variant_id: "int8".to_string(),
+                    span_start_sample: span_start,
+                    span_end_sample: span_start + pcm_16k.len() as u64,
+                    text: "fallback-ok".to_string(),
+                    words: Vec::new(),
+                    predicted_next: Vec::new(),
+                    eou_prob: None,
+                    is_stable: true,
+                    authoritative_for_commit: true,
+                    latency_ms: 0.1,
+                }))
+            }
+            fn reset_utterance(&self) {}
+        }
+
+        // 1. Missing model dir MUST fall back cleanly to the attached ONNX adapter.
+        let missing_dir = std::env::temp_dir().join(format!(
+            "xdive_nonexistent_coreml_{}",
+            std::process::id()
+        ));
+        let fb_adapter = FluidAudioCoreMlAdapter::new(
+            "parakeet-ultra".to_string(),
+            "coreml_ane_fluidaudio".to_string(),
+            Some(missing_dir),
+            StreamingCapability::default(),
+            Some(Arc::new(StubFallback)),
+        );
+        let silence_1s = vec![0_i16; 16_000];
+        let fb_tr = fb_adapter.transcribe_pcm16(&silence_1s).unwrap();
+        assert_eq!(fb_tr.backend, "onnx_asr");
+        assert_eq!(fb_tr.text, "fallback-ok");
+        assert_eq!(fb_tr.audio_duration_ms, 1000);
+
+        // 2. When no fallback is attached and model dir is missing, fail cleanly (no panic).
+        let no_fb = FluidAudioCoreMlAdapter::new(
+            "parakeet-ultra".to_string(),
+            "coreml_ane_fluidaudio".to_string(),
+            Some(std::env::temp_dir().join("xdive_definitely_missing_ane_dir")),
+            StreamingCapability::default(),
+            None,
+        );
+        assert!(no_fb.transcribe_pcm16(&silence_1s).is_err());
+
+        // 3. Real dylib + parakeet-ultra CoreML ANE test (skips cleanly in CI if absent).
+        let Some(dylib_path) = FluidAudioCoreMlAdapter::discover_ane_dylib_path() else {
+            return;
+        };
+        let Some(model_dir) = FluidAudioCoreMlAdapter::discover_parakeet_ultra_dir() else {
+            return;
+        };
+        assert!(dylib_path.is_file());
+        let ane_adapter = FluidAudioCoreMlAdapter::new(
+            "parakeet-ultra".to_string(),
+            "coreml_ane_fluidaudio".to_string(),
+            Some(model_dir),
+            StreamingCapability::default(),
+            Some(Arc::new(StubFallback)),
+        );
+        let tr = ane_adapter.transcribe_pcm16(&silence_1s).unwrap();
+        assert_eq!(
+            tr.backend, "fluidaudio_coreml_ane",
+            "expected native ANE dylib backend when {} is present, got {}",
+            dylib_path.display(),
+            tr.backend
+        );
+        assert_eq!(tr.audio_duration_ms, 1000);
+        // Second call hits the cached AneBridgeState handle cleanly.
+        let tr2 = ane_adapter.transcribe_pcm16(&silence_1s).unwrap();
+        assert_eq!(tr2.backend, "fluidaudio_coreml_ane");
     }
 }

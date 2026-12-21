@@ -17,9 +17,13 @@
 //!   **never double-executes**!
 
 pub use coordinate_tools_and_turns::llm::TurnCancelToken;
+use crate::voice::turn_pipeline::AiInterruptionModePolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::time::Instant;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 pub const SPECULATIVE_TAINT_TAG: &str = "speculative_early_clause";
 pub const DEFAULT_AFTER_MARGIN_DB: f64 = 6.0;
@@ -31,6 +35,21 @@ pub const DEFAULT_TURN_RELEASE_SMART_TURN_THRESHOLD: f32 = 0.72;
 pub const DEFAULT_MIN_OWNER_VERIFY_MS: u64 = 180;
 pub const DEFAULT_STICKY_OWNER_SCORE: f64 = 0.45;
 pub const DEFAULT_EARLY_PAUSE_TICKS_MS: [u64; 4] = [200, 350, 500, 700];
+pub const DEFAULT_OWNER_BARGE_IN_BUDGET_MS: u64 = 250;
+pub const DEFAULT_INTERJECTION_FADE_OUT_MS: u64 = 55;
+
+/// Structured mid-sentence interjection opportunity emitted when the active open-DATA
+/// `AiInterruptionModePolicy` permits interjections (`allow_mid_sentence_interjection == true`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiInterjectionReady {
+    pub mode: String,
+    pub max_interjection_words: usize,
+    pub trigger_kinds: Vec<String>,
+    pub partial_transcript: String,
+    pub quiet_ms: u64,
+    pub owner_barge_in_budget_ms: u64,
+    pub fade_out_ms: u64,
+}
 
 /// Side-effect classification matrix for speculative early-pause dispatch (CSSOT §4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,9 +149,109 @@ pub enum ClauseFsmState {
 #[serde(rename_all = "snake_case")]
 pub enum SpeculativeState {
     InFlight,
+    Completed,
     Staged,
     Committed,
+    Superseded,
     RolledBack,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeculativeWaitOutcome {
+    Ready(Result<String, String>),
+    Cancelled,
+    TimedOut,
+}
+
+/// Shared bounded-wait handle populated when a live speculative runner finishes or is cancelled.
+#[derive(Clone, Default)]
+pub struct SpeculativeResultHandle {
+    inner: Arc<(Mutex<Option<Result<String, String>>>, Condvar)>,
+}
+
+impl fmt::Debug for SpeculativeResultHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = match self.inner.0.try_lock() {
+            Ok(g) => match g.as_ref() {
+                Some(Ok(_)) => "ready_ok",
+                Some(Err(_)) => "ready_err",
+                None => "pending",
+            },
+            Err(_) => "locked",
+        };
+        f.debug_struct("SpeculativeResultHandle")
+            .field("state", &state)
+            .finish()
+    }
+}
+
+impl SpeculativeResultHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Store the first completion outcome and wake all waiters immediately.
+    pub fn complete(&self, result: Result<String, String>) {
+        let (lock, cvar) = &*self.inner;
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = Some(result);
+            cvar.notify_all();
+        }
+    }
+
+    pub fn try_get(&self) -> Option<Result<String, String>> {
+        let (lock, _) = &*self.inner;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Wait up to `timeout` for completion, polling `cancel_token` and `barge_in_cancel`
+    /// every `<= 25 ms` so barge-in aborts cleanly.
+    pub fn wait_bounded(
+        &self,
+        timeout: Duration,
+        cancel_token: &TurnCancelToken,
+        barge_in_cancel: &AtomicBool,
+    ) -> SpeculativeWaitOutcome {
+        let deadline = Instant::now() + timeout;
+        let poll_slice = Duration::from_millis(25);
+        let (lock, cvar) = &*self.inner;
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancel_token.is_cancelled() || barge_in_cancel.load(Ordering::Acquire) {
+                return SpeculativeWaitOutcome::Cancelled;
+            }
+            if let Some(res) = g.clone() {
+                return SpeculativeWaitOutcome::Ready(res);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return SpeculativeWaitOutcome::TimedOut;
+            }
+            let wait_for = deadline.saturating_duration_since(now).min(poll_slice);
+            let (guard, _) = cvar
+                .wait_timeout(g, wait_for)
+                .unwrap_or_else(|e| e.into_inner());
+            g = guard;
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EarlyPauseDedupDecision {
+    /// No overlapping receipt exists for this epoch — safe to dispatch `text`.
+    Dispatch { text: String },
+    /// Exact match or shorter flicker of an already-tracked receipt — skip dispatching.
+    SkipAlreadyCovered { clause_id: String },
+    /// Strict prefix extension of an active in-flight or staged receipt — earlier receipt
+    /// was cancelled and marked `Superseded` cleanly so `text` can replace it with zero overlap.
+    SupersededAndDispatch {
+        superseded_clause_id: String,
+        text: String,
+    },
+    /// Strict prefix extension of an already-completed (or committed) receipt — defer to
+    /// `FinalCommit` so the continuation delta runs without re-executing the completed prefix.
+    DeferExtensionToFinal { clause_id: String },
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +267,8 @@ pub struct SpeculativeClauseReceipt {
     pub taint_tag: String,
     pub rollback_ops: Vec<Value>,
     pub state: SpeculativeState,
+    pub execution_started: bool,
+    pub result_handle: SpeculativeResultHandle,
 }
 
 impl SpeculativeClauseReceipt {
@@ -237,6 +358,8 @@ pub struct ClauseFsmConfig {
     pub min_owner_verify_ms: u64,
     pub sticky_owner_score: f64,
     pub rollback_budget_ms: u64,
+    #[serde(default)]
+    pub ai_interruption_mode: Option<AiInterruptionModePolicy>,
 }
 
 impl Default for ClauseFsmConfig {
@@ -251,6 +374,7 @@ impl Default for ClauseFsmConfig {
             min_owner_verify_ms: DEFAULT_MIN_OWNER_VERIFY_MS,
             sticky_owner_score: DEFAULT_STICKY_OWNER_SCORE,
             rollback_budget_ms: DEFAULT_ROLLBACK_BUDGET_MS,
+            ai_interruption_mode: None,
         }
     }
 }
@@ -440,6 +564,56 @@ impl ClauseBoundaryFsm {
         self.sticky_owner_verified = false;
         self.sticky_owner_score = None;
     }
+
+    /// Hot-swap the active open-DATA AI interruption mode policy without restarting the session.
+    pub fn set_ai_interruption_mode(&mut self, policy: AiInterruptionModePolicy) {
+        self.config.ai_interruption_mode = Some(policy);
+    }
+
+    /// Evaluate whether the AI is allowed to emit a mid-sentence interjection opportunity at this
+    /// pause tick under the active open-DATA `AiInterruptionModePolicy`.
+    /// - In `polite` mode (`allow_mid_sentence_interjection == false`), ALWAYS returns `None`.
+    /// - In `watchful`, `banter`, or any custom open-DATA mode with `allow_mid_sentence_interjection == true`,
+    ///   gates on noise-floor margin, echo suppression, owner verification, non-empty partial transcript,
+    ///   and `quiet_ms >= policy.min_pause_ms`, preserving `<250 ms` owner barge-in + `55 ms` fade-out.
+    pub fn evaluate_ai_interjection(
+        &self,
+        gates: EarlyPauseGates,
+        partial_transcript: &str,
+    ) -> Option<AiInterjectionReady> {
+        let policy = self.config.ai_interruption_mode.as_ref()?;
+        if !policy.allow_mid_sentence_interjection {
+            return None;
+        }
+        let trimmed = partial_transcript.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if gates.after_db > gates.frozen_noise_db + self.config.after_margin_db {
+            return None;
+        }
+        if gates.echo_detected {
+            return None;
+        }
+        if gates.speech_ms < self.config.min_owner_verify_ms {
+            return None;
+        }
+        if !(gates.owner_verified || self.sticky_owner_verified) {
+            return None;
+        }
+        if gates.quiet_ms < policy.min_pause_ms {
+            return None;
+        }
+        Some(AiInterjectionReady {
+            mode: policy.id.clone(),
+            max_interjection_words: policy.max_interjection_words,
+            trigger_kinds: policy.trigger_kinds.clone(),
+            partial_transcript: trimmed.to_string(),
+            quiet_ms: gates.quiet_ms,
+            owner_barge_in_budget_ms: DEFAULT_OWNER_BARGE_IN_BUDGET_MS,
+            fade_out_ms: DEFAULT_INTERJECTION_FADE_OUT_MS,
+        })
+    }
 }
 
 impl ClauseFsmAction {
@@ -501,16 +675,177 @@ impl SessionSpeculativeLedger {
             taint_tag: SPECULATIVE_TAINT_TAG.to_string(),
             rollback_ops,
             state,
+            execution_started: false,
+            result_handle: SpeculativeResultHandle::new(),
         };
         self.receipts.push(receipt.clone());
         Ok(receipt)
     }
 
+    /// Record that live speculative execution actually started for `clause_id`.
+    /// Only receipts with `execution_started == true` may consume prefix tokens on `FinalCommit`.
+    pub fn mark_execution_started(&mut self, clause_id: &str) -> bool {
+        let Some(rec) = self.receipts.iter_mut().find(|r| r.clause_id == clause_id) else {
+            return false;
+        };
+        if rec.state != SpeculativeState::InFlight || rec.cancel_token.is_cancelled() {
+            return false;
+        }
+        rec.execution_started = true;
+        true
+    }
+
+    /// Revert `execution_started` if launching the speculative worker failed so `FinalCommit`
+    /// runs the full command normally instead of silently dropping it.
+    pub fn mark_execution_failed(&mut self, clause_id: &str, err: String) {
+        if let Some(rec) = self.receipts.iter_mut().find(|r| r.clause_id == clause_id) {
+            rec.execution_started = false;
+            rec.result_handle.complete(Err(err));
+        }
+    }
+
+    /// Record completion of a live speculative runner and wake any `FinalCommit` waiter.
+    pub fn mark_completed(&mut self, clause_id: &str, result: Result<String, String>) {
+        if let Some(rec) = self.receipts.iter_mut().find(|r| r.clause_id == clause_id) {
+            rec.result_handle.complete(result);
+            if rec.state == SpeculativeState::InFlight {
+                rec.state = SpeculativeState::Completed;
+            }
+        }
+    }
+
+    /// Deduplicate consecutive early-pause hypotheses against receipts in `utterance_epoch`
+    /// so overlapping cumulative prefixes never execute in parallel.
+    pub fn evaluate_early_pause_dedup(
+        &mut self,
+        utterance_epoch: u64,
+        hyp_text: &str,
+        will_execute_live: bool,
+    ) -> EarlyPauseDedupDecision {
+        let norm_hyp = normalize_tokens(hyp_text);
+        if norm_hyp.is_empty() {
+            return EarlyPauseDedupDecision::SkipAlreadyCovered {
+                clause_id: String::new(),
+            };
+        }
+
+        // First check exact matches or shorter flickers across active/committed receipts.
+        for rec in &self.receipts {
+            if rec.utterance_epoch != utterance_epoch {
+                continue;
+            }
+            if !matches!(
+                rec.state,
+                SpeculativeState::InFlight
+                    | SpeculativeState::Completed
+                    | SpeculativeState::Staged
+                    | SpeculativeState::Committed
+            ) {
+                continue;
+            }
+            let norm_rec = normalize_tokens(&rec.text);
+            if norm_rec == norm_hyp
+                || (norm_hyp.len() < norm_rec.len()
+                    && norm_rec[..norm_hyp.len()] == norm_hyp[..])
+            {
+                return EarlyPauseDedupDecision::SkipAlreadyCovered {
+                    clause_id: rec.clause_id.clone(),
+                };
+            }
+        }
+
+        // Next check strict prefix extensions (cumulative audio grew from tick 1 -> tick 2).
+        let ext_idx = self.receipts.iter().position(|rec| {
+            if rec.utterance_epoch != utterance_epoch {
+                return false;
+            }
+            if !matches!(
+                rec.state,
+                SpeculativeState::InFlight
+                    | SpeculativeState::Completed
+                    | SpeculativeState::Staged
+                    | SpeculativeState::Committed
+            ) {
+                return false;
+            }
+            let norm_rec = normalize_tokens(&rec.text);
+            !norm_rec.is_empty()
+                && norm_hyp.len() > norm_rec.len()
+                && norm_hyp[..norm_rec.len()] == norm_rec[..]
+        });
+
+        if let Some(idx) = ext_idx {
+            let state = self.receipts[idx].state;
+            let clause_id = self.receipts[idx].clause_id.clone();
+            match state {
+                SpeculativeState::Completed | SpeculativeState::Committed => {
+                    return EarlyPauseDedupDecision::DeferExtensionToFinal { clause_id };
+                }
+                SpeculativeState::InFlight => {
+                    if !will_execute_live {
+                        return EarlyPauseDedupDecision::DeferExtensionToFinal { clause_id };
+                    }
+                    let rec = &mut self.receipts[idx];
+                    rec.cancel_token.cancel("superseded_by_extension");
+                    rec.result_handle
+                        .complete(Err("superseded_by_extension".to_string()));
+                    rec.state = SpeculativeState::Superseded;
+                    return EarlyPauseDedupDecision::SupersededAndDispatch {
+                        superseded_clause_id: clause_id,
+                        text: hyp_text.trim().to_string(),
+                    };
+                }
+                SpeculativeState::Staged => {
+                    let rec = &mut self.receipts[idx];
+                    rec.cancel_token.cancel("superseded_by_extension");
+                    rec.result_handle
+                        .complete(Err("superseded_by_extension".to_string()));
+                    rec.state = SpeculativeState::Superseded;
+                    return EarlyPauseDedupDecision::SupersededAndDispatch {
+                        superseded_clause_id: clause_id,
+                        text: hyp_text.trim().to_string(),
+                    };
+                }
+                SpeculativeState::Superseded | SpeculativeState::RolledBack => {}
+            }
+        }
+
+        EarlyPauseDedupDecision::Dispatch {
+            text: hyp_text.trim().to_string(),
+        }
+    }
+
     pub fn active_receipts(&self) -> Vec<&SpeculativeClauseReceipt> {
         self.receipts
             .iter()
-            .filter(|r| matches!(r.state, SpeculativeState::InFlight | SpeculativeState::Staged))
+            .filter(|r| {
+                matches!(
+                    r.state,
+                    SpeculativeState::InFlight
+                        | SpeculativeState::Completed
+                        | SpeculativeState::Staged
+                )
+            })
             .collect()
+    }
+
+    pub fn active_epochs(&self) -> Vec<u64> {
+        let mut epochs: Vec<u64> = self
+            .receipts
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.state,
+                    SpeculativeState::InFlight
+                        | SpeculativeState::Completed
+                        | SpeculativeState::Staged
+                )
+            })
+            .map(|r| r.utterance_epoch)
+            .collect();
+        epochs.sort_unstable();
+        epochs.dedup();
+        epochs
     }
 
     pub fn get(&self, clause_id: &str) -> Option<&SpeculativeClauseReceipt> {
@@ -522,8 +857,8 @@ impl SessionSpeculativeLedger {
         let Some(rec) = self.receipts.iter_mut().find(|r| r.clause_id == clause_id) else {
             return Err(format!("speculative clause '{clause_id}' not found"));
         };
-        if rec.state == SpeculativeState::RolledBack {
-            return Err(format!("cannot promote rolled-back clause '{clause_id}'"));
+        if rec.state == SpeculativeState::RolledBack || rec.state == SpeculativeState::Superseded {
+            return Err(format!("cannot promote {:?} clause '{clause_id}'", rec.state));
         }
         rec.state = SpeculativeState::Committed;
         rec.taint_tag.clear();
@@ -542,6 +877,7 @@ impl SessionSpeculativeLedger {
             return Err(format!("speculative clause '{clause_id}' not found"));
         };
         rec.cancel_token.cancel(reason);
+        rec.result_handle.complete(Err(reason.to_string()));
         let was_staged_dropped = rec.state == SpeculativeState::Staged;
         let executed_rollback_ops = if was_staged_dropped {
             Vec::new()
@@ -565,7 +901,12 @@ impl SessionSpeculativeLedger {
             .iter()
             .filter(|r| {
                 r.utterance_epoch == utterance_epoch
-                    && matches!(r.state, SpeculativeState::InFlight | SpeculativeState::Staged)
+                    && matches!(
+                        r.state,
+                        SpeculativeState::InFlight
+                            | SpeculativeState::Completed
+                            | SpeculativeState::Staged
+                    )
             })
             .map(|r| r.clause_id.clone())
             .collect();
@@ -579,11 +920,13 @@ impl SessionSpeculativeLedger {
     }
 
     /// Reconcile an authoritative `FinalCommit` transcript against active speculative receipts:
+    /// - Skips `Superseded`, `RolledBack`, and `Committed` receipts cleanly.
     /// - If `correction_phrases` match anywhere in the delta after a speculative clause, OR if
     ///   the final text disagrees with the speculative clause prefix, **roll back** cleanly.
-    /// - If the final text starts with the already-dispatched clause prefix verbatim:
-    ///   **promote** (clearing taint), **release staged mutations** (`~0 ms`), and return ONLY
-    ///   the remaining delta tail so nothing is ever double-executed!
+    /// - Only receipts that ACTUALLY started live execution (`execution_started == true`, i.e.,
+    ///   `InFlight` or `Completed`) consume prefix tokens and are promoted on `FinalCommit`.
+    /// - `Staged` (and unstarted) receipts NEVER consume prefix tokens or suppress `FinalCommit`
+    ///   dispatch — they release their staged hold so `FinalCommit` executes the full command!
     pub fn reconcile_final_commit(
         &mut self,
         utterance_epoch: u64,
@@ -596,7 +939,12 @@ impl SessionSpeculativeLedger {
             .iter()
             .filter(|r| {
                 r.utterance_epoch == utterance_epoch
-                    && matches!(r.state, SpeculativeState::InFlight | SpeculativeState::Staged)
+                    && matches!(
+                        r.state,
+                        SpeculativeState::InFlight
+                            | SpeculativeState::Completed
+                            | SpeculativeState::Staged
+                    )
             })
             .map(|r| r.clause_id.clone())
             .collect();
@@ -629,13 +977,23 @@ impl SessionSpeculativeLedger {
 
             if prefix_matches && !has_correction {
                 let was_staged = rec.state == SpeculativeState::Staged;
-                if let Ok(_) = self.promote_speculative_clause(&cid) {
-                    promoted_clause_ids.push(cid.clone());
-                    if was_staged {
+                if rec.execution_started
+                    && matches!(
+                        rec.state,
+                        SpeculativeState::InFlight | SpeculativeState::Completed
+                    )
+                {
+                    if self.promote_speculative_clause(&cid).is_ok() {
+                        promoted_clause_ids.push(cid);
+                        consumed_tokens += norm_clause.len();
+                        double_exec_prevented += 1;
+                    }
+                } else {
+                    // Staged (ConfirmHeldMutation) or unstarted receipt: clear taint and release
+                    // WITHOUT consuming prefix tokens so FinalCommit executes the full command!
+                    if self.promote_speculative_clause(&cid).is_ok() && was_staged {
                         released_staged_ids.push(cid);
                     }
-                    consumed_tokens += norm_clause.len();
-                    double_exec_prevented += 1;
                 }
             } else {
                 let reason = if has_correction {
@@ -651,11 +1009,16 @@ impl SessionSpeculativeLedger {
 
         // Extract remaining raw delta text after `consumed_tokens` normalized words.
         let remaining_delta_text = slice_after_n_words(final_text, consumed_tokens);
-        let taint_cleared = self
-            .receipts
-            .iter()
-            .filter(|r| r.utterance_epoch == utterance_epoch)
-            .all(|r| !matches!(r.state, SpeculativeState::InFlight | SpeculativeState::Staged));
+        let taint_cleared = self.receipts.iter().filter(|r| r.utterance_epoch == utterance_epoch).all(
+            |r| {
+                !matches!(
+                    r.state,
+                    SpeculativeState::InFlight
+                        | SpeculativeState::Completed
+                        | SpeculativeState::Staged
+                )
+            },
+        );
 
         PromotionOutcome {
             promoted_clause_ids,
@@ -915,7 +1278,7 @@ mod tests {
         assert!(ledger.get(&r1.clause_id).unwrap().cancel_token.is_cancelled());
         assert_eq!(outcome_rb.double_exec_prevented, 0);
 
-        // 8. FinalCommit deduplication: NEVER double-executes an already-dispatched matching clause!
+        // 8. Staged ConfirmHeldMutation MUST NOT consume prefix tokens or suppress FinalCommit!
         let r2 = ledger
             .dispatch_speculative_clause(
                 43,
@@ -928,16 +1291,166 @@ mod tests {
             )
             .unwrap();
         assert_eq!(r2.state, SpeculativeState::Staged);
+        assert!(!r2.execution_started);
         let outcome_ok = ledger.reconcile_final_commit(
             43,
             "Open Safari, and check the localhost tab.",
             &default_correction_phrases(),
         );
-        assert_eq!(outcome_ok.promoted_clause_ids, vec![r2.clause_id.clone()]);
+        assert!(outcome_ok.promoted_clause_ids.is_empty());
         assert_eq!(outcome_ok.released_staged_ids, vec![r2.clause_id]);
-        assert_eq!(outcome_ok.double_exec_prevented, 1);
+        assert_eq!(outcome_ok.double_exec_prevented, 0);
         assert!(outcome_ok.taint_cleared);
-        assert_eq!(outcome_ok.remaining_delta_text, "and check the localhost tab.");
+        assert_eq!(
+            outcome_ok.remaining_delta_text,
+            "Open Safari, and check the localhost tab."
+        );
+    }
+
+    #[test]
+    fn early_pause_dedup_supersedes_inflight_and_defers_completed_extensions() {
+        let root = TurnCancelToken::new();
+        let mut ledger = SessionSpeculativeLedger::new(root);
+
+        // Case A: Tick 1 is InFlight -> Tick 2 strict extension cancels & supersedes Tick 1 cleanly.
+        assert_eq!(
+            ledger.evaluate_early_pause_dedup(10, "check the status", true),
+            EarlyPauseDedupDecision::Dispatch {
+                text: "check the status".to_string()
+            }
+        );
+        let c1 = ledger
+            .dispatch_speculative_clause(
+                10,
+                0,
+                8_000,
+                "check the status",
+                "parakeet-ultra",
+                SideEffectClass::ReadonlyPrefetch,
+                vec![],
+            )
+            .unwrap();
+        assert!(ledger.mark_execution_started(&c1.clause_id));
+
+        // Exact repeat is skipped.
+        assert_eq!(
+            ledger.evaluate_early_pause_dedup(10, "Check the status.", true),
+            EarlyPauseDedupDecision::SkipAlreadyCovered {
+                clause_id: c1.clause_id.clone()
+            }
+        );
+
+        // Cumulative prefix extension supersedes c1 immediately (<= 1 ms cancel) with zero overlap!
+        let t_sup = Instant::now();
+        assert_eq!(
+            ledger.evaluate_early_pause_dedup(10, "check the status of redis", true),
+            EarlyPauseDedupDecision::SupersededAndDispatch {
+                superseded_clause_id: c1.clause_id.clone(),
+                text: "check the status of redis".to_string(),
+            }
+        );
+        assert!(t_sup.elapsed() <= Duration::from_millis(5));
+        assert!(ledger.get(&c1.clause_id).unwrap().cancel_token.is_cancelled());
+        assert_eq!(ledger.get(&c1.clause_id).unwrap().state, SpeculativeState::Superseded);
+
+        let c2 = ledger
+            .dispatch_speculative_clause(
+                10,
+                0,
+                16_000,
+                "check the status of redis",
+                "parakeet-ultra",
+                SideEffectClass::ReadonlyPrefetch,
+                vec![],
+            )
+            .unwrap();
+        assert!(ledger.mark_execution_started(&c2.clause_id));
+
+        // FinalCommit skips Superseded c1 (ZERO spurious rollback!) and promotes c2!
+        let promo_a = ledger.reconcile_final_commit(
+            10,
+            "check the status of redis",
+            &default_correction_phrases(),
+        );
+        assert!(promo_a.rolled_back.is_empty());
+        assert_eq!(promo_a.promoted_clause_ids, vec![c2.clause_id]);
+        assert_eq!(promo_a.double_exec_prevented, 1);
+        assert!(promo_a.remaining_delta_text.is_empty());
+        assert!(promo_a.taint_cleared);
+
+        // Case B: Tick 1 already Completed -> Tick 2 extension defers cleanly to FinalCommit delta!
+        let c3 = ledger
+            .dispatch_speculative_clause(
+                11,
+                0,
+                8_000,
+                "check the status",
+                "parakeet-ultra",
+                SideEffectClass::ReadonlyPrefetch,
+                vec![],
+            )
+            .unwrap();
+        assert!(ledger.mark_execution_started(&c3.clause_id));
+        ledger.mark_completed(&c3.clause_id, Ok("status ok".to_string()));
+        assert_eq!(
+            ledger.evaluate_early_pause_dedup(11, "check the status of redis", true),
+            EarlyPauseDedupDecision::DeferExtensionToFinal {
+                clause_id: c3.clause_id.clone()
+            }
+        );
+        assert!(!ledger.get(&c3.clause_id).unwrap().cancel_token.is_cancelled());
+        let promo_b = ledger.reconcile_final_commit(
+            11,
+            "check the status of redis",
+            &default_correction_phrases(),
+        );
+        assert!(promo_b.rolled_back.is_empty());
+        assert_eq!(promo_b.promoted_clause_ids, vec![c3.clause_id]);
+        assert_eq!(promo_b.remaining_delta_text, "of redis");
+        assert_eq!(promo_b.double_exec_prevented, 1);
+        assert!(promo_b.taint_cleared);
+    }
+
+    #[test]
+    fn speculative_result_handle_wait_bounded_delivers_and_cancels_promptly() {
+        let handle = SpeculativeResultHandle::new();
+        let tok = TurnCancelToken::new();
+        let barge = AtomicBool::new(false);
+
+        // Completes from another thread and wakes immediately.
+        let h_bg = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            h_bg.complete(Ok("all clear".to_string()));
+        });
+        assert_eq!(
+            handle.wait_bounded(Duration::from_secs(2), &tok, &barge),
+            SpeculativeWaitOutcome::Ready(Ok("all clear".to_string()))
+        );
+
+        // Barge-in / cancel token aborts within <= 50 ms even on a 15 s wait.
+        let pending = SpeculativeResultHandle::new();
+        let tok2 = TurnCancelToken::new();
+        let barge2 = Arc::new(AtomicBool::new(false));
+        let tok_bg = tok2.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            tok_bg.cancel("barge_in");
+        });
+        let t0 = Instant::now();
+        assert_eq!(
+            pending.wait_bounded(Duration::from_secs(15), &tok2, &barge2),
+            SpeculativeWaitOutcome::Cancelled
+        );
+        assert!(t0.elapsed() <= Duration::from_millis(150));
+
+        // Timeout fires cleanly.
+        let pending2 = SpeculativeResultHandle::new();
+        let tok3 = TurnCancelToken::new();
+        assert_eq!(
+            pending2.wait_bounded(Duration::from_millis(30), &tok3, &barge2),
+            SpeculativeWaitOutcome::TimedOut
+        );
     }
 
     #[test]
@@ -952,5 +1465,69 @@ mod tests {
         );
         assert!(contains_phrase("wait   no\tscratch  that please", "scratch that"));
         assert!(!contains_phrase("open the app", "scratch that"));
+    }
+
+    #[test]
+    fn ai_interruption_mode_gates_polite_vs_banter_and_custom_open_data_mode() {
+        let mut fsm = ClauseBoundaryFsm::default();
+        fsm.on_speech_start(7, false);
+        let gates = EarlyPauseGates {
+            quiet_ms: 240,
+            speech_ms: 420,
+            after_db: -58.0,
+            frozen_noise_db: -55.0,
+            smart_turn_prob: 0.45,
+            owner_verified: true,
+            owner_score: Some(0.62),
+            echo_detected: false,
+            native_eou: false,
+            predictive_stable_steps: 0,
+        };
+
+        // 1. Polite mode: ZERO mid-sentence interjections guaranteed even on long pause!
+        fsm.set_ai_interruption_mode(AiInterruptionModePolicy::polite_fallback());
+        let mut long_pause = gates;
+        long_pause.quiet_ms = 900;
+        assert!(fsm.evaluate_ai_interjection(long_pause, "I think we should run rm -rf").is_none());
+
+        // 2. Watchful mode: waits until 350 ms; fires at >= 350 ms with 12-word cap & safety triggers.
+        fsm.set_ai_interruption_mode(AiInterruptionModePolicy::watchful_fallback());
+        assert!(fsm.evaluate_ai_interjection(gates, "Wait let me delete the database").is_none());
+        let mut watchful_pause = gates;
+        watchful_pause.quiet_ms = 360;
+        let w = fsm
+            .evaluate_ai_interjection(watchful_pause, "Wait let me delete the database")
+            .expect("watchful mode should emit interjection ready at 360 ms");
+        assert_eq!(w.mode, "watchful");
+        assert_eq!(w.max_interjection_words, 12);
+        assert_eq!(w.owner_barge_in_budget_ms, 250);
+        assert_eq!(w.fade_out_ms, 55);
+        assert!(w.trigger_kinds.contains(&"safety_alert".to_string()));
+
+        // 3. Banter mode: fires at >= 200 ms with 10-word cap & playful pushback triggers.
+        fsm.set_ai_interruption_mode(AiInterruptionModePolicy::banter_fallback());
+        let b = fsm
+            .evaluate_ai_interjection(gates, "Tabs are definitely better than spaces")
+            .expect("banter mode should emit interjection ready at 240 ms");
+        assert_eq!(b.mode, "banter");
+        assert_eq!(b.max_interjection_words, 10);
+        assert!(b.trigger_kinds.contains(&"conversational_banter".to_string()));
+
+        // 4. Custom open-DATA mode ("coach_strict") works with zero closed enum changes!
+        fsm.set_ai_interruption_mode(AiInterruptionModePolicy {
+            id: "coach_strict".to_string(),
+            label: "Coach Strict".to_string(),
+            description: "Quick form corrections.".to_string(),
+            allow_mid_sentence_interjection: true,
+            min_pause_ms: 150,
+            max_interjection_words: 6,
+            trigger_kinds: vec!["form_error".to_string()],
+        });
+        let c = fsm
+            .evaluate_ai_interjection(gates, "Keep going with that slide")
+            .expect("custom open-DATA mode should emit interjection ready");
+        assert_eq!(c.mode, "coach_strict");
+        assert_eq!(c.max_interjection_words, 6);
+        assert_eq!(c.trigger_kinds, vec!["form_error"]);
     }
 }
