@@ -596,7 +596,17 @@ export function renderA2uiWidget(container: HTMLElement, opts: RenderA2uiWidgetO
     bodyEl.appendChild(errBox);
   }
 
-  // Inline "Improve this" footer + append-only version history & Revert popover
+  // Inline "Refine" footer + append-only version history (omitted on voice-line captions)
+  if (item.kind === 'voice-line') {
+    return () => {
+      try {
+        reactRoot?.unmount();
+      } catch {
+        // ignore unmount errors
+      }
+    };
+  }
+
   const footer = document.createElement('div');
   footer.className = 'sl-improve-bar';
   footer.dataset.noDrag = 'true';
@@ -606,7 +616,7 @@ export function renderA2uiWidget(container: HTMLElement, opts: RenderA2uiWidgetO
   const input = document.createElement('input');
   input.type = 'text';
   input.className = 'sl-improve-input';
-  input.placeholder = 'Improve this… (prompt or RFC 6902 JSON)';
+  input.placeholder = 'Ask to refine…';
   input.setAttribute('aria-label', 'Improve this widget');
 
   const sendBtn = document.createElement('button');

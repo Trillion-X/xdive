@@ -204,6 +204,7 @@ export class ScreenLayerHostApp {
   private moveMarkDrag: { ref: string; startWorldX: number; startWorldY: number; curDx: number; curDy: number } | null = null;
   private replayTimer: number | null = null;
   private fadeTimer: number | null = null;
+  private lastItemsRenderSig = '';
   private openCommentsItemId: string | null = null;
   private openWhyItemId: string | null = null;
   private whyTextByItem = new Map<string, string>();
@@ -1914,9 +1915,68 @@ export class ScreenLayerHostApp {
   private renderCursors(): void {
     while (this.cursorsSvgEl.firstChild) this.cursorsSvgEl.removeChild(this.cursorsSvgEl.firstChild);
     const entries = Object.values(this.state.cursors);
-    if (entries.length === 0 || this.state.pointerStyle !== 'stretchy_arm') return;
+    if (entries.length === 0) return;
     const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
+
+    if (this.state.pointerStyle !== 'stretchy_arm') {
+      for (const cursor of entries) {
+        const sx = this.state.camera.pan_x + cursor.x * this.state.camera.zoom;
+        const sy = this.state.camera.pan_y + cursor.y * this.state.camera.zoom;
+        const g = document.createElementNS(SVG_NS, 'g');
+        g.setAttribute('data-actor-cursor', cursor.actor_id);
+        g.setAttribute('transform', `translate(${sx}, ${sy})`);
+
+        const halo = document.createElementNS(SVG_NS, 'circle');
+        halo.setAttribute('cx', '0');
+        halo.setAttribute('cy', '0');
+        halo.setAttribute('r', cursor.poking ? '15' : '11');
+        halo.setAttribute('fill', 'var(--accent-soft, rgba(255, 29, 29, 0.16))');
+
+        const dot = document.createElementNS(SVG_NS, 'circle');
+        dot.setAttribute('cx', '0');
+        dot.setAttribute('cy', '0');
+        dot.setAttribute('r', cursor.poking ? '6.5' : '5');
+        dot.setAttribute('fill', 'var(--accent-primary, #ff1d1d)');
+        dot.setAttribute('stroke', 'var(--bg-surface, #fffdf8)');
+        dot.setAttribute('stroke-width', '2');
+
+        const rawLabel = (cursor.label || cursor.actor_id || '').trim();
+        if (rawLabel) {
+          const shortLabel = rawLabel.length > 18 ? `${rawLabel.slice(0, 17)}...` : rawLabel;
+          const pillW = Math.max(40, shortLabel.length * 6.8 + 14);
+          const placeLeft = sx + 12 + pillW > vw - 8;
+          const lx = placeLeft ? -10 - pillW : 10;
+          const ly = sy + 28 > vh - 8 ? -28 : 8;
+
+          const pill = document.createElementNS(SVG_NS, 'rect');
+          pill.setAttribute('x', String(lx));
+          pill.setAttribute('y', String(ly));
+          pill.setAttribute('width', String(pillW));
+          pill.setAttribute('height', '20');
+          pill.setAttribute('rx', '6');
+          pill.setAttribute('fill', 'var(--surface-panel, rgba(255, 253, 248, 0.94))');
+          pill.setAttribute('stroke', 'var(--border-subtle, rgba(25, 25, 25, 0.14))');
+          pill.setAttribute('stroke-width', '1');
+
+          const text = document.createElementNS(SVG_NS, 'text');
+          text.setAttribute('x', String(lx + pillW / 2));
+          text.setAttribute('y', String(ly + 13.5));
+          text.setAttribute('text-anchor', 'middle');
+          text.setAttribute('fill', 'var(--text-primary, #191919)');
+          text.setAttribute('font-size', '11');
+          text.setAttribute('font-weight', '600');
+          text.setAttribute('font-family', 'var(--font-sans, system-ui, sans-serif)');
+          text.textContent = shortLabel;
+
+          g.append(halo, dot, pill, text);
+        } else {
+          g.append(halo, dot);
+        }
+        this.cursorsSvgEl.appendChild(g);
+      }
+      return;
+    }
 
     for (const cursor of entries) {
       const sx = this.state.camera.pan_x + cursor.x * this.state.camera.zoom;
@@ -2703,6 +2763,40 @@ export class ScreenLayerHostApp {
   }
 
   private renderItems(): void {
+    const nowMs = Date.now();
+    const visibleItems = this.visibleItemsForRender();
+    const collapsedIds = this.computeCollapsedItemIds(visibleItems, nowMs);
+    const sig = JSON.stringify({
+      interactive: this.state.interactive,
+      selected: this.state.selectedItemId,
+      why: this.openWhyItemId,
+      comments: this.openCommentsItemId,
+      spotlight: this.state.spotlight,
+      singleFocus: this.state.singleFocus,
+      items: visibleItems.map((it) => ({
+        id: it.id,
+        kind: it.kind,
+        title: it.title,
+        x: Math.round(it.x),
+        y: Math.round(it.y),
+        w: Math.round(it.width),
+        h: Math.round(it.height),
+        lp: it.layer_path,
+        rot: it.rotation_deg ?? 0,
+        z: it.z_index ?? 0,
+        locked: Boolean(it.locked),
+        collapsed: collapsedIds.has(it.id),
+        alpha: Math.round(this.layerOpacity(it.layer_path) * this.itemFadeOpacity(it, nowMs) * 100),
+        head: it.version_tree?.headId ?? '',
+        cc: (this.state.commentsByItem[it.id] ?? []).length,
+        data: it.data,
+      })),
+    });
+    if (sig === this.lastItemsRenderSig) {
+      return;
+    }
+    this.lastItemsRenderSig = sig;
+
     for (const cleanup of this.itemCleanups) {
       try {
         cleanup();
@@ -2712,9 +2806,6 @@ export class ScreenLayerHostApp {
     }
     this.itemCleanups = [];
     this.itemsLayerEl.innerHTML = '';
-    const nowMs = Date.now();
-    const visibleItems = this.visibleItemsForRender();
-    const collapsedIds = this.computeCollapsedItemIds(visibleItems, nowMs);
 
     for (const item of visibleItems) {
       const layer = this.layerByPath(item.layer_path);
@@ -2792,10 +2883,15 @@ export class ScreenLayerHostApp {
       const titleSpan = document.createElement('span');
       titleSpan.className = 'sl-item-title';
       titleSpan.textContent = item.title || item.kind;
-      const badgeSpan = document.createElement('span');
-      badgeSpan.className = 'sl-item-badge';
-      badgeSpan.textContent = `${item.kind} · ${item.made_by}`;
-      meta.append(titleSpan, badgeSpan);
+      meta.append(titleSpan);
+      const cleanMaker = (item.made_by || '').trim();
+      const hideBadge = item.kind === 'voice-line' || !cleanMaker || cleanMaker === 'actor:unknown';
+      if (!hideBadge) {
+        const badgeSpan = document.createElement('span');
+        badgeSpan.className = 'sl-item-badge';
+        badgeSpan.textContent = `${item.kind} · ${cleanMaker}`;
+        meta.append(badgeSpan);
+      }
 
       const actions = document.createElement('div');
       actions.className = 'sl-item-actions';

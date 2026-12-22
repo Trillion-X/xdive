@@ -628,11 +628,9 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     #expect(ActiveActors.callStatusLabel(for: onCallQuiet) == "On the call")
     #expect(ActiveActors.callStatusLabel(for: diskClaude) == "Not on call yet")
 
-    // Exact 1-line group call invite matches Python `invite_chat_line()`
-    #expect(
-        GroupCallInvite.line()
-            == "Join my live xdive desktop call: use your xdive MCP tools (or ~/.xdive/control-8765.sock) with op \"present\" so we can see, talk, and work together live."
-    )
+    // Clean 1-step MCP call invite (no raw op "present" background script trap)
+    #expect(GroupCallInvite.line().contains("xdive_say"))
+    #expect(GroupCallInvite.line().contains("xdive_observe"))
     #expect(GroupCallInvite.line(port: 8766).contains("control-8766.sock"))
 }
 

@@ -3954,52 +3954,54 @@ const xdiveBuiltinCatalogRenderers = {
             <span className="sl-a2ui-muted sl-a2ui-mono">{formatClockSeconds(duration)}</span>
           </div>
 
-          <div className="sl-a2ui-voiceline-pill">
-            <button
-              type="button"
-              className="sl-a2ui-btn sl-a2ui-play-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                const next = !playing;
-                setPlaying(next);
-                if (audioRef.current && src) {
-                  if (next) void audioRef.current.play().catch(() => {});
-                  else audioRef.current.pause();
-                }
-                dispatch?.({ event: { name: 'voice-line:play', context: { speaker, playing: next, src } } });
-              }}
-            >
-              {playing ? 'Pause' : 'Play'}
-            </button>
-            <svg className="sl-a2ui-waveform-svg sl-a2ui-voiceline-wave" viewBox={`0 0 ${peaks.length * 8} 28`} preserveAspectRatio="none">
-              {peaks.map((p, idx) => {
-                const h = Math.max(4, Math.min(1, Number(p) || 0.3) * 24);
-                return (
-                  <rect
-                    key={idx}
-                    x={idx * 8 + 1}
-                    y={(28 - h) / 2}
-                    width={5}
-                    height={h}
-                    rx={2}
-                    className={playing ? 'sl-a2ui-wave-bar is-played' : 'sl-a2ui-wave-bar'}
-                  />
-                );
-              })}
-            </svg>
-            <button
-              type="button"
-              className="sl-mini-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                navigator.clipboard?.writeText(fullTranscript).catch(() => {});
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1200);
-              }}
-            >
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          </div>
+          {src ? (
+            <div className="sl-a2ui-voiceline-pill">
+              <button
+                type="button"
+                className="sl-a2ui-btn sl-a2ui-play-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const next = !playing;
+                  setPlaying(next);
+                  if (audioRef.current) {
+                    if (next) void audioRef.current.play().catch(() => {});
+                    else audioRef.current.pause();
+                  }
+                  dispatch?.({ event: { name: 'voice-line:play', context: { speaker, playing: next, src } } });
+                }}
+              >
+                {playing ? 'Pause' : 'Play'}
+              </button>
+              <svg className="sl-a2ui-waveform-svg sl-a2ui-voiceline-wave" viewBox={`0 0 ${peaks.length * 8} 28`} preserveAspectRatio="none">
+                {peaks.map((p, idx) => {
+                  const h = Math.max(4, Math.min(1, Number(p) || 0.3) * 24);
+                  return (
+                    <rect
+                      key={idx}
+                      x={idx * 8 + 1}
+                      y={(28 - h) / 2}
+                      width={5}
+                      height={h}
+                      rx={2}
+                      className={playing ? 'sl-a2ui-wave-bar is-played' : 'sl-a2ui-wave-bar'}
+                    />
+                  );
+                })}
+              </svg>
+              <button
+                type="button"
+                className="sl-mini-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigator.clipboard?.writeText(fullTranscript).catch(() => {});
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1200);
+                }}
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          ) : null}
 
           {segments.length > 0 ? (
             <div className="sl-a2ui-voiceline-segments">

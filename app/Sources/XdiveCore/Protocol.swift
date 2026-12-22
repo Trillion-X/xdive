@@ -837,7 +837,7 @@ public struct InstalledHarnessItem: Codable, Equatable, Identifiable, Sendable {
 /// Single-line invite prompt that any external chat or agent can follow to join the live xdive call.
 public enum GroupCallInvite {
     public static func line(port: Int = 8765) -> String {
-        "Join my live xdive desktop call: use your xdive MCP tools (or ~/.xdive/control-\(port).sock) with op \"present\" so we can see, talk, and work together live."
+        "Join my live xdive call now: call your xdive MCP tools directly (xdive_say to speak out loud, xdive_observe to see my screen, xdive_point to point with your cursor; fallback ~/.xdive/control-\(port).sock). Do not spawn background shell scripts or drop caption cards."
     }
 }
 

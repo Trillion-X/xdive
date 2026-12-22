@@ -996,6 +996,57 @@ pub fn dispatch_op(
                     .voice_runtime()
                     .fast_reply()
                     .speak_kokoro(text, resolved_voice.as_deref(), synthesize_only);
+            if ok && !synthesize_only {
+                let speaker_id = req
+                    .get("actor_id")
+                    .or_else(|| req.get("speaker_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or(client)
+                    .unwrap_or("");
+                let speaker_name = req
+                    .get("speaker")
+                    .or_else(|| req.get("speaker_name"))
+                    .or_else(|| req.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| {
+                        if speaker_id.is_empty() || speaker_id == "client" {
+                            "Peer".to_string()
+                        } else {
+                            speaker_id.to_string()
+                        }
+                    });
+                let msg_id = format!(
+                    "say:{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                );
+                let ev = json!({
+                    "id": msg_id,
+                    "mine": false,
+                    "actor_id": speaker_id,
+                    "speaker_id": speaker_id,
+                    "speaker_name": speaker_name,
+                    "text": text,
+                    "modality": "voice",
+                    "partial": false,
+                });
+                state.broadcast_ws(&json!({ "type": "desk:event", "event": ev }));
+                state.broadcast_ws(&json!({
+                    "type": "room:toast",
+                    "id": msg_id,
+                    "speaker_id": speaker_id,
+                    "speaker_name": speaker_name,
+                    "text": text,
+                    "modality": "voice",
+                }));
+            }
             Ok(json!({
                 "ok": ok,
                 "spoken": ok,

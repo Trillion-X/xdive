@@ -794,6 +794,7 @@ final class AppState: ObservableObject {
 
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
+    var onPeerMessageToast: ((String, String, String?, String) -> Void)?
 
     /// Per-turn user/assistant bubble state so streaming voice partials and `say` clauses
     /// update ONE room transcript bubble in-place and ALWAYS stay `[user, assistant]`.
@@ -2458,6 +2459,19 @@ final class AppState: ObservableObject {
                 peerDispatchError = "No peers in room · click + to add a peer"
             }
 
+        case "room:toast":
+            let text = (payload["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !text.isEmpty else { return }
+            let speakerId = (payload["speaker_id"] as? String) ?? ""
+            let rawName = (payload["speaker_name"] as? String) ?? ""
+            let matchedActor = actors.first {
+                (!speakerId.isEmpty && ($0.id == speakerId || $0.id.lowercased() == speakerId.lowercased()))
+                    || (!rawName.isEmpty && $0.name.lowercased() == rawName.lowercased())
+            }
+            let displayName = matchedActor?.name ?? (rawName.isEmpty ? "Peer" : rawName)
+            let provider = matchedActor?.provider
+            onPeerMessageToast?(speakerId, displayName, provider, text)
+
         case "desk:event":
             let ev = (payload["event"] as? [String: Any]) ?? payload
             guard let text = ev["text"] as? String else { return }
@@ -2498,6 +2512,13 @@ final class AppState: ObservableObject {
             if !mine && !partial {
                 turnEmittedAssistantOutput = true
                 triggerCoordinatorReplySound(for: text, now: now)
+                let resolvedId = speakerId ?? (ev["actor_id"] as? String) ?? ""
+                let matchedActor = actors.first {
+                    (!resolvedId.isEmpty && $0.id.lowercased() == resolvedId.lowercased())
+                        || (speakerName != nil && $0.name.lowercased() == speakerName!.lowercased())
+                }
+                let displayName = matchedActor?.name ?? speakerName ?? "Peer"
+                onPeerMessageToast?(resolvedId, displayName, matchedActor?.provider, text)
             }
 
         default:

@@ -925,32 +925,53 @@ struct PopoverView: View {
                     }
                 }
 
-            Button(action: copyInviteAndAttach) {
-                HStack(spacing: 3.5) {
-                    Image(systemName: inviteCopied ? "checkmark" : "plus")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Text(inviteCopied ? "Copied" : "Invite")
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+            if shotStatic {
+                Button(action: copyInviteAndAttach) {
+                    inviteHeaderLabel
                 }
-                .foregroundStyle(inviteCopied ? P.landed : (inviteHovered ? P.ink : P.ink2))
-                .padding(.horizontal, 7)
-                .frame(height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                        .fill(inviteCopied ? P.landedSoft : (inviteHovered ? P.glassHover : Color.clear))
+                .buttonStyle(TactilePressStyle())
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite someone to your screen")
+            } else {
+                Menu {
+                    Button {
+                        Task { @MainActor in
+                            if !state.surfaceShare.isSharing {
+                                _ = await state.surfaceShare.startSharing()
+                            }
+                            if let link = state.surfaceShare.shareLink, !link.isEmpty {
+                                let pb = NSPasteboard.general
+                                pb.clearContents()
+                                pb.setString(link, forType: .string)
+                                withAnimation(Theme.Motion.snappy) { inviteCopied = true }
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .milliseconds(1500))
+                                    withAnimation(Theme.Motion.snappy) { inviteCopied = false }
+                                }
+                                showShareQRPopover = true
+                            }
+                        }
+                    } label: {
+                        Label("Share screen link & QR (Friend / Phone)", systemImage: "qrcode")
+                    }
+
+                    Button {
+                        copyInviteAndAttach()
+                    } label: {
+                        Label("Copy AI invite (T3 / Claude / Codex)", systemImage: "sparkles")
+                    }
+                } label: {
+                    inviteHeaderLabel
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: true, vertical: false)
+                .onHover { inviteHovered = $0 }
+                .xdiveTooltip(
+                    "Share screen link or invite an AI",
+                    visibleTriggerLabel: inviteCopied ? "Copied" : "Invite"
                 )
-                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+                .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite someone to your screen")
             }
-            .buttonStyle(TactilePressStyle())
-            .fixedSize(horizontal: true, vertical: false)
-            .onHover { inviteHovered = $0 }
-            .xdiveTooltip(
-                "Invite someone to your screen",
-                visibleTriggerLabel: inviteCopied ? "Copied" : "Invite"
-            )
-            .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite someone to your screen")
 
             HStack(spacing: 1) {
                 if !showProblem {
@@ -1171,6 +1192,87 @@ struct PopoverView: View {
         }
     }
 
+    private var inviteHeaderLabel: some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: inviteCopied ? "checkmark" : "plus")
+                .font(.system(size: 9.5, weight: .semibold))
+            Text(inviteCopied ? "Copied" : "Invite")
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .foregroundStyle(inviteCopied ? P.landed : (inviteHovered ? P.ink : P.ink2))
+        .padding(.horizontal, 7)
+        .frame(height: 24)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                .fill(inviteCopied ? P.landedSoft : (inviteHovered ? P.glassHover : Color.clear))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var roomMessagesFeedSection: some View {
+        let recent = Array(state.coordinatorMessages.suffix(12))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Room messages")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                Spacer(minLength: 4)
+                Button {
+                    withAnimation(Theme.Motion.snappy) {
+                        coordinatorChatExpanded = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(P.ink3)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.plain)
+            }
+            if recent.isEmpty {
+                Text("Messages from you and peers in this room appear here.")
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(P.ink3)
+                    .padding(.vertical, 4)
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(recent) { msg in
+                            let isMine = msg.isUser
+                            let rawSender = (msg.speakerName?.isEmpty == false ? msg.speakerName! : msg.senderName)
+                            let sender = isMine
+                                ? "You"
+                                : ActiveActors.shortName(for: rawSender.isEmpty ? "Peer" : rawSender)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sender)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(isMine ? P.canopy : P.ink2)
+                                Text(msg.text)
+                                    .font(.system(size: 11.5, weight: .regular))
+                                    .foregroundStyle(P.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
+                                    .fill(isMine ? P.canopy.opacity(colorScheme == .dark ? 0.14 : 0.08) : P.glassWell)
+                            )
+                        }
+                    }
+                }
+                .frame(maxHeight: 150)
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassControlFace(elevated: false, cornerRadius: PopoverRoomMetrics.cardRadius)
+    }
+
     @ViewBuilder
     private var addPeerLauncherPanel: some View {
         AddPeerLauncherView(
@@ -1231,6 +1333,30 @@ struct PopoverView: View {
 
                     Spacer(minLength: 6)
 
+                    if !state.coordinatorMessages.isEmpty || coordinatorChatExpanded {
+                        Button {
+                            withAnimation(Theme.Motion.snappy) {
+                                coordinatorChatExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                if !state.coordinatorMessages.isEmpty {
+                                    Text("\(min(state.coordinatorMessages.count, 99))")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                            }
+                            .foregroundStyle(coordinatorChatExpanded ? P.canopy : P.ink2)
+                            .padding(.horizontal, 6)
+                            .frame(height: 20)
+                            .glassControlFace(elevated: coordinatorChatExpanded, cornerRadius: Theme.Radius.chip)
+                        }
+                        .buttonStyle(TactilePressStyle())
+                        .accessibilityLabel(coordinatorChatExpanded ? "Hide room messages" : "Show room messages")
+                        .xdiveTooltip("Room messages")
+                    }
+
                     Button {
                         clearTargets()
                     } label: {
@@ -1248,6 +1374,10 @@ struct PopoverView: View {
 
                 if showAddPeerLauncher {
                     addPeerLauncherPanel
+                }
+
+                if coordinatorChatExpanded {
+                    roomMessagesFeedSection
                 }
 
                 if visible.count <= 4 && !hasActivity {

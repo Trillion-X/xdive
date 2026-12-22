@@ -306,6 +306,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
         }
+        state.onPeerMessageToast = { [weak self] speakerID, speakerName, provider, text in
+            Task { @MainActor in
+                RoomMessageToastController.shared.onReply = { [weak self] _ in
+                    self?.openCommandBoxAction()
+                }
+                RoomMessageToastController.shared.show(
+                    id: UUID().uuidString,
+                    speakerID: speakerID,
+                    speakerName: speakerName,
+                    provider: provider,
+                    text: text
+                )
+            }
+        }
         state.onChromeTrigger = { [weak self] op, _ in
             self?.handleChromeTrigger(op)
         }

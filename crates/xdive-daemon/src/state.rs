@@ -3107,8 +3107,21 @@ impl DaemonState {
                 }
             }
             providers.insert(prov);
-            if row.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let is_on_call = row.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false);
+            let is_speaking = row.get("speaking").and_then(|v| v.as_bool()).unwrap_or(false);
+            let is_idle_status = row
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(|s| s.eq_ignore_ascii_case("idle"))
+                .unwrap_or(false);
+            if is_on_call {
                 on_call_count += 1;
+            }
+            let mut row = row;
+            if !is_on_call && !is_speaking && is_idle_status {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("is_idle_zombie".to_string(), Value::Bool(true));
+                }
             }
             seen_ids.insert(id);
             actors.push(row);
@@ -3904,6 +3917,15 @@ impl DaemonState {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
             for a in arr {
+                let is_zombie = a
+                    .get("is_idle_zombie")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let is_live = a.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false)
+                    || a.get("speaking").and_then(|v| v.as_bool()).unwrap_or(false);
+                if is_zombie || !is_live {
+                    continue;
+                }
                 let rid = a
                     .get("room_id")
                     .and_then(|v| v.as_str())
@@ -7771,12 +7793,49 @@ impl DaemonState {
                 "segments": [{"start": 0, "end": duration_s, "text": clean_text}],
             },
         });
-        {
-            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-            guard.placed_items.push(item.clone());
+        let deaf_captions_enabled = self
+            .screen_safety_store()
+            .read()
+            .map(|s| {
+                s.deaf_captions
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        let place_on_board = body
+            .get("place_on_board")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(deaf_captions_enabled);
+
+        if place_on_board {
+            {
+                let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+                guard.placed_items.push(item.clone());
+            }
+            self.broadcast_ws(&json!({ "type": "item:put", "item": item }));
         }
-        self.broadcast_ws(&json!({ "type": "item:put", "item": item }));
         self.broadcast_ws(&json!({ "type": "caption:added", "item": item }));
+        let ev = json!({
+            "id": item_id,
+            "mine": false,
+            "actor_id": sid,
+            "speaker_id": sid,
+            "speaker_name": display,
+            "text": clean_text,
+            "modality": "voice",
+            "partial": false,
+            "timestamp": ts,
+        });
+        self.broadcast_ws(&json!({ "type": "desk:event", "event": ev }));
+        self.broadcast_ws(&json!({
+            "type": "room:toast",
+            "id": item_id,
+            "speaker_id": sid,
+            "speaker_name": display,
+            "text": clean_text,
+            "modality": "voice",
+        }));
         Ok(json!({
             "ok": true,
             "item": item,
