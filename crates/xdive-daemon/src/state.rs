@@ -3277,11 +3277,19 @@ impl DaemonState {
         };
 
         // 1. Streaming / realtime voice engine descriptors from voice-engines.json
-        if let Some(doc) = self.load_data_file_from_roots(&[
-            "tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
-            "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
-            "talk-to-my-ais-by-voice/read-data/voice-engines.json",
-        ]) {
+        if let Some(doc) = self
+            .load_data_file_from_roots(&[
+                "tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
+                "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
+                "talk-to-my-ais-by-voice/read-data/voice-engines.json",
+            ])
+            .or_else(|| {
+                serde_json::from_str::<Value>(include_str!(
+                    "../../../tools/talk-to-my-ais-by-voice/read-data/voice-engines.json"
+                ))
+                .ok()
+            })
+        {
             let group_kind = doc
                 .get("harness_kind")
                 .and_then(|v| v.as_str())
@@ -3350,11 +3358,19 @@ impl DaemonState {
         }
 
         // 2. Turn / CLI / protocol harness descriptors from agent-harnesses.json
-        if let Some(doc) = self.load_data_file_from_roots(&[
-            "tools/route-model-calls/read-data/agent-harnesses.json",
-            "Contents/Resources/brain/tools/route-model-calls/read-data/agent-harnesses.json",
-            "route-model-calls/read-data/agent-harnesses.json",
-        ]) {
+        if let Some(doc) = self
+            .load_data_file_from_roots(&[
+                "tools/route-model-calls/read-data/agent-harnesses.json",
+                "Contents/Resources/brain/tools/route-model-calls/read-data/agent-harnesses.json",
+                "route-model-calls/read-data/agent-harnesses.json",
+            ])
+            .or_else(|| {
+                serde_json::from_str::<Value>(include_str!(
+                    "../../../tools/route-model-calls/read-data/agent-harnesses.json"
+                ))
+                .ok()
+            })
+        {
             let group_kind = doc
                 .get("harness_kind")
                 .and_then(|v| v.as_str())

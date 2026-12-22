@@ -20,7 +20,7 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_POLICIES,
@@ -33,8 +33,16 @@ import { resolveRoomIceCredentials } from './turn_credentials.mjs';
 
 const VIEWER_HTML_PATH = new URL('../show/viewer.html', import.meta.url);
 const VIEWER_JS_PATH = new URL('../show/viewer.js', import.meta.url);
+const SCREEN_LAYER_JS_BUILT_PATH = new URL('../../screens/show/built/screen-layer-host.js', import.meta.url);
+const SCREEN_LAYER_JS_LOCAL_PATH = new URL('../show/screen-layer-host.js', import.meta.url);
+const SCREEN_LAYER_CSS_BUILT_PATH = new URL('../../screens/show/built/screen-layer-host.css', import.meta.url);
+const SCREEN_LAYER_CSS_LOCAL_PATH = new URL('../show/screen-layer-host.css', import.meta.url);
 const E2EE_JS_PATH = new URL('./e2ee_crypto.mjs', import.meta.url);
 const SFRAME_WORKER_PATH = new URL('./sframe_worker.mjs', import.meta.url);
+
+function readWithFallback(primaryUrl, fallbackUrl) {
+  return readFileSync(existsSync(primaryUrl) ? primaryUrl : fallbackUrl, 'utf8');
+}
 
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
@@ -140,6 +148,15 @@ function sendJs(res, jsText) {
   res.end(jsText);
 }
 
+function sendCss(res, cssText) {
+  res.writeHead(200, {
+    ...BASE_SECURITY_HEADERS,
+    'content-type': 'text/css; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(cssText);
+}
+
 /**
  * Extract capability token ONLY from Authorization: Bearer header (or JSON body fallback).
  * Query-string tokens (`?token=`) are explicitly forbidden (Gate H4).
@@ -164,6 +181,8 @@ export function createSignalServer({
   onRequestLog = null,
   viewerHtmlProvider = () => readFileSync(VIEWER_HTML_PATH, 'utf8'),
   viewerJsProvider = () => readFileSync(VIEWER_JS_PATH, 'utf8'),
+  screenLayerJsProvider = () => readWithFallback(SCREEN_LAYER_JS_BUILT_PATH, SCREEN_LAYER_JS_LOCAL_PATH),
+  screenLayerCssProvider = () => readWithFallback(SCREEN_LAYER_CSS_BUILT_PATH, SCREEN_LAYER_CSS_LOCAL_PATH),
   e2eeJsProvider = () => readFileSync(E2EE_JS_PATH, 'utf8'),
   sframeWorkerProvider = () => readFileSync(SFRAME_WORKER_PATH, 'utf8'),
 } = {}) {
@@ -363,9 +382,19 @@ export function createSignalServer({
         return;
       }
 
-      // Static JS assets served with strict `script-src 'self'` CSP
+      // Static assets served with strict `script-src 'self'` CSP
       if (req.method === 'GET' && path === '/assets/viewer.js') {
         sendJs(res, viewerJsProvider());
+        logFinish(200);
+        return;
+      }
+      if (req.method === 'GET' && path === '/assets/screen-layer-host.js') {
+        sendJs(res, screenLayerJsProvider());
+        logFinish(200);
+        return;
+      }
+      if (req.method === 'GET' && path === '/assets/screen-layer-host.css') {
+        sendCss(res, screenLayerCssProvider());
         logFinish(200);
         return;
       }
