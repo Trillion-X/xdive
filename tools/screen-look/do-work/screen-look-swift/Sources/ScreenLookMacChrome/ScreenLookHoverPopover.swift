@@ -515,13 +515,16 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
             isPointerInsideActivePanel = false
             registrations[previousID]?.onDismiss()
         }
+        let alreadyActive = (previousID == id)
         activeID = id
         if pin {
             pinnedID = id
         } else if pinnedID != id {
             pinnedID = nil
         }
-        registrations[id]?.onPresent()
+        if !alreadyActive {
+            registrations[id]?.onPresent()
+        }
     }
 
     private func scheduleDismiss(for id: String) {
@@ -949,6 +952,13 @@ private final class ScreenLookHoverAnchorNSView: NSView {
         }
     }
 
+    override func layout() {
+        super.layout()
+        if let rect = currentScreenRect() {
+            onScreenRectResolved?(rect)
+        }
+    }
+
     func currentScreenRect() -> CGRect? {
         guard let window, bounds.width > 0, bounds.height > 0 else { return nil }
         let inWindow = convert(bounds, to: nil)
@@ -968,6 +978,7 @@ private final class ScreenLookHoverAnchorNSView: NSView {
 }
 
 private struct ScreenLookHoverAnchorRepresentable: NSViewRepresentable {
+    let onAttach: (ScreenLookHoverAnchorNSView) -> Void
     let onMouseEntered: (CGRect) -> Void
     let onMouseExited: (CGPoint) -> Void
     let onScreenRectResolved: (CGRect) -> Void
@@ -977,6 +988,7 @@ private struct ScreenLookHoverAnchorRepresentable: NSViewRepresentable {
         view.onMouseEntered = onMouseEntered
         view.onMouseExited = onMouseExited
         view.onScreenRectResolved = onScreenRectResolved
+        onAttach(view)
         return view
     }
 
@@ -984,15 +996,34 @@ private struct ScreenLookHoverAnchorRepresentable: NSViewRepresentable {
         nsView.onMouseEntered = onMouseEntered
         nsView.onMouseExited = onMouseExited
         nsView.onScreenRectResolved = onScreenRectResolved
+        onAttach(nsView)
     }
 }
 
 @MainActor
 private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
     private var panel: ScreenLookHoverPopoverPanel?
+    weak var anchorView: ScreenLookHoverAnchorNSView?
     private var lastTriggerRect: CGRect = .zero
     private var lastExternalPinMutationTime: CFAbsoluteTime = 0
     private var latestContentBuilder: () -> AnyView = { AnyView(EmptyView()) }
+
+    func attachAnchorView(_ view: ScreenLookHoverAnchorNSView) {
+        anchorView = view
+        if let rect = view.currentScreenRect(), !rect.isEmpty {
+            lastTriggerRect = rect
+            panel?.triggerScreenRect = rect
+        }
+    }
+
+    func resolvedTriggerRect() -> CGRect {
+        if let rect = anchorView?.currentScreenRect(), !rect.isEmpty {
+            lastTriggerRect = rect
+            panel?.triggerScreenRect = rect
+            return rect
+        }
+        return lastTriggerRect
+    }
 
     func setLatestContent<Content: View>(_ content: @escaping () -> Content) {
         latestContentBuilder = { AnyView(content()) }
@@ -1029,7 +1060,12 @@ private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
         group: ScreenLookHoverPopoverGroup,
         arrowEdge: PopoverArrowEdge
     ) {
-        guard !lastTriggerRect.isEmpty else { return }
+        let rect = resolvedTriggerRect()
+        guard !rect.isEmpty else {
+            // Do not leave `group.activeID` / `group.pinnedID` wedged when anchor has no layout yet.
+            group.dismiss(id: id, recordWarmTimestamp: false)
+            return
+        }
         let targetPanel = panel ?? ScreenLookHoverPopoverPanel()
         panel = targetPanel
         targetPanel.leaveGraceMs = group.leaveGraceMs
@@ -1045,7 +1081,7 @@ private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
         }
         let builder = latestContentBuilder
         targetPanel.present(
-            anchoredTo: lastTriggerRect,
+            anchoredTo: rect,
             preferredArrowEdge: arrowEdge,
             content: builder
         )
@@ -1062,15 +1098,20 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
     let arrowEdge: PopoverArrowEdge
     let isClickPinned: Binding<Bool>?
     let enabled: Bool
+    let handlesTap: Bool
     let popoverContent: () -> PopoverContent
 
     @StateObject private var controller = ScreenLookHoverPopoverInstanceController()
 
     func body(content: Content) -> some View {
-        content
+        let base = content
+            .contentShape(Rectangle())
             .background {
                 if enabled {
                     ScreenLookHoverAnchorRepresentable(
+                        onAttach: { view in
+                            controller.attachAnchorView(view)
+                        },
                         onMouseEntered: { rect in
                             controller.updateTriggerRect(rect)
                             controller.setLatestContent(popoverContent)
@@ -1087,15 +1128,35 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
                     )
                 }
             }
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    if isClickPinned != nil && controller.shouldSuppressTapToggleAfterExternalPinMutation {
-                        return
-                    }
+            .onHover { hovering in
+                guard enabled else { return }
+                if hovering {
+                    _ = controller.resolvedTriggerRect()
                     controller.setLatestContent(popoverContent)
-                    group.toggleClickPin(id: id)
+                    group.beginHover(id: id)
+                } else {
+                    controller.recordTriggerExit(at: NSEvent.mouseLocation)
+                    group.endHover(id: id)
                 }
-            )
+            }
+
+        Group {
+            if handlesTap {
+                base.simultaneousGesture(
+                    TapGesture().onEnded {
+                        guard enabled else { return }
+                        if isClickPinned != nil && controller.shouldSuppressTapToggleAfterExternalPinMutation {
+                            return
+                        }
+                        _ = controller.resolvedTriggerRect()
+                        controller.setLatestContent(popoverContent)
+                        group.toggleClickPin(id: id)
+                    }
+                )
+            } else {
+                base
+            }
+        }
             .accessibilityAction {
                 controller.setLatestContent(popoverContent)
                 group.toggleClickPin(id: id)
@@ -1110,6 +1171,11 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
             .onDisappear {
                 controller.dismiss()
                 group.unregister(id: id)
+            }
+            .onChange(of: group.activeID) { _, newActive in
+                if newActive == id {
+                    controller.setLatestContent(popoverContent)
+                }
             }
             .onChange(of: group.pinnedID) { _, newPinned in
                 guard let binding = isClickPinned else { return }
@@ -1130,6 +1196,7 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
         group.register(
             id: id,
             onPresent: {
+                controller.setLatestContent(popoverContent)
                 controller.present(
                     id: id,
                     group: group,
@@ -1156,6 +1223,7 @@ public extension View {
         arrowEdge: PopoverArrowEdge = .top,
         isClickPinned: Binding<Bool>? = nil,
         enabled: Bool = true,
+        handlesTap: Bool = true,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         modifier(
@@ -1165,6 +1233,7 @@ public extension View {
                 arrowEdge: arrowEdge,
                 isClickPinned: isClickPinned,
                 enabled: enabled,
+                handlesTap: handlesTap,
                 popoverContent: content
             )
         )

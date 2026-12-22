@@ -2145,13 +2145,13 @@ final class AppState: ObservableObject {
             self.stopDaemonActivityWebSocket()
             if lost { self.triggerSoundCue(.agentError) }
             self.failPending(why)
-            if self.live { self.endLive(notify: false) }
+            if self.live || self.voiceCaptureMode == .liveDuplex { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            if !l.on && (self.live || self.voiceCaptureMode == .liveDuplex) { self.endLive(notify: false) }
         }
         s.events.liveTranscript = { [weak self, weak s] t in
             guard let self, let s, self.session === s else { return }
@@ -3780,15 +3780,13 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if !on {
             wantsLive = false
-            if live { endLive(notify: true) }
+            endLive(notify: true)
             if handsFree {
                 setHandsFree(false)
             } else if listening && voiceCaptureMode != .turnDictate {
                 stopListening()
             }
-            if voiceCaptureMode == .liveDuplex {
-                voiceCaptureMode = .idle
-            }
+            voiceCaptureMode = .idle
             return
         }
         if voiceCaptureMode == .turnDictate {
@@ -4049,15 +4047,20 @@ final class AppState: ObservableObject {
     }
 
     func endLive(notify: Bool) {
-        guard live else { return }
+        let wasLive = live || voiceCaptureMode == .liveDuplex
         live = false
         if voiceCaptureMode == .liveDuplex {
             voiceCaptureMode = .idle
         }
+        liveVoicePartialText = ""
+        guard wasLive else { return }
         liveDetail = nil
         mic.stop()
         endAudioCapture()
-        if notify { session?.stopLive() }
+        if notify {
+            sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("idle")]))
+            session?.stopLive()
+        }
         overlay.model.setMicLevel(0)
         overlay.model.setMicBands([])
         overlay.model.set(state: .idle)

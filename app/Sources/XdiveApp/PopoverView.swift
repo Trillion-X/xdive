@@ -462,7 +462,6 @@ struct PopoverView: View {
     @ViewState private var targetedActorIDs: [String] = []
     @ViewState private var savedTurnTargets: [String]? = nil
     @ViewState private var selectedKindFilter: String? = nil
-    @ViewState private var dormantDrawerExpanded: Bool = false
     @ViewState private var liveBurstExpanded: Bool = false
     @ViewState private var stepsHovered = false
     @ViewState private var showAddPeerLauncher: Bool
@@ -891,14 +890,14 @@ struct PopoverView: View {
                     .accessibilityHidden(true)
             }
         }
-        .overlay(alignment: .top) {
+        .background(alignment: .top) {
             if !shotStatic && onHeaderDragChanged != nil {
                 ScreenLookPopoverDragHandle(
                     isFloating: isFloating,
                     onDragChanged: onHeaderDragChanged,
                     onDragEnded: onHeaderDragEnded
                 )
-                .frame(width: width, height: activeArrowHeight + 16)
+                .frame(width: width, height: activeArrowHeight + 8)
             }
         }
 
@@ -1335,95 +1334,123 @@ struct PopoverView: View {
                 }
 
             HStack(spacing: 4) {
-                // Invite (unified hover-popover)
-                inviteHeaderLabel(active: inviteActive)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .onHover { hovering in
-                        inviteHovered = hovering
-                        if hovering && !shotStatic && !state.surfaceShare.isSharing {
-                            Task { @MainActor in
-                                _ = await state.surfaceShare.startSharing()
-                            }
+                // Invite (unified hover + direct-click popover)
+                Button {
+                    if !shotStatic && !state.surfaceShare.isSharing {
+                        Task { @MainActor in
+                            _ = await state.surfaceShare.startSharing()
                         }
                     }
-                    .screenLookHoverPopover(id: "invite", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic) {
-                        inviteHoverPopoverContent
+                    hoverPopoverGroup.toggleClickPin(id: "invite")
+                } label: {
+                    inviteHeaderLabel(active: inviteActive)
+                }
+                .buttonStyle(TactilePressStyle())
+                .fixedSize(horizontal: true, vertical: false)
+                .onHover { hovering in
+                    inviteHovered = hovering
+                    if hovering && !shotStatic && !state.surfaceShare.isSharing {
+                        Task { @MainActor in
+                            _ = await state.surfaceShare.startSharing()
+                        }
                     }
-                    .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
+                }
+                .screenLookHoverPopover(id: "invite", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                    inviteHoverPopoverContent
+                }
+                .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
 
-                // Hand / Screen access (unified hover-popover)
+                // Hand / Screen access (unified hover + direct-click popover)
                 if !showProblem {
-                    Image(systemName: partyDesc.symbol)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(handHovered || handActive ? P.ink : partyTint)
-                        .frame(width: 28, height: 28)
-                        .glassControlFace(elevated: handActive, hovered: handHovered, cornerRadius: Theme.Radius.button)
-                        .onHover { handHovered = $0 }
-                        .screenLookHoverPopover(id: "hand", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic) {
-                            PartyPresenceHoverContent(controller: state.partyPresence) {
-                                hoverPopoverGroup.dismiss(id: "hand")
-                            }
+                    Button {
+                        hoverPopoverGroup.toggleClickPin(id: "hand")
+                    } label: {
+                        Image(systemName: partyDesc.symbol)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(handHovered || handActive ? P.ink : partyTint)
+                            .frame(width: 28, height: 28)
+                            .glassControlFace(elevated: handActive, hovered: handHovered, cornerRadius: Theme.Radius.button)
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .onHover { handHovered = $0 }
+                    .screenLookHoverPopover(id: "hand", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                        PartyPresenceHoverContent(controller: state.partyPresence) {
+                            hoverPopoverGroup.dismiss(id: "hand")
                         }
-                        .accessibilityLabel("Screen access: \(partyDesc.plainLabel)")
+                    }
+                    .accessibilityLabel("Screen access: \(partyDesc.plainLabel)")
                 }
 
-                // Drops inbox (unified hover-popover)
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "tray")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(state.unreadDropsCount > 0 ? P.canopy : (dropsHovered || dropsActive ? P.ink : P.ink2))
-                        .frame(width: 28, height: 28)
-                        .glassControlFace(elevated: dropsActive, hovered: dropsHovered, cornerRadius: Theme.Radius.button)
-                    if state.unreadDropsCount > 0 {
-                        Text("\(min(state.unreadDropsCount, 99))")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 3.5)
-                            .frame(minWidth: 13, minHeight: 13)
-                            .background(Capsule().fill(P.canopy))
-                            .offset(x: 2, y: -1)
+                // Drops inbox (unified hover + direct-click popover)
+                Button {
+                    if !shotStatic {
+                        Task { _ = await state.refreshDropsInbox() }
+                    }
+                    hoverPopoverGroup.toggleClickPin(id: "drops")
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(state.unreadDropsCount > 0 ? P.canopy : (dropsHovered || dropsActive ? P.ink : P.ink2))
+                            .frame(width: 28, height: 28)
+                            .glassControlFace(elevated: dropsActive, hovered: dropsHovered, cornerRadius: Theme.Radius.button)
+                        if state.unreadDropsCount > 0 {
+                            Text("\(min(state.unreadDropsCount, 99))")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 3.5)
+                                .frame(minWidth: 13, minHeight: 13)
+                                .background(Capsule().fill(P.canopy))
+                                .offset(x: 2, y: -1)
+                        }
                     }
                 }
+                .buttonStyle(TactilePressStyle(isIcon: true))
                 .onHover { hovering in
                     dropsHovered = hovering
                     if hovering && !shotStatic {
                         Task { _ = await state.refreshDropsInbox() }
                     }
                 }
-                .screenLookHoverPopover(id: "drops", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic) {
+                .screenLookHoverPopover(id: "drops", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
                     dropsInboxPopoverView
                 }
                 .accessibilityLabel(state.unreadDropsCount > 0 ? "Drops inbox, \(state.unreadDropsCount) unread" : "Drops inbox")
 
-                // Sound mixer + per-peer mute toggles (unified hover-popover)
-                Image(systemName: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(allOutputMuted ? P.cutaway : (soundActive || speakerMixerHovered ? P.ink : P.ink2))
-                    .frame(width: 28, height: 28)
-                    .glassControlFace(elevated: soundActive || allOutputMuted, hovered: speakerMixerHovered, cornerRadius: Theme.Radius.button)
-                    .onHover { speakerMixerHovered = $0 }
-                    .screenLookHoverPopover(id: "sound", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic) {
-                        ScreenLookAudioMixerPanel(
-                            voiceMuted: $state.voiceMuted,
-                            voiceVolume: $state.voiceVolume,
-                            sfxMuted: sfxMutedBinding,
-                            sfxVolume: $soundEngine.volume,
-                            isSpeakingNow: speakingActor != nil,
-                            onSkipCurrentReply: { state.stopSpeakingNow() },
-                            peers: liveAgents.visible,
-                            mutedActorIDs: state.mutedActorIDs,
-                            onTogglePeerMute: { peerID in
-                                if let peer = state.actors.first(where: { $0.id == peerID }) {
-                                    state.toggleMute(for: peer)
-                                }
-                            },
-                            onInteractingChanged: { interacting in
-                                hoverPopoverGroup.isInteracting = interacting
+                // Sound mixer + per-peer mute toggles (unified hover + direct-click popover)
+                Button {
+                    hoverPopoverGroup.toggleClickPin(id: "sound")
+                } label: {
+                    Image(systemName: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(allOutputMuted ? P.cutaway : (soundActive || speakerMixerHovered ? P.ink : P.ink2))
+                        .frame(width: 28, height: 28)
+                        .glassControlFace(elevated: soundActive || allOutputMuted, hovered: speakerMixerHovered, cornerRadius: Theme.Radius.button)
+                }
+                .buttonStyle(TactilePressStyle(isIcon: true))
+                .onHover { speakerMixerHovered = $0 }
+                .screenLookHoverPopover(id: "sound", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                    ScreenLookAudioMixerPanel(
+                        voiceMuted: $state.voiceMuted,
+                        voiceVolume: $state.voiceVolume,
+                        sfxMuted: sfxMutedBinding,
+                        sfxVolume: $soundEngine.volume,
+                        isSpeakingNow: speakingActor != nil,
+                        onSkipCurrentReply: { state.stopSpeakingNow() },
+                        peers: liveAgents.visible,
+                        mutedActorIDs: state.mutedActorIDs,
+                        onTogglePeerMute: { peerID in
+                            if let peer = state.actors.first(where: { $0.id == peerID }) {
+                                state.toggleMute(for: peer)
                             }
-                        )
-                        .frame(width: 276)
-                    }
-                    .accessibilityLabel("Adjust AI voice, sound effects, and peer mutes")
+                        },
+                        onInteractingChanged: { interacting in
+                            hoverPopoverGroup.isInteracting = interacting
+                        }
+                    )
+                    .frame(width: 276)
+                }
+                .accessibilityLabel("Adjust AI voice, sound effects, and peer mutes")
 
                 // Mic Mute appears ONLY during active liveDuplex
                 if state.voiceCaptureMode == .liveDuplex {
@@ -1909,20 +1936,25 @@ struct PopoverView: View {
             return RoomKindFilter.displayLabel(for: selectedKindFilter, catalog: state.peerCatalog)
         }()
 
-        HStack(spacing: 3.5) {
-            Text(labelText)
-                .font(.system(size: 10.5, weight: selectedKindFilter == nil ? .medium : .semibold))
-                .foregroundStyle(selectedKindFilter == nil ? (filterHovered || active ? P.ink : P.ink2) : P.canopy)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(selectedKindFilter == nil ? P.ink3 : P.canopy)
+        Button {
+            hoverPopoverGroup.toggleClickPin(id: "filter")
+        } label: {
+            HStack(spacing: 3.5) {
+                Text(labelText)
+                    .font(.system(size: 10.5, weight: selectedKindFilter == nil ? .medium : .semibold))
+                    .foregroundStyle(selectedKindFilter == nil ? (filterHovered || active ? P.ink : P.ink2) : P.canopy)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(selectedKindFilter == nil ? P.ink3 : P.canopy)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 24)
+            .glassControlFace(elevated: active || selectedKindFilter != nil, hovered: filterHovered, cornerRadius: Theme.Radius.chip)
         }
-        .padding(.horizontal, 7)
-        .frame(height: 24)
-        .glassControlFace(elevated: active || selectedKindFilter != nil, hovered: filterHovered, cornerRadius: Theme.Radius.chip)
+        .buttonStyle(TactilePressStyle())
         .onHover { filterHovered = $0 }
-        .screenLookHoverPopover(id: "filter", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic) {
+        .screenLookHoverPopover(id: "filter", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Filter by how they work")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -2073,8 +2105,7 @@ struct PopoverView: View {
     private var equalPeerRoomMiddleContent: some View {
         let filtered = RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter)
         let visible = RoomKindFilter.orderedForVoiceMode(filtered, mode: state.voiceCaptureMode)
-        let dormant = liveAgents.dormantDrawer
-        let avatarKeys = Self.distinctAvatarKeys(for: dormantDrawerExpanded ? (visible + dormant) : visible)
+        let avatarKeys = Self.distinctAvatarKeys(for: visible)
         let pendingActorKeys = Set(state.pendingDecisions.flatMap { decision in
             [decision.madeBy, decision.workerID]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -2164,57 +2195,6 @@ struct PopoverView: View {
                         openSurfaceViewer(visible)
                     }
                 )
-            }
-
-            // Collapsed 1-line Recent idle (N) disclosure row for dormant peers
-            if !dormant.isEmpty && !hasActivity {
-                VStack(alignment: .leading, spacing: 4) {
-                    Button {
-                        withAnimation(Theme.Motion.snappy) {
-                            dormantDrawerExpanded.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: dormantDrawerExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(P.ink3)
-                            Text("Recent idle (\(dormant.count))")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(P.ink3)
-                            Spacer(minLength: 4)
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Recent idle peers, \(dormant.count)")
-
-                    if dormantDrawerExpanded {
-                        VStack(spacing: 0) {
-                            ForEach(Array(dormant.enumerated()), id: \.element.id) { index, actor in
-                                let avatarKey = avatarKeys[actor.id] ?? Self.avatarIdentityKey(for: actor)
-                                equalPeerRow(
-                                    actor: actor,
-                                    avatarKey: avatarKey,
-                                    isTargeted: targetedActorIDs.contains(actor.id),
-                                    hasPendingDecision: false
-                                )
-                                .opacity(0.75)
-
-                                if index < dormant.count - 1 {
-                                    Rectangle()
-                                        .fill(P.hairline)
-                                        .frame(height: 0.5)
-                                        .padding(.horizontal, 10)
-                                }
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: PopoverRoomMetrics.cardRadius, style: .continuous))
-                        .glassControlFace(elevated: false, cornerRadius: PopoverRoomMetrics.cardRadius)
-                        .transition(.opacity)
-                    }
-                }
             }
 
             if isLiveOn && !hasStreamingVoicePeer && !visible.isEmpty {
@@ -2358,7 +2338,7 @@ struct PopoverView: View {
                         loadInstalledHarnesses(for: actor)
                     }
                 }
-                .screenLookHoverPopover(id: openInID, group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic) {
+                .screenLookHoverPopover(id: openInID, group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
                     AgentOpenInPopover(
                         actorName: actor.name,
                         harnesses: harnesses(for: actor),
