@@ -4109,21 +4109,43 @@ impl DaemonState {
         }))
     }
 
-    fn binary_on_path(bin: &str) -> bool {
+    fn resolve_binary_path(bin: &str, extra_path: Option<&str>) -> Option<PathBuf> {
         let trimmed = bin.trim();
         if trimmed.is_empty() {
-            return false;
+            return None;
         }
-        let Some(path_var) = std::env::var_os("PATH") else {
-            return false;
-        };
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(trimmed);
-            if candidate.is_file() {
-                return true;
+        let direct = PathBuf::from(trimmed);
+        if direct.is_absolute() && direct.is_file() {
+            return Some(direct);
+        }
+        let mut search_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(ep) = extra_path {
+            if !ep.is_empty() {
+                search_dirs.extend(std::env::split_paths(ep));
             }
         }
-        false
+        if let Some(path_var) = std::env::var_os("PATH") {
+            search_dirs.extend(std::env::split_paths(&path_var));
+        }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for rel in [".local/bin", ".cargo/bin", ".bun/bin", ".nvm/versions/node", "bin"] {
+                search_dirs.push(home.join(rel));
+            }
+        }
+        for std_dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+            search_dirs.push(PathBuf::from(std_dir));
+        }
+        for dir in search_dirs {
+            let candidate = dir.join(trimmed);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    fn binary_on_path(bin: &str) -> bool {
+        Self::resolve_binary_path(bin, None).is_some()
     }
 
     fn title_case_group_label(kind: &str) -> String {
@@ -5975,14 +5997,14 @@ impl DaemonState {
                             h.get("spawn_cmd").and_then(|v| v.as_array())
                         }?;
                         let first_bin = template.first()?.as_str()?;
-                        if !Self::binary_on_path(first_bin) {
-                            return None;
-                        }
+                        let resolved_bin = Self::resolve_binary_path(first_bin, Some(&sp))?;
                         let mut uses_stdin = false;
                         let mut argv = Vec::with_capacity(template.len() + 2);
-                        for tok in template {
+                        for (idx, tok) in template.iter().enumerate() {
                             let s = tok.as_str()?;
-                            if s == "-" {
+                            if idx == 0 {
+                                argv.push(resolved_bin.to_string_lossy().into_owned());
+                            } else if s == "-" {
                                 uses_stdin = true;
                                 argv.push("-".to_string());
                             } else if s.contains("{project}") {
