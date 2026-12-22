@@ -366,15 +366,15 @@ private final class StubLoginItemService: LoginItemService {
 
     let unboundedHost = PopoverView(state: state).makeController()
     unboundedHost.view.layoutSubtreeIfNeeded()
-    #expect(unboundedHost.preferredContentSize.width <= 360.5,
-            "unbounded popover width overflowed 360pt: \(unboundedHost.preferredContentSize.width)")
-    #expect(unboundedHost.view.frame.width <= 360.5)
+    #expect(unboundedHost.preferredContentSize.width <= PopoverView.fixedWidth + 0.5,
+            "unbounded popover width overflowed \(Int(PopoverView.fixedWidth))pt: \(unboundedHost.preferredContentSize.width)")
+    #expect(unboundedHost.view.frame.width <= PopoverView.fixedWidth + 0.5)
 
     let boundedHost = PopoverView(state: state, maximumHeight: 937).makeController()
     boundedHost.view.layoutSubtreeIfNeeded()
-    #expect(boundedHost.preferredContentSize.width <= 360.5,
-            "bounded popover width overflowed 360pt: \(boundedHost.preferredContentSize.width)")
-    #expect(boundedHost.view.frame.width <= 360.5)
+    #expect(boundedHost.preferredContentSize.width <= PopoverView.fixedWidth + 0.5,
+            "bounded popover width overflowed \(Int(PopoverView.fixedWidth))pt: \(boundedHost.preferredContentSize.width)")
+    #expect(boundedHost.view.frame.width <= PopoverView.fixedWidth + 0.5)
     #expect(boundedHost.preferredContentSize.height <= PopoverView.maxCompactHeight)
 }
 
