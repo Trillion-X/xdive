@@ -220,11 +220,18 @@ public enum ActiveActors {
         return !prefix.isEmpty && !suffix.isEmpty
     }
 
-    /// True when `value` looks like a raw internal Rust MCP transport ID (e.g. `mcp_rust_1a297...`)
-    /// that should never appear as a user-facing pill label.
+    /// True when `value` looks like a raw internal Rust MCP transport ID (e.g. `mcp_rust_1a297...`,
+    /// `actor:mcp_rust_1a297...`, or `layer:mcp_rust_1a297...`) that should never appear as a
+    /// user-facing label.
     public static func isInternalTransportID(_ value: String) -> Bool {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return false }
+        for prefix in ["layer:", "actor:", "client:"] {
+            if trimmed.hasPrefix(prefix) {
+                trimmed = String(trimmed.dropFirst(prefix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         if trimmed.hasPrefix("mcp_rust_") || trimmed.hasPrefix("mcp-rust-") || trimmed == "mcp_rust" {
             return true
         }
@@ -245,6 +252,21 @@ public enum ActiveActors {
         return false
     }
 
+    /// Returns a clean human-readable display name for a layer title or actor label, replacing
+    /// any raw internal `mcp_rust_*` identifier with `"Agent"` (or `"Agent's layer"`).
+    public static func sanitizeLayerTitle(_ title: String, fallbackActorName: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "\(fallbackActorName)'s layer" }
+        let lower = trimmed.lowercased()
+        if isInternalTransportID(trimmed) {
+            return "\(fallbackActorName)'s layer"
+        }
+        if lower.hasPrefix("mcp_rust_") || lower.hasPrefix("mcp-rust-") || lower.contains("mcp_rust_") || lower.contains("mcp-rust-") {
+            return "\(fallbackActorName)'s layer"
+        }
+        return trimmed
+    }
+
     /// Compact chip label: preserves named seats ("Ada"), condenses generic
     /// "<Harness> in <project>" names to "<project>", trims session suffixes
     /// like "Claude Code · ai-command-center" or "Antigravity · 7540c7ed" to the
@@ -262,6 +284,9 @@ public enum ActiveActors {
         if let range = trimmed.range(of: " · ") {
             let prefix = trimmed[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
             if !prefix.isEmpty && !isInternalTransportID(prefix) { return prefix }
+        }
+        if trimmed.lowercased().contains("mcp_rust_") || trimmed.lowercased().contains("mcp-rust-") {
+            return "Agent"
         }
         return trimmed
     }

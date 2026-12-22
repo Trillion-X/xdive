@@ -249,7 +249,7 @@ final class LiveSurfaceShareController: ObservableObject {
     var activeEndRuleDefinition: SharingEndRuleDefinition {
         availableEndRules.first(where: { $0.id == selectedEndRuleID })
             ?? availableEndRules.first
-            ?? SharingEndRuleDefinition(id: "never", label: "Never", shortLabel: "Never")
+            ?? SharingEndRuleDefinition(id: "never", label: "Until stopped", shortLabel: "No end")
     }
 
     var defaultACLMode: String {
@@ -287,8 +287,10 @@ final class LiveSurfaceShareController: ObservableObject {
             let trimmed = (customText ?? customEndRuleText).trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "Custom" : trimmed
         }
-        if endRuleID == "never" { return "Never" }
-        return availableEndRules.first(where: { $0.id == endRuleID })?.shortLabel ?? "Never"
+        if endRuleID == "never" {
+            return availableEndRules.first(where: { $0.id == "never" })?.label ?? "Until stopped"
+        }
+        return availableEndRules.first(where: { $0.id == endRuleID })?.shortLabel ?? "Until stopped"
     }
 
     private var hostActorID: String {
@@ -947,7 +949,7 @@ private enum LiveShareHelp {
     static let liveShare = SettingHelpContent(
         id: "sharing.live-share",
         title: "Live share",
-        summary: "Creates a live link so anyone you invite can see or collaborate on your chosen screen, display, app, layer, or custom target."
+        summary: "Creates a live link so anyone with the link can view or collaborate on your chosen screen, display, app, layer, or custom target. Add custom rules below to limit access to specific people, AIs, or groups."
     )
     static let whatYouShare = SettingHelpContent(
         id: "sharing.what-you-share",
@@ -957,7 +959,7 @@ private enum LiveShareHelp {
     static let whenItEnds = SettingHelpContent(
         id: "sharing.when-it-ends",
         title: "When it ends",
-        summary: "Shares stay open until you stop them, or automatically close after a time limit, idle window, or any custom rule you write."
+        summary: "Choose when this share link expires. \"No end\" keeps the link open until you click Stop; or pick a time limit, idle window, or custom rule."
     )
     static let everyoneWithLink = SettingHelpContent(
         id: "sharing.everyone-with-link",
@@ -1124,7 +1126,7 @@ struct LiveSurfaceShareView: View {
                 SettingsSegmentedControl(
                     selection: $controller.selectedEndRuleID,
                     options: controller.availableEndRules.map {
-                        ($0.id, $0.id == "never" ? "Never" : $0.shortLabel)
+                        ($0.id, $0.shortLabel)
                     },
                     accessibilityLabel: "When it ends"
                 )

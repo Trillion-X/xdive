@@ -101,3 +101,43 @@ import Testing
     let customPreserved = SettingsView.modelChoices(for: "Anthropic", currentModel: "my-custom-claude")
     #expect(customPreserved.contains("my-custom-claude"))
 }
+
+@Test func historyFailureExplanationAndMetaArePlainAndActionable() {
+    let now = Date()
+    let failed = TaskRecord(
+        id: "f1",
+        title: "Mm-hmm.",
+        state: "stopped",
+        started: now,
+        ended: now.addingTimeInterval(5.0),
+        mode: "background",
+        notes: ["Task failed: no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)"]
+    )
+    #expect(HistoryView.meta(failed, waited: 0).contains("No steps ran"))
+    #expect(!HistoryView.meta(failed, waited: 0).contains("0 actions"))
+
+    let srOff = HistoryView.failureExplanation(for: failed, screenRecordingGranted: false, accessibilityGranted: true)
+    #expect(srOff?.settingsPane == "Privacy_ScreenCapture")
+    #expect(srOff?.reason.contains("Screen Recording") == true)
+
+    let axOff = HistoryView.failureExplanation(for: failed, screenRecordingGranted: true, accessibilityGranted: false)
+    #expect(axOff?.settingsPane == "Privacy_Accessibility")
+    #expect(axOff?.reason.contains("Accessibility") == true)
+
+    let bothOn = HistoryView.failureExplanation(for: failed, screenRecordingGranted: true, accessibilityGranted: true)
+    #expect(bothOn?.settingsPane == nil)
+    #expect(bothOn?.reason.contains("timed out") == true)
+}
+
+@Test func settingsPlainEnglishCopyContainsNoInternalJargon() {
+    let screenLookSummary = SettingsHelpCatalog.screenLook.summary ?? ""
+    let memorySummary = SettingsHelpCatalog.longHorizonMemory.summary ?? ""
+    #expect(!screenLookSummary.isEmpty)
+    #expect(!screenLookSummary.contains("DATA tokens"))
+    #expect(!screenLookSummary.contains("Trillion Screen Look"))
+    #expect(!SettingsHelpCatalog.longHorizonMemory.title.contains("FTS5"))
+    #expect(!SettingsHelpCatalog.longHorizonMemory.title.contains("3-tier"))
+    #expect(!memorySummary.isEmpty)
+    #expect(!memorySummary.contains("FTS5"))
+    #expect(!memorySummary.contains("hot ring"))
+}

@@ -4151,7 +4151,20 @@ mod tests {
     use crate::state::{DaemonConfig, DaemonState};
 
     fn test_daemon_state() -> Arc<DaemonState> {
-        Arc::new(DaemonState::new(DaemonConfig::default()))
+        static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
+        let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive-session-ws-test-{}-{}",
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let _ = fs::create_dir_all(&tmp);
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.auto_approve_rules_path = tmp.join("auto-approve-rules.json");
+        Arc::new(DaemonState::new(cfg))
     }
 
     fn drain_envelopes(rx: &SessionOutboundRx) -> Vec<Value> {

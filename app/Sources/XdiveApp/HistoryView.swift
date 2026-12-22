@@ -277,7 +277,45 @@ struct SettingsHistoryPane: View {
                 )
             }
 
-            if !task.notes.isEmpty {
+            let currentPermissions = PermissionsModel.current
+            if let failure = HistoryView.failureExplanation(
+                for: task,
+                screenRecordingGranted: currentPermissions.screenRecording,
+                accessibilityGranted: currentPermissions.accessibility
+            ) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(failure.reason)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(P.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(failure.nextStep)
+                        .font(T.callout)
+                        .foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let pane = failure.settingsPane {
+                        ScreenLookTactileButton(
+                            title: "Open System Settings",
+                            symbol: "gearshape",
+                            variant: .secondary
+                        ) {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                        .fill(P.cutaway.opacity(isDark ? 0.14 : 0.08))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                                .strokeBorder(P.cutaway.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.75)
+                        )
+                )
+            } else if !task.notes.isEmpty {
                 Text(task.notes.joined(separator: " "))
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
@@ -468,9 +506,72 @@ struct HistoryView: View {
         let cal = Calendar.current
         let day = cal.isDateInToday(t.started) ? "Today" : cal.isDateInYesterday(t.started) ? "Yesterday"
             : t.started.formatted(.dateTime.day().month(.abbreviated))
-        var s = "\(day) \(t.started.formatted(date: .omitted, time: .shortened)) · \(t.mode.capitalized) · \(t.steps.count) \(t.steps.count == 1 ? "action" : "actions") · \(String(format: "%.1f s", t.duration))"
+        let stepsText: String
+        if t.steps.isEmpty && !t.landed && t.state != "active" {
+            stepsText = "No steps ran"
+        } else {
+            stepsText = "\(t.steps.count) \(t.steps.count == 1 ? "action" : "actions")"
+        }
+        var s = "\(day) \(t.started.formatted(date: .omitted, time: .shortened)) · \(t.mode.capitalized) · \(stepsText) · \(String(format: "%.1f s", t.duration))"
         if waited > 0 { s += String(format: ", %.1f s waiting for you", waited / 1000) }
         return s
+    }
+
+    struct FailureExplanation: Equatable {
+        let reason: String
+        let nextStep: String
+        let settingsPane: String?
+    }
+
+    /// Translates failed-task technical notes (including legacy multi-reason missing-frame
+    /// dumps) into one plain, honest reason and actionable next step.
+    static func failureExplanation(
+        for task: TaskRecord,
+        screenRecordingGranted: Bool? = nil,
+        accessibilityGranted: Bool? = nil
+    ) -> FailureExplanation? {
+        guard !task.landed, task.state != "active" else { return nil }
+        let joined = task.notes.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = joined.lowercased()
+
+        if lower.contains("no frames captured") || lower.contains("no frame captured") {
+            if screenRecordingGranted == false {
+                return FailureExplanation(
+                    reason: "xdive didn't have Screen Recording permission to see your screen.",
+                    nextStep: "Turn on Screen Recording for xdive in System Settings → Privacy & Security, then try again.",
+                    settingsPane: "Privacy_ScreenCapture"
+                )
+            }
+            if accessibilityGranted == false {
+                return FailureExplanation(
+                    reason: "xdive paused screen capture because Accessibility permission is off.",
+                    nextStep: "Turn on Accessibility for xdive in System Settings → Privacy & Security, then try again.",
+                    settingsPane: "Privacy_Accessibility"
+                )
+            }
+            return FailureExplanation(
+                reason: "Couldn't read your screen before this task timed out.",
+                nextStep: "Permissions look enabled now. This can also happen if a password field is focused or no window is visible — click outside any password box and try again.",
+                settingsPane: nil
+            )
+        }
+
+        if !joined.isEmpty {
+            return FailureExplanation(
+                reason: "Task stopped before finishing.",
+                nextStep: joined,
+                settingsPane: nil
+            )
+        }
+
+        if task.steps.isEmpty {
+            return FailureExplanation(
+                reason: "No steps ran before this task stopped.",
+                nextStep: "Use Preview replay to test it safely, or ask again.",
+                settingsPane: nil
+            )
+        }
+        return nil
     }
 
     /// Plain human-readable description for a History step — never exposes raw pixel

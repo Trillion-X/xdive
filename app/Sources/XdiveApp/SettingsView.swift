@@ -10,7 +10,7 @@ enum SettingsHelpCatalog {
     static let screenLook = SettingHelpContent(
         id: "settings.screen-look",
         title: "Screen Look",
-        summary: "Switches the colour palette across your menu bar popover, Settings, onboarding, and live Screen Layer overlays instantaneously — all loaded from canonical Trillion Screen Look DATA tokens."
+        summary: "Changes the color palette across your menu bar popover, Settings, onboarding, and on-screen overlays right away."
     )
 
     static let agentAvatars = SettingHelpContent(
@@ -188,8 +188,8 @@ enum SettingsHelpCatalog {
 
     static let longHorizonMemory = SettingHelpContent(
         id: "settings.long-horizon-memory",
-        title: "Long-horizon memory (3-tier FTS5)",
-        summary: "Combines a fast in-memory hot ring, warm SQLite FTS5 full-text recall, and cold session archive locally on this computer."
+        title: "Long-term memory",
+        summary: "Keeps recent context ready right away, lets you search past conversations on this computer, and archives older sessions privately."
     )
 
     static let speakReplies = SettingHelpContent(
@@ -412,7 +412,7 @@ struct SettingsView: View {
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
-                return ["privacy", "private mode", "screen", "memory", "fts5", "3-tier", "long-horizon", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
+                return ["privacy", "private mode", "screen", "memory", "fts5", "3-tier", "long-horizon", "long-term", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
             case .about:
                 return ["about", "version", "diagnostic", "report", "support", "membership"]
             }
@@ -1773,8 +1773,8 @@ struct SettingsView: View {
             )
 
             SettingsToggleRow(
-                title: "Long-horizon memory (3-tier FTS5)",
-                subtitle: "Hot ring · Warm SQLite FTS5 search · Cold archive on this computer",
+                title: "Long-term memory",
+                subtitle: "Recent context, searchable history, and archived sessions stored privately on this computer",
                 help: SettingsHelpCatalog.longHorizonMemory,
                 isOn: Binding(
                     get: { capabilities.longHorizonFTS5Enabled },

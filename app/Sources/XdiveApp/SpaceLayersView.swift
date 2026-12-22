@@ -578,19 +578,40 @@ final class SpaceLayersController: ObservableObject {
             buckets[layerID] = bucket
         }
 
-        var rows: [SpaceLayerRow] = buckets.map { layerID, b in
+        var rows: [SpaceLayerRow] = buckets.compactMap { layerID, b in
             let liveActor = liveByID[b.actorID]
+            let isRawTransportBucket = ActiveActors.isInternalTransportID(b.actorID)
+                && (liveActor == nil || ActiveActors.isInternalTransportID(liveActor?.name ?? ""))
+            // Hide empty persisted/auto-created layers owned solely by an unnamed internal transport socket.
+            if isRawTransportBucket && b.itemCount == 0 && (liveActor?.speaking != true) {
+                return nil
+            }
             let actorName: String = {
                 if b.actorID == localActorID { return localDisplayName }
-                if let liveActor { return ActiveActors.shortName(for: liveActor.name) }
+                if let liveActor {
+                    let clean = ActiveActors.shortName(for: liveActor.name)
+                    return clean.isEmpty ? "Agent" : clean
+                }
+                if ActiveActors.isInternalTransportID(b.actorID) {
+                    return "Agent"
+                }
                 let parts = b.actorID.split(separator: ":")
                 let tail = parts.last.map(String.init) ?? b.actorID
+                if ActiveActors.isInternalTransportID(tail) {
+                    return "Agent"
+                }
                 return tail.isEmpty ? "Actor" : tail.capitalized
             }()
             let fallbackTitle = b.actorID == localActorID ? "My canvas" : "\(actorName)'s layer"
+            let resolvedTitle: String = {
+                guard let raw = b.title, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return fallbackTitle
+                }
+                return ActiveActors.sanitizeLayerTitle(raw, fallbackActorName: actorName)
+            }()
             return SpaceLayerRow(
                 id: layerID,
-                title: b.title ?? fallbackTitle,
+                title: resolvedTitle,
                 actorID: b.actorID,
                 actorName: actorName,
                 actorKind: b.actorKind,
@@ -605,6 +626,7 @@ final class SpaceLayersController: ObservableObject {
 
         let existingActors = Set(rows.map(\.actorID))
         for actor in liveActors where !existingActors.contains(actor.id) {
+            if ActiveActors.isUnnamedInternalTransportActor(actor) { continue }
             let short = ActiveActors.shortName(for: actor.name)
             rows.append(SpaceLayerRow(
                 id: "layer:\(actor.id)",
@@ -645,6 +667,7 @@ final class SpaceLayersController: ObservableObject {
             ),
         ]
         for actor in liveActors {
+            if ActiveActors.isUnnamedInternalTransportActor(actor) { continue }
             let short = ActiveActors.shortName(for: actor.name)
             rows.append(SpaceLayerRow(
                 id: "layer:\(actor.id)",
