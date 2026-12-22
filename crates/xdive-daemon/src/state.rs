@@ -3321,6 +3321,83 @@ impl DaemonState {
             .join(" ")
     }
 
+    fn clean_catalog_display_name(raw: &str) -> String {
+        let mut s = raw.trim().to_string();
+        if let Some(idx) = s.find(" (") {
+            let tail = &s[idx..];
+            let has_dev_noise = tail.contains("Apache")
+                || tail.contains("MIT")
+                || tail.contains("CC-BY")
+                || tail.contains("Cloud Paid")
+                || tail.contains("Explicit Pick")
+                || tail.contains("Own Fine-Tune")
+                || tail.contains("arXiv")
+                || tail.contains(":18")
+                || tail.contains("—")
+                || tail.contains("Full-Duplex")
+                || tail.contains("MoE ");
+            if has_dev_noise {
+                s.truncate(idx);
+            }
+        }
+        s = s.replace(" — ", " ").replace('—', " ");
+        s.trim().to_string()
+    }
+
+    fn expand_tilde_path(raw: &str) -> PathBuf {
+        if let Some(rest) = raw.strip_prefix("~/") {
+            if let Ok(home) = std::env::var("HOME") {
+                return PathBuf::from(home).join(rest);
+            }
+        }
+        PathBuf::from(raw)
+    }
+
+    fn streaming_engine_is_ready(eng: &Value) -> bool {
+        if let Some(explicit) = eng.get("installed").and_then(|v| v.as_bool()) {
+            return explicit;
+        }
+        let status = eng.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if status == "installed_ready" {
+            return true;
+        }
+        if status == "installed_weights_ready" {
+            if let Some(hint) = eng.get("local_cache_hint").and_then(|v| v.as_str()) {
+                return Self::expand_tilde_path(hint).exists();
+            }
+            return false;
+        }
+        if status == "available_cloud" {
+            if let Some(env_name) = eng.get("api_key_env").and_then(|v| v.as_str()) {
+                return std::env::var(env_name)
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false);
+            }
+            if let Some(env_name) = eng.get("endpoint_env").and_then(|v| v.as_str()) {
+                return std::env::var(env_name)
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false);
+            }
+            let adapter = eng
+                .get("transport_adapter_id")
+                .or_else(|| eng.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let env_candidates: &[&str] = if adapter.contains("gemini") {
+                &["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+            } else if adapter.contains("openai") || adapter.contains("gpt") {
+                &["OPENAI_API_KEY"]
+            } else {
+                &[]
+            };
+            return env_candidates
+                .iter()
+                .any(|k| std::env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false));
+        }
+        false
+    }
+
     pub fn peer_catalog_payload(&self) -> Value {
         let mut group_order: Vec<String> = Vec::new();
         let mut group_labels: BTreeMap<String, String> = BTreeMap::new();
@@ -3388,22 +3465,21 @@ impl DaemonState {
                     if !seen_keys.insert(key) {
                         continue;
                     }
-                    let status = eng.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                    let installed = eng
-                        .get("installed")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or_else(|| {
-                            status.starts_with("installed") || status == "available_cloud"
-                        });
+                    let installed = Self::streaming_engine_is_ready(eng);
                     let caps = extract_string_list(eng.get("capabilities"))
                         .unwrap_or_else(|| vec!["realtime_stream".to_string()]);
                     let modalities = extract_string_list(eng.get("modalities"))
                         .unwrap_or_else(|| vec!["voice".to_string()]);
                     let operated_targets = extract_string_list(eng.get("operated_targets"))
                         .unwrap_or_else(|| vec!["screen".to_string()]);
+                    let raw_name = eng
+                        .get("display_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(id);
+                    let clean_name = Self::clean_catalog_display_name(raw_name);
                     let item = json!({
                         "id": id,
-                        "name": eng.get("display_name").and_then(|v| v.as_str()).unwrap_or(id),
+                        "name": if clean_name.is_empty() { id.to_string() } else { clean_name },
                         "harness_kind": group_kind,
                         "category": eng.get("family").or_else(|| eng.get("duplex_mode")).and_then(|v| v.as_str()).unwrap_or("streaming"),
                         "provider": eng.get("provider").cloned().unwrap_or(Value::Null),
@@ -3412,7 +3488,7 @@ impl DaemonState {
                             .or_else(|| eng.get("duplex_mode"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("duplex_ws"),
-                        "default_model": eng.get("default_model").or_else(|| eng.get("hf_repo_id")).cloned().unwrap_or(Value::Null),
+                        "default_model": eng.get("default_model").cloned().unwrap_or(Value::Null),
                         "endpoint_url": eng.get("default_endpoint").or_else(|| eng.get("endpoint_url")).cloned().unwrap_or(Value::Null),
                         "installed": installed,
                         "billing_tier": eng.get("billing_tier").and_then(|v| v.as_str()).unwrap_or("free_local"),
@@ -3603,7 +3679,8 @@ impl DaemonState {
                     .remove(&kind)
                     .unwrap_or_else(|| Self::title_case_group_label(&kind));
                 let default_caps = group_caps.remove(&kind).unwrap_or_default();
-                let items = group_items.remove(&kind).unwrap_or_default();
+                let mut items = group_items.remove(&kind).unwrap_or_default();
+                items.sort_by_key(|item| !item.get("installed").and_then(|v| v.as_bool()).unwrap_or(false));
                 json!({
                     "kind": kind,
                     "label": label,

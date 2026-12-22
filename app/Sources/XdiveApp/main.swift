@@ -187,10 +187,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         listenItem.title = session.micPaused ? "Resume listening" : "Pause listening"
     }
 
+    @objc func openCommandBoxAction() {
+        if !state.onboarded {
+            show("onboarding")
+        } else if isPopoverShown {
+            NSApp.activate(ignoringOtherApps: true)
+            popoverPanel?.makeKeyAndOrderFront(nil)
+        } else {
+            openCommandBox()
+        }
+    }
+
+    @objc func openSettingsAction() {
+        closePopover()
+        NSApp.activate(ignoringOtherApps: true)
+        show("settings")
+    }
+
     func installMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        let openItem = NSMenuItem(title: "Open xdive", action: #selector(openCommandBoxAction), keyEquivalent: "o")
+        openItem.target = self
+        appMenu.addItem(openItem)
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
         updateItem.target = updates
         updateItem.action = #selector(UpdateController.menuAction)
         appMenu.addItem(updateItem)
@@ -213,6 +237,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editItem.submenu = edit
         main.addItem(editItem)
         NSApp.mainMenu = main
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let openItem = NSMenuItem(title: "Open xdive", action: #selector(openCommandBoxAction), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(openItem)
+        let micItem = NSMenuItem(title: listenItem.title, action: #selector(toggleListening), keyEquivalent: "")
+        micItem.target = self
+        menu.addItem(micItem)
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction), keyEquivalent: "")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+        return menu
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -315,10 +353,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         show("onboarding")
     }
 
-    /// Opening xdive again (Dock, Finder, Spotlight) opens the command box,
-    /// so it is reachable even when the menu-bar icon hides behind the notch.
+    /// Opening xdive again (Dock, Finder, Spotlight) opens or focuses the command box,
+    /// so it is always reachable from the Dock as well as the menu-bar icon.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !state.onboarded { show("onboarding") } else { openCommandBox() }
+        openCommandBoxAction()
         return false
     }
 
@@ -1741,6 +1779,7 @@ if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
 } else {
     let delegate = AppDelegate()
     app.delegate = delegate
-    app.setActivationPolicy(.accessory)
+    // Show both the 3D Dock icon and the menu-bar icon simultaneously.
+    app.setActivationPolicy(.regular)
     withExtendedLifetime(delegate) { app.run() }
 }

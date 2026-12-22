@@ -673,6 +673,7 @@ struct AddPeerLauncherView: View {
     @State private var customName: String = ""
     @State private var isSubmitting: Bool = false
     @State private var snippetCopied: Bool = false
+    @State private var showUnavailableOptions: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -818,89 +819,140 @@ struct AddPeerLauncherView: View {
         .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
     }
 
+    private static func cleanDisplayName(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = text.range(of: " (") {
+            let tail = String(text[range.lowerBound...])
+            let hasNoise = tail.contains("Apache")
+                || tail.contains("MIT")
+                || tail.contains("CC-BY")
+                || tail.contains("Cloud Paid")
+                || tail.contains("Explicit Pick")
+                || tail.contains("Own Fine-Tune")
+                || tail.contains("arXiv")
+                || tail.contains(":18")
+                || tail.contains("—")
+                || tail.contains("Full-Duplex")
+                || tail.contains("MoE ")
+            if hasNoise {
+                text = String(text[..<range.lowerBound])
+            }
+        }
+        return text
+            .replacingOccurrences(of: " — ", with: " ")
+            .replacingOccurrences(of: "—", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func rowStatusTag(for item: PeerCatalogItem) -> String {
+        if item.installed {
+            return "Ready"
+        }
+        if item.billingTier == "paid" {
+            return "Key needed"
+        }
+        return "Not set up"
+    }
+
+    @ViewBuilder
+    private func catalogItemRow(_ item: PeerCatalogItem, isSelected: Bool) -> some View {
+        let displayName = Self.cleanDisplayName(item.name)
+        let statusTag = Self.rowStatusTag(for: item)
+        Button {
+            withAnimation(Theme.Motion.snappy) {
+                selectedItemID = item.id
+                modelOverride = ""
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(item.installed ? P.landed : P.ink3.opacity(0.38))
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+
+                Text(displayName.isEmpty ? item.name : displayName)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(item.installed ? P.ink : P.ink2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 6)
+
+                Text(statusTag)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(item.installed ? P.landed : P.ink3)
+                    .lineLimit(1)
+
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(P.canopy)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
+                    .fill(isSelected ? P.canopy.opacity(colorScheme == .dark ? 0.16 : 0.10) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(displayName.isEmpty ? item.name : displayName), \(statusTag)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     @ViewBuilder
     private func catalogGroupSection(_ group: PeerCatalogGroup) -> some View {
         let activeItem = selectedItem
-        VStack(alignment: .leading, spacing: 6) {
-            VStack(spacing: 3) {
-                ForEach(group.items) { item in
-                    let isSelected = activeItem?.id == item.id
+        let readyItems = group.items.filter(\.installed)
+        let moreItems = group.items.filter { !$0.installed }
+        let showingMore = showUnavailableOptions || readyItems.isEmpty
+            || moreItems.contains(where: { $0.id == activeItem?.id })
+        let listContent = VStack(spacing: 2) {
+            ForEach(readyItems) { item in
+                catalogItemRow(item, isSelected: activeItem?.id == item.id)
+            }
+            if !moreItems.isEmpty {
+                if !readyItems.isEmpty {
                     Button {
                         withAnimation(Theme.Motion.snappy) {
-                            selectedItemID = item.id
-                            modelOverride = ""
+                            showUnavailableOptions.toggle()
                         }
                     } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(item.installed ? P.landed : P.ink3.opacity(0.45))
-                                .frame(width: 5, height: 5)
-                                .accessibilityHidden(true)
-
-                            VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 4) {
-                                    Text(item.name)
-                                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                                        .foregroundStyle(P.ink)
-                                        .lineLimit(1)
-                                    if !item.harnessKind.isEmpty {
-                                        Text(item.harnessKind)
-                                            .font(.system(size: 9.5, weight: .medium))
-                                            .foregroundStyle(P.ink3)
-                                            .padding(.horizontal, 4)
-                                            .padding(.vertical, 0.5)
-                                            .background(Capsule().fill(P.hairline.opacity(colorScheme == .dark ? 0.9 : 0.7)))
-                                            .lineLimit(1)
-                                    }
-                                }
-                                let capabilityTokens = (item.modalities ?? []) + (item.operatedTargets ?? [])
-                                let meta = [item.provider, item.defaultModel, item.billingTier]
-                                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                                    .filter { !$0.isEmpty }
-                                    .joined(separator: " · ")
-                                if !meta.isEmpty {
-                                    Text(meta)
-                                        .font(.system(size: 10, weight: .regular))
-                                        .foregroundStyle(P.ink3)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                }
-                                if !capabilityTokens.isEmpty {
-                                    HStack(spacing: 3) {
-                                        ForEach(capabilityTokens, id: \.self) { token in
-                                            Text(token)
-                                                .font(.system(size: 9, weight: .medium))
-                                                .foregroundStyle(P.ink2)
-                                                .padding(.horizontal, 4)
-                                                .padding(.vertical, 0.5)
-                                                .background(
-                                                    Capsule().fill(P.hairline.opacity(colorScheme == .dark ? 0.75 : 0.6))
-                                                )
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                }
-                            }
+                        HStack(spacing: 5) {
+                            Image(systemName: showingMore ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text(showingMore ? "Hide unconfigured (\(moreItems.count))" : "More options (\(moreItems.count))")
+                                .font(.system(size: 10, weight: .medium))
                             Spacer(minLength: 4)
-                            if isSelected {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(P.canopy)
-                            }
                         }
+                        .foregroundStyle(P.ink3)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
-                                .fill(isSelected ? P.canopy.opacity(colorScheme == .dark ? 0.16 : 0.10) : Color.clear)
-                        )
+                        .padding(.vertical, 4)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(item.name), \(item.harnessKind)")
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
+                if showingMore {
+                    ForEach(moreItems) { item in
+                        catalogItemRow(item, isSelected: activeItem?.id == item.id)
+                    }
+                }
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 6) {
+            if shotStatic {
+                listContent
+                    .frame(maxHeight: 192, alignment: .top)
+                    .clipped()
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    listContent
+                }
+                .frame(maxHeight: 192)
             }
 
             if let item = activeItem {
@@ -999,6 +1051,7 @@ struct AddPeerLauncherView: View {
                         selectedTabKind = group.kind
                         selectedItemID = group.items.first?.id
                         modelOverride = ""
+                        showUnavailableOptions = false
                     }
                 } label: {
                     Text(group.label)
