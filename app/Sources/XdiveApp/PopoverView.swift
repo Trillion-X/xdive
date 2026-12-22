@@ -129,10 +129,10 @@ enum InlineMentionParser {
 /// Default width 360, user-resizable across `340...640` × `260...840`.
 struct PopoverView: View {
     /// Default horizontal width when no custom user width is saved.
-    static let fixedWidth: CGFloat = 416
-    /// User-resizable width bounds (`360...640`).
-    static let minWidth: CGFloat = 360
-    static let maxWidth: CGFloat = 640
+    static let fixedWidth: CGFloat = 548
+    /// User-resizable width bounds (`480...700`).
+    static let minWidth: CGFloat = 480
+    static let maxWidth: CGFloat = 700
     /// User-resizable height bounds (`260...840`).
     static let minHeight: CGFloat = 260
     static let maxHeight: CGFloat = 840
@@ -226,6 +226,7 @@ struct PopoverView: View {
     @ViewState private var stepsHovered = false
     @ViewState private var showAddPeerLauncher: Bool
     @ViewState private var showUnifiedInviteCard: Bool = false
+    @ViewState private var showRoomSwitcherCard: Bool = false
     @ViewState private var inviteDismissTask: Task<Void, Never>? = nil
     @ViewState private var inviteCopied = false
     @ViewState private var inviteHovered = false
@@ -551,19 +552,13 @@ struct PopoverView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
             .frame(width: width, alignment: .top)
-            .frame(height: (customHeight != nil && coordinatorChatExpanded) ? customHeight : nil, alignment: .top)
         }
 
         Group {
-            if let customHeight, coordinatorChatExpanded {
-                cardBody
-                    .frame(width: width, height: customHeight, alignment: .top)
-            } else {
-                cardBody
-                    .frame(width: width, alignment: .top)
-                    .frame(maxHeight: effectiveMaxHeight, alignment: .top)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            cardBody
+                .frame(width: width, alignment: .top)
+                .frame(maxHeight: effectiveMaxHeight, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .clipShape(bubbleShape)
         .overlay(
@@ -977,7 +972,8 @@ struct PopoverView: View {
             HStack(spacing: 4) {
                 if !showProblem {
                     PartyPresencePill(controller: state.partyPresence, compactIconOnly: true)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
+                        .frame(width: 28, height: 28)
+                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.button)
                 }
                 Button {
                     showDropsInboxPopover.toggle()
@@ -987,10 +983,10 @@ struct PopoverView: View {
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "tray")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(state.unreadDropsCount > 0 ? P.canopy : P.ink2)
-                            .frame(width: 24, height: 24)
-                            .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
+                            .frame(width: 28, height: 28)
+                            .glassControlFace(elevated: showDropsInboxPopover, cornerRadius: Theme.Radius.button)
                         if state.unreadDropsCount > 0 {
                             Text("\(min(state.unreadDropsCount, 99))")
                                 .font(.system(size: 8.5, weight: .bold))
@@ -1036,6 +1032,9 @@ struct PopoverView: View {
                 CompactHeaderIconButton(icon: "power", tooltip: "Quit xdive", shortcut: "⌘Q", destructive: true) {
                     NSApp.terminate(nil)
                 }
+
+                // Mic + Sound + Live right in the top header with identical button craft
+                headerAudioControls
             }
             .fixedSize(horizontal: true, vertical: false)
         }
@@ -1113,91 +1112,138 @@ struct PopoverView: View {
     @ViewBuilder
     private var roomHeaderTitle: some View {
         let visibleCount = liveAgents.visible.count
-        if state.rooms.count > 1 {
-            let labelView = HStack(spacing: 3) {
-                Text("Room · \(state.activeRoomDisplayName)")
+        let titleText = state.rooms.count > 1
+            ? "\(state.activeRoomDisplayName) · \(visibleCount)"
+            : "Room · \(visibleCount) here"
+        Button {
+            withAnimation(Theme.Motion.snappy) {
+                showRoomSwitcherCard.toggle()
+            }
+            if showRoomSwitcherCard {
+                Task { @MainActor in
+                    await state.refreshRooms()
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(titleText)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(P.ink2)
                     .lineLimit(1)
-                Image(systemName: "chevron.down")
+                Image(systemName: showRoomSwitcherCard ? "chevron.up" : "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(P.ink3)
             }
-            if shotStatic {
-                labelView
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityLabel("Switch room")
-            } else {
-                Menu {
-                    ForEach(state.rooms) { room in
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .glassControlFace(elevated: showRoomSwitcherCard, cornerRadius: Theme.Radius.chip)
+        }
+        .buttonStyle(TactilePressStyle())
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel("Switch or create room")
+    }
+
+    @ViewBuilder
+    private var roomSwitcherCard: some View {
+        let roomsList = state.rooms.isEmpty
+            ? [RoomSummary(id: "main", name: "Main", peerCount: liveAgents.visible.count, shared: state.surfaceShare.isSharing)]
+            : state.rooms
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Rooms")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                Spacer(minLength: 4)
+                Button {
+                    withAnimation(Theme.Motion.snappy) {
+                        showRoomSwitcherCard = false
+                    }
+                    state.promptCreateRoom()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("New room")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(P.ink)
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .glassControlFace(elevated: true, cornerRadius: Theme.Radius.chip)
+                }
+                .buttonStyle(TactilePressStyle())
+            }
+
+            VStack(spacing: 2) {
+                ForEach(roomsList) { room in
+                    let isCurrent = room.id == state.activeRoomID
+                    HStack(spacing: 6) {
                         Button {
                             withAnimation(Theme.Motion.snappy) {
                                 targetedActorIDs = []
                                 focusedActorID = nil
                                 state.selectRoom(id: room.id)
+                                showRoomSwitcherCard = false
                             }
                         } label: {
-                            HStack {
-                                Text("\(room.name) (\(room.peerCount))")
-                                if room.id == state.activeRoomID {
-                                    Image(systemName: "checkmark")
-                                }
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(isCurrent ? P.landed : P.ink3.opacity(0.3))
+                                    .frame(width: 6, height: 6)
+                                Text(room.name)
+                                    .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                                    .foregroundStyle(P.ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text("\(room.peerCount)")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(P.ink3)
                             }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            showRoomSwitcherCard = false
+                            state.promptRenameRoom(room: room)
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(P.ink3)
+                                .frame(width: 22, height: 22)
+                                .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .xdiveTooltip("Rename \(room.name)")
                     }
-                    Divider()
-                    Button {
-                        state.promptCreateRoom()
-                    } label: {
-                        Label("New room", systemImage: "plus")
-                    }
-                } label: {
-                    labelView
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
+                            .fill(isCurrent ? P.glassHover : Color.clear)
+                    )
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("Switch room")
-            }
-        } else {
-            let labelView = Text("Room · \(visibleCount) here")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(P.ink2)
-                .lineLimit(1)
-            if shotStatic {
-                labelView
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityLabel("Room \(visibleCount) here")
-            } else {
-                Menu {
-                    Button {
-                        state.promptCreateRoom()
-                    } label: {
-                        Label("New room", systemImage: "plus")
-                    }
-                } label: {
-                    labelView
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("Room \(visibleCount) here")
             }
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
     }
 
     private var inviteHeaderLabel: some View {
         HStack(spacing: 4) {
             Image(systemName: inviteCopied ? "checkmark" : "paperplane")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 10.5, weight: .semibold))
             Text(inviteCopied ? "Copied" : "Invite")
                 .font(.system(size: 11, weight: .medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
         .foregroundStyle(inviteCopied ? P.landed : (showUnifiedInviteCard || inviteHovered ? P.ink : P.ink2))
-        .padding(.horizontal, 8)
-        .frame(height: 24)
-        .glassControlFace(elevated: showUnifiedInviteCard, cornerRadius: Theme.Radius.chip)
-        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .glassControlFace(elevated: showUnifiedInviteCard, hovered: inviteHovered, cornerRadius: Theme.Radius.button)
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
     }
 
     @ViewBuilder
@@ -1297,12 +1343,29 @@ struct PopoverView: View {
         }
     }
 
+    /// Filtered, human-readable room messages (zero internal `"Sent to N peers"` acks,
+    /// zero raw `"(already started: ...) "` speculative prefixes).
+    private var visibleRoomMessages: [RoomChatMessage] {
+        state.coordinatorMessages.compactMap { msg -> RoomChatMessage? in
+            var text = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { return nil }
+            if !msg.isUser && text.hasPrefix("Sent to ") { return nil }
+            if text.hasPrefix("(already started:"), let closeIdx = text.firstIndex(of: ")") {
+                text = String(text[text.index(after: closeIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard !text.isEmpty else { return nil }
+            var cleaned = msg
+            cleaned.text = text
+            return cleaned
+        }
+    }
+
     @ViewBuilder
     private var roomMessagesFeedSection: some View {
-        let recent = Array(state.coordinatorMessages.suffix(12))
+        let msgs = visibleRoomMessages
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("Room messages")
+                Text("Room messages (\(msgs.count))")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(P.ink)
                 Spacer(minLength: 4)
@@ -1313,12 +1376,13 @@ struct PopoverView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(P.ink3)
-                        .frame(width: 18, height: 18)
+                        .foregroundStyle(P.ink2)
+                        .frame(width: 20, height: 20)
+                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactilePressStyle(isIcon: true))
             }
-            if recent.isEmpty {
+            if msgs.isEmpty {
                 Text("Messages from you and peers in this room appear here.")
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(P.ink3)
@@ -1326,7 +1390,7 @@ struct PopoverView: View {
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(recent) { msg in
+                        ForEach(msgs) { msg in
                             let isMine = msg.isUser
                             let rawSender = (msg.speakerName?.isEmpty == false ? msg.speakerName! : msg.senderName)
                             let sender = isMine
@@ -1335,26 +1399,26 @@ struct PopoverView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(sender)
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(isMine ? P.canopy : P.ink2)
+                                    .foregroundStyle(isMine ? P.ink2 : P.landed)
                                 Text(msg.text)
                                     .font(.system(size: 11.5, weight: .regular))
                                     .foregroundStyle(P.ink)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 9)
                             .padding(.vertical, 6)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
                                 RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
-                                    .fill(isMine ? P.canopy.opacity(colorScheme == .dark ? 0.14 : 0.08) : P.glassWell)
+                                    .fill(P.glassWell)
                             )
                         }
                     }
                 }
-                .frame(maxHeight: 150)
+                .frame(maxHeight: 220)
             }
         }
-        .padding(9)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassControlFace(elevated: false, cornerRadius: PopoverRoomMetrics.cardRadius)
     }
@@ -1425,7 +1489,7 @@ struct PopoverView: View {
 
                 Spacer(minLength: 6)
 
-                if !state.coordinatorMessages.isEmpty || coordinatorChatExpanded {
+                if !visibleRoomMessages.isEmpty || coordinatorChatExpanded {
                     Button {
                         withAnimation(Theme.Motion.snappy) {
                             coordinatorChatExpanded.toggle()
@@ -1434,14 +1498,14 @@ struct PopoverView: View {
                         HStack(spacing: 3.5) {
                             Image(systemName: "bubble.left.and.bubble.right")
                                 .font(.system(size: 9.5, weight: .semibold))
-                            if !state.coordinatorMessages.isEmpty {
-                                Text("\(min(state.coordinatorMessages.count, 99))")
+                            if !visibleRoomMessages.isEmpty {
+                                Text("\(visibleRoomMessages.count)")
                                     .font(.system(size: 10, weight: .semibold))
                             }
                         }
                         .foregroundStyle(coordinatorChatExpanded ? P.ink : P.ink2)
-                        .padding(.horizontal, 7)
-                        .frame(height: 22)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
                         .glassControlFace(elevated: coordinatorChatExpanded, cornerRadius: Theme.Radius.chip)
                     }
                     .buttonStyle(TactilePressStyle())
@@ -1457,7 +1521,7 @@ struct PopoverView: View {
                             .font(.system(size: 10.5, weight: targetedActorIDs.isEmpty ? .semibold : .medium))
                             .foregroundStyle(P.ink)
                             .padding(.horizontal, 8)
-                            .frame(height: 22)
+                            .frame(height: 24)
                             .glassControlFace(elevated: targetedActorIDs.isEmpty, cornerRadius: Theme.Radius.chip)
                     }
                     .buttonStyle(TactilePressStyle())
@@ -1465,6 +1529,10 @@ struct PopoverView: View {
                 }
             }
             .padding(.horizontal, 2)
+
+            if showRoomSwitcherCard {
+                roomSwitcherCard
+            }
 
             if showAddPeerLauncher {
                 addPeerLauncherPanel
@@ -2926,10 +2994,60 @@ struct PopoverView: View {
         return "Adjust AI voice & sound effects"
     }
 
-    var footer: some View {
+    @ViewBuilder
+    private var headerAudioControls: some View {
         let voiceMuted = state.voiceMuted || state.voiceVolume <= 0.001
         let sfxMuted = !soundEngine.enabled || soundEngine.packID == SoundFeedbackEngine.silentPackID || soundEngine.volume <= 0.001
         let allOutputMuted = voiceMuted && sfxMuted
+
+        Button {
+            state.toggleMicMute()
+        } label: {
+            Image(systemName: state.isMicMuted ? "mic.slash.fill" : "mic.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(state.isMicMuted ? P.cutaway : (micMuteHovered ? P.ink : P.ink2))
+                .frame(width: 28, height: 28)
+                .glassControlFace(elevated: state.isMicMuted, hovered: micMuteHovered, cornerRadius: Theme.Radius.button)
+        }
+        .buttonStyle(TactilePressStyle())
+        .onHover { micMuteHovered = $0 }
+        .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
+        .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
+        .fixedSize()
+
+        Button {
+            let next = !audioMixerExpanded
+            if next {
+                XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+            }
+            withAnimation(Theme.Motion.snappy) {
+                audioMixerExpanded = next
+            }
+        } label: {
+            Image(systemName: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(allOutputMuted ? P.cutaway : (audioMixerExpanded || speakerMixerHovered ? P.ink : P.ink2))
+                .frame(width: 28, height: 28)
+                .glassControlFace(elevated: audioMixerExpanded || allOutputMuted, hovered: speakerMixerHovered, cornerRadius: Theme.Radius.button)
+        }
+        .buttonStyle(TactilePressStyle())
+        .onHover { speakerMixerHovered = $0 }
+        .xdiveTooltip(audioMixerExpanded ? nil : Self.speakerMixerTooltip(voiceMuted: voiceMuted, sfxMuted: sfxMuted))
+        .accessibilityLabel("Adjust AI voice and sound effects")
+        .fixedSize()
+
+        FooterLiveButton(
+            icon: "waveform",
+            label: isLiveOn ? "Live" : "Talk",
+            active: isLiveOn,
+            tooltip: Self.liveButtonTooltip(isLiveOn: isLiveOn)
+        ) {
+            state.setLive(!isLiveOn)
+        }
+        .fixedSize()
+    }
+
+    var footer: some View {
         let sfxMutedBinding = Binding<Bool>(
             get: { !soundEngine.enabled || soundEngine.packID == SoundFeedbackEngine.silentPackID || soundEngine.volume <= 0.001 },
             set: { nextMuted in
@@ -2950,64 +3068,8 @@ struct PopoverView: View {
                     isSpeakingNow: speakingActor != nil,
                     onSkipCurrentReply: { state.stopSpeakingNow() }
                 )
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-
-            HStack(spacing: 6) {
-                Spacer(minLength: 0)
-
-                // Separate Microphone mute toggle (mutes YOUR mic only)
-                Button {
-                    state.toggleMicMute()
-                } label: {
-                    Image(systemName: state.isMicMuted ? "mic.slash.fill" : "mic.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(state.isMicMuted ? P.cutaway : (micMuteHovered ? P.ink : P.ink2))
-                        .frame(width: 28, height: 28)
-                        .glassControlFace(elevated: state.isMicMuted, hovered: micMuteHovered, cornerRadius: Theme.Radius.button)
-                }
-                .buttonStyle(TactilePressStyle())
-                .onHover { micMuteHovered = $0 }
-                .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
-                .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
-                .fixedSize()
-                .layoutPriority(1)
-
-                // Separate Speaker / Audio Mixer toggle (AI Voice + Sound Effects)
-                Button {
-                    let next = !audioMixerExpanded
-                    if next {
-                        XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
-                    }
-                    withAnimation(Theme.Motion.snappy) {
-                        audioMixerExpanded = next
-                    }
-                } label: {
-                    Image(systemName: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(allOutputMuted ? P.cutaway : (audioMixerExpanded || speakerMixerHovered ? P.ink : P.ink2))
-                        .frame(width: 28, height: 28)
-                        .glassControlFace(elevated: audioMixerExpanded || allOutputMuted, hovered: speakerMixerHovered, cornerRadius: Theme.Radius.button)
-                }
-                .buttonStyle(TactilePressStyle())
-                .onHover { speakerMixerHovered = $0 }
-                .xdiveTooltip(audioMixerExpanded ? nil : Self.speakerMixerTooltip(voiceMuted: voiceMuted, sfxMuted: sfxMuted))
-                .accessibilityLabel("Adjust AI voice and sound effects")
-                .fixedSize()
-                .layoutPriority(1)
-
-                FooterLiveButton(
-                    icon: "waveform",
-                    label: isLiveOn ? "Live" : "Talk",
-                    active: isLiveOn,
-                    tooltip: Self.liveButtonTooltip(isLiveOn: isLiveOn)
-                ) {
-                    state.setLive(!isLiveOn)
-                }
-                .fixedSize()
-                .layoutPriority(1)
-            }
-            .frame(maxWidth: .infinity)
 
             if targetedActors.count >= 2 {
                 MultiTargetActorDetailStrip(
@@ -3200,7 +3262,7 @@ private struct CompactHeaderIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(
                     mutedAlert
                         ? P.cutaway
@@ -3208,18 +3270,9 @@ private struct CompactHeaderIconButton: View {
                             ? P.canopy
                             : (destructive && hovered ? P.cutaway : (hovered ? P.ink : P.ink2)))
                 )
-                .frame(width: 24, height: 24)
-                .glassControlFace(elevated: isActive || hovered, cornerRadius: Theme.Radius.chip)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                        .fill(
-                            mutedAlert
-                                ? P.cutaway.opacity(hovered ? 0.18 : 0.12)
-                                : (destructive && hovered ? P.cutaway.opacity(0.14) : Color.clear)
-                        )
-                        .allowsHitTesting(false)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+                .frame(width: 28, height: 28)
+                .glassControlFace(elevated: isActive || mutedAlert, hovered: hovered, cornerRadius: Theme.Radius.button)
+                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }

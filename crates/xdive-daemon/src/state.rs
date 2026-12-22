@@ -4973,36 +4973,141 @@ impl DaemonState {
                 continue;
             }
             if where_map.is_empty() {
-                // Check if this target is a spawned streaming/custom peer so we report honest status
-                // (or emit a live toast if no voice endpoint is running yet) instead of silent drop.
-                let spawned_peer_info: Option<(String, Option<String>, bool)> = {
+                // Check if this target is a spawned peer (turn-based CLI or streaming peer).
+                let spawned_peer_opt: Option<SpawnedPeer> = {
                     let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
                     guard
                         .spawned_peers
                         .values()
                         .find(|p| p.id == *raw_target || p.id == actor_id || p.name == *raw_target)
-                        .map(|p| {
-                            let is_stream = p.capabilities.iter().any(|c| {
-                                let cl = c.to_ascii_lowercase();
-                                cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
-                            }) || p.harness_kind.eq_ignore_ascii_case("stream");
-                            (p.name.clone(), p.endpoint_url.clone(), is_stream)
-                        })
+                        .cloned()
                 };
-                if let Some((peer_name, ep, true)) = spawned_peer_info {
-                    let notice = if let Some(url) = ep {
-                        format!("{peer_name} heard you, but no live stream server is listening at {url} yet.")
+                if let Some(peer) = spawned_peer_opt {
+                    let is_stream = peer.capabilities.iter().any(|c| {
+                        let cl = c.to_ascii_lowercase();
+                        cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
+                    }) || peer.harness_kind.eq_ignore_ascii_case("stream");
+                    if is_stream {
+                        let notice = if let Some(url) = peer.endpoint_url.as_deref() {
+                            format!("{} heard you, but no live stream server is listening at {} yet.", peer.name, url)
+                        } else {
+                            format!("{} heard you. Start a live voice model or add a key in Settings to hear replies.", peer.name)
+                        };
+                        self.broadcast_ws(&json!({
+                            "type": "room:toast",
+                            "id": format!("stream-status:{}", now_epoch_ms()),
+                            "speaker_id": peer.id,
+                            "speaker_name": peer.name,
+                            "text": notice,
+                            "modality": modality,
+                        }));
+                        receipts.push(json!({
+                            "actor_id": peer.id,
+                            "mode": "stream_status",
+                            "reason": "no_live_stream_endpoint",
+                        }));
+                        continue;
+                    }
+
+                    // Turn-based spawned CLI peer: actually invoke the installed CLI binary
+                    // asynchronously, speak its reply via live Kokoro TTS, and emit desk:event + room:toast!
+                    let adapter_lc = peer
+                        .adapter_id
+                        .as_deref()
+                        .unwrap_or(&peer.provider)
+                        .to_ascii_lowercase();
+                    let cli_argv: Option<Vec<String>> = if (adapter_lc.contains("claude") || peer.name.to_ascii_lowercase().contains("claude"))
+                        && Self::binary_on_path("claude")
+                    {
+                        Some(vec![
+                            "claude".to_string(),
+                            "-p".to_string(),
+                            text.to_string(),
+                            "--output-format".to_string(),
+                            "text".to_string(),
+                        ])
+                    } else if (adapter_lc.contains("codex") || peer.name.to_ascii_lowercase().contains("codex"))
+                        && Self::binary_on_path("codex")
+                    {
+                        Some(vec![
+                            "codex".to_string(),
+                            "exec".to_string(),
+                            "--skip-git-repo-check".to_string(),
+                            text.to_string(),
+                        ])
                     } else {
-                        format!("{peer_name} heard you. Connect a live voice endpoint or API key in Settings to hear replies.")
+                        None
                     };
-                    self.broadcast_ws(&json!({
-                        "type": "room:toast",
-                        "id": format!("stream-status:{}", now_epoch_ms()),
-                        "speaker_id": actor_id,
-                        "speaker_name": peer_name,
-                        "text": notice,
-                        "modality": modality,
-                    }));
+
+                    if let Some(argv) = cli_argv {
+                        let peer_id_bg = peer.id.clone();
+                        let peer_name_bg = peer.name.clone();
+                        let provider_bg = peer.provider.clone();
+                        let search_path_bg = sp.clone();
+                        let voice_rt = self.voice_runtime().clone();
+                        let http_port = *self.actual_http_port.read().unwrap_or_else(|e| e.into_inner());
+                        let _ = std::thread::Builder::new()
+                            .name(format!("xdive-peer-cli-{}", peer_id_bg))
+                            .spawn(move || {
+                                let bin = &argv[0];
+                                let mut cmd = std::process::Command::new(bin);
+                                cmd.args(&argv[1..]);
+                                if !search_path_bg.is_empty() {
+                                    cmd.env("PATH", &search_path_bg);
+                                }
+                                let reply_text = match cmd.output() {
+                                    Ok(out) if out.status.success() => {
+                                        String::from_utf8_lossy(&out.stdout).trim().to_string()
+                                    }
+                                    Ok(out) => {
+                                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                        if err.is_empty() {
+                                            format!("{peer_name_bg} returned status {}", out.status)
+                                        } else {
+                                            err.chars().take(240).collect()
+                                        }
+                                    }
+                                    Err(e) => format!("Could not launch {bin}: {e}"),
+                                };
+                                if reply_text.is_empty() {
+                                    return;
+                                }
+                                let spoken_clip: String = reply_text.chars().take(420).collect();
+                                let msg_id = format!("peer-reply:{}", now_epoch_ms());
+                                let payload = json!({
+                                    "id": msg_id,
+                                    "mine": false,
+                                    "actor_id": peer_id_bg,
+                                    "actor_name": peer_name_bg,
+                                    "speaker_id": peer_id_bg,
+                                    "speaker_name": peer_name_bg,
+                                    "provider": provider_bg,
+                                    "text": reply_text,
+                                    "modality": "voice",
+                                    "partial": false,
+                                    "emit_toast": true,
+                                });
+                                if let Ok(body) = serde_json::to_string(&payload) {
+                                    if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", http_port)) {
+                                        use std::io::Write as _;
+                                        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+                                        let req = format!(
+                                            "POST /api/desk/events HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                            body.len(),
+                                            body
+                                        );
+                                        let _ = stream.write_all(req.as_bytes());
+                                    }
+                                }
+                                let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, None, false);
+                            });
+                        receipts.push(json!({
+                            "actor_id": peer.id,
+                            "mode": "cli_spawned",
+                            "dispatched": true,
+                        }));
+                        continue;
+                    }
                 }
                 receipts.push(json!({
                     "actor_id": actor_id,
@@ -7025,6 +7130,22 @@ impl DaemonState {
             "event": stored,
             "updated": updated,
         }));
+
+        if raw.get("emit_toast").and_then(|v| v.as_bool()) == Some(true)
+            && !stored.mine
+            && !stored.partial
+            && !stored.text.trim().is_empty()
+        {
+            let toast_clip: String = stored.text.chars().take(420).collect();
+            self.broadcast_ws(&json!({
+                "type": "room:toast",
+                "id": stored.id,
+                "speaker_id": stored.speaker_id.clone().unwrap_or_else(|| stored.actor_id.clone()),
+                "speaker_name": stored.speaker_name.clone().unwrap_or_else(|| stored.actor_name.clone()),
+                "text": toast_clip,
+                "modality": stored.modality,
+            }));
+        }
 
         Ok(json!({
             "ok": true,

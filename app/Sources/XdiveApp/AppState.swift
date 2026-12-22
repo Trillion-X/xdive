@@ -24,6 +24,8 @@ struct CoordinatorChatMessage: Identifiable, Equatable, Sendable {
     var stayedQuiet: Bool = false
 }
 
+typealias RoomChatMessage = CoordinatorChatMessage
+
 /// Unified six-surface live projection ensuring Menu Bar, Popover Header, Popover Thread,
 /// Floating Overlay Pill, Settings, and Desk read identical Coordinator status, heard-voice,
 /// and verified speaker identity from one source of truth.

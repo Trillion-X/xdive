@@ -584,7 +584,9 @@ extension AppState {
             guard (200..<300).contains(status) else { return nil }
             let decoded = try JSONDecoder().decode(CreateRoomResponse.self, from: data)
             guard decoded.ok, let room = decoded.room else { return nil }
-            if !rooms.contains(where: { $0.id == room.id }) {
+            if let idx = rooms.firstIndex(where: { $0.id == room.id }) {
+                rooms[idx] = room
+            } else {
                 rooms.append(room)
             }
             let nextActive = (decoded.activeRoomID?.isEmpty == false) ? decoded.activeRoomID! : room.id
@@ -645,6 +647,28 @@ extension AppState {
         guard !name.isEmpty else { return }
         Task { @MainActor [weak self] in
             await self?.createRoom(name: name)
+        }
+    }
+
+    /// Renames an existing room in place via `POST /api/rooms`.
+    @MainActor
+    func promptRenameRoom(room: RoomSummary) {
+        let alert = NSAlert()
+        alert.messageText = "Rename room"
+        alert.informativeText = "Give this room a clear name."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        field.stringValue = room.name
+        field.placeholderString = "Room name"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let nextName = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nextName.isEmpty, nextName != room.name else { return }
+        let roomID = room.id
+        Task { @MainActor [weak self] in
+            await self?.createRoom(name: nextName, id: roomID)
         }
     }
 }

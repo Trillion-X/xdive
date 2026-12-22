@@ -16,7 +16,7 @@
 use crate::state::{now_epoch_ms, sha256_hex, DaemonError, DaemonState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -827,6 +827,33 @@ struct PersistedDropsFile {
     refusals: Vec<Value>,
 }
 
+const MAX_CURSOR_HANDOFFS_PER_ROOM: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursorHandoffEvent {
+    pub seq: u64,
+    pub handoff_id: String,
+    pub room_id: String,
+    pub from_device_id: String,
+    pub to_device_id: String,
+    pub from_edge: String,
+    pub to_edge: String,
+    pub normalized_y: f64,
+    pub velocity_pt_s: f64,
+    pub sent_mono_ms: i64,
+    #[serde(default)]
+    pub cursor_skin_id: Option<String>,
+    #[serde(default)]
+    pub peer_id: Option<String>,
+    pub received_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CursorHandoffRoomState {
+    next_seq: u64,
+    ring: VecDeque<CursorHandoffEvent>,
+}
+
 struct SurfacesPartyInner {
     rooms: BTreeMap<String, SharedSurfaceRoom>,
     active_room_id: Option<String>,
@@ -846,6 +873,7 @@ struct SurfacesPartyInner {
     reachability_cache: Option<CachedReachabilityVerdict>,
     total_probes_executed: u64,
     probe_override: Option<ProbeFn>,
+    cursor_handoffs: BTreeMap<String, CursorHandoffRoomState>,
 }
 
 impl Drop for SurfacesPartyInner {
@@ -918,6 +946,7 @@ impl SurfacesPartyStore {
                 reachability_cache: None,
                 total_probes_executed: 0,
                 probe_override: None,
+                cursor_handoffs: BTreeMap::new(),
             }),
         }
     }
@@ -955,6 +984,18 @@ impl SurfacesPartyStore {
             "surface_publish" => self.op_surface_publish(state, req),
             "surface_join" => self.op_surface_join(req),
             "surface_draw" => self.op_surface_draw(state, req, client),
+            "surface_cursor_handoff" => {
+                let (dedup, event) = self.record_cursor_handoff(req)?;
+                Ok(json!({ "ok": true, "deduplicated": dedup, "event": event }))
+            }
+            "surface_cursor_handoffs" => {
+                let room_id = req
+                    .get("room_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let after_seq = req.get("after_seq").and_then(|v| v.as_u64());
+                self.list_cursor_handoffs(room_id, after_seq)
+            }
             "share_grant" => self.op_share_grant(req),
             "share_revoke" => self.op_share_revoke(req),
             "share_access" => self.op_share_access(req),
@@ -1607,7 +1648,11 @@ impl SurfacesPartyStore {
                 },
             );
             g.active_room_id = Some(room_id.clone());
-            g.default_active_room_id = room_id.clone();
+            // Keep `default_active_room_id` on the user's named room (e.g. "main") so
+            // starting a live screen share never yanks them into an empty `room_<hex>` room.
+            if !room_id.starts_with("room_") {
+                g.default_active_room_id = room_id.clone();
+            }
 
             let mut published = Vec::new();
             if let Some(arr) = req.get("surfaces").and_then(|v| v.as_array()) {
@@ -1809,6 +1854,7 @@ impl SurfacesPartyStore {
                         rec.active = false;
                         rec.updated_at = now_iso_utc();
                     }
+                    g.cursor_handoffs.remove(&room.room_id);
                     save_grants_locked(&g);
                     Some(room)
                 } else {
@@ -1867,6 +1913,158 @@ impl SurfacesPartyStore {
             "room_id": room_id_out,
             "relay_revoked": false,
             "relay_status": Value::Null,
+        }))
+    }
+
+    pub fn record_cursor_handoff(&self, req: &Map<String, Value>) -> Result<(bool, Value), DaemonError> {
+        let handoff_id = req
+            .get("handoff_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("handoff_id is required".to_string()))?;
+        let room_id = req
+            .get("room_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("room_id is required".to_string()))?;
+        let from_device_id = req
+            .get("from_device_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("from_device_id is required".to_string()))?;
+        let to_device_id = req
+            .get("to_device_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("to_device_id is required".to_string()))?;
+        let from_edge = req
+            .get("from_edge")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("from_edge is required".to_string()))?;
+        let to_edge = req
+            .get("to_edge")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("to_edge is required".to_string()))?;
+
+        let raw_y = req
+            .get("normalized_y")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.5);
+        if !raw_y.is_finite() {
+            return Err(DaemonError::BadRequest("normalized_y must be finite".to_string()));
+        }
+        let normalized_y = raw_y.clamp(0.0, 1.0);
+
+        let velocity_pt_s = req
+            .get("velocity_pt_s")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let sent_mono_ms = req
+            .get("sent_mono_ms")
+            .and_then(|v| v.as_i64())
+            .unwrap_or_else(now_epoch_ms);
+        let cursor_skin_id = req
+            .get("cursor_skin_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let peer_id = req
+            .get("peer_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let room_state = g.cursor_handoffs.entry(room_id.to_string()).or_default();
+
+        // Deduplicate by handoff_id within the bounded room ring buffer.
+        if let Some(existing) = room_state
+            .ring
+            .iter()
+            .find(|ev| ev.handoff_id == handoff_id)
+        {
+            let ev_val = serde_json::to_value(existing)
+                .map_err(|e| DaemonError::Internal(format!("serialize handoff: {e}")))?;
+            return Ok((true, ev_val));
+        }
+
+        room_state.next_seq = room_state.next_seq.saturating_add(1);
+        let ev = CursorHandoffEvent {
+            seq: room_state.next_seq,
+            handoff_id: handoff_id.to_string(),
+            room_id: room_id.to_string(),
+            from_device_id: from_device_id.to_string(),
+            to_device_id: to_device_id.to_string(),
+            from_edge: from_edge.to_string(),
+            to_edge: to_edge.to_string(),
+            normalized_y,
+            velocity_pt_s,
+            sent_mono_ms,
+            cursor_skin_id,
+            peer_id,
+            received_at_ms: now_epoch_ms(),
+        };
+        if room_state.ring.len() >= MAX_CURSOR_HANDOFFS_PER_ROOM {
+            room_state.ring.pop_front();
+        }
+        room_state.ring.push_back(ev.clone());
+
+        let ev_val = serde_json::to_value(&ev)
+            .map_err(|e| DaemonError::Internal(format!("serialize handoff: {e}")))?;
+        Ok((false, ev_val))
+    }
+
+    pub fn list_cursor_handoffs(
+        &self,
+        room_id: &str,
+        after_seq: Option<u64>,
+    ) -> Result<Value, DaemonError> {
+        let clean_room = room_id.trim();
+        if clean_room.is_empty() {
+            return Err(DaemonError::BadRequest("room_id is required".to_string()));
+        }
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let Some(room_state) = g.cursor_handoffs.get(clean_room) else {
+            return Ok(json!({
+                "ok": true,
+                "room_id": clean_room,
+                "after_seq": after_seq,
+                "latest_seq": 0,
+                "count": 0,
+                "handoffs": [],
+            }));
+        };
+        let min_seq = after_seq.unwrap_or(0);
+        let handoffs: Vec<Value> = room_state
+            .ring
+            .iter()
+            .filter(|ev| ev.seq > min_seq)
+            .filter_map(|ev| serde_json::to_value(ev).ok())
+            .collect();
+        Ok(json!({
+            "ok": true,
+            "room_id": clean_room,
+            "after_seq": after_seq,
+            "latest_seq": room_state.next_seq,
+            "count": handoffs.len(),
+            "handoffs": handoffs,
         }))
     }
 
@@ -2434,10 +2632,7 @@ impl SurfacesPartyStore {
 
     pub fn list_rooms(&self) -> (String, Vec<Value>) {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let active_id = g
-            .active_room_id
-            .clone()
-            .unwrap_or_else(|| g.default_active_room_id.clone());
+        let active_id = g.default_active_room_id.clone();
         let mut by_id: BTreeMap<String, (String, bool)> = BTreeMap::new();
         by_id.insert("main".to_string(), ("Main".to_string(), false));
         for (id, meta) in &g.party.rooms {
@@ -2449,12 +2644,24 @@ impl SurfacesPartyStore {
                 .to_string();
             by_id.insert(id.clone(), (name, false));
         }
+        let mut any_auto_share_active = false;
         for (id, room) in &g.rooms {
+            if id.starts_with("room_") && !by_id.contains_key(id) {
+                if !room.revoked {
+                    any_auto_share_active = true;
+                }
+                continue;
+            }
             let existing_name = by_id
                 .get(id)
                 .map(|(n, _)| n.clone())
                 .unwrap_or_else(|| id.clone());
             by_id.insert(id.clone(), (existing_name, !room.revoked));
+        }
+        if any_auto_share_active {
+            if let Some(main_entry) = by_id.get_mut("main") {
+                main_entry.1 = true;
+            }
         }
         let rooms = by_id
             .into_iter()
