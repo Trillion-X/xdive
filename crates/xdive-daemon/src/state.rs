@@ -2420,10 +2420,12 @@ impl DaemonState {
         }
         let roots = discovery_roots();
         for root in roots {
-            dirs.push(root.join("tools/screens/show/built"));
-            dirs.push(root.join("app/Sources/XdiveClient/Resources/ScreenLayer"));
+            dirs.push(root.join("Contents/Resources/xdive_XdiveClient.bundle"));
+            dirs.push(root.join("Contents/Resources/xdive_XdiveClient.bundle/Contents/Resources/ScreenLayer"));
             dirs.push(root.join("Contents/Resources/ScreenLayer"));
             dirs.push(root.join("Contents/Resources/brain/tools/screens/show/built"));
+            dirs.push(root.join("tools/screens/show/built"));
+            dirs.push(root.join("app/Sources/XdiveClient/Resources/ScreenLayer"));
         }
         for dir in dirs {
             let candidate = dir.join(safe_name);
