@@ -54,6 +54,18 @@ extension OnboardingView {
                         hint: "Your last name for your xdive profile.",
                         value: personalizeLastName
                     )
+
+                    PersonalizeInlineNameField(
+                        label: "Nickname",
+                        placeholder: "Nickname (optional)",
+                        text: $personalizeNickname,
+                        isStatic: isStatic
+                    )
+                    .obControl(
+                        "Nickname (optional)",
+                        hint: "Optional nickname xdive and connected AIs can call you.",
+                        value: personalizeNickname
+                    )
                 }
             }
             .padding(.horizontal, 16)
@@ -96,6 +108,9 @@ extension OnboardingView {
             schedulePersonalizeNameSave()
         }
         .onChange(of: personalizeLastName) { _, _ in
+            schedulePersonalizeNameSave()
+        }
+        .onChange(of: personalizeNickname) { _, _ in
             schedulePersonalizeNameSave()
         }
         .sheet(item: $activePersonalizeSheet) { kind in
@@ -161,6 +176,15 @@ extension OnboardingView {
     }
 
     private func hydratePersonalizeNameIfUnset() {
+        if !personalizeNicknameLoaded,
+           personalizeNickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let activeID = profileSetup.activeProfile?.id ?? profileSetup.activeProfileID {
+            let storedNick = ProfileNicknameStore.nickname(for: activeID, defaults: state.defaults)
+            if !storedNick.isEmpty {
+                personalizeNickname = storedNick
+                personalizeNicknameLoaded = true
+            }
+        }
         let saved = Self.resolvedSavedPersonalizeName(
             profileName: profileSetup.activeProfile?.name,
             savedStateName: state.activeProfileName
@@ -192,9 +216,11 @@ extension OnboardingView {
     private func schedulePersonalizeNameSave() {
         guard !isStatic else { return }
         personalizeNameLoaded = true
+        personalizeNicknameLoaded = true
         personalizeNameHydratedFromSystem = false
         let first = personalizeFirstName
         let last = personalizeLastName
+        let nickname = personalizeNickname
         let combined = PersonalizeNameParts(firstName: first, lastName: last).combinedName
         if !combined.isEmpty {
             state.activeProfileName = combined
@@ -206,29 +232,36 @@ extension OnboardingView {
             await Self.persistPersonalizeName(
                 firstName: first,
                 lastName: last,
+                nickname: nickname,
                 state: state,
                 profileSetup: profileSetup
             )
         }
     }
 
-    /// Saves the person's typed First + Last name into both `AppState` and the active profile.
+    /// Saves the person's typed First + Last name and optional Nickname into `AppState`,
+    /// `ProfileNicknameStore` (shared with `Settings > Profiles`), and the active profile.
     @MainActor
     static func persistPersonalizeName(
         firstName: String,
         lastName: String,
+        nickname: String = "",
         state: AppState,
         profileSetup: ProfileSetupController
     ) async {
         let combined = PersonalizeNameParts(firstName: firstName, lastName: lastName).combinedName
-        guard !combined.isEmpty else { return }
-        state.activeProfileName = combined
-        if let activeID = profileSetup.activeProfile?.id {
-            if profileSetup.activeProfile?.name != combined {
-                await profileSetup.renameProfile(activeID, to: combined)
+        let cleanNick = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let activeID = profileSetup.activeProfile?.id ?? profileSetup.activeProfileID {
+            ProfileNicknameStore.setNickname(cleanNick, for: activeID, defaults: state.defaults)
+            if !combined.isEmpty {
+                state.activeProfileName = combined
+                if profileSetup.activeProfile?.name != combined {
+                    await profileSetup.renameProfile(activeID, to: combined)
+                }
             }
-        } else {
-            await profileSetup.createProfile(name: combined)
+        } else if !combined.isEmpty {
+            state.activeProfileName = combined
+            await profileSetup.createProfile(name: combined, nickname: cleanNick)
         }
     }
 

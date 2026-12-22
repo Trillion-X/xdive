@@ -234,6 +234,75 @@ struct OnboardingCraftTests {
         #expect(state.launchAtLoginEnabled == false)
     }
 
+    @MainActor
+    @Test func personalizeOptionalNicknameRendersAndSyncsWithProfileNicknameStore() async throws {
+        let suite = "ai.xdive.onboarding-nickname-sync.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        store.removePersistentDomain(forName: suite)
+        defer { store.removePersistentDomain(forName: suite) }
+
+        let state = AppState(store: store)
+        let entries = await spoken(.personalize, state)
+        let nickEntry = try #require(entries.first { $0.control && $0.label == "Nickname (optional)" })
+        #expect(!(nickEntry.hint ?? "").isEmpty)
+
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            private var last: [String: Any] = [:]
+            func set(_ v: [String: Any]) { lock.withLock { last = v } }
+            func get() -> [String: Any] { lock.withLock { last } }
+        }
+        let captured = Box()
+        let ctrl = ProfileSetupController(appState: state, transport: { payload in
+            let op = (payload["op"] as? String) ?? ""
+            if op == "profile_create" {
+                captured.set(payload)
+                return ["ok": true, "id": "human:jibran-ob"]
+            }
+            if op == "profile_list" {
+                return [
+                    "ok": true,
+                    "active_profile_id": "human:jibran-ob",
+                    "profiles": [
+                        ["id": "human:jibran-ob", "name": "Jibran Akhtar", "active": true],
+                    ],
+                ]
+            }
+            return ["ok": true]
+        })
+
+        // 1. Creating a new profile from Onboarding persists optional nickname cleanly.
+        await OnboardingView.persistPersonalizeName(
+            firstName: "Jibran",
+            lastName: "Akhtar",
+            nickname: "Jib",
+            state: state,
+            profileSetup: ctrl
+        )
+        #expect(captured.get()["nickname"] as? String == "Jib")
+        #expect(ProfileNicknameStore.nickname(for: "human:jibran-ob", defaults: store) == "Jib")
+
+        // 2. Updating nickname on an existing active profile stays in sync with Settings > Profiles.
+        await OnboardingView.persistPersonalizeName(
+            firstName: "Jibran",
+            lastName: "Akhtar",
+            nickname: "Jibby",
+            state: state,
+            profileSetup: ctrl
+        )
+        #expect(ProfileNicknameStore.nickname(for: "human:jibran-ob", defaults: store) == "Jibby")
+
+        // 3. Clearing the optional nickname removes it cleanly.
+        await OnboardingView.persistPersonalizeName(
+            firstName: "Jibran",
+            lastName: "Akhtar",
+            nickname: "",
+            state: state,
+            profileSetup: ctrl
+        )
+        #expect(ProfileNicknameStore.nickname(for: "human:jibran-ob", defaults: store).isEmpty)
+    }
+
     // MARK: - Pixel luminance helper for dark/light parity check
 
     private func meanLuminance(of image: CGImage) -> Double {

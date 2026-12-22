@@ -55,7 +55,9 @@ struct OnboardingView: View {
     @ViewState var activePersonalizeSheet: ProfileSetupKind?
     @ViewState var personalizeFirstName: String = ""
     @ViewState var personalizeLastName: String = ""
+    @ViewState var personalizeNickname: String = ""
     @ViewState var personalizeNameLoaded: Bool = false
+    @ViewState var personalizeNicknameLoaded: Bool = false
     @ViewState var personalizeNameHydratedFromSystem: Bool = false
     @ViewState var personalizeNameSaveTask: Task<Void, Never>?
     @ViewState var apps: [String] = []
@@ -116,7 +118,12 @@ struct OnboardingView: View {
         )
         _personalizeFirstName = State(initialValue: resolvedParts.firstName)
         _personalizeLastName = State(initialValue: resolvedParts.lastName)
+        let savedNickname = profilePreview?.activeProfile.map {
+            ProfileNicknameStore.nickname(for: $0.id, defaults: state.defaults)
+        } ?? ""
+        _personalizeNickname = State(initialValue: savedNickname)
         _personalizeNameLoaded = State(initialValue: !resolvedParts.isEmpty)
+        _personalizeNicknameLoaded = State(initialValue: !savedNickname.isEmpty)
         _personalizeNameHydratedFromSystem = State(initialValue: savedParts.isEmpty && !resolvedParts.isEmpty)
         self.previewGrants = previewGrants
         self.previewHarnesses = previewHarnesses

@@ -86,7 +86,7 @@ let expectedLabels: [OnboardingStep: [String]] = [
     .voice: ["Step 4 of 5: Voice", "Talk to it", "Hold Control and Option to talk, in any app", "Speech to text",
              "On this computer", "Cloud", "Replies", "Speak replies", "Text only",
              "Reply voice: On this computer", "Reply voice: OpenAI", "Play a test reply", "Back", "Continue"],
-    .personalize: ["Step 5 of 5: Personalize", "Personalize xdive", "First name", "Last name",
+    .personalize: ["Step 5 of 5: Personalize", "Personalize xdive", "First name", "Last name", "Nickname (optional)",
                    "Voice:", "Face:", "Silent speech:", "Custom gestures:", "Open xdive at login", "Back", "Continue"],
     .practice: ["All five steps done", "You're ready.", "Press Escape twice to stop anytime.", "Back", "Done"],
 ]
