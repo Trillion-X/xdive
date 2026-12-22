@@ -1040,7 +1040,12 @@ impl SurfacesPartyStore {
         let timeout_ms = policy
             .and_then(|p| p.get("probe_timeout_ms"))
             .and_then(|v| v.as_u64())
-            .unwrap_or(1_800);
+            .unwrap_or(4_000)
+            .max(4_000);
+        let negative_ttl_ms = policy
+            .and_then(|p| p.get("negative_cache_ttl_ms"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(10_000);
         let health_path = policy
             .and_then(|p| p.get("health_path"))
             .and_then(|v| v.as_str())
@@ -1282,6 +1287,11 @@ impl SurfacesPartyStore {
             })
             .collect();
 
+        let effective_ttl_ms = if reach_scope == "loopback" {
+            ttl_ms.min(negative_ttl_ms)
+        } else {
+            ttl_ms
+        };
         let verdict = CachedReachabilityVerdict {
             cache_key,
             route_id,
@@ -1295,7 +1305,7 @@ impl SurfacesPartyStore {
             primary_action,
             secondary_action,
             decided_at_ms: now_ms,
-            expires_at_ms: now_ms.saturating_add(ttl_ms),
+            expires_at_ms: now_ms.saturating_add(effective_ttl_ms),
             available_routes,
         };
 
