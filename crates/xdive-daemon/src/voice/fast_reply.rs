@@ -778,8 +778,15 @@ fn is_clause_ready(buf: &str) -> bool {
 /// Dispatch a work turn to connected AI actors & Coordinator Desk asynchronously so fast TTS never waits.
 pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDecision) -> Vec<String> {
     let mut targets = decision.target_actors.clone();
+    let mut is_broadcast = false;
     if targets.is_empty() {
-        targets = state.collect_broadcast_actor_targets(None);
+        let picked = state.targeted_actor_ids_snapshot();
+        if !picked.is_empty() {
+            targets = picked;
+        } else {
+            is_broadcast = true;
+            targets = state.collect_broadcast_actor_targets(None);
+        }
     }
 
     let state_bg = Arc::clone(state);
@@ -820,7 +827,7 @@ pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDeci
                 "type": "room:message_delivered",
                 "text": text,
                 "modality": "voice",
-                "broadcast": true,
+                "broadcast": is_broadcast,
                 "delivered": !targets_bg.is_empty(),
                 "targets": targets_bg,
                 "target_count": targets_bg.len(),

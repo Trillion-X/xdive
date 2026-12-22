@@ -4973,6 +4973,37 @@ impl DaemonState {
                 continue;
             }
             if where_map.is_empty() {
+                // Check if this target is a spawned streaming/custom peer so we report honest status
+                // (or emit a live toast if no voice endpoint is running yet) instead of silent drop.
+                let spawned_peer_info: Option<(String, Option<String>, bool)> = {
+                    let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .spawned_peers
+                        .values()
+                        .find(|p| p.id == *raw_target || p.id == actor_id || p.name == *raw_target)
+                        .map(|p| {
+                            let is_stream = p.capabilities.iter().any(|c| {
+                                let cl = c.to_ascii_lowercase();
+                                cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
+                            }) || p.harness_kind.eq_ignore_ascii_case("stream");
+                            (p.name.clone(), p.endpoint_url.clone(), is_stream)
+                        })
+                };
+                if let Some((peer_name, ep, true)) = spawned_peer_info {
+                    let notice = if let Some(url) = ep {
+                        format!("{peer_name} heard you, but no live stream server is listening at {url} yet.")
+                    } else {
+                        format!("{peer_name} heard you. Connect a live voice endpoint or API key in Settings to hear replies.")
+                    };
+                    self.broadcast_ws(&json!({
+                        "type": "room:toast",
+                        "id": format!("stream-status:{}", now_epoch_ms()),
+                        "speaker_id": actor_id,
+                        "speaker_name": peer_name,
+                        "text": notice,
+                        "modality": modality,
+                    }));
+                }
                 receipts.push(json!({
                     "actor_id": actor_id,
                     "mode": "inbox_only",
@@ -7369,6 +7400,11 @@ impl DaemonState {
     pub fn get_targeted_actors(&self) -> Value {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         crate::hub_ops::targeted_actors_payload(&guard.targeted_actor_ids)
+    }
+
+    pub fn targeted_actor_ids_snapshot(&self) -> Vec<String> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.targeted_actor_ids.clone()
     }
 
     pub fn set_targeted_actors(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
