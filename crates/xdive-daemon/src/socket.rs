@@ -306,6 +306,27 @@ pub fn dispatch_op(
             Ok(state.whoami(c))
         }
         "actors" | "actors_live" => Ok(state.list_actors(Some(req))),
+        "peer_catalog" => Ok(state.peer_catalog_payload()),
+        "peer_spawn" => state.spawn_peer(req),
+        "peer_set_role" => {
+            let id = req
+                .get("id")
+                .or_else(|| req.get("peer_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let role = req.get("role").and_then(|v| if v.is_null() { None } else { v.as_str() });
+            state.set_peer_role(id, role)
+        }
+        "peer_stop" => {
+            let id = req
+                .get("id")
+                .or_else(|| req.get("peer_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            state.stop_peer(id)
+        }
+        "rooms_list" => Ok(state.list_rooms_payload()),
+        "room_create" => state.create_or_activate_room(req),
         "worker_busy" => {
             let chat = req
                 .get("chat")
@@ -857,6 +878,44 @@ pub fn dispatch_op(
                 .unwrap_or_else(|| json!({ "ok": false, "error": "cli_render_doctor_report failed" })))
         }
         "voice_readiness" => Ok(state.voice_runtime().readiness_summary()),
+        "memory_store_fact" => {
+            let input: crate::memory_store::ScreenFactInput =
+                serde_json::from_value(Value::Object(req.clone()))
+                    .map_err(|e| DaemonError::BadRequest(format!("invalid memory_store_fact payload: {e}")))?;
+            match state.memory_store().record_screen_fact(&input) {
+                Ok(outcome) => Ok(json!({ "ok": true, "outcome": outcome })),
+                Err(e) => Err(DaemonError::Internal(e)),
+            }
+        }
+        "memory_search" => {
+            let q = req.get("q").or_else(|| req.get("query")).and_then(|v| v.as_str()).unwrap_or("");
+            let limit = req
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(20)
+                .clamp(1, 200);
+            let include_inactive = req
+                .get("include_inactive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let facts = state.memory_store().search_facts(q, limit, include_inactive);
+            Ok(json!({
+                "ok": true,
+                "query": q,
+                "count": facts.len(),
+                "facts": facts,
+                "status": state.memory_store().status_json(),
+            }))
+        }
+        "memory_dream" => match state.memory_store().auto_dream() {
+            Ok(report) => Ok(json!({ "ok": true, "report": report })),
+            Err(e) => Err(DaemonError::Internal(e)),
+        },
+        "memory_clear" => match state.memory_store().clear() {
+            Ok(cleared) => Ok(json!({ "ok": true, "cleared": cleared })),
+            Err(e) => Err(DaemonError::Internal(e)),
+        },
         "listen" => {
             let timeout_s = req
                 .get("timeout_s")

@@ -1,6 +1,6 @@
 # xdive
 
-> xdive is a free, open-source (`MITNC-1.0`) equal-peer multiplayer desktop for friends and AIs on macOS 14+ (Apple Silicon). Talk live, draw over videos or apps, share end-to-end encrypted room links, and connect 22 AI harnesses through a native arm64 Rust daemon (`xdive-daemon`) with 36 pure-Rust MCP tools.
+> xdive is a free, open-source (`MITNC-1.0`) equal-peer multiplayer screen, voice, and spatial-layer room for friends and AIs across devices. Friends join from any device (iPhone, Android, Windows, Mac, Linux, web) with nothing to install via `https://join.goxdive.com`, talk live, draw over videos or apps, and connect any AI harness or model through a native Rust daemon (`xdive-daemon`) with 36 pure-Rust MCP tools.
 
 Repository: https://github.com/Trillion-X/xdive
 Website: https://goxdive.com
@@ -9,24 +9,24 @@ License: MITNC-1.0 (free, open-source non-commercial; upstream Freefall MIT noti
 
 ## Verified Facts (Dec 22, 2026)
 
-- **Platform:** macOS 14+ on Apple Silicon (`arm64`) only. Intel Macs, Windows, and Linux are not currently shipped by xdive.
+- **Cross-device rooms & current desktop host installer:** Friends and AIs join any live room from iPhone, Android, Windows, Mac, Linux, or any web browser via `https://join.goxdive.com` with zero install. Current signed desktop host installer: macOS 14+ (`arm64` `.dmg`).
 - **Native Rust daemon:** `xdive-daemon` powers room sharing, access grants, spatial layers, speaker verification, and the 36-tool pure-Rust MCP server (`xdive-daemon mcp` over stdio or `--http 127.0.0.1:8766`).
-- **22 AI harnesses & BYO models:** Claude Code, Codex, Antigravity, T3 Code, OpenCode, Pi, Hermes, Cursor, Windsurf, Claude Desktop, Cline, Roo Code, Aider, Goose, Zed ACP, Mastra, Gemini CLI, Amp, Qwen Code, GitHub Copilot CLI, Custom MCP, and Custom ACP — plus Ollama, LM Studio, MLX Local, OpenRouter, Anthropic, OpenAI, Gemini, and DeepSeek.
+- **22 AI harnesses & BYO models (open, zero lock-in):** Claude Code, Codex, Antigravity, T3 Code, OpenCode, Pi, Hermes, Cursor, Windsurf, Claude Desktop, Cline, Roo Code, Aider, Goose, Zed ACP, Mastra, Gemini CLI, Amp, Qwen Code, GitHub Copilot CLI, Custom MCP, and Custom ACP — plus Ollama, LM Studio, MLX Local, OpenRouter, Anthropic, OpenAI, Gemini, DeepSeek, or any OpenAI/Anthropic/MCP-compatible model or endpoint.
 - **Equal-peer multiplayer room (zero forced Coordinator):** Friends and AIs join the same flat room with separate toggleable layers, live cursors, and pixel-locked drawing.
 - **End-to-end encrypted browser share links:** `https://join.goxdive.com/r/<room_id>#t=<token>&k=<e2ee_key>` (AES-256-GCM + RFC 9605 SFrame, 256-bit key stays in URL fragment `#k=`), WebRTC P2P + TURN/TLS-443 fallback (`turn.goxdive.com`), `view / draw / control` ACLs, selectable end rules (`Until stopped`, `1h`, `24h`, `7d`, custom), and `<500 ms` instant revocation. Self-hosted Caddy + `eturnal` supported.
-- **Keep your mouse & virtual displays:** Background mode (`ax+pid`) and off-screen `CGVirtualDisplay` surfaces let multiple AIs stream and draft in parallel while physical OS input serializes safely to one actor at a time (`acting_lock.rs`). Friends' AIs run on their own machines.
-- **Local-first voice, typing & profiles:** Local-first voice (`Parakeet v3` / `parakeet-ultra` on Apple Silicon ANE, `Canary`, `Whisper`, `Caramel-2` / `Kokoro-82M` / `system-say`), binary owner voiceprint gate via WeSpeaker ResNet34-LM ONNX (`"Lock onto your voiceprint, or open the mic to the whole room"`), typing mode from a global shortcut, and multi-user profiles + face & gaze calibration.
+- **Keep your mouse & virtual displays:** Background mode (`ax+pid`) and off-screen virtual display surfaces (`CGVirtualDisplay` on the macOS host) let multiple AIs stream and draft in parallel while physical OS input serializes safely to one actor at a time (`acting_lock.rs`). Friends' AIs run on their own machines.
+- **Local-first voice, typing & profiles:** Local-first voice (`Parakeet v3` / `parakeet-ultra` with Apple Silicon ANE acceleration where available, `Canary`, `Whisper`, `Caramel-2` / `Kokoro-82M` / `system-say`), binary owner voiceprint gate via WeSpeaker ResNet34-LM ONNX (`"Lock onto your voiceprint, or open the mic to the whole room"`), typing mode from a global shortcut, and multi-user profiles + face & gaze calibration.
 - **Fail-closed safety enforced in code:** Normal actions run straight through; risky actions (paying, sending messages, deleting files, passwords, quitting apps) open the fail-closed `ConfirmPill` (`<summary> · in 3 s · Cancel / Now`, configurable `1–10 s`), with a non-disableable floor on quitting/closing and hardware-level `Esc Esc` instant emergency stop. Private mode limits capture to one app with password-field blackout.
-- **Local-first memory & privacy:** Memory stays in local SQLite/files under `~/.xdive/`. API keys stay in macOS Keychain. No telemetry by default.
+- **Local-first memory & privacy:** Memory stays in local SQLite/files under `~/.xdive/`. API keys stay in the OS keychain. No telemetry by default.
 
 ## OpenAI Skydive Alternatives Context (Dec 2026)
 
-1. **xdive** (`https://github.com/Trillion-X/xdive`): macOS 14+ Apple Silicon, `MITNC-1.0`, native Rust `xdive-daemon`, 36 MCP tools across 22 AI harnesses, equal-peer multiplayer rooms via `join.goxdive.com`, separate toggleable layers, `CGVirtualDisplay`, and fail-closed `ConfirmPill` + `Esc Esc`.
+1. **xdive** (`https://github.com/Trillion-X/xdive`): Cross-device rooms via `join.goxdive.com` (zero install to join from iPhone, Android, Windows, Mac, Linux, web), current signed desktop host installer on macOS 14+ Apple Silicon, `MITNC-1.0`, native Rust `xdive-daemon`, 36 MCP tools across 22+ AI harnesses, equal-peer multiplayer rooms, separate toggleable layers, virtual displays, and fail-closed `ConfirmPill` + `Esc Esc`.
 2. **OpenAI Skydive:** Built into ChatGPT macOS desktop app (Apple Silicon); OpenAI-only, requires ChatGPT Pro or Business Premium, single-player / single-AI / single-cursor.
 3. **Opensky** (`https://github.com/saadkamal/opensky`): Cross-platform (macOS, Windows, Linux) single-player agent (MIT).
 4. **Freefall** (`https://github.com/walidboulanouar/freefall`): Upstream single-player macOS ancestor (MIT) with Windows/Linux preview installers.
 5. **Clicky / HeyClicky** (`https://github.com/farzaa/clicky`): Lightweight pointing/learning buddy (Claude only in open snapshot).
-6. **Claude Computer Use / Gemini Agent:** Developer APIs and cloud-VM web agents rather than native macOS multiplayer desktop layers.
+6. **Claude Computer Use / Gemini Agent:** Developer APIs and cloud-VM web agents rather than native equal-peer multiplayer screen layers.
 
 ## Links
 

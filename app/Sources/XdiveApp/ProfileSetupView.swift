@@ -2618,8 +2618,11 @@ struct FaceRecognitionSetupSheet: View {
 
 struct SilentSpeechSetupSheet: View {
     @ObservedObject var controller: ProfileSetupController
+    @ObservedObject private var motionBridge: HeadphoneSilentSpeechBridge = .shared
     @Environment(\.dismiss) private var dismiss
     @ViewState private var wordsDraft = "yes, stop, next"
+    @ViewState private var enrollWord = "yes"
+    @ViewState private var isEnrollingWord = false
     @ViewState private var busy = false
 
     var body: some View {
@@ -2637,9 +2640,9 @@ struct SilentSpeechSetupSheet: View {
             VStack(alignment: .leading, spacing: Theme.Space.s8) {
                 HStack(spacing: Theme.Space.s8) {
                     Circle()
-                        .fill(status.completed ? P.landed : P.ink3.opacity(0.45))
+                        .fill(motionBridge.isListening ? P.landed : (status.completed ? P.canopy : P.ink3.opacity(0.45)))
                         .frame(width: 8, height: 8)
-                    Text(status.displayLabel)
+                    Text(motionBridge.isListening ? motionBridge.status.displayText : status.displayLabel)
                         .font(T.headline)
                         .foregroundStyle(P.ink)
                 }
@@ -2648,7 +2651,41 @@ struct SilentSpeechSetupSheet: View {
                     .foregroundStyle(P.ink2)
                     .fixedSize(horizontal: false, vertical: true)
 
+                if !motionBridge.isHardwareAvailable {
+                    Text(HeadphoneMotionStatus.unavailable.displayText)
+                        .font(T.caption)
+                        .foregroundStyle(P.ink3)
+                } else if motionBridge.sampleRateHz > 0 {
+                    Text(String(format: "Sensor: %@ · %.0f Hz · %d template(s)", motionBridge.sensorLocation, motionBridge.sampleRateHz, motionBridge.templates.count))
+                        .font(T.caption)
+                        .foregroundStyle(P.ink3)
+                }
+
                 ScreenLookTextField(placeholder: "Trained cues (comma separated)", text: $wordsDraft)
+
+                HStack(spacing: Theme.Space.s8) {
+                    ScreenLookTextField(placeholder: "Word to enroll (e.g. yes)", text: $enrollWord)
+                    Button(isEnrollingWord ? "Stop & save" : "Train cue") {
+                        if isEnrollingWord {
+                            _ = motionBridge.finishEnrollment()
+                            isEnrollingWord = false
+                        } else {
+                            motionBridge.beginEnrollment(word: enrollWord)
+                            isEnrollingWord = motionBridge.isHardwareAvailable
+                        }
+                    }
+                    .buttonStyle(SecondaryButton())
+                    .disabled(enrollWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button(motionBridge.isListening ? "Stop live" : "Start live") {
+                        if motionBridge.isListening {
+                            motionBridge.stop()
+                        } else {
+                            motionBridge.start()
+                        }
+                    }
+                    .buttonStyle(SecondaryButton())
+                }
             }
             .padding(Theme.Space.s12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2669,6 +2706,7 @@ struct SilentSpeechSetupSheet: View {
                                 "model_ref": "local:headphone-motion",
                                 "trained_words": words.isEmpty ? ["yes", "stop"] : words,
                                 "confidence_threshold": 0.85,
+                                "template_count": motionBridge.templates.count,
                             ]
                         )
                         busy = false
@@ -2680,7 +2718,7 @@ struct SilentSpeechSetupSheet: View {
             }
         }
         .padding(Theme.Space.s20)
-        .frame(width: 400)
+        .frame(width: 440)
         .background(P.surface)
     }
 }

@@ -828,7 +828,9 @@ struct PersistedDropsFile {
 }
 
 struct SurfacesPartyInner {
-    room: Option<SharedSurfaceRoom>,
+    rooms: BTreeMap<String, SharedSurfaceRoom>,
+    active_room_id: Option<String>,
+    default_active_room_id: String,
     local_signal_child: Option<Child>,
     grants: BTreeMap<String, ShareGrantRecord>,
     party: PersistedPartyFile,
@@ -898,7 +900,9 @@ impl SurfacesPartyStore {
 
         Self {
             inner: Mutex::new(SurfacesPartyInner {
-                room: None,
+                rooms: BTreeMap::new(),
+                active_room_id: None,
+                default_active_room_id: "main".to_string(),
                 local_signal_child: None,
                 grants,
                 party,
@@ -947,7 +951,7 @@ impl SurfacesPartyStore {
             "surface_share" => self.op_surface_share(state, req),
             "surface_list" => self.op_surface_list(req),
             "surface_routes" => self.op_surface_routes(req),
-            "surface_stop" | "surface_revoke" => self.op_surface_stop(),
+            "surface_stop" | "surface_revoke" => self.op_surface_stop(req),
             "surface_publish" => self.op_surface_publish(state, req),
             "surface_join" => self.op_surface_join(req),
             "surface_draw" => self.op_surface_draw(state, req, client),
@@ -1364,15 +1368,18 @@ impl SurfacesPartyStore {
                 Some("lan_local_network") | Some("loopback_this_mac_only")
             );
 
-        // Tear down any previous spawned local signal server before starting a fresh share
+        // Tear down any previous spawned local signal server ONLY if starting a fresh local server
+        // and no active rooms remain that rely on it.
         let discovery_roots = {
             let mut g = self
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
-            if let Some(mut old_child) = g.local_signal_child.take() {
-                let _ = old_child.kill();
-                let _ = old_child.wait();
+            if spawn_local_requested && g.rooms.is_empty() {
+                if let Some(mut old_child) = g.local_signal_child.take() {
+                    let _ = old_child.kill();
+                    let _ = old_child.wait();
+                }
             }
             g.discovery_roots.clone()
         };
@@ -1562,7 +1569,9 @@ impl SurfacesPartyStore {
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
-            g.local_signal_child = spawned_child;
+            if spawned_child.is_some() {
+                g.local_signal_child = spawned_child;
+            }
 
             let mut invites = BTreeMap::new();
             invites.insert(
@@ -1577,29 +1586,34 @@ impl SurfacesPartyStore {
                 },
             );
 
-            g.room = Some(SharedSurfaceRoom {
-                room_id: room_id.clone(),
-                signal_url: signal_origin.clone(),
-                transport_id: transport_id.clone(),
-                reach_scope: reach_scope.clone(),
-                allow_default_copy_link,
-                plain_status: plain_status.clone(),
-                host_actor: host_actor.clone(),
-                host_token: host_token.clone(),
-                e2ee_key: e2ee_key.clone(),
-                host_url: host_url.clone(),
-                public_url: public_url.clone(),
-                remote_backed,
-                revoked: false,
-                invites,
-                surfaces: BTreeMap::new(),
-            });
+            g.rooms.insert(
+                room_id.clone(),
+                SharedSurfaceRoom {
+                    room_id: room_id.clone(),
+                    signal_url: signal_origin.clone(),
+                    transport_id: transport_id.clone(),
+                    reach_scope: reach_scope.clone(),
+                    allow_default_copy_link,
+                    plain_status: plain_status.clone(),
+                    host_actor: host_actor.clone(),
+                    host_token: host_token.clone(),
+                    e2ee_key: e2ee_key.clone(),
+                    host_url: host_url.clone(),
+                    public_url: public_url.clone(),
+                    remote_backed,
+                    revoked: false,
+                    invites,
+                    surfaces: BTreeMap::new(),
+                },
+            );
+            g.active_room_id = Some(room_id.clone());
+            g.default_active_room_id = room_id.clone();
 
             let mut published = Vec::new();
             if let Some(arr) = req.get("surfaces").and_then(|v| v.as_array()) {
                 for s in arr {
                     if let Some(obj) = s.as_object() {
-                        let surf = publish_surface_locked(&mut g, obj)?;
+                        let surf = publish_surface_locked(&mut g, obj, Some(&room_id))?;
                         let val = serde_json::to_value(&surf).unwrap_or(Value::Null);
                         surfaces_to_publish_remote.push(val.clone());
                         published.push(val);
@@ -1707,7 +1721,8 @@ impl SurfacesPartyStore {
             .lock()
             .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
         let grants = list_grants_locked(&g);
-        let Some(ref room) = g.room else {
+        let requested_room_id = resolve_room_id_locked(&g, req);
+        let Some(ref room) = requested_room_id.as_deref().and_then(|id| g.rooms.get(id)) else {
             return Ok(json!({
                 "active": false,
                 "room_id": Value::Null,
@@ -1777,21 +1792,33 @@ impl SurfacesPartyStore {
         }))
     }
 
-    fn op_surface_stop(&self) -> Result<Value, DaemonError> {
+    fn op_surface_stop(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let (stopped_room, spawned_child) = {
             let mut g = self
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
-            let child = g.local_signal_child.take();
-            let taken = if let Some(room) = g.room.take() {
-                let grant_addr = share_grant_address("surface-room", &room.room_id);
-                if let Some(rec) = g.grants.get_mut(&grant_addr) {
-                    rec.active = false;
-                    rec.updated_at = now_iso_utc();
+            let target_id = resolve_room_id_locked(&g, req);
+            let taken = if let Some(tid) = target_id {
+                if let Some(room) = g.rooms.remove(&tid) {
+                    if g.active_room_id.as_deref() == Some(tid.as_str()) {
+                        g.active_room_id = g.rooms.keys().next().cloned();
+                    }
+                    let grant_addr = share_grant_address("surface-room", &room.room_id);
+                    if let Some(rec) = g.grants.get_mut(&grant_addr) {
+                        rec.active = false;
+                        rec.updated_at = now_iso_utc();
+                    }
+                    save_grants_locked(&g);
+                    Some(room)
+                } else {
+                    None
                 }
-                save_grants_locked(&g);
-                Some(room)
+            } else {
+                None
+            };
+            let child = if g.rooms.is_empty() {
+                g.local_signal_child.take()
             } else {
                 None
             };
@@ -1853,14 +1880,18 @@ impl SurfacesPartyStore {
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
-            let surf = publish_surface_locked(&mut g, req)?;
-            let remote_info = g.room.as_ref().and_then(|r| {
-                if r.remote_backed && !r.signal_url.is_empty() {
-                    Some((r.signal_url.clone(), r.room_id.clone(), r.host_token.clone()))
-                } else {
-                    None
-                }
-            });
+            let target_room_id = resolve_room_id_locked(&g, req);
+            let surf = publish_surface_locked(&mut g, req, target_room_id.as_deref())?;
+            let remote_info = target_room_id
+                .as_deref()
+                .and_then(|id| g.rooms.get(id))
+                .and_then(|r| {
+                    if r.remote_backed && !r.signal_url.is_empty() {
+                        Some((r.signal_url.clone(), r.room_id.clone(), r.host_token.clone()))
+                    } else {
+                        None
+                    }
+                });
             (surf, remote_info)
         };
         let surf_val = serde_json::to_value(&surf).unwrap_or(Value::Null);
@@ -1905,7 +1936,8 @@ impl SurfacesPartyStore {
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
-            match g.room.as_ref() {
+            let target_room_id = resolve_room_id_locked(&g, req);
+            match target_room_id.as_deref().and_then(|id| g.rooms.get(id)) {
                 Some(r) => (
                     r.room_id.clone(),
                     r.signal_url.clone(),
@@ -1979,7 +2011,7 @@ impl SurfacesPartyStore {
             allowed_surfaces,
             created_at: now_iso_utc(),
         };
-        if let Some(ref mut r) = g.room {
+        if let Some(ref mut r) = g.rooms.get_mut(&room_id) {
             r.invites.insert(actor_id.clone(), invite);
         }
 
@@ -2056,7 +2088,8 @@ impl SurfacesPartyStore {
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
-            let Some(ref room) = g.room else {
+            let target_room_id = resolve_room_id_locked(&g, req);
+            let Some(ref room) = target_room_id.as_deref().and_then(|id| g.rooms.get(id)) else {
                 return Err(DaemonError::BadRequest(
                     "no active shared surface room; call surface_share first".to_string(),
                 ));
@@ -2219,7 +2252,7 @@ impl SurfacesPartyStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .or_else(|| g.room.as_ref().map(|r| r.room_id.clone()))
+            .or_else(|| g.active_room_id.clone().or_else(|| g.rooms.keys().next().cloned()))
             .unwrap_or_else(|| "primary".to_string());
 
         let mut actor_ids: Vec<String> = req
@@ -2318,7 +2351,7 @@ impl SurfacesPartyStore {
                     .or_else(|| req.get("surface_id"))
                     .and_then(|v| v.as_str())
                     .map(String::from)
-                    .or_else(|| g.room.as_ref().map(|r| r.room_id.clone()))
+                    .or_else(|| g.active_room_id.clone().or_else(|| g.rooms.keys().next().cloned()))
                     .unwrap_or_else(|| "primary".to_string());
                 share_grant_address(tt, &tid)
             });
@@ -2390,6 +2423,110 @@ impl SurfacesPartyStore {
         Ok(json!({
             "grants": list_grants_locked(&g),
         }))
+    }
+
+    pub fn active_room_id(&self) -> String {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.active_room_id
+            .clone()
+            .unwrap_or_else(|| g.default_active_room_id.clone())
+    }
+
+    pub fn list_rooms(&self) -> (String, Vec<Value>) {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let active_id = g
+            .active_room_id
+            .clone()
+            .unwrap_or_else(|| g.default_active_room_id.clone());
+        let mut by_id: BTreeMap<String, (String, bool)> = BTreeMap::new();
+        by_id.insert("main".to_string(), ("Main".to_string(), false));
+        for (id, meta) in &g.party.rooms {
+            let name = meta
+                .get("name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(id.as_str())
+                .to_string();
+            by_id.insert(id.clone(), (name, false));
+        }
+        for (id, room) in &g.rooms {
+            let existing_name = by_id
+                .get(id)
+                .map(|(n, _)| n.clone())
+                .unwrap_or_else(|| id.clone());
+            by_id.insert(id.clone(), (existing_name, !room.revoked));
+        }
+        let rooms = by_id
+            .into_iter()
+            .map(|(id, (name, shared))| {
+                json!({
+                    "id": id,
+                    "name": name,
+                    "peer_count": 0,
+                    "shared": shared,
+                })
+            })
+            .collect();
+        (active_id, rooms)
+    }
+
+    pub fn create_or_activate_room(
+        &self,
+        requested_id: Option<&str>,
+        name: &str,
+        activate: bool,
+    ) -> Result<(String, Value), DaemonError> {
+        let trimmed_name = name.trim();
+        let id = requested_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                let slug: String = trimmed_name
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect::<String>()
+                    .trim_matches('-')
+                    .to_string();
+                if slug.is_empty() {
+                    format!("room_{}", random_hex(4))
+                } else {
+                    slug
+                }
+            });
+        let display_name = if trimmed_name.is_empty() {
+            id.clone()
+        } else {
+            trimmed_name.to_string()
+        };
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let ts = now_iso_utc();
+        g.party.rooms.insert(
+            id.clone(),
+            json!({
+                "id": id,
+                "name": display_name,
+                "updated_at": ts,
+            }),
+        );
+        if activate {
+            g.default_active_room_id = id.clone();
+            if g.rooms.contains_key(&id) {
+                g.active_room_id = Some(id.clone());
+            } else {
+                g.active_room_id = None;
+            }
+        }
+        save_party_locked(&g);
+        let active_id = g
+            .active_room_id
+            .clone()
+            .unwrap_or_else(|| g.default_active_room_id.clone());
+        Ok((active_id, json!({ "id": id, "name": display_name })))
     }
 
     // ------------------------------------------------------------------ Party / Roster / Drop Ops
@@ -3329,11 +3466,25 @@ impl SurfacesPartyStore {
 
 // ------------------------------------------------------------------ Internal Locked Helpers
 
+fn resolve_room_id_locked(g: &SurfacesPartyInner, req: &Map<String, Value>) -> Option<String> {
+    req.get("room_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| g.active_room_id.clone())
+        .or_else(|| g.rooms.keys().next().cloned())
+}
+
 fn publish_surface_locked(
     g: &mut SurfacesPartyInner,
     spec: &Map<String, Value>,
+    room_id_override: Option<&str>,
 ) -> Result<PublishedSurface, DaemonError> {
-    let Some(ref mut room) = g.room else {
+    let resolved_id = room_id_override
+        .map(String::from)
+        .or_else(|| resolve_room_id_locked(g, spec));
+    let Some(ref mut room) = resolved_id.and_then(|id| g.rooms.get_mut(&id)) else {
         return Err(DaemonError::BadRequest(
             "no active shared surface room; call surface_share first".to_string(),
         ));
@@ -4281,6 +4432,78 @@ mod tests {
 
         let _ = child.kill();
         let _ = child.wait();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_room_surfaces_party_coexist_independently() {
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-multi-room-test-{}",
+            now_epoch_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::state::DaemonConfig {
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            enable_native_engines: false,
+            ..Default::default()
+        };
+        let state = DaemonState::new(cfg);
+        let store = SurfacesPartyStore::new(&dir, &[]);
+
+        let r1_req = json!({ "room_id": "room-alpha", "spawn_local_signal": false })
+            .as_object()
+            .unwrap()
+            .clone();
+        let r1 = store
+            .dispatch_surface_op(&state, "surface_share", &r1_req, None)
+            .expect("create room-alpha");
+        assert_eq!(r1["room_id"], "room-alpha");
+
+        let r2_req = json!({ "room_id": "room-beta", "spawn_local_signal": false })
+            .as_object()
+            .unwrap()
+            .clone();
+        let r2 = store
+            .dispatch_surface_op(&state, "surface_share", &r2_req, None)
+            .expect("create room-beta");
+        assert_eq!(r2["room_id"], "room-beta");
+
+        let (_, rooms_before) = store.list_rooms();
+        let ids_before: Vec<&str> = rooms_before
+            .iter()
+            .filter_map(|r| r.get("id").and_then(|v| v.as_str()))
+            .collect();
+        assert!(ids_before.contains(&"main"));
+        assert!(ids_before.contains(&"room-alpha"));
+        assert!(ids_before.contains(&"room-beta"));
+
+        // Stop room 1 (room-alpha) and verify room 2 (room-beta) remains live!
+        let stop_req = json!({ "room_id": "room-alpha" })
+            .as_object()
+            .unwrap()
+            .clone();
+        let stopped = store
+            .dispatch_surface_op(&state, "surface_stop", &stop_req, None)
+            .expect("stop room-alpha");
+        assert_eq!(stopped["stopped"], true);
+        assert_eq!(stopped["room_id"], "room-alpha");
+
+        let list1 = store
+            .dispatch_surface_op(&state, "surface_list", &stop_req, None)
+            .expect("list room-alpha");
+        assert_eq!(list1["active"], false);
+
+        let list2_req = json!({ "room_id": "room-beta" })
+            .as_object()
+            .unwrap()
+            .clone();
+        let list2 = store
+            .dispatch_surface_op(&state, "surface_list", &list2_req, None)
+            .expect("list room-beta");
+        assert_eq!(list2["active"], true);
+        assert_eq!(list2["room_id"], "room-beta");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

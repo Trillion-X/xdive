@@ -372,7 +372,7 @@ fn execute_queued_turn(
     barge_in_cancel: &Arc<AtomicBool>,
     mic_paused: &Arc<AtomicBool>,
     spec_ledger: &Arc<Mutex<SessionSpeculativeLedger>>,
-    live_slot: &Arc<Mutex<LiveTransportSlot>>,
+    peer_streams: &PeerStreamsMap,
     tx: &SessionOutboundTx,
     started: Instant,
 ) {
@@ -400,13 +400,9 @@ fn execute_queued_turn(
         {
             emit_speculative_rollbacks(state, tx, &job.session_id, started, ep, &rbs);
         }
-        // Synchronously cancel & close any active live transport BEFORE emitting `live.state { on: false }`
+        // Synchronously cancel & close any active live transports BEFORE emitting `live.state { on: false }`
         // so a restarted Live call can never be killed by a stale pending flag and no transport leaks.
-        let closed_transport = live_slot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .stop_and_take("voice_end_call");
-        if let Some(transport) = closed_transport {
+        for transport in stop_all_peer_streams(peer_streams, "voice_end_call") {
             transport.close(1000, "voice_end_call");
         }
         mic_paused.store(true, Ordering::Release);
@@ -808,14 +804,22 @@ fn send_raw_json(tx: &SessionOutboundTx, val: &Value) {
     }
 }
 
-struct LiveTransportSlot {
+pub const DEFAULT_PEER_STREAM_KEY: &str = "default";
+
+pub struct LiveTransportSlot {
     live_on: bool,
     live_transport: Option<Arc<dyn RealtimeTransport>>,
     live_cancel: TurnCancelToken,
 }
 
+impl Default for LiveTransportSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LiveTransportSlot {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             live_on: false,
             live_transport: None,
@@ -823,15 +827,15 @@ impl LiveTransportSlot {
         }
     }
 
-    fn is_live_on(&self) -> bool {
+    pub fn is_live_on(&self) -> bool {
         self.live_on
     }
 
-    fn current_transport(&self) -> Option<Arc<dyn RealtimeTransport>> {
+    pub fn current_transport(&self) -> Option<Arc<dyn RealtimeTransport>> {
         self.live_transport.as_ref().map(Arc::clone)
     }
 
-    fn start_live(
+    pub fn start_live(
         &mut self,
         transport: Arc<dyn RealtimeTransport>,
         cancel: TurnCancelToken,
@@ -843,12 +847,108 @@ impl LiveTransportSlot {
         prev
     }
 
-    fn stop_and_take(&mut self, reason: &str) -> Option<Arc<dyn RealtimeTransport>> {
+    pub fn stop_and_take(&mut self, reason: &str) -> Option<Arc<dyn RealtimeTransport>> {
         self.live_on = false;
         self.live_cancel.cancel(reason);
         self.live_cancel = TurnCancelToken::new();
         self.live_transport.take()
     }
+}
+
+pub type PeerStreamsMap = Arc<Mutex<BTreeMap<String, LiveTransportSlot>>>;
+
+pub fn allocate_peer_stream(streams: &PeerStreamsMap, peer_id: &str) {
+    let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    g.entry(peer_id.to_string()).or_default();
+}
+
+pub fn remove_peer_stream(
+    streams: &PeerStreamsMap,
+    peer_id: &str,
+    reason: &str,
+) -> (bool, Option<Arc<dyn RealtimeTransport>>) {
+    let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut slot) = g.remove(peer_id) {
+        (true, slot.stop_and_take(reason))
+    } else {
+        (false, None)
+    }
+}
+
+pub fn peer_stream_count(streams: &PeerStreamsMap) -> usize {
+    streams.lock().unwrap_or_else(|e| e.into_inner()).len()
+}
+
+pub fn peer_stream_ids(streams: &PeerStreamsMap) -> Vec<String> {
+    streams
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn start_peer_stream(
+    streams: &PeerStreamsMap,
+    peer_id: &str,
+    transport: Arc<dyn RealtimeTransport>,
+    cancel: TurnCancelToken,
+) -> Option<Arc<dyn RealtimeTransport>> {
+    streams
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(peer_id.to_string())
+        .or_default()
+        .start_live(transport, cancel)
+}
+
+fn stop_peer_stream(
+    streams: &PeerStreamsMap,
+    peer_id: &str,
+    reason: &str,
+) -> Option<Arc<dyn RealtimeTransport>> {
+    streams
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(peer_id)
+        .and_then(|s| s.stop_and_take(reason))
+}
+
+fn stop_all_peer_streams(
+    streams: &PeerStreamsMap,
+    reason: &str,
+) -> Vec<Arc<dyn RealtimeTransport>> {
+    let mut g = streams.lock().unwrap_or_else(|e| e.into_inner());
+    g.values_mut()
+        .filter_map(|s| s.stop_and_take(reason))
+        .collect()
+}
+
+fn any_peer_stream_live(streams: &PeerStreamsMap) -> bool {
+    streams
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|s| s.is_live_on())
+}
+
+fn all_live_peer_transports(streams: &PeerStreamsMap) -> Vec<Arc<dyn RealtimeTransport>> {
+    streams
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter_map(|s| s.current_transport())
+        .collect()
+}
+
+fn stream_key_from_data(data: &Value) -> String {
+    data.get("peer_id")
+        .or_else(|| data.get("target_peer_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_PEER_STREAM_KEY)
+        .to_string()
 }
 
 struct SessionRuntimeState {
@@ -859,7 +959,7 @@ struct SessionRuntimeState {
     input_sample_rate: u32,
     live_provider: Option<String>,
     live_adapter_id: Option<String>,
-    live_slot: Arc<Mutex<LiveTransportSlot>>,
+    peer_streams: PeerStreamsMap,
     tool_pool: Arc<ToolWorkerPool>,
     frame_mailbox: Arc<LatestFrameMailbox>,
     audio_seq: u64,
@@ -970,7 +1070,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(
         session_cancel.clone(),
     )));
-    let live_slot = Arc::new(Mutex::new(LiveTransportSlot::new()));
+    let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
     let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
     // Single per-session FIFO turn executor so rapid sequential messages (1, 2, 3, 4) ALWAYS run
     // in exact arrival order without silently superseding or dropping earlier messages.
@@ -982,7 +1082,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         let cancel_bg = Arc::clone(&barge_in_cancel);
         let mic_paused_bg = Arc::clone(&mic_paused);
         let spec_ledger_bg = Arc::clone(&spec_ledger);
-        let live_slot_bg = Arc::clone(&live_slot);
+        let peer_streams_bg = Arc::clone(&peer_streams);
         let tx_bg = tx.clone();
         thread::Builder::new()
             .name("xdive-session-turn-worker".to_string())
@@ -997,7 +1097,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                         &cancel_bg,
                         &mic_paused_bg,
                         &spec_ledger_bg,
-                        &live_slot_bg,
+                        &peer_streams_bg,
                         &tx_bg,
                         started,
                     );
@@ -1041,7 +1141,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         input_sample_rate: 24_000,
         live_provider: None,
         live_adapter_id: None,
-        live_slot: Arc::clone(&live_slot),
+        peer_streams: Arc::clone(&peer_streams),
         tool_pool,
         frame_mailbox,
         audio_seq: 0,
@@ -1184,16 +1284,12 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     turn_queue.interrupt_older_turns_and_cancel(&barge_in_cancel);
     cancel_active_interjection(&sess.active_interjection_cancel, "session_closed");
     sess.session_cancel.cancel("session_closed");
-    let closed_transport = sess
-        .live_slot
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .stop_and_take("session_closed");
+    let closed_transports = stop_all_peer_streams(&sess.peer_streams, "session_closed");
     let close_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
     let _ = rollback_active_speculative_epochs(&sess.spec_ledger, close_epoch, "session_closed");
     sess.tool_pool.cancel_all("session_closed");
     sess.frame_mailbox.close();
-    if let Some(t) = closed_transport {
+    for t in closed_transports {
         t.close(1000, "session_closed");
     }
     tx.bump_playback_gen();
@@ -1238,13 +1334,8 @@ fn handle_binary_frame(
                 sess.last_frame_seq = mf.seq;
                 let frame = VideoFrame::from_jpeg(mf.payload.clone(), 0, 0, mf.seq);
                 sess.frame_mailbox.publish(frame.clone());
-                let active_transport = sess
-                    .live_slot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .current_transport();
-                if let Some(transport) = active_transport {
-                    let _ = transport.offer_frame(frame);
+                for transport in all_live_peer_transports(&sess.peer_streams) {
+                    let _ = transport.offer_frame(frame.clone());
                 }
                 state.computer_rpc().record_jpeg_frame(mf.seq, mf.payload);
                 (Vec::new(), false)
@@ -1267,18 +1358,16 @@ fn handle_binary_frame(
         return;
     }
 
-    let active_transport = sess
-        .live_slot
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .current_transport();
-    if let Some(transport) = active_transport {
+    let active_transports = all_live_peer_transports(&sess.peer_streams);
+    if !active_transports.is_empty() {
         sess.audio_seq = sess.audio_seq.wrapping_add(1);
-        let _ = transport.try_send_audio(AudioChunk::new(
-            pcm_payload.clone(),
-            sess.input_sample_rate,
-            sess.audio_seq,
-        ));
+        for transport in active_transports {
+            let _ = transport.try_send_audio(AudioChunk::new(
+                pcm_payload.clone(),
+                sess.input_sample_rate,
+                sess.audio_seq,
+            ));
+        }
     }
 
     let events = audio_cap.feed_pcm16_bytes(state, &pcm_payload);
@@ -1779,11 +1868,8 @@ fn handle_text_frame(
                 patch.insert("speak_replies".to_string(), Value::Bool(speak));
                 let _ = state.voice_runtime().voice_settings_set(&patch);
             }
-            let prev_transport = sess
-                .live_slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .stop_and_take("restarted");
+            let stream_key = stream_key_from_data(data);
+            let prev_transport = stop_peer_stream(&sess.peer_streams, &stream_key, "restarted");
             if let Some(prev) = prev_transport {
                 prev.close(1000, "restarted");
             }
@@ -1810,11 +1896,12 @@ fn handle_text_frame(
                     let metrics_snap = transport.metrics();
                     sess.live_adapter_id = Some(adapter_id.clone());
                     sess.live_provider = Some(provider_label.clone());
-                    let replaced_prev = sess
-                        .live_slot
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .start_live(Arc::clone(&transport), live_cancel.clone());
+                    let replaced_prev = start_peer_stream(
+                        &sess.peer_streams,
+                        &stream_key,
+                        Arc::clone(&transport),
+                        live_cancel.clone(),
+                    );
                     if let Some(prev) = replaced_prev {
                         prev.close(1000, "restarted");
                     }
@@ -1912,6 +1999,7 @@ fn handle_text_frame(
 
                     let mut live_state = json!({
                         "on": true,
+                        "peer_id": stream_key,
                         "provider": provider_label,
                         "adapter_id": adapter_id,
                         "metrics": metrics_snap,
@@ -1925,11 +2013,7 @@ fn handle_text_frame(
                     send_envelope(tx, "live.state", Some(&sess.session_id), started, live_state);
                 }
                 Err(err) => {
-                    let _ = sess
-                        .live_slot
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .stop_and_take("connect_failed");
+                    let _ = stop_peer_stream(&sess.peer_streams, &stream_key, "connect_failed");
                     send_envelope(
                         tx,
                         "live.state",
@@ -1961,20 +2045,12 @@ fn handle_text_frame(
             crate::voice::fast_reply::cancel_active_voice_turns();
             sess.session_cancel.cancel("voice_barge_in");
             let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
-            let active_transport = sess
-                .live_slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .current_transport();
-            if let Some(transport) = active_transport {
+            let stream_key = stream_key_from_data(data);
+            for transport in all_live_peer_transports(&sess.peer_streams) {
                 let _ = transport.cancel_response(msg_type);
             }
             if msg_type == "live.stop" {
-                let stopped_transport = sess
-                    .live_slot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .stop_and_take("client_stop");
+                let stopped_transport = stop_peer_stream(&sess.peer_streams, &stream_key, "client_stop");
                 if let Some(transport) = stopped_transport {
                     let metrics = transport.metrics();
                     transport.close(1000, "client_stop");
@@ -1985,6 +2061,7 @@ fn handle_text_frame(
                         started,
                         json!({
                             "on": false,
+                            "peer_id": stream_key,
                             "provider": sess.live_provider,
                             "adapter_id": sess.live_adapter_id,
                             "metrics": metrics,
@@ -1996,7 +2073,7 @@ fn handle_text_frame(
                         "live.state",
                         Some(&sess.session_id),
                         started,
-                        json!({ "on": false, "provider": sess.live_provider }),
+                        json!({ "on": false, "peer_id": stream_key, "provider": sess.live_provider }),
                     );
                 }
             }
@@ -2120,19 +2197,8 @@ fn handle_text_frame(
                     started,
                     json!({ "idle_s": 0.0 }),
                 );
-            } else if scope == "escape"
-                && sess
-                    .live_slot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_live_on()
-            {
-                let stopped_transport = sess
-                    .live_slot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .stop_and_take("escape");
-                if let Some(transport) = stopped_transport {
+            } else if scope == "escape" && any_peer_stream_live(&sess.peer_streams) {
+                for transport in stop_all_peer_streams(&sess.peer_streams, "escape") {
                     transport.close(1000, "escape");
                 }
                 send_envelope(
@@ -4706,7 +4772,7 @@ mod tests {
         let barge_in_cancel = Arc::new(AtomicBool::new(true));
         let mic_paused = Arc::new(AtomicBool::new(false));
         let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
-        let live_slot = Arc::new(Mutex::new(LiveTransportSlot::new()));
+        let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
 
         // Simulate two overlapping STT turns resolving OUT OF ORDER (turn 2 before turn 1).
@@ -4774,7 +4840,7 @@ mod tests {
                 &barge_in_cancel,
                 &mic_paused,
                 &spec_ledger,
-                &live_slot,
+                &peer_streams,
                 &tx,
                 started,
             );
@@ -4825,7 +4891,7 @@ mod tests {
         let barge_in_cancel = Arc::new(AtomicBool::new(true));
         let mic_paused = Arc::new(AtomicBool::new(false));
         let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
-        let live_slot = Arc::new(Mutex::new(LiveTransportSlot::new()));
+        let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
 
         turn_queue.interrupt_older_turns(); // cancel_epoch = 1
@@ -4862,7 +4928,7 @@ mod tests {
             &barge_in_cancel,
             &mic_paused,
             &spec_ledger,
-            &live_slot,
+            &peer_streams,
             &tx,
             started,
         );
@@ -4881,11 +4947,12 @@ mod tests {
         let mic_paused = Arc::new(AtomicBool::new(false));
         let session_cancel = TurnCancelToken::new();
         let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel.clone())));
-        let live_slot = Arc::new(Mutex::new(LiveTransportSlot::new()));
+        let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
         let initial_live_cancel = {
-            let mut g = live_slot.lock().unwrap();
-            g.live_on = true;
-            g.live_cancel.clone()
+            let mut g = peer_streams.lock().unwrap();
+            let slot = g.entry(DEFAULT_PEER_STREAM_KEY.to_string()).or_default();
+            slot.live_on = true;
+            slot.live_cancel.clone()
         };
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
 
@@ -4937,14 +5004,14 @@ mod tests {
             &barge_in_cancel,
             &mic_paused,
             &spec_ledger,
-            &live_slot,
+            &peer_streams,
             &tx,
             started,
         );
 
         assert!(mic_paused.load(Ordering::Acquire));
         assert!(!tts_playing.load(Ordering::Acquire));
-        assert!(!live_slot.lock().unwrap().is_live_on(), "end-call must synchronously turn live_on=false");
+        assert!(!any_peer_stream_live(&peer_streams), "end-call must synchronously turn live_on=false");
         assert!(initial_live_cancel.is_cancelled(), "end-call must synchronously cancel live_cancel");
         assert!(!session_cancel.is_cancelled(), "end-call must NEVER cancel session_cancel");
         assert!(spec_ledger.lock().unwrap().active_epochs().is_empty());

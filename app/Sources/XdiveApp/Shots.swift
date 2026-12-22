@@ -575,7 +575,7 @@ enum Shots {
 
             PopoverView(
                 state: state,
-                initialCoordinatorChatExpanded: coordinatorChatExpanded,
+                initialRoomChatExpanded: coordinatorChatExpanded,
                 initialInlineChatDraft: initialInlineChatDraft
             )
                 .shadow(color: srgb(0x000000, opacity: isDark ? 0.65 : 0.16), radius: 24, y: 12)

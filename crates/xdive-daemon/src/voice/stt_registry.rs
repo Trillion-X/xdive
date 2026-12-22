@@ -15,11 +15,11 @@
 use crate::voice::parakeet_stt::ParakeetSttEngine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Instant, SystemTime};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Default static CoreML encoder duration buckets (ms) avoiding dynamic-shape recompilation.
 pub const DEFAULT_STATIC_SHAPE_BUCKETS_MS: [u32; 4] = [2000, 4000, 8000, 12000];
@@ -1182,9 +1182,479 @@ struct RegistryState {
 }
 
 /// Engine-agnostic Open-DATA registry of local STT engines with fail-closed SPDX policy
-/// and mtime-based hot-reload.
+/// and mtime-based hot-reload, plus hot-reloaded personal vocabulary lexicon.
 pub struct SttRegistry {
     inner: RwLock<RegistryState>,
+    lexicon: Arc<PersonalLexicon>,
+}
+
+/// Hot-reloaded personal vocabulary lexicon (`~/.xdive/personal-lexicon.json`).
+///
+/// Supports either:
+/// - JSON array of strings: `["Ethös", "Trillion X", "xDive", "Federer"]`
+/// - JSON object: `{ "terms": [...], "replacements": { "wrong": "right" } }`
+///
+/// Checks file `(exists, mtime, len)` on each access for near-zero hot-path overhead
+/// and survives missing or malformed files gracefully without panicking.
+pub struct PersonalLexicon {
+    path: RwLock<PathBuf>,
+    cache: RwLock<LexiconCache>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct LexiconRule {
+    needle_folded: Vec<char>,
+    replacement: String,
+    has_explicit_casing: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct LexiconCache {
+    initialized: bool,
+    last_stat: Option<(SystemTime, u64)>,
+    terms: Vec<String>,
+    replacements: BTreeMap<String, String>,
+    rules: Vec<LexiconRule>,
+    last_error: Option<String>,
+    updated_at_mtime_ms: Option<u64>,
+}
+
+impl PersonalLexicon {
+    pub fn default_path() -> PathBuf {
+        if let Ok(env_p) = std::env::var("XDIVE_PERSONAL_LEXICON_JSON") {
+            let trimmed = env_p.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        home_dir().join(".xdive").join("personal-lexicon.json")
+    }
+
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path: RwLock::new(path),
+            cache: RwLock::new(LexiconCache::default()),
+        }
+    }
+
+    pub fn set_path(&self, path: PathBuf) {
+        if let Ok(mut p) = self.path.write() {
+            *p = path;
+        }
+        if let Ok(mut c) = self.cache.write() {
+            *c = LexiconCache::default();
+        }
+        let _ = self.reload_if_changed();
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.path
+            .read()
+            .map(|p| p.clone())
+            .unwrap_or_else(|_| Self::default_path())
+    }
+
+    /// Hot-reload `personal-lexicon.json` iff its `(mtime, len)` changed on disk.
+    /// Returns `Ok(true)` when a fresh valid file was loaded, `Ok(false)` when unchanged/missing/invalid.
+    pub fn reload_if_changed(&self) -> Result<bool, String> {
+        let path = self.path();
+        let meta_stat = fs::metadata(&path).ok().and_then(|m| {
+            let mtime = m.modified().ok()?;
+            Some((mtime, m.len()))
+        });
+        {
+            let Ok(c) = self.cache.read() else {
+                return Err("personal_lexicon cache lock poisoned".to_string());
+            };
+            if c.initialized && c.last_stat == meta_stat {
+                return Ok(false);
+            }
+        }
+
+        let mut c = self
+            .cache
+            .write()
+            .map_err(|_| "personal_lexicon cache lock poisoned".to_string())?;
+        if c.initialized && c.last_stat == meta_stat {
+            return Ok(false);
+        }
+        c.initialized = true;
+        c.last_stat = meta_stat;
+
+        let Some((mtime, _len)) = meta_stat else {
+            // File missing — clear stale rules cleanly without erroring.
+            c.terms.clear();
+            c.replacements.clear();
+            c.rules.clear();
+            c.last_error = None;
+            c.updated_at_mtime_ms = None;
+            return Ok(false);
+        };
+
+        let raw = match fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                c.last_error = Some(format!("read {}: {e}", path.display()));
+                return Ok(false);
+            }
+        };
+        let val: Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                // Survive malformed JSON gracefully: retain previous valid rules.
+                c.last_error = Some(format!("parse {}: {e}", path.display()));
+                return Ok(false);
+            }
+        };
+        let Some((terms, replacements)) = parse_lexicon_value(&val) else {
+            c.last_error = Some(format!(
+                "invalid lexicon schema in {} (expected array of strings or {{terms, replacements}})",
+                path.display()
+            ));
+            return Ok(false);
+        };
+
+        c.rules = compile_lexicon_rules(&terms, &replacements);
+        c.terms = terms;
+        c.replacements = replacements;
+        c.last_error = None;
+        c.updated_at_mtime_ms = mtime
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_millis() as u64);
+        Ok(true)
+    }
+
+    /// Apply case-preserving word-boundary lexicon replacements to an STT transcript.
+    pub fn apply(&self, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let _ = self.reload_if_changed();
+        let Ok(c) = self.cache.read() else {
+            return text.to_string();
+        };
+        if c.rules.is_empty() {
+            return text.to_string();
+        }
+        apply_lexicon_rules(text, &c.rules)
+    }
+
+    pub fn vocabulary_hints(&self) -> Vec<String> {
+        let _ = self.reload_if_changed();
+        let Ok(c) = self.cache.read() else {
+            return Vec::new();
+        };
+        build_vocabulary_hints(&c.terms, &c.replacements)
+    }
+
+    pub fn get_json(&self) -> Value {
+        let _ = self.reload_if_changed();
+        let path = self.path();
+        let Ok(c) = self.cache.read() else {
+            return json!({ "ok": false, "error": "personal_lexicon lock poisoned" });
+        };
+        let hints = build_vocabulary_hints(&c.terms, &c.replacements);
+        let mut out = json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "loaded": path.is_file() && c.last_error.is_none(),
+            "terms": c.terms,
+            "replacements": c.replacements,
+            "vocabulary_hints": hints,
+            "rule_count": c.rules.len(),
+            "updated_at_mtime_ms": c.updated_at_mtime_ms,
+        });
+        if let Some(ref err) = c.last_error {
+            out["last_error"] = Value::String(err.clone());
+        }
+        out
+    }
+
+    /// Update & atomically persist `personal-lexicon.json`.
+    /// Accepts array of strings (merged unless `?replace` / `"replace": true` in object form)
+    /// or `{ "terms": [...], "replacements": { "wrong": "right" }, "replace": bool }`.
+    pub fn update_from_json(&self, patch: &Value) -> Result<Value, String> {
+        let _ = self.reload_if_changed();
+        let replace_all = patch
+            .as_object()
+            .and_then(|o| o.get("replace"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let (mut terms, mut replacements) = if replace_all {
+            (Vec::new(), BTreeMap::new())
+        } else {
+            let c = self
+                .cache
+                .read()
+                .map_err(|_| "personal_lexicon cache lock poisoned".to_string())?;
+            (c.terms.clone(), c.replacements.clone())
+        };
+
+        let Some((patch_terms, patch_repls)) = parse_lexicon_value(patch) else {
+            return Err(
+                "lexicon payload must be a JSON array of strings or an object with 'terms' / 'replacements'"
+                    .to_string(),
+            );
+        };
+
+        for t in patch_terms {
+            if !terms.iter().any(|existing| existing.eq_ignore_ascii_case(&t)) {
+                terms.push(t);
+            }
+        }
+        for (wrong, right) in patch_repls {
+            replacements.insert(wrong, right);
+        }
+
+        let path = self.path();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("create lexicon dir {}: {e}", parent.display()))?;
+            }
+        }
+        let doc = json!({
+            "terms": terms,
+            "replacements": replacements,
+        });
+        let serialized = serde_json::to_string_pretty(&doc)
+            .map_err(|e| format!("serialize lexicon JSON: {e}"))?;
+        let tmp_path = path.with_extension("json.tmp");
+        fs::write(&tmp_path, &serialized)
+            .map_err(|e| format!("write lexicon tmp {}: {e}", tmp_path.display()))?;
+        fs::rename(&tmp_path, &path)
+            .map_err(|e| format!("rename lexicon {}: {e}", path.display()))?;
+
+        // Force cache refresh on next read (even within same filesystem mtime tick).
+        if let Ok(mut c) = self.cache.write() {
+            c.initialized = false;
+            c.last_stat = None;
+        }
+        Ok(self.get_json())
+    }
+}
+
+struct LexiconDecoratedAdapter {
+    inner: Arc<dyn SttAdapter>,
+    lexicon: Arc<PersonalLexicon>,
+}
+
+impl SttAdapter for LexiconDecoratedAdapter {
+    fn engine_id(&self) -> &str {
+        self.inner.engine_id()
+    }
+    fn variant_id(&self) -> &str {
+        self.inner.variant_id()
+    }
+    fn backend(&self) -> &str {
+        self.inner.backend()
+    }
+    fn compute_unit(&self) -> &str {
+        self.inner.compute_unit()
+    }
+    fn authoritative_for_commit(&self) -> bool {
+        self.inner.authoritative_for_commit()
+    }
+    fn mode(&self) -> SttMode {
+        self.inner.mode()
+    }
+    fn feed_chunk(
+        &self,
+        pcm_16k: &[i16],
+        span_start: u64,
+        is_pause_tick: bool,
+        is_final: bool,
+    ) -> Result<Option<SttHypothesis>, String> {
+        let Some(mut hyp) = self
+            .inner
+            .feed_chunk(pcm_16k, span_start, is_pause_tick, is_final)?
+        else {
+            return Ok(None);
+        };
+        if !hyp.text.is_empty() {
+            hyp.text = self.lexicon.apply(&hyp.text);
+        }
+        Ok(Some(hyp))
+    }
+    fn reset_utterance(&self) {
+        self.inner.reset_utterance();
+    }
+    fn is_installed(&self) -> bool {
+        self.inner.is_installed()
+    }
+}
+
+fn parse_lexicon_value(val: &Value) -> Option<(Vec<String>, BTreeMap<String, String>)> {
+    let mut terms = Vec::new();
+    let mut replacements = BTreeMap::new();
+    match val {
+        Value::Array(arr) => {
+            for item in arr {
+                let s = item.as_str()?.trim();
+                if !s.is_empty() && !terms.iter().any(|x: &String| x == s) {
+                    terms.push(s.to_string());
+                }
+            }
+            Some((terms, replacements))
+        }
+        Value::Object(obj) => {
+            if let Some(arr_v) = obj.get("terms") {
+                let arr = arr_v.as_array()?;
+                for item in arr {
+                    let s = item.as_str()?.trim();
+                    if !s.is_empty() && !terms.iter().any(|x: &String| x == s) {
+                        terms.push(s.to_string());
+                    }
+                }
+            }
+            if let Some(map_v) = obj.get("replacements") {
+                let map = map_v.as_object()?;
+                for (k, v) in map {
+                    let wrong = k.trim();
+                    let right = v.as_str()?.trim();
+                    if !wrong.is_empty() && !right.is_empty() {
+                        replacements.insert(wrong.to_string(), right.to_string());
+                    }
+                }
+            }
+            Some((terms, replacements))
+        }
+        _ => None,
+    }
+}
+
+fn fold_char_lower(ch: char) -> char {
+    match ch {
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'Ç' | 'ç' => 'c',
+        'È' | 'É' | 'Ê' | 'Ë' | 'è' | 'é' | 'ê' | 'ë' => 'e',
+        'Ì' | 'Í' | 'Î' | 'Ï' | 'ì' | 'í' | 'î' | 'ï' => 'i',
+        'Ñ' | 'ñ' => 'n',
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => 'o',
+        'Ù' | 'Ú' | 'Û' | 'Ü' | 'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'Ý' | 'Ÿ' | 'ý' | 'ÿ' => 'y',
+        other => other.to_lowercase().next().unwrap_or(other),
+    }
+}
+
+fn fold_chars(s: &str) -> Vec<char> {
+    s.chars().map(fold_char_lower).collect()
+}
+
+fn compile_lexicon_rules(
+    terms: &[String],
+    replacements: &BTreeMap<String, String>,
+) -> Vec<LexiconRule> {
+    let mut by_key: HashMap<Vec<char>, LexiconRule> = HashMap::new();
+    for term in terms {
+        let key = fold_chars(term);
+        if key.is_empty() {
+            continue;
+        }
+        let has_explicit_casing = term.chars().any(|c| c.is_uppercase() || !c.is_ascii());
+        by_key.insert(
+            key.clone(),
+            LexiconRule {
+                needle_folded: key,
+                replacement: term.clone(),
+                has_explicit_casing,
+            },
+        );
+    }
+    for (wrong, right) in replacements {
+        let key = fold_chars(wrong);
+        if key.is_empty() {
+            continue;
+        }
+        let has_explicit_casing = right.chars().any(|c| c.is_uppercase() || !c.is_ascii());
+        by_key.insert(
+            key.clone(),
+            LexiconRule {
+                needle_folded: key,
+                replacement: right.clone(),
+                has_explicit_casing,
+            },
+        );
+    }
+    let mut rules: Vec<LexiconRule> = by_key.into_values().collect();
+    rules.sort_by(|a, b| b.needle_folded.len().cmp(&a.needle_folded.len()));
+    rules
+}
+
+fn apply_lexicon_rules(text: &str, rules: &[LexiconRule]) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let folded: Vec<char> = chars.iter().copied().map(fold_char_lower).collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+
+    while i < n {
+        let prev_is_word = i > 0 && chars[i - 1].is_alphanumeric();
+        let mut matched: Option<(usize, &LexiconRule)> = None;
+        if !prev_is_word {
+            for rule in rules {
+                let len = rule.needle_folded.len();
+                if len == 0 || i + len > n {
+                    continue;
+                }
+                let next_is_word = i + len < n && chars[i + len].is_alphanumeric();
+                if next_is_word {
+                    continue;
+                }
+                if folded[i..i + len] == rule.needle_folded[..] {
+                    matched = Some((len, rule));
+                    break;
+                }
+            }
+        }
+        if let Some((len, rule)) = matched {
+            if rule.has_explicit_casing {
+                out.push_str(&rule.replacement);
+            } else {
+                out.push_str(&preserve_case(&chars[i..i + len], &rule.replacement));
+            }
+            i += len;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn preserve_case(matched: &[char], target: &str) -> String {
+    let alpha: Vec<char> = matched.iter().copied().filter(|c| c.is_alphabetic()).collect();
+    if alpha.is_empty() {
+        return target.to_string();
+    }
+    if alpha.iter().all(|c| c.is_uppercase()) {
+        return target.to_uppercase();
+    }
+    if alpha[0].is_uppercase() && alpha[1..].iter().all(|c| c.is_lowercase()) {
+        let mut t_chars = target.chars();
+        return match t_chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + t_chars.as_str(),
+            None => String::new(),
+        };
+    }
+    target.to_string()
+}
+
+fn build_vocabulary_hints(terms: &[String], replacements: &BTreeMap<String, String>) -> Vec<String> {
+    let mut hints = Vec::new();
+    for t in terms {
+        if !hints.iter().any(|h: &String| h == t) {
+            hints.push(t.clone());
+        }
+    }
+    for right in replacements.values() {
+        if !hints.iter().any(|h: &String| h == right) {
+            hints.push(right.clone());
+        }
+    }
+    hints
 }
 
 impl SttRegistry {
@@ -1216,7 +1686,32 @@ impl SttRegistry {
         let state = build_registry_state(&val, None, None)?;
         Ok(Self {
             inner: RwLock::new(state),
+            lexicon: Arc::new(PersonalLexicon::new(PersonalLexicon::default_path())),
         })
+    }
+
+    pub fn lexicon(&self) -> &Arc<PersonalLexicon> {
+        &self.lexicon
+    }
+
+    pub fn set_lexicon_path(&self, path: PathBuf) {
+        self.lexicon.set_path(path);
+    }
+
+    pub fn apply_lexicon(&self, text: &str) -> String {
+        self.lexicon.apply(text)
+    }
+
+    pub fn lexicon_hints(&self) -> Vec<String> {
+        self.lexicon.vocabulary_hints()
+    }
+
+    pub fn lexicon_get(&self) -> Value {
+        self.lexicon.get_json()
+    }
+
+    pub fn lexicon_update(&self, patch: &Value) -> Result<Value, String> {
+        self.lexicon.update_from_json(patch)
     }
 
     /// Hot-reload `voice-engines.json` if its mtime changed on disk (zero Rust edits / zero restart).
@@ -1267,23 +1762,35 @@ impl SttRegistry {
     }
 
     /// Returns the active adapter when authoritative, else the highest-priority installed
-    /// authoritative fallback adapter (never returns Earlybird or another non-authoritative sidecar).
+    /// authoritative fallback adapter (never returns Earlybird or another non-authoritative sidecar),
+    /// wrapped with hot-reloaded `PersonalLexicon` transcript correction.
     pub fn authoritative_adapter_for_transcribe(&self) -> Option<Arc<dyn SttAdapter>> {
         let g = self.inner.read().ok()?;
-        if let Some(a) = g.adapters.get(&g.active_engine_id) {
+        let base = if let Some(a) = g.adapters.get(&g.active_engine_id) {
             if a.authoritative_for_commit() {
-                return Some(Arc::clone(a));
+                Some(Arc::clone(a))
+            } else {
+                None
             }
+        } else {
+            None
         }
-        if let Some(fb) = g.adapters.get(&g.fallback_engine_id) {
-            if fb.authoritative_for_commit() {
-                return Some(Arc::clone(fb));
-            }
-        }
-        g.descriptors
-            .iter()
-            .filter(|d| d.enabled && d.streaming_capability.authoritative_for_commit)
-            .find_map(|d| g.adapters.get(&d.id).cloned())
+        .or_else(|| {
+            g.adapters
+                .get(&g.fallback_engine_id)
+                .filter(|fb| fb.authoritative_for_commit())
+                .cloned()
+        })
+        .or_else(|| {
+            g.descriptors
+                .iter()
+                .filter(|d| d.enabled && d.streaming_capability.authoritative_for_commit)
+                .find_map(|d| g.adapters.get(&d.id).cloned())
+        })?;
+        Some(Arc::new(LexiconDecoratedAdapter {
+            inner: base,
+            lexicon: Arc::clone(&self.lexicon),
+        }))
     }
 
     pub fn earlybird_sidecar(&self) -> Option<Arc<EarlybirdSidecarAdapter>> {
@@ -1467,6 +1974,7 @@ impl SttRegistry {
                 "path": sidecar.and_then(|s| s.model_path.as_ref().map(|p| p.display().to_string())),
             },
             "source_path": g.source_path.as_ref().map(|p| p.display().to_string()),
+            "personal_lexicon": self.lexicon.get_json(),
         })
     }
 
@@ -2309,5 +2817,114 @@ mod tests {
         // Second call hits the cached AneBridgeState handle cleanly.
         let tr2 = ane_adapter.transcribe_pcm16(&silence_1s).unwrap();
         assert_eq!(tr2.backend, "fluidaudio_coreml_ane");
+    }
+
+    #[test]
+    fn personal_lexicon_hot_reload_word_boundary_and_malformed_file_safety() {
+        let dir = std::env::temp_dir().join(format!(
+            "xdive_lexicon_test_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let lex_path = dir.join("personal-lexicon.json");
+
+        // 1. Missing file survives gracefully (passthrough)
+        let lex = PersonalLexicon::new(lex_path.clone());
+        assert_eq!(lex.apply("ethos and xdive"), "ethos and xdive");
+        assert!(lex.vocabulary_hints().is_empty());
+
+        // 2. JSON array format loads canonical spellings & folds diacritics
+        fs::write(&lex_path, r#"["Ethös", "Trillion X", "xDive", "Federer"]"#).unwrap();
+        assert_eq!(
+            lex.apply("building ethos with trillion x inside xdive like federer"),
+            "building Ethös with Trillion X inside xDive like Federer"
+        );
+        // Word-boundary safety: substrings must NOT be corrupted
+        assert_eq!(lex.apply("ethosian xdiveapp"), "ethosian xdiveapp");
+        assert_eq!(lex.vocabulary_hints().len(), 4);
+
+        // 3. Hot-reload object format `{ terms, replacements }` with mtime bump
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            &lex_path,
+            r#"{
+                "terms": ["Ethös", "Trillion X", "xDive", "Federer"],
+                "replacements": {
+                    "ex dive": "xDive",
+                    "fedderer": "Federer",
+                    "colour": "color"
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            lex.apply("Launch ex dive with fedderer — Colour and COLOUR match"),
+            "Launch xDive with Federer — Color and COLOR match"
+        );
+        assert!(lex.get_json()["loaded"].as_bool() == Some(true));
+
+        // 4. Malformed JSON does NOT panic or erase last valid lexicon rules
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&lex_path, "{broken json").unwrap();
+        assert_eq!(lex.apply("ex dive with fedderer"), "xDive with Federer");
+        assert!(lex.get_json().get("last_error").is_some());
+
+        // 5. Decorator integrates with SttRegistry::apply_lexicon & update_from_json
+        let reg = SttRegistry::load_from_json_str(SttRegistry::embedded_default_json()).unwrap();
+        reg.set_lexicon_path(dir.join("updated-lexicon.json"));
+        let updated = reg
+            .lexicon_update(&json!({
+                "terms": ["Ethös", "xDive"],
+                "replacements": { "ex dive": "xDive" }
+            }))
+            .unwrap();
+        assert_eq!(updated["loaded"], json!(true));
+        assert_eq!(reg.apply_lexicon("Ship ethos on ex dive"), "Ship Ethös on xDive");
+
+        // Decorator directly wraps authoritative_adapter_for_transcribe()
+        struct StubRawStt;
+        impl SttAdapter for StubRawStt {
+            fn engine_id(&self) -> &str { "stub-raw" }
+            fn variant_id(&self) -> &str { "v1" }
+            fn backend(&self) -> &str { "stub" }
+            fn compute_unit(&self) -> &str { "cpu" }
+            fn authoritative_for_commit(&self) -> bool { true }
+            fn mode(&self) -> SttMode { StreamingCapability::default().to_stt_mode() }
+            fn feed_chunk(
+                &self,
+                _pcm: &[i16],
+                span_start: u64,
+                _p: bool,
+                _f: bool,
+            ) -> Result<Option<SttHypothesis>, String> {
+                Ok(Some(SttHypothesis {
+                    engine_id: "stub-raw".to_string(),
+                    variant_id: "v1".to_string(),
+                    span_start_sample: span_start,
+                    span_end_sample: span_start + 160,
+                    text: "hello ethos and ex dive".to_string(),
+                    words: Vec::new(),
+                    predicted_next: Vec::new(),
+                    eou_prob: None,
+                    is_stable: true,
+                    authoritative_for_commit: true,
+                    latency_ms: 0.1,
+                }))
+            }
+            fn reset_utterance(&self) {}
+        }
+        let decorated = LexiconDecoratedAdapter {
+            inner: Arc::new(StubRawStt),
+            lexicon: Arc::clone(reg.lexicon()),
+        };
+        let hyp = decorated.feed_chunk(&[0; 160], 0, false, true).unwrap().unwrap();
+        assert_eq!(hyp.text, "hello Ethös and xDive");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

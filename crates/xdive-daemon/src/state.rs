@@ -33,6 +33,7 @@ static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_ITEM_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_WS_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_PRESENT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SPAWNED_PEER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 // ------------------------------------------------------------------ POSIX dynamic library loader
 
@@ -1460,6 +1461,15 @@ impl Listener {
             "given": self.given,
             "kind": self.kind,
             "provider": self.provider.as_deref().or(self.kind.as_deref()).unwrap_or("mcp"),
+            "harness_kind": "turn",
+            "adapter_id": Value::Null,
+            "model": Value::Null,
+            "room_id": "main",
+            "ephemeral_role": Value::Null,
+            "modalities": [],
+            "operated_targets": [],
+            "budget_cap": Value::Null,
+            "capabilities": [],
             "ephemeral": self.ephemeral,
             "working_on": self.working_on,
             "speaking": false,
@@ -1471,6 +1481,22 @@ impl Listener {
             "where": self.where_map,
         })
     }
+}
+
+fn opt_trimmed_string(val: Option<&Value>) -> Option<String> {
+    val.and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+fn extract_string_list(val: Option<&Value>) -> Option<Vec<String>> {
+    let arr = val?.as_array()?;
+    let out: Vec<String> = arr
+        .iter()
+        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+        .collect();
+    Some(out)
 }
 
 fn clean_name(raw: Option<&Value>) -> Result<Option<String>, DaemonError> {
@@ -1863,8 +1889,77 @@ struct ActivePresentHandle {
     stream: Option<std::os::unix::net::UnixStream>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpawnedPeer {
+    pub id: String,
+    pub name: String,
+    pub harness_kind: String,
+    pub adapter_id: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub endpoint_url: Option<String>,
+    pub protocol_dialect: Option<String>,
+    pub api_key_env: Option<String>,
+    pub room_id: String,
+    pub ephemeral_role: Option<String>,
+    pub modalities: Vec<String>,
+    pub operated_targets: Vec<String>,
+    pub budget_cap: Option<Value>,
+    pub capabilities: Vec<String>,
+    pub workdir: Option<String>,
+    pub status: String,
+    pub created_at_ms: i64,
+}
+
+impl SpawnedPeer {
+    pub fn to_summary_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "harness_kind": self.harness_kind,
+            "adapter_id": self.adapter_id,
+            "provider": self.provider,
+            "model": self.model,
+            "room_id": self.room_id,
+            "ephemeral_role": self.ephemeral_role,
+            "modalities": self.modalities,
+            "operated_targets": self.operated_targets,
+            "budget_cap": self.budget_cap,
+            "capabilities": self.capabilities,
+            "status": self.status,
+        })
+    }
+
+    pub fn to_actor_row(&self, has_stream_slot: bool) -> Value {
+        json!({
+            "id": self.id,
+            "client": self.id,
+            "name": self.name,
+            "provider": self.provider,
+            "harness_kind": self.harness_kind,
+            "adapter_id": self.adapter_id,
+            "model": self.model,
+            "endpoint_url": self.endpoint_url,
+            "protocol_dialect": self.protocol_dialect,
+            "room_id": self.room_id,
+            "ephemeral_role": self.ephemeral_role,
+            "modalities": self.modalities,
+            "operated_targets": self.operated_targets,
+            "budget_cap": self.budget_cap,
+            "capabilities": self.capabilities,
+            "status": self.status,
+            "speaking": false,
+            "on_call": true,
+            "ephemeral": self.ephemeral_role.is_some(),
+            "has_stream_slot": has_stream_slot,
+        })
+    }
+}
+
 struct InnerState {
     listeners: BTreeMap<String, Listener>,
+    spawned_peers: BTreeMap<String, SpawnedPeer>,
+    actor_roles: BTreeMap<String, String>,
     kicked_actors: Vec<Value>,
     active_presents: Vec<ActivePresentHandle>,
     placed_items: Vec<Value>,
@@ -1901,10 +1996,12 @@ pub struct DaemonState {
     litert_coreai: Arc<crate::litert_coreai::LiteRtHandle>,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
+    memory_store: Arc<crate::memory_store::MemoryStore>,
     computer_rpc: Arc<crate::computer_rpc::ComputerRpcHub>,
     surfaces_party: Arc<crate::surfaces_party::SurfacesPartyStore>,
     sound_gestures: Arc<crate::sound_gestures::SoundGestureManager>,
     device_sync: Arc<crate::device_sync::DeviceSyncStore>,
+    peer_streams: crate::voice::session_ws::PeerStreamsMap,
     rules_io_lock: Mutex<()>,
     ws_subscribers: Mutex<Vec<(u64, mpsc::Sender<String>)>>,
     screen_items: RwLock<crate::screen_items_ops::ItemsMarksStore>,
@@ -1997,6 +2094,13 @@ impl DaemonState {
         let sound_gestures = Arc::new(crate::sound_gestures::SoundGestureManager::new());
         let device_sync = Arc::new(crate::device_sync::DeviceSyncStore::new(data_dir.as_deref()));
         let tts_echo = Arc::new(crate::voice::own_voice_echo::TtsEchoTracker::from_roots(&roots));
+        let memory_store = Arc::new(
+            crate::memory_store::MemoryStore::open_in_dir(&resolved_data_dir).unwrap_or_else(|err| {
+                eprintln!("xdive-daemon: memory_store file open failed ({err}); falling back to in-memory");
+                crate::memory_store::MemoryStore::open_in_memory()
+                    .expect("in-memory sqlite fts5 must open")
+            }),
+        );
         let state = Self {
             instance_id,
             started_at: Instant::now(),
@@ -2005,6 +2109,8 @@ impl DaemonState {
             engines,
             inner: RwLock::new(InnerState {
                 listeners: BTreeMap::new(),
+                spawned_peers: BTreeMap::new(),
+                actor_roles: BTreeMap::new(),
                 kicked_actors: init_kicked_actors,
                 active_presents: Vec::new(),
                 placed_items: Vec::new(),
@@ -2046,10 +2152,12 @@ impl DaemonState {
                 tts_echo,
                 resolved_data_dir.join("voice-config.json"),
             )),
+            memory_store,
             computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
             surfaces_party,
             sound_gestures,
             device_sync,
+            peer_streams: Arc::new(Mutex::new(BTreeMap::new())),
             rules_io_lock: Mutex::new(()),
             ws_subscribers: Mutex::new(Vec::new()),
             screen_items: RwLock::new(crate::screen_items_ops::ItemsMarksStore::default()),
@@ -2073,6 +2181,10 @@ impl DaemonState {
         &self.voice_runtime
     }
 
+    pub fn memory_store(&self) -> &Arc<crate::memory_store::MemoryStore> {
+        &self.memory_store
+    }
+
     pub fn tts_echo(&self) -> &Arc<crate::voice::own_voice_echo::TtsEchoTracker> {
         &self.tts_echo
     }
@@ -2091,6 +2203,18 @@ impl DaemonState {
 
     pub fn device_sync(&self) -> &Arc<crate::device_sync::DeviceSyncStore> {
         &self.device_sync
+    }
+
+    pub fn peer_streams(&self) -> &crate::voice::session_ws::PeerStreamsMap {
+        &self.peer_streams
+    }
+
+    pub fn peer_stream_count(&self) -> usize {
+        crate::voice::session_ws::peer_stream_count(&self.peer_streams)
+    }
+
+    pub fn peer_stream_ids(&self) -> Vec<String> {
+        crate::voice::session_ws::peer_stream_ids(&self.peer_streams)
     }
 
     /// Resample PCM16 mono audio using `liblive_audio_dsp.dylib` with pure-Rust linear fallback.
@@ -2882,6 +3006,12 @@ impl DaemonState {
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_lowercase());
         let ephemeral_filter = req.and_then(|r| r.get("ephemeral")).and_then(|v| v.as_bool());
+        let room_filter = req
+            .and_then(|r| r.get("room_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
 
         let mut actors = Vec::new();
         let mut providers = BTreeSet::new();
@@ -2941,12 +3071,14 @@ impl DaemonState {
         drop(guard);
 
         // Merge live Antigravity parent/subagent & local harness sessions via libactor_discovery.dylib
-        let kicked_snapshot = self
-            .inner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .kicked_actors
-            .clone();
+        let (kicked_snapshot, actor_roles_snapshot, spawned_snapshot) = {
+            let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            (
+                g.kicked_actors.clone(),
+                g.actor_roles.clone(),
+                g.spawned_peers.values().cloned().collect::<Vec<_>>(),
+            )
+        };
         for row in self.discover_local_actors_cached() {
             let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if id.is_empty() || seen_ids.contains(&id) {
@@ -2982,6 +3114,73 @@ impl DaemonState {
             actors.push(row);
         }
 
+        // Overlay open-DATA peer defaults & ephemeral roles onto every listener/discovered row.
+        for actor in &mut actors {
+            if let Some(obj) = actor.as_object_mut() {
+                let aid = obj
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                obj.entry("harness_kind".to_string())
+                    .or_insert_with(|| Value::String("turn".to_string()));
+                obj.entry("room_id".to_string())
+                    .or_insert_with(|| Value::String("main".to_string()));
+                obj.entry("model".to_string()).or_insert(Value::Null);
+                obj.entry("adapter_id".to_string()).or_insert(Value::Null);
+                obj.entry("modalities".to_string())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                obj.entry("operated_targets".to_string())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                obj.entry("budget_cap".to_string()).or_insert(Value::Null);
+                obj.entry("capabilities".to_string())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let Some(role) = actor_roles_snapshot.get(&aid) {
+                    obj.insert("ephemeral_role".to_string(), Value::String(role.clone()));
+                } else {
+                    obj.entry("ephemeral_role".to_string())
+                        .or_insert(Value::Null);
+                }
+            }
+        }
+
+        // Apply optional room_id filter to existing rows before appending spawned peers.
+        if let Some(ref rf) = room_filter {
+            actors.retain(|row| row.get("room_id").and_then(|v| v.as_str()) == Some(rf.as_str()));
+            on_call_count = actors
+                .iter()
+                .filter(|r| r.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false))
+                .count();
+        }
+
+        // Append all spawned equal peers (zero hardcoded harness_kind/vendor filtering).
+        let stream_ids: HashSet<String> = self.peer_stream_ids().into_iter().collect();
+        for peer in spawned_snapshot {
+            if seen_ids.contains(&peer.id) {
+                continue;
+            }
+            if let Some(ref pf) = provider_filter {
+                if peer.provider.to_lowercase() != *pf {
+                    continue;
+                }
+            }
+            if let Some(ef) = ephemeral_filter {
+                if peer.ephemeral_role.is_some() != ef {
+                    continue;
+                }
+            }
+            if let Some(ref rf) = room_filter {
+                if peer.room_id != *rf {
+                    continue;
+                }
+            }
+            providers.insert(peer.provider.clone());
+            on_call_count += 1;
+            seen_ids.insert(peer.id.clone());
+            let has_stream_slot = stream_ids.contains(&peer.id);
+            actors.push(peer.to_actor_row(has_stream_slot));
+        }
+
         let count = actors.len();
         json!({
             "ok": true,
@@ -2990,6 +3189,601 @@ impl DaemonState {
             "on_call_count": on_call_count,
             "providers": providers.into_iter().collect::<Vec<_>>(),
         })
+    }
+
+    // ------------------------------------------------------------------ Open-DATA Equal Peers & Multi-Room
+
+    fn load_data_file_from_roots(&self, rel_candidates: &[&str]) -> Option<Value> {
+        for root in self.discovery_roots_list() {
+            for rel in rel_candidates {
+                let candidate = root.join(rel);
+                if candidate.is_file() {
+                    if let Ok(raw) = fs::read_to_string(&candidate) {
+                        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                            return Some(val);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn custom_peer_adapter_paths(&self) -> Vec<PathBuf> {
+        let mut paths = vec![self.data_dir_resolved().join("peer-adapters.json")];
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let home_path = home.join(".xdive/peer-adapters.json");
+            if !paths.contains(&home_path) {
+                paths.push(home_path);
+            }
+        }
+        paths
+    }
+
+    fn binary_on_path(bin: &str) -> bool {
+        let trimmed = bin.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(path_var) = std::env::var_os("PATH") else {
+            return false;
+        };
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(trimmed);
+            if candidate.is_file() {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn title_case_group_label(kind: &str) -> String {
+        kind.split(|c: char| c == '-' || c == '_' || c.is_whitespace())
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn peer_catalog_payload(&self) -> Value {
+        let mut group_order: Vec<String> = Vec::new();
+        let mut group_labels: BTreeMap<String, String> = BTreeMap::new();
+        let mut group_caps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut group_items: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut seen_keys: HashSet<(String, String)> = HashSet::new();
+
+        let ensure_group = |order: &mut Vec<String>,
+                            labels: &mut BTreeMap<String, String>,
+                            items: &mut BTreeMap<String, Vec<Value>>,
+                            kind: &str,
+                            label: Option<&str>| {
+            if !items.contains_key(kind) {
+                order.push(kind.to_string());
+                items.insert(kind.to_string(), Vec::new());
+            }
+            if let Some(lbl) = label.filter(|s| !s.trim().is_empty()) {
+                labels.insert(kind.to_string(), lbl.trim().to_string());
+            } else {
+                labels
+                    .entry(kind.to_string())
+                    .or_insert_with(|| Self::title_case_group_label(kind));
+            }
+        };
+
+        // 1. Streaming / realtime voice engine descriptors from voice-engines.json
+        if let Some(doc) = self.load_data_file_from_roots(&[
+            "tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
+            "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
+            "talk-to-my-ais-by-voice/read-data/voice-engines.json",
+        ]) {
+            let group_kind = doc
+                .get("harness_kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("stream");
+            ensure_group(
+                &mut group_order,
+                &mut group_labels,
+                &mut group_items,
+                group_kind,
+                Some("Streaming"),
+            );
+            group_caps.insert(
+                group_kind.to_string(),
+                vec!["realtime_stream".to_string()],
+            );
+            if let Some(engines) = doc.get("engines").and_then(|v| v.as_array()) {
+                for eng in engines {
+                    if eng.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                        continue;
+                    }
+                    let Some(id) = eng.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let key = (group_kind.to_string(), id.to_string());
+                    if !seen_keys.insert(key) {
+                        continue;
+                    }
+                    let status = eng.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                    let installed = eng
+                        .get("installed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or_else(|| {
+                            status.starts_with("installed") || status == "available_cloud"
+                        });
+                    let caps = extract_string_list(eng.get("capabilities"))
+                        .unwrap_or_else(|| vec!["realtime_stream".to_string()]);
+                    let modalities = extract_string_list(eng.get("modalities"))
+                        .unwrap_or_else(|| vec!["voice".to_string()]);
+                    let operated_targets = extract_string_list(eng.get("operated_targets"))
+                        .unwrap_or_else(|| vec!["screen".to_string()]);
+                    let item = json!({
+                        "id": id,
+                        "name": eng.get("display_name").and_then(|v| v.as_str()).unwrap_or(id),
+                        "harness_kind": group_kind,
+                        "category": eng.get("family").or_else(|| eng.get("duplex_mode")).and_then(|v| v.as_str()).unwrap_or("streaming"),
+                        "provider": eng.get("provider").cloned().unwrap_or(Value::Null),
+                        "protocol_dialect": eng.get("protocol_dialect")
+                            .or_else(|| eng.get("transport_adapter_id"))
+                            .or_else(|| eng.get("duplex_mode"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("duplex_ws"),
+                        "default_model": eng.get("default_model").or_else(|| eng.get("hf_repo_id")).cloned().unwrap_or(Value::Null),
+                        "endpoint_url": eng.get("default_endpoint").or_else(|| eng.get("endpoint_url")).cloned().unwrap_or(Value::Null),
+                        "installed": installed,
+                        "billing_tier": eng.get("billing_tier").and_then(|v| v.as_str()).unwrap_or("free_local"),
+                        "capabilities": caps,
+                        "modalities": modalities,
+                        "operated_targets": operated_targets,
+                    });
+                    if let Some(bucket) = group_items.get_mut(group_kind) {
+                        bucket.push(item);
+                    }
+                }
+            }
+        }
+
+        // 2. Turn / CLI / protocol harness descriptors from agent-harnesses.json
+        if let Some(doc) = self.load_data_file_from_roots(&[
+            "tools/route-model-calls/read-data/agent-harnesses.json",
+            "Contents/Resources/brain/tools/route-model-calls/read-data/agent-harnesses.json",
+            "route-model-calls/read-data/agent-harnesses.json",
+        ]) {
+            let group_kind = doc
+                .get("harness_kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("turn");
+            ensure_group(
+                &mut group_order,
+                &mut group_labels,
+                &mut group_items,
+                group_kind,
+                Some("Turn-Based"),
+            );
+            group_caps.insert(
+                group_kind.to_string(),
+                vec!["mailbox".to_string(), "mcp_attach".to_string()],
+            );
+            if let Some(harnesses) = doc.get("harnesses").and_then(|v| v.as_array()) {
+                for h in harnesses {
+                    let Some(id) = h.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let key = (group_kind.to_string(), id.to_string());
+                    if !seen_keys.insert(key) {
+                        continue;
+                    }
+                    let binaries = extract_string_list(h.get("binaries")).unwrap_or_default();
+                    let installed = h
+                        .get("installed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or_else(|| {
+                            binaries.is_empty() || binaries.iter().any(|b| Self::binary_on_path(b))
+                        });
+                    let protocols = extract_string_list(h.get("protocols")).unwrap_or_default();
+                    let dialect = if protocols.iter().any(|p| p == "mcp") {
+                        "mcp".to_string()
+                    } else {
+                        protocols
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "mcp".to_string())
+                    };
+                    let caps = extract_string_list(h.get("capabilities")).unwrap_or_else(|| {
+                        let mut c = vec!["mailbox".to_string()];
+                        for p in &protocols {
+                            c.push(format!("protocol:{p}"));
+                        }
+                        c
+                    });
+                    let modalities = extract_string_list(h.get("modalities"))
+                        .unwrap_or_else(|| vec!["text".to_string()]);
+                    let operated_targets = extract_string_list(h.get("operated_targets"))
+                        .unwrap_or_else(|| vec!["computer".to_string()]);
+                    let item = json!({
+                        "id": id,
+                        "name": h.get("name").and_then(|v| v.as_str()).unwrap_or(id),
+                        "harness_kind": group_kind,
+                        "category": h.get("category").and_then(|v| v.as_str()).unwrap_or("cli"),
+                        "provider": h.get("provider").and_then(|v| v.as_str()).unwrap_or(id),
+                        "protocol_dialect": dialect,
+                        "default_model": h.get("default_model").cloned().unwrap_or(Value::Null),
+                        "endpoint_url": h.get("endpoint_url").cloned().unwrap_or(Value::Null),
+                        "installed": installed,
+                        "billing_tier": h.get("billing_tier").and_then(|v| v.as_str()).unwrap_or("local"),
+                        "capabilities": caps,
+                        "modalities": modalities,
+                        "operated_targets": operated_targets,
+                    });
+                    if let Some(bucket) = group_items.get_mut(group_kind) {
+                        bucket.push(item);
+                    }
+                }
+            }
+        }
+
+        // 3. Optional user-registered open custom adapters (any unseen harness_kind auto-creates a group!)
+        for path in self.custom_peer_adapter_paths() {
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let entries: Vec<Value> = if let Some(arr) = parsed.as_array() {
+                arr.clone()
+            } else if let Some(arr) = parsed.get("adapters").and_then(|v| v.as_array()) {
+                arr.clone()
+            } else if let Some(arr) = parsed.get("items").and_then(|v| v.as_array()) {
+                arr.clone()
+            } else {
+                Vec::new()
+            };
+            for entry in entries {
+                let Some(id) = entry
+                    .get("id")
+                    .or_else(|| entry.get("adapter_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let has_endpoint = entry
+                    .get("endpoint_url")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                let kind = entry
+                    .get("harness_kind")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(if has_endpoint { "stream" } else { "turn" });
+                let key = (kind.to_string(), id.to_string());
+                if !seen_keys.insert(key) {
+                    continue;
+                }
+                let group_label = entry.get("group_label").and_then(|v| v.as_str());
+                ensure_group(
+                    &mut group_order,
+                    &mut group_labels,
+                    &mut group_items,
+                    kind,
+                    group_label,
+                );
+                let caps = extract_string_list(entry.get("capabilities")).unwrap_or_else(|| {
+                    if has_endpoint {
+                        vec!["realtime_stream".to_string()]
+                    } else {
+                        Vec::new()
+                    }
+                });
+                let modalities = extract_string_list(entry.get("modalities")).unwrap_or_default();
+                let operated_targets =
+                    extract_string_list(entry.get("operated_targets")).unwrap_or_default();
+                let item = json!({
+                    "id": id,
+                    "name": entry.get("name").or_else(|| entry.get("display_name")).and_then(|v| v.as_str()).unwrap_or(id),
+                    "harness_kind": kind,
+                    "category": entry.get("category").and_then(|v| v.as_str()).unwrap_or("custom"),
+                    "provider": entry.get("provider").cloned().unwrap_or(Value::Null),
+                    "protocol_dialect": entry.get("protocol_dialect").and_then(|v| v.as_str()).unwrap_or("custom"),
+                    "default_model": entry.get("default_model").or_else(|| entry.get("model")).cloned().unwrap_or(Value::Null),
+                    "endpoint_url": entry.get("endpoint_url").cloned().unwrap_or(Value::Null),
+                    "installed": entry.get("installed").and_then(|v| v.as_bool()).unwrap_or(true),
+                    "billing_tier": entry.get("billing_tier").and_then(|v| v.as_str()).unwrap_or("custom"),
+                    "capabilities": caps,
+                    "modalities": modalities,
+                    "operated_targets": operated_targets,
+                });
+                if let Some(bucket) = group_items.get_mut(kind) {
+                    bucket.push(item);
+                }
+            }
+        }
+
+        let groups: Vec<Value> = group_order
+            .into_iter()
+            .map(|kind| {
+                let label = group_labels
+                    .remove(&kind)
+                    .unwrap_or_else(|| Self::title_case_group_label(&kind));
+                let default_caps = group_caps.remove(&kind).unwrap_or_default();
+                let items = group_items.remove(&kind).unwrap_or_default();
+                json!({
+                    "kind": kind,
+                    "label": label,
+                    "default_capabilities": default_caps,
+                    "items": items,
+                })
+            })
+            .collect();
+
+        json!({
+            "ok": true,
+            "allow_custom": true,
+            "groups": groups,
+        })
+    }
+
+    pub fn spawn_peer(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let harness_kind = req
+            .get("harness_kind")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("harness_kind is required".to_string()))?
+            .to_string();
+
+        let adapter_id = opt_trimmed_string(req.get("adapter_id"));
+        let catalog = self.peer_catalog_payload();
+        let groups = catalog
+            .get("groups")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        // Lookup descriptor & group defaults from open DATA without rejecting any unseen value.
+        let matching_group = groups
+            .iter()
+            .find(|g| g.get("kind").and_then(|v| v.as_str()) == Some(harness_kind.as_str()));
+        let catalog_item = adapter_id.as_deref().and_then(|aid| {
+            matching_group
+                .and_then(|g| g.get("items").and_then(|v| v.as_array()))
+                .into_iter()
+                .flatten()
+                .chain(
+                    groups
+                        .iter()
+                        .filter_map(|g| g.get("items").and_then(|v| v.as_array()))
+                        .flatten(),
+                )
+                .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(aid))
+        });
+
+        let provider = opt_trimmed_string(req.get("provider"))
+            .or_else(|| {
+                catalog_item.and_then(|i| opt_trimmed_string(i.get("provider")))
+            })
+            .or_else(|| adapter_id.clone())
+            .unwrap_or_else(|| harness_kind.clone());
+        let model = opt_trimmed_string(req.get("model")).or_else(|| {
+            catalog_item.and_then(|i| opt_trimmed_string(i.get("default_model")))
+        });
+        let endpoint_url = opt_trimmed_string(req.get("endpoint_url")).or_else(|| {
+            catalog_item.and_then(|i| opt_trimmed_string(i.get("endpoint_url")))
+        });
+        let protocol_dialect = opt_trimmed_string(req.get("protocol_dialect")).or_else(|| {
+            catalog_item.and_then(|i| opt_trimmed_string(i.get("protocol_dialect")))
+        });
+        let api_key_env = opt_trimmed_string(req.get("api_key_env"));
+        let ephemeral_role = opt_trimmed_string(req.get("ephemeral_role"));
+        let workdir = opt_trimmed_string(req.get("workdir"));
+        let budget_cap = req.get("budget_cap").filter(|v| !v.is_null()).cloned();
+
+        let capabilities = extract_string_list(req.get("capabilities"))
+            .or_else(|| catalog_item.and_then(|i| extract_string_list(i.get("capabilities"))))
+            .or_else(|| {
+                matching_group.and_then(|g| extract_string_list(g.get("default_capabilities")))
+            })
+            .unwrap_or_default();
+        let modalities = extract_string_list(req.get("modalities"))
+            .or_else(|| catalog_item.and_then(|i| extract_string_list(i.get("modalities"))))
+            .unwrap_or_default();
+        let operated_targets = extract_string_list(req.get("operated_targets"))
+            .or_else(|| catalog_item.and_then(|i| extract_string_list(i.get("operated_targets"))))
+            .unwrap_or_default();
+
+        let room_id = opt_trimmed_string(req.get("room_id"))
+            .unwrap_or_else(|| self.surfaces_party().active_room_id());
+
+        let seq = NEXT_SPAWNED_PEER_SEQ.fetch_add(1, Ordering::Relaxed);
+        let short_id = format!("{seq:04x}{:04x}", now_epoch_ms() & 0xffff);
+        let peer_id = format!("peer:{harness_kind}:{short_id}");
+
+        let name = opt_trimmed_string(req.get("name"))
+            .or_else(|| catalog_item.and_then(|i| opt_trimmed_string(i.get("name"))))
+            .or_else(|| adapter_id.clone())
+            .unwrap_or_else(|| format!("Peer {short_id}"));
+
+        // Capability-driven stream slot binding (zero closed harness_kind branch!).
+        let has_realtime_cap = capabilities.iter().any(|c| {
+            let cl = c.to_ascii_lowercase();
+            cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
+        }) || endpoint_url.is_some();
+
+        let peer = SpawnedPeer {
+            id: peer_id.clone(),
+            name,
+            harness_kind,
+            adapter_id,
+            provider,
+            model,
+            endpoint_url,
+            protocol_dialect,
+            api_key_env,
+            room_id,
+            ephemeral_role: ephemeral_role.clone(),
+            modalities,
+            operated_targets,
+            budget_cap,
+            capabilities,
+            workdir,
+            status: "connected".to_string(),
+            created_at_ms: now_epoch_ms(),
+        };
+
+        if has_realtime_cap {
+            crate::voice::session_ws::allocate_peer_stream(&self.peer_streams, &peer_id);
+        }
+
+        let summary = peer.to_summary_json();
+        {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref role) = ephemeral_role {
+                guard.actor_roles.insert(peer_id.clone(), role.clone());
+            }
+            guard.spawned_peers.insert(peer_id.clone(), peer);
+        }
+
+        let actors_now = self.list_actors(None)["actors"].clone();
+        self.broadcast_ws(&json!({
+            "type": "actors:updated",
+            "actors": actors_now,
+        }));
+
+        Ok(json!({
+            "ok": true,
+            "peer": summary,
+        }))
+    }
+
+    pub fn set_peer_role(
+        &self,
+        peer_id: &str,
+        role: Option<&str>,
+    ) -> Result<Value, DaemonError> {
+        let trimmed_id = peer_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(DaemonError::BadRequest("peer_id is required".to_string()));
+        }
+        let normalized_role = role
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            match normalized_role {
+                Some(ref r) => {
+                    guard.actor_roles.insert(trimmed_id.to_string(), r.clone());
+                }
+                None => {
+                    guard.actor_roles.remove(trimmed_id);
+                }
+            }
+            if let Some(peer) = guard.spawned_peers.get_mut(trimmed_id) {
+                peer.ephemeral_role = normalized_role.clone();
+            }
+        }
+        let actors_now = self.list_actors(None)["actors"].clone();
+        self.broadcast_ws(&json!({
+            "type": "actors:updated",
+            "actors": actors_now,
+        }));
+        Ok(json!({
+            "ok": true,
+            "id": trimmed_id,
+            "ephemeral_role": normalized_role,
+        }))
+    }
+
+    pub fn stop_peer(&self, peer_id: &str) -> Result<Value, DaemonError> {
+        let trimmed_id = peer_id.trim();
+        if trimmed_id.is_empty() {
+            return Err(DaemonError::BadRequest("peer_id is required".to_string()));
+        }
+        let (spawned_removed, listener_removed) = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            guard.actor_roles.remove(trimmed_id);
+            let sr = guard.spawned_peers.remove(trimmed_id).is_some();
+            let lr = guard.listeners.remove(trimmed_id).is_some();
+            (sr, lr)
+        };
+        let (stream_removed, closed_transport) =
+            crate::voice::session_ws::remove_peer_stream(&self.peer_streams, trimmed_id, "peer_stop");
+        if let Some(t) = closed_transport {
+            t.close(1000, "peer_stop");
+        }
+        let removed = spawned_removed || stream_removed || listener_removed;
+        let actors_now = self.list_actors(None)["actors"].clone();
+        self.broadcast_ws(&json!({
+            "type": "actors:updated",
+            "actors": actors_now,
+        }));
+        Ok(json!({
+            "ok": true,
+            "id": trimmed_id,
+            "removed": removed,
+        }))
+    }
+
+    pub fn list_rooms_payload(&self) -> Value {
+        let (active_room_id, mut rooms) = self.surfaces_party().list_rooms();
+        let actors_val = self.list_actors(None);
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
+            for a in arr {
+                let rid = a
+                    .get("room_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("main")
+                    .to_string();
+                *counts.entry(rid).or_insert(0) += 1;
+            }
+        }
+        for room in &mut rooms {
+            if let Some(obj) = room.as_object_mut() {
+                let rid = obj
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let count = counts.get(&rid).copied().unwrap_or(0);
+                obj.insert("peer_count".to_string(), Value::Number(count.into()));
+            }
+        }
+        json!({
+            "ok": true,
+            "active_room_id": active_room_id,
+            "rooms": rooms,
+        })
+    }
+
+    pub fn create_or_activate_room(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let requested_id = opt_trimmed_string(req.get("id"));
+        let name = opt_trimmed_string(req.get("name"))
+            .or_else(|| requested_id.clone())
+            .ok_or_else(|| DaemonError::BadRequest("room name or id is required".to_string()))?;
+        let activate = req
+            .get("activate")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let (active_room_id, room) =
+            self.surfaces_party()
+                .create_or_activate_room(requested_id.as_deref(), &name, activate)?;
+        Ok(json!({
+            "ok": true,
+            "active_room_id": active_room_id,
+            "room": room,
+        }))
     }
 
     pub fn invalidate_discovered_actors_cache(&self) {
@@ -7627,5 +8421,248 @@ mod unit_tests {
             "y": 100.0
         });
         assert!(state.place_sticker(bad_req.as_object().unwrap(), "person").is_err());
+    }
+
+    fn make_isolated_peer_state(tag: &str) -> (PathBuf, DaemonState) {
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-peer-test-{tag}-{}-{}",
+            std::process::id(),
+            NEXT_SPAWNED_PEER_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = DaemonConfig {
+            socket_path: dir.join("control.sock"),
+            http_port: 0,
+            enable_native_engines: false,
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            ..Default::default()
+        };
+        (dir, DaemonState::new(cfg))
+    }
+
+    #[test]
+    fn multi_stream_peer_slots_coexist_concurrently() {
+        let (dir, state) = make_isolated_peer_state("multi-stream");
+
+        let s1 = state
+            .spawn_peer(
+                json!({
+                    "name": "Stream Alpha",
+                    "harness_kind": "stream",
+                    "adapter_id": "duplex_qwen3_4b",
+                    "room_id": "studio-1"
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .expect("spawn stream 1");
+        let s1_id = s1["peer"]["id"].as_str().unwrap().to_string();
+
+        let s2 = state
+            .spawn_peer(
+                json!({
+                    "name": "Stream Beta",
+                    "harness_kind": "stream",
+                    "adapter_id": "cascaded_local_splash_kokoro",
+                    "room_id": "studio-1"
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .expect("spawn stream 2");
+        let s2_id = s2["peer"]["id"].as_str().unwrap().to_string();
+
+        let t1 = state
+            .spawn_peer(
+                json!({
+                    "name": "Turn Gamma",
+                    "harness_kind": "turn",
+                    "adapter_id": "custom-mcp",
+                    "room_id": "studio-1"
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .expect("spawn turn 1");
+        let t1_id = t1["peer"]["id"].as_str().unwrap().to_string();
+
+        assert_eq!(state.peer_stream_count(), 2);
+        let listed = state.list_actors(None);
+        let actors = listed["actors"].as_array().unwrap();
+        for id in [&s1_id, &s2_id, &t1_id] {
+            let row = actors
+                .iter()
+                .find(|a| a.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+                .expect("spawned peer must appear in list_actors");
+            assert_eq!(row["speaking"], false);
+            assert_eq!(row["on_call"], true);
+        }
+
+        // Stop one streaming peer and verify the other streaming peer & turn peer survive!
+        let stopped = state.stop_peer(&s1_id).expect("stop stream 1");
+        assert_eq!(stopped["removed"], true);
+        assert_eq!(state.peer_stream_count(), 1);
+        assert!(state.peer_stream_ids().contains(&s2_id));
+
+        let listed_after = state.list_actors(None);
+        let actors_after = listed_after["actors"].as_array().unwrap();
+        assert!(!actors_after.iter().any(|a| a["id"] == s1_id));
+        assert!(actors_after.iter().any(|a| a["id"] == s2_id));
+        assert!(actors_after.iter().any(|a| a["id"] == t1_id));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unseen_custom_data_adapter_spawns_without_code_changes() {
+        let (dir, state) = make_isolated_peer_state("unseen-adapter");
+        let spawned = state
+            .spawn_peer(
+                json!({
+                    "name": "Unseen Stream",
+                    "harness_kind": "stream",
+                    "adapter_id": "unseen-open-stream-99",
+                    "protocol_dialect": "openai_realtime",
+                    "endpoint_url": "wss://example.invalid/v1",
+                    "model": "unseen-model-x"
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .expect("unseen custom adapter must spawn cleanly");
+        assert_eq!(spawned["ok"], true);
+        let peer_id = spawned["peer"]["id"].as_str().unwrap().to_string();
+        assert_eq!(spawned["peer"]["adapter_id"], "unseen-open-stream-99");
+        assert_eq!(spawned["peer"]["model"], "unseen-model-x");
+
+        let listed = state.list_actors(None);
+        let row = listed["actors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == peer_id)
+            .expect("unseen adapter peer must appear in actors");
+        assert_eq!(row["adapter_id"], "unseen-open-stream-99");
+        assert_eq!(row["protocol_dialect"], "openai_realtime");
+        assert_eq!(row["endpoint_url"], "wss://example.invalid/v1");
+        assert_eq!(row["model"], "unseen-model-x");
+        assert_eq!(state.peer_stream_count(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ephemeral_role_assign_and_clear_on_any_peer() {
+        let (dir, state) = make_isolated_peer_state("ephemeral-role");
+        let spawned = state
+            .spawn_peer(
+                json!({
+                    "name": "Peer A",
+                    "harness_kind": "turn",
+                    "adapter_id": "custom-acp"
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .expect("spawn peer A");
+        let peer_id = spawned["peer"]["id"].as_str().unwrap().to_string();
+        assert!(spawned["peer"]["ephemeral_role"].is_null());
+
+        let set_res = state
+            .set_peer_role(&peer_id, Some("referee"))
+            .expect("assign referee role");
+        assert_eq!(set_res["ok"], true);
+        assert_eq!(set_res["ephemeral_role"], "referee");
+
+        let actors_with_role = state.list_actors(None);
+        let row_with_role = actors_with_role["actors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == peer_id)
+            .unwrap();
+        assert_eq!(row_with_role["ephemeral_role"], "referee");
+        assert_ne!(row_with_role["ephemeral_role"], "Coordinator");
+
+        let clear_res = state.set_peer_role(&peer_id, None).expect("clear role");
+        assert!(clear_res["ephemeral_role"].is_null());
+
+        let actors_cleared = state.list_actors(None);
+        let row_cleared = actors_cleared["actors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == peer_id)
+            .unwrap();
+        assert!(row_cleared["ephemeral_role"].is_null());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unseen_harness_kind_modality_and_operated_target_roundtrip() {
+        let (dir, state) = make_isolated_peer_state("enum-dissolution");
+        // Register an unseen harness_kind in <data_dir>/peer-adapters.json and verify catalog surfaces it dynamically.
+        fs::write(
+            dir.join("peer-adapters.json"),
+            serde_json::to_string_pretty(&json!([
+                {
+                    "id": "bci-arm-adapter",
+                    "name": "Neural BCI Arm",
+                    "harness_kind": "continuous-reactive-v9",
+                    "modalities": ["neural-bci"],
+                    "operated_targets": ["humanoid-arm-01"],
+                    "capabilities": ["telemetry_stream"]
+                }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let catalog = state.peer_catalog_payload();
+        assert_eq!(catalog["ok"], true);
+        assert_eq!(catalog["allow_custom"], true);
+        assert!(catalog["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["kind"] == "continuous-reactive-v9"));
+
+        let spawned = state
+            .spawn_peer(
+                json!({
+                    "name": "Arm Peer",
+                    "harness_kind": "continuous-reactive-v9",
+                    "adapter_id": "bci-arm-adapter",
+                    "modalities": ["neural-bci"],
+                    "operated_targets": ["humanoid-arm-01"],
+                    "budget_cap": { "max_usd": 0.5, "max_seconds": 60 }
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .expect("spawn unseen harness_kind peer");
+        let peer_id = spawned["peer"]["id"].as_str().unwrap().to_string();
+        assert_eq!(spawned["peer"]["harness_kind"], "continuous-reactive-v9");
+        assert_eq!(spawned["peer"]["modalities"], json!(["neural-bci"]));
+        assert_eq!(
+            spawned["peer"]["operated_targets"],
+            json!(["humanoid-arm-01"])
+        );
+        assert_eq!(
+            spawned["peer"]["budget_cap"],
+            json!({ "max_usd": 0.5, "max_seconds": 60 })
+        );
+
+        let role_set = state
+            .set_peer_role(&peer_id, Some("observer"))
+            .expect("set observer role");
+        assert_eq!(role_set["ephemeral_role"], "observer");
+        let role_clr = state.set_peer_role(&peer_id, None).expect("clear role");
+        assert!(role_clr["ephemeral_role"].is_null());
+
+        let stopped = state.stop_peer(&peer_id).expect("stop unseen peer");
+        assert_eq!(stopped["removed"], true);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

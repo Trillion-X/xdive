@@ -1,16 +1,16 @@
 {
   "schema_version": 3,
   "registry_id": "voice-engines",
-  "about": "Open BUDAG DATA registry of selectable Coordinator Voice Engines and Local STT Engines (cascaded local, native full-duplex local, custom fine-tunes, cloud realtime, and Tier-1 commercial-clean STT models). Zero closed enums in Rust/Swift/TS/Python.",
+  "about": "Open BUDAG DATA registry of selectable Streaming Voice Engines and Local STT Engines (cascaded local, native full-duplex local, custom fine-tunes, cloud realtime, and Tier-1 commercial-clean STT models). Zero closed enums in Rust/Swift/TS/Python.",
   "settings_ui": {
     "section_id": "coordinator_voice_engine",
-    "section_label": "Coordinator Voice Engine",
-    "section_description": "Choose how your live Coordinator listens, interrupts, and speaks. Separate from individual AI actor voices.",
+    "section_label": "Streaming Voice Engine",
+    "section_description": "Choose your default streaming voice engine for listening, interrupting, and speaking. Any peer can pick its own independent engine.",
     "actor_voices_section_id": "actor_voices",
     "actor_voices_section_label": "AI Actor Voices",
     "stt_section_id": "local_stt_engine",
     "stt_section_label": "Speech-to-Text Engine",
-    "stt_section_description": "Choose your commercial-clean local STT engine per role (live coordinator, clean dictation, or word-timed captions).",
+    "stt_section_description": "Choose your commercial-clean local STT engine per role (live streaming, clean dictation, or word-timed captions).",
     "allow_custom_engine_registration": true
   },
   "default_selection_policy": {

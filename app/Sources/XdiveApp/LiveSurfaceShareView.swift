@@ -999,15 +999,6 @@ struct LiveSurfaceShareView: View {
         self.staticSnapshot = staticSnapshot
     }
 
-    @ViewBuilder
-    private var sectionsContent: some View {
-        shareYourScreenSection
-        everyoneWithLinkSection
-        customAccessSection
-        joinSharedScreenSection
-        advancedConnectionRouteSection
-    }
-
     var body: some View {
         Group {
             if staticSnapshot {
@@ -1029,10 +1020,25 @@ struct LiveSurfaceShareView: View {
             if !staticSnapshot && !controller.isSharing && !controller.isOffline {
                 await controller.refresh()
             }
+            if !staticSnapshot {
+                _ = await state.refreshDeviceAttention()
+            }
         }
         .onDisappear {
             controller.clearJoinError()
         }
+    }
+
+    @State private var showQRPopover = false
+
+    @ViewBuilder
+    private var sectionsContent: some View {
+        shareYourScreenSection
+        everyoneWithLinkSection
+        customAccessSection
+        crossDeviceContinuitySection
+        joinSharedScreenSection
+        advancedConnectionRouteSection
     }
 
     // MARK: - Section 1: Share + What you share + When it ends (Presets + Custom…)
@@ -1074,6 +1080,22 @@ struct LiveSurfaceShareView: View {
                             .buttonStyle(SecondaryButton())
                             .fixedSize()
                             .accessibilityLabel("Copy share link")
+
+                            Button {
+                                showQRPopover.toggle()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "qrcode")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("QR")
+                                }
+                            }
+                            .buttonStyle(SecondaryButton())
+                            .fixedSize()
+                            .accessibilityLabel("Show phone join QR code")
+                            .popover(isPresented: $showQRPopover, arrowEdge: .bottom) {
+                                ShareQRCodePopoverContent(link: controller.shareLink ?? "")
+                            }
                         }
 
                         Button("Stop") {
@@ -1376,7 +1398,34 @@ struct LiveSurfaceShareView: View {
         .padding(.bottom, 10)
     }
 
-    // MARK: - Section 4: Join a shared screen
+    // MARK: - Section 4: Cross-Device Continuity (Mac / Phone / Watch attention handoff)
+
+    private var crossDeviceContinuitySection: some View {
+        SettingsSection(title: "Cross-device continuity") {
+            SettingsRow(
+                title: "Active device",
+                subtitle: "Replies and synced layers follow whichever device has your attention."
+            ) {
+                SettingsSegmentedControl(
+                    selection: Binding(
+                        get: { state.activeAttentionDevice },
+                        set: { device in
+                            Task { _ = await state.handoffAttention(to: device) }
+                        }
+                    ),
+                    options: [
+                        ("mac", "Mac"),
+                        ("phone", "Phone"),
+                        ("watch", "Watch"),
+                    ],
+                    accessibilityLabel: "Active continuity device"
+                )
+                .frame(width: 224)
+            }
+        }
+    }
+
+    // MARK: - Section 5: Join a shared screen
 
     private var joinSharedScreenSection: some View {
         let isDark = colorScheme == .dark
@@ -1708,6 +1757,45 @@ private struct ActorCapabilityChip: View {
         .help(capability.description)
         .accessibilityLabel("\(actorName): \(capability.label)")
         .accessibilityValue(active ? "Allowed" : "Not allowed")
+    }
+}
+
+// MARK: - Native Crisp QR Code Popover (Offline CIQRCodeGenerator)
+
+struct ShareQRCodePopoverContent: View {
+    let link: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let qrImage = ShareQRCodeGenerator.makeNSImage(from: link, pixelSize: 220) {
+                Image(nsImage: qrImage)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 200, height: 200)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                Text("No active share link")
+                    .font(T.callout)
+                    .foregroundStyle(P.ink2)
+                    .frame(width: 200, height: 120)
+            }
+
+            Text("Scan with your phone to join")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(P.ink)
+
+            if !link.isEmpty {
+                Text(link)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(P.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 200)
+            }
+        }
+        .padding(14)
+        .background(P.surface)
     }
 }
 

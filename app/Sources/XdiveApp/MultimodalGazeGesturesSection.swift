@@ -145,9 +145,11 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     @Published var customBlinkAction: String = ""
     @Published var customSkinIDDraft: String = ""
     @Published var statusNote: String = ""
+    @Published var handGesturesEnabled: Bool = false
 
     let gazeState: GazeCursorState
     let cameraBus: SharedCameraBus
+    let visionTracker: VisionMultimodalTracker
     private let gesturesFileURL: URL
     private let gazeCursorFileURL: URL
     private let cameraBusFileURL: URL
@@ -172,10 +174,32 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         let initialCamCfg = Self.loadCameraBusConfig(from: self.cameraBusFileURL)
         self.cameraConfig = initialCamCfg
         self.cameraBus = SharedCameraBus(config: initialCamCfg)
+        self.visionTracker = VisionMultimodalTracker.shared
         loadCursorSkinsFromData()
         loadGazeCursorStateFromDisk()
         loadDetectorsFromData()
+        syncVisionBindings()
         refreshCameras()
+    }
+
+    private func syncVisionBindings() {
+        visionTracker.updateBindings(
+            detectors.map {
+                MultimodalGestureBinding(
+                    id: $0.id,
+                    evaluator: $0.evaluator,
+                    action: $0.action,
+                    enabled: $0.enabled,
+                    blinkCount: $0.blinkCount
+                )
+            }
+        )
+    }
+
+    func setHandGesturesEnabled(_ enabled: Bool) {
+        handGesturesEnabled = enabled
+        saveGazeCursorStateToDisk()
+        visionTracker.syncWithPreferences(gazeEnabled: gazeState.gazeEnabled, handEnabled: enabled)
     }
 
     func refreshCameras() {
@@ -213,6 +237,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     func setGazeEnabled(_ enabled: Bool) {
         gazeState.gazeEnabled = enabled
         saveGazeCursorStateToDisk()
+        visionTracker.syncWithPreferences(gazeEnabled: enabled, handEnabled: handGesturesEnabled)
     }
 
     func setShowGazeCursor(_ show: Bool) {
@@ -234,6 +259,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     func toggleDetector(id: String, enabled: Bool) {
         guard let idx = detectors.firstIndex(where: { $0.id == id }) else { return }
         detectors[idx].enabled = enabled
+        syncVisionBindings()
         saveDetectorsToDisk()
     }
 
@@ -257,6 +283,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         } else {
             detectors.append(row)
         }
+        syncVisionBindings()
         saveDetectorsToDisk()
         statusNote = "Added \(count)-blink action: \(MultimodalGazeLabels.actionLabel(for: action))"
     }
@@ -393,6 +420,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
             return
         }
         if let ge = json["gaze_enabled"] as? Bool { gazeState.gazeEnabled = ge }
+        if let he = json["hand_gestures_enabled"] as? Bool { handGesturesEnabled = he }
         if let sc = json["show_gaze_cursor"] as? Bool { gazeState.showGazeCursor = sc }
         if let skin = json["active_preset"] as? String, !skin.isEmpty {
             selectCursorSkin(skin)
@@ -405,6 +433,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         let payload: [String: Any] = [
             "schema": "trillion.gaze-cursor.v1",
             "gaze_enabled": gazeState.gazeEnabled,
+            "hand_gestures_enabled": handGesturesEnabled,
             "show_gaze_cursor": gazeState.showGazeCursor,
             "active_preset": gazeState.activeSkinID,
             "cursor_actor_id": "actor:person",
@@ -486,6 +515,15 @@ struct MultimodalGazeGesturesSection: View {
                     isOn: Binding(
                         get: { gaze.gazeEnabled },
                         set: { store.setGazeEnabled($0) }
+                    )
+                )
+
+                SettingsToggleRow(
+                    title: "Hand gestures",
+                    subtitle: "Detect pinch, open palm, two-finger tap, point & hold, and wrist flick.",
+                    isOn: Binding(
+                        get: { store.handGesturesEnabled },
+                        set: { store.setHandGesturesEnabled($0) }
                     )
                 )
 

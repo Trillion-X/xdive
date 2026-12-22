@@ -479,4 +479,114 @@ extension AppState {
         comps.fragment = nil
         return comps.url ?? base.appendingPathComponent(path)
     }
+
+    /// Thin room-scoped chat aliases so the equal-peer popover avoids legacy naming.
+    func setRoomChatExpanded(_ expanded: Bool) {
+        setCoordinatorChatExpanded(expanded)
+    }
+
+    @discardableResult
+    func recordRoomMessage(
+        id: String?,
+        role: String,
+        text: String,
+        partial: Bool,
+        modality: String,
+        timestamp: Date = Date(),
+        speakerId: String? = nil,
+        speakerName: String? = nil,
+        speakerVerified: Bool = false,
+        persistedEventID: String? = nil,
+        turnID: String? = nil,
+        isHydrationReplay: Bool = false,
+        excludingIndices: Set<Int> = []
+    ) -> Int? {
+        recordCoordinatorMessage(
+            id: id,
+            role: role,
+            text: text,
+            partial: partial,
+            modality: modality,
+            timestamp: timestamp,
+            speakerId: speakerId,
+            speakerName: speakerName,
+            speakerVerified: speakerVerified,
+            persistedEventID: persistedEventID,
+            turnID: turnID,
+            isHydrationReplay: isHydrationReplay,
+            excludingIndices: excludingIndices
+        )
+    }
+}
+
+typealias PeerDecisionItem = CoordinatorDecisionItem
+typealias RoomMarkdownToken = CoordinatorMarkdownToken
+typealias RoomMarkdownText = CoordinatorMarkdownText
+
+// MARK: - Safe Inline Markdown Rendering for Room Chat Bubbles
+
+struct CoordinatorMarkdownToken: Equatable, Sendable {
+    let text: String
+    let isBold: Bool
+    let isItalic: Bool
+    let isCode: Bool
+}
+
+enum CoordinatorMarkdownText {
+    /// Parses inline Markdown (`**bold**`, `*italic*`, `` `code` ``, `[link](url)`) while
+    /// preserving whitespace and newlines, safely falling back to plain text on malformed input
+    /// so raw `**` asterisks never clutter chat bubbles.
+    static func attributed(from raw: String) -> AttributedString {
+        guard !raw.isEmpty else { return AttributedString() }
+        let normalized = stripDanglingEmphasisMarkers(raw)
+        if let parsed = try? AttributedString(
+            markdown: normalized,
+            options: .init(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                failurePolicy: .returnPartiallyParsedIfPossible
+            )
+        ) {
+            return parsed
+        }
+        return AttributedString(normalized.replacingOccurrences(of: "**", with: ""))
+    }
+
+    /// Splits Markdown text into styled word tokens for fluid blur-in streaming while keeping
+    /// inline bold/italic/code formatting active and stripping raw `**` delimiters mid-stream.
+    static func streamingTokens(from raw: String) -> [CoordinatorMarkdownToken] {
+        guard !raw.isEmpty else { return [] }
+        let parsed = attributed(from: raw)
+        var result: [CoordinatorMarkdownToken] = []
+        for run in parsed.runs {
+            let chunk = String(parsed[run.range].characters)
+            let intent = run.inlinePresentationIntent ?? []
+            let isBold = intent.contains(.stronglyEmphasized)
+            let isItalic = intent.contains(.emphasized)
+            let isCode = intent.contains(.code)
+            for word in chunk.split(whereSeparator: { $0.isWhitespace }) {
+                let cleaned = String(word)
+                guard !cleaned.isEmpty else { continue }
+                result.append(CoordinatorMarkdownToken(
+                    text: cleaned,
+                    isBold: isBold,
+                    isItalic: isItalic,
+                    isCode: isCode
+                ))
+            }
+        }
+        return result
+    }
+
+    /// Removes unmatched trailing `**` markers during partial streaming so raw asterisks
+    /// never flash on screen before the closing delimiter arrives.
+    static func stripDanglingEmphasisMarkers(_ raw: String) -> String {
+        let count = raw.components(separatedBy: "**").count - 1
+        guard count > 0, count % 2 != 0 else { return raw }
+        if let lastRange = raw.range(of: "**", options: .backwards) {
+            var copy = raw
+            copy.removeSubrange(lastRange)
+            return copy
+        }
+        return raw
+    }
 }

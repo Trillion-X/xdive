@@ -173,7 +173,13 @@ struct PopoverView: View {
     /// Step trace is collapsed by default so the active card reads cleanly in 0.5 seconds.
     var initialStepsExpanded: Bool = false
     /// Optional initial expanded state (kept for caller compatibility).
-    var initialCoordinatorChatExpanded: Bool = false
+    var initialRoomChatExpanded: Bool = false
+    /// Optional initial `+ Add Peer` launcher state for deterministic screenshots and tests.
+    var initialAddPeerExpanded: Bool = false
+    /// Optional initial `+ Add Peer` tab kind (`catalog.groups[i].kind` or `"__custom__"`).
+    var initialAddPeerTab: String? = nil
+    /// Optional initial selected catalog item id inside `+ Add Peer`.
+    var initialSelectedCatalogItemID: String? = nil
     /// Optional initial `@mention` picker state for deterministic screenshots and tests.
     var initialMentionPickerOpen: Bool = false
     /// Optional initial inline chat draft for deterministic screenshots and tests.
@@ -226,10 +232,14 @@ struct PopoverView: View {
     @ViewState private var focusedActorID: String?
     @ViewState private var targetedActorIDs: [String] = []
     @ViewState private var stepsHovered = false
-    @ViewState private var showConnectAISnippet = false
-    @ViewState private var snippetCopied = false
+    @ViewState private var showAddPeerLauncher: Bool
     @ViewState private var inviteCopied = false
     @ViewState private var inviteHovered = false
+    @ViewState private var showDropsInboxPopover = false
+    @ViewState private var showShareQRPopover = false
+    @ViewState private var dropTargetActor: ActorSeen? = nil
+    @ViewState private var quickDropText: String = ""
+    @ViewState private var quickDropSending = false
     @ViewState private var installedHarnesses: [InstalledHarnessItem] = []
     @ViewState private var loadingHarnesses = false
     @ViewState private var openInPresented = false
@@ -249,7 +259,10 @@ struct PopoverView: View {
         openGuide: @escaping () -> Void = {},
         maximumHeight: CGFloat? = nil,
         initialStepsExpanded: Bool = false,
-        initialCoordinatorChatExpanded: Bool = false,
+        initialRoomChatExpanded: Bool = false,
+        initialAddPeerExpanded: Bool = false,
+        initialAddPeerTab: String? = nil,
+        initialSelectedCatalogItemID: String? = nil,
         initialMentionPickerOpen: Bool = false,
         initialInlineChatDraft: String = "",
         preferredWidth: CGFloat? = nil,
@@ -273,7 +286,10 @@ struct PopoverView: View {
         self.openGuide = openGuide
         self.maximumHeight = maximumHeight
         self.initialStepsExpanded = initialStepsExpanded
-        self.initialCoordinatorChatExpanded = initialCoordinatorChatExpanded
+        self.initialRoomChatExpanded = initialRoomChatExpanded
+        self.initialAddPeerExpanded = initialAddPeerExpanded
+        self.initialAddPeerTab = initialAddPeerTab
+        self.initialSelectedCatalogItemID = initialSelectedCatalogItemID
         self.initialMentionPickerOpen = initialMentionPickerOpen
         self.initialInlineChatDraft = initialInlineChatDraft
         self.preferredWidth = preferredWidth
@@ -292,7 +308,8 @@ struct PopoverView: View {
         self.registerDismissMentionPicker = registerDismissMentionPicker
         self.onOpenSurfaceViewer = onOpenSurfaceViewer
         _stepsExpanded = ViewState(initialValue: initialStepsExpanded)
-        _coordinatorChatExpanded = ViewState(initialValue: initialCoordinatorChatExpanded)
+        _coordinatorChatExpanded = ViewState(initialValue: initialRoomChatExpanded)
+        _showAddPeerLauncher = ViewState(initialValue: initialAddPeerExpanded)
         _inlineChatDraft = ViewState(initialValue: initialInlineChatDraft)
         _mentionPickerForcedOpen = ViewState(initialValue: initialMentionPickerOpen)
     }
@@ -313,7 +330,7 @@ struct PopoverView: View {
         if let customH = activeCustomHeight {
             return customH
         }
-        let ceiling = coordinatorChatExpanded ? Self.maxExpandedChatHeight : Self.maxCompactHeight
+        let ceiling = (coordinatorChatExpanded || showAddPeerLauncher) ? Self.maxExpandedChatHeight : Self.maxCompactHeight
         return maximumHeight.map { min($0, ceiling) }
     }
 
@@ -322,7 +339,7 @@ struct PopoverView: View {
     }
 
     private var liveAgents: ActiveActors.Strip {
-        ActiveActors.strip(from: state.actors, connectedNames: connectedActorNames)
+        ActiveActors.strip(from: state.visibleRoomActors, connectedNames: connectedActorNames)
     }
 
     private var hasConnectedLiveAgents: Bool {
@@ -420,7 +437,7 @@ struct PopoverView: View {
         await state.steerActor(actor, text: text)
     }
 
-    private func leaveCall(for actor: ActorSeen) {
+    private func removePeer(for actor: ActorSeen) {
         let nextTargets = targetedActorIDs.filter { $0 != actor.id }
         withAnimation(Theme.Motion.snappy) {
             targetedActorIDs = nextTargets
@@ -430,7 +447,16 @@ struct PopoverView: View {
             multiMessageExpanded = false
         }
         syncTargetedActorsToBrain(nextTargets)
-        state.leaveCall(for: actor)
+        Task { @MainActor in
+            let removed = await state.stopPeer(peerID: actor.id)
+            if !removed {
+                state.leaveCall(for: actor)
+            }
+        }
+    }
+
+    private func leaveCall(for actor: ActorSeen) {
+        removePeer(for: actor)
     }
 
     /// The controller for the popover or the floating window. AppKit places
@@ -599,13 +625,119 @@ struct PopoverView: View {
                 dismissMentionPicker()
             }
             onMentionPickerOpenChanged?(isMentionPickerVisible)
-            state.setCoordinatorChatExpanded(coordinatorChatExpanded)
+            state.setRoomChatExpanded(coordinatorChatExpanded)
         }
         .onChange(of: isMentionPickerVisible) { _, open in
             onMentionPickerOpenChanged?(open)
         }
         .onChange(of: coordinatorChatExpanded) { _, expanded in
-            state.setCoordinatorChatExpanded(expanded)
+            state.setRoomChatExpanded(expanded)
+        }
+        .popover(item: $dropTargetActor, arrowEdge: .bottom) { target in
+            quickDropPopoverView(for: target)
+        }
+    }
+
+    private var dropsInboxPopoverView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Drops inbox")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                Spacer()
+                Button {
+                    Task { _ = await state.refreshDropsInbox() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(P.ink2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Refresh drops inbox")
+            }
+
+            if state.dropsInbox.isEmpty {
+                Text("No waiting drops right now.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(P.ink3)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(state.dropsInbox) { drop in
+                            HStack(alignment: .top, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(drop.senderDisplayName)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(P.ink)
+                                    Text(drop.summaryText)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(P.ink2)
+                                        .lineLimit(2)
+                                }
+                                Spacer(minLength: 4)
+                                Button("Done") {
+                                    Task { _ = await state.acknowledgeDrop(dropID: drop.id) }
+                                }
+                                .buttonStyle(SecondaryButton())
+                                .fixedSize()
+                                .accessibilityLabel("Acknowledge drop from \(drop.senderDisplayName)")
+                            }
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(P.glassHover))
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+        .padding(12)
+        .frame(width: 280)
+        .background(P.surface)
+    }
+
+    private func quickDropPopoverView(for actor: ActorSeen) -> some View {
+        let short = ActiveActors.shortName(for: actor.name)
+        let label = short.isEmpty ? actor.name : short
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Drop to \(label)")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(P.ink)
+            TextField("Write a quick note…", text: $quickDropText)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12))
+                .onSubmit {
+                    submitQuickDrop(to: actor)
+                }
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    dropTargetActor = nil
+                }
+                .buttonStyle(SecondaryButton())
+                Button(quickDropSending ? "…" : "Drop") {
+                    submitQuickDrop(to: actor)
+                }
+                .buttonStyle(PrimaryButton())
+                .disabled(quickDropSending || quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(12)
+        .frame(width: 260)
+        .background(P.surface)
+    }
+
+    private func submitQuickDrop(to actor: ActorSeen) {
+        let note = quickDropText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty, !quickDropSending else { return }
+        quickDropSending = true
+        Task { @MainActor in
+            let ok = await state.sendQuickDrop(to: actor, text: note)
+            quickDropSending = false
+            if ok {
+                quickDropText = ""
+                dropTargetActor = nil
+            }
         }
     }
 
@@ -828,6 +960,45 @@ struct PopoverView: View {
                 if !showProblem {
                     PartyPresencePill(controller: state.partyPresence, compactIconOnly: true)
                 }
+                if state.surfaceShare.isSharing && !state.surfaceShare.isLoopbackRefused {
+                    CompactHeaderIconButton(
+                        icon: "qrcode",
+                        tooltip: "Show QR code to join on phone"
+                    ) {
+                        showShareQRPopover.toggle()
+                    }
+                    .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
+                        ShareQRCodePopoverContent(link: state.surfaceShare.shareLink ?? "")
+                    }
+                }
+                Button {
+                    showDropsInboxPopover.toggle()
+                    if showDropsInboxPopover {
+                        Task { _ = await state.refreshDropsInbox() }
+                    }
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(state.unreadDropsCount > 0 ? P.canopy : P.ink2)
+                            .frame(width: 24, height: 24)
+                        if state.unreadDropsCount > 0 {
+                            Text("\(min(state.unreadDropsCount, 99))")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 3.5)
+                                .frame(minWidth: 13, minHeight: 13)
+                                .background(Capsule().fill(P.canopy))
+                                .offset(x: 2, y: -1)
+                        }
+                    }
+                }
+                .buttonStyle(TactilePressStyle(isIcon: true))
+                .accessibilityLabel(state.unreadDropsCount > 0 ? "Drops inbox, \(state.unreadDropsCount) unread" : "Drops inbox")
+                .xdiveTooltip("Drops inbox")
+                .popover(isPresented: $showDropsInboxPopover, arrowEdge: .bottom) {
+                    dropsInboxPopoverView
+                }
                 if !liveAgents.visible.isEmpty {
                     CompactHeaderIconButton(
                         icon: "square.grid.2x2",
@@ -879,21 +1050,23 @@ struct PopoverView: View {
         return "Idle"
     }
 
-    /// Provider/harness subtitle shown beside each equal peer (never locked to one vendor).
+    /// Generic open-DATA subtitle shown beside each equal peer (zero closed vendor enums).
     static func peerSubtitle(for actor: ActorSeen) -> String {
         if let provider = ActiveActors.provider(for: actor, fallback: nil)?
             .trimmingCharacters(in: .whitespacesAndNewlines), !provider.isEmpty {
-            switch provider.lowercased() {
-            case "antigravity", "agy": return "Antigravity"
-            case "claude", "anthropic": return "Claude"
-            case "openai", "codex", "chatgpt": return "Codex"
-            case "gemini", "google": return "Gemini"
-            case "t3-code": return "T3 Code"
-            case "cursor": return "Cursor"
-            case "windsurf": return "Windsurf"
-            case "human", "person": return "human · live"
-            default: return provider.prefix(1).uppercased() + provider.dropFirst()
+            let cleaned = provider
+                .replacingOccurrences(of: "-", with: " ")
+                .replacingOccurrences(of: "_", with: " ")
+            if cleaned.lowercased() == "human" || cleaned.lowercased() == "person" {
+                return "human · live"
             }
+            return cleaned.prefix(1).uppercased() + cleaned.dropFirst()
+        }
+        if let model = actor.model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+            return model
+        }
+        if let kind = actor.harnessKind?.trimmingCharacters(in: .whitespacesAndNewlines), !kind.isEmpty {
+            return kind
         }
         return actor.id.lowercased().hasPrefix("human") ? "human · live" : "MCP"
     }
@@ -929,6 +1102,101 @@ struct PopoverView: View {
     }
 
     @ViewBuilder
+    private var roomHeaderTitle: some View {
+        let visibleCount = liveAgents.visible.count
+        if state.rooms.count > 1 {
+            let labelView = HStack(spacing: 3) {
+                Text("Room · \(state.activeRoomDisplayName)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(P.ink2)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(P.ink3)
+            }
+            if shotStatic {
+                labelView
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel("Switch room")
+            } else {
+                Menu {
+                    ForEach(state.rooms) { room in
+                        Button {
+                            withAnimation(Theme.Motion.snappy) {
+                                targetedActorIDs = []
+                                focusedActorID = nil
+                                state.selectRoom(id: room.id)
+                            }
+                        } label: {
+                            HStack {
+                                Text("\(room.name) (\(room.peerCount))")
+                                if room.id == state.activeRoomID {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        state.promptCreateRoom()
+                    } label: {
+                        Label("New room", systemImage: "plus")
+                    }
+                } label: {
+                    labelView
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Switch room")
+            }
+        } else {
+            let labelView = Text("Room · \(visibleCount) here")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(P.ink2)
+                .lineLimit(1)
+            if shotStatic {
+                labelView
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel("Room \(visibleCount) here")
+            } else {
+                Menu {
+                    Button {
+                        state.promptCreateRoom()
+                    } label: {
+                        Label("New room", systemImage: "plus")
+                    }
+                } label: {
+                    labelView
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Room \(visibleCount) here")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var addPeerLauncherPanel: some View {
+        AddPeerLauncherView(
+            catalog: state.peerCatalog,
+            activeRoomName: state.activeRoomDisplayName,
+            mcpCommand: Self.mcpSetupCommand,
+            initialTabKind: initialAddPeerTab,
+            initialSelectedItemID: initialSelectedCatalogItemID,
+            onSpawn: { req in
+                let spawned = await state.spawnPeer(req)
+                return spawned != nil
+            },
+            onClose: {
+                withAnimation(Theme.Motion.snappy) {
+                    showAddPeerLauncher = false
+                }
+            }
+        )
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    @ViewBuilder
     var equalPeerRoomSection: some View {
         let visible = liveAgents.visible
         if visible.isEmpty {
@@ -943,10 +1211,27 @@ struct PopoverView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text("Room · \(visible.count) here")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(P.ink2)
-                        .lineLimit(1)
+                    roomHeaderTitle
+
+                    Button {
+                        withAnimation(Theme.Motion.snappy) {
+                            showAddPeerLauncher.toggle()
+                        }
+                        if showAddPeerLauncher && state.peerCatalog == nil && state.decisionsTransport == nil && state.peerTransport == nil {
+                            Task { @MainActor in
+                                await state.refreshPeerCatalog()
+                            }
+                        }
+                    } label: {
+                        Image(systemName: showAddPeerLauncher ? "xmark" : "plus")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(showAddPeerLauncher ? P.canopy : P.ink2)
+                            .frame(width: 20, height: 20)
+                            .glassControlFace(elevated: showAddPeerLauncher, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .accessibilityLabel("Add peer")
+                    .xdiveTooltip("Add peer to room")
 
                     Spacer(minLength: 6)
 
@@ -964,6 +1249,10 @@ struct PopoverView: View {
                     .accessibilityLabel("Target all peers in room")
                 }
                 .padding(.horizontal, 2)
+
+                if showAddPeerLauncher {
+                    addPeerLauncherPanel
+                }
 
                 if visible.count <= 4 && !hasActivity {
                     VStack(spacing: 0) {
@@ -992,7 +1281,7 @@ struct PopoverView: View {
                     .glassControlFace(elevated: false, cornerRadius: PopoverRoomMetrics.cardRadius)
                 } else {
                     TeammatesView(
-                        actors: state.actors,
+                        actors: state.visibleRoomActors,
                         connectedNames: connectedActorNames,
                         attentionActorID: state.hasPendingApproval ? activeTaskActor?.id : nil,
                         focusedActorID: $focusedActorID,
@@ -1007,8 +1296,14 @@ struct PopoverView: View {
                         onSendMessage: { actor, text in await sendMessage(to: actor, text: text) },
                         onToggleMute: { actor in state.toggleMute(for: actor) },
                         onInvite: { _ in copyInviteAndAttach() },
-                        onLeave: { leaveCall(for: $0) },
+                        onLeave: { removePeer(for: $0) },
                         onRename: { state.promptRenameActor($0) },
+                        onSetRole: { state.promptSetPeerRole(for: $0) },
+                        onClearRole: { actor in
+                            Task { @MainActor in
+                                await state.setPeerRole(peerID: actor.id, role: nil)
+                            }
+                        },
                         onRequestOpenIn: { actor in
                             loadInstalledHarnesses(for: actor)
                             openInPresented = true
@@ -1066,17 +1361,22 @@ struct PopoverView: View {
 
                 Button {
                     withAnimation(Theme.Motion.snappy) {
-                        showConnectAISnippet.toggle()
+                        showAddPeerLauncher.toggle()
+                    }
+                    if showAddPeerLauncher && state.peerCatalog == nil && state.decisionsTransport == nil && state.peerTransport == nil {
+                        Task { @MainActor in
+                            await state.refreshPeerCatalog()
+                        }
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "plus.circle")
+                        Image(systemName: showAddPeerLauncher ? "xmark.circle" : "plus.circle")
                             .font(.system(size: 10.5, weight: .semibold))
                         Text("Connect an AI")
                             .font(.system(size: 11.5, weight: .medium))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(P.ink)
+                    .foregroundStyle(showAddPeerLauncher ? P.canopy : P.ink)
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
                     .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.decisionButtonRadius)
@@ -1085,44 +1385,8 @@ struct PopoverView: View {
                 .accessibilityLabel("Connect an AI")
             }
 
-            if showConnectAISnippet {
-                HStack(spacing: 6) {
-                    Text(Self.mcpSetupCommand)
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(P.ink)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Button {
-                        let pb = NSPasteboard.general
-                        pb.clearContents()
-                        pb.setString(Self.mcpSetupCommand, forType: .string)
-                        withAnimation(Theme.Motion.snappy) {
-                            snippetCopied = true
-                        }
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(1500))
-                            withAnimation(Theme.Motion.snappy) {
-                                snippetCopied = false
-                            }
-                        }
-                    } label: {
-                        Text(snippetCopied ? "Copied" : "Copy")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(snippetCopied ? P.landed : P.ink2)
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .glassControlFace(elevated: true, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .accessibilityLabel("Copy MCP setup command")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, lifted: false)
-                )
-                .transition(.opacity.combined(with: .move(edge: .top)))
+            if showAddPeerLauncher {
+                addPeerLauncherPanel
             }
         }
         .padding(.horizontal, 12)
@@ -1146,6 +1410,9 @@ struct PopoverView: View {
             connectedNames: connectedActorNames
         )
         let subtitle = Self.peerSubtitle(for: actor)
+        let harnessKind = actor.harnessKind?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let roleTag = actor.ephemeralRole?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let extraTokens = (actor.modalities ?? []) + (actor.operatedTargets ?? [])
         let isActiveDot = actor.speaking || hasPendingDecision || ActiveActors.isOnCall(actor, connectedNames: connectedActorNames)
         let statusColor: Color = {
             if actor.speaking { return P.canopy }
@@ -1173,22 +1440,79 @@ struct PopoverView: View {
                         provider: provider
                     )
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 5) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
                             Text(displayName)
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(P.ink)
                                 .lineLimit(1)
-                            Text(subtitle)
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(P.ink3)
-                                .lineLimit(1)
+                                .layoutPriority(2)
+                            if !harnessKind.isEmpty && harnessKind.count <= 10 {
+                                Text(harnessKind)
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(P.ink3)
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 0.5)
+                                    .background(Capsule().fill(P.hairline.opacity(colorScheme == .dark ? 0.9 : 0.7)))
+                                    .lineLimit(1)
+                            } else if harnessKind.isEmpty {
+                                Text(subtitle)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(P.ink3)
+                                    .lineLimit(1)
+                            }
+                            if !roleTag.isEmpty {
+                                Text(roleTag)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(P.canopy)
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 0.5)
+                                    .background(Capsule().fill(P.canopy.opacity(colorScheme == .dark ? 0.22 : 0.14)))
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+                            }
                         }
-                        Text(statusLabel)
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundStyle(isTargeted ? P.canopy : P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                        if harnessKind.count > 10 {
+                            Text(statusLabel)
+                                .font(.system(size: 10.5, weight: .regular))
+                                .foregroundStyle(isTargeted ? P.canopy : P.ink2)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            HStack(spacing: 3) {
+                                ForEach([harnessKind] + extraTokens, id: \.self) { token in
+                                    Text(token)
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(P.ink3)
+                                        .padding(.horizontal, 4.5)
+                                        .padding(.vertical, 0.5)
+                                        .background(Capsule().fill(P.hairline.opacity(colorScheme == .dark ? 0.7 : 0.55)))
+                                        .lineLimit(1)
+                                }
+                            }
+                        } else if !extraTokens.isEmpty {
+                            HStack(spacing: 3) {
+                                Text(statusLabel)
+                                    .font(.system(size: 10.5, weight: .regular))
+                                    .foregroundStyle(isTargeted ? P.canopy : P.ink2)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                ForEach(extraTokens, id: \.self) { token in
+                                    Text(token)
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(P.ink3)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 0.5)
+                                        .background(Capsule().fill(P.hairline.opacity(colorScheme == .dark ? 0.65 : 0.5)))
+                                        .lineLimit(1)
+                                }
+                            }
+                        } else {
+                            Text(statusLabel)
+                                .font(.system(size: 10.5, weight: .regular))
+                                .foregroundStyle(isTargeted ? P.canopy : P.ink2)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1196,7 +1520,7 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(displayName), \(subtitle), \(statusLabel)")
+            .accessibilityLabel("\(displayName), \(harnessKind.isEmpty ? subtitle : harnessKind)\(roleTag.isEmpty ? "" : ", \(roleTag)"), \(statusLabel)")
             .accessibilityAddTraits(isTargeted ? .isSelected : [])
 
             HStack(spacing: 3) {
@@ -1242,6 +1566,12 @@ struct PopoverView: View {
                 Label(isTargeted ? "Remove from targets" : "Add to targets", systemImage: isTargeted ? "minus.circle" : "plus.circle")
             }
             Button {
+                quickDropText = ""
+                dropTargetActor = actor
+            } label: {
+                Label("Drop note…", systemImage: "tray.and.arrow.down")
+            }
+            Button {
                 openSurfaceViewer([actor])
             } label: {
                 Label("View live surface", systemImage: "rectangle.inset.filled.on.rectangle")
@@ -1259,12 +1589,26 @@ struct PopoverView: View {
             }
             Divider()
             Button {
+                state.promptSetPeerRole(for: actor)
+            } label: {
+                Label("Set role…", systemImage: "tag")
+            }
+            if !roleTag.isEmpty {
+                Button {
+                    Task { @MainActor in
+                        await state.setPeerRole(peerID: actor.id, role: nil)
+                    }
+                } label: {
+                    Label("Clear role", systemImage: "tag.slash")
+                }
+            }
+            Button {
                 state.promptRenameActor(actor)
             } label: {
                 Label("Rename…", systemImage: "pencil")
             }
             Button(role: .destructive) {
-                leaveCall(for: actor)
+                removePeer(for: actor)
             } label: {
                 Label("Remove from room", systemImage: "person.badge.minus")
             }
@@ -1272,7 +1616,7 @@ struct PopoverView: View {
     }
 
     /// Peer-attributed inline approval card (`"<Peer> asks: <title>"`).
-    private func peerDecisionCard(_ decision: CoordinatorDecisionItem) -> some View {
+    private func peerDecisionCard(_ decision: PeerDecisionItem) -> some View {
         let asker = decision.peerName(matching: liveAgents.visible)
         let decisionRadius = PopoverRoomMetrics.decisionButtonRadius
         return VStack(alignment: .leading, spacing: 8) {
@@ -1388,7 +1732,7 @@ struct PopoverView: View {
         }
         state.peerDispatchError = nil
         let eventID = "room:steer:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
-        state.recordCoordinatorMessage(id: eventID, role: "user", text: text, partial: false, modality: "typed")
+        state.recordRoomMessage(id: eventID, role: "user", text: text, partial: false, modality: "typed")
         Task { @MainActor in
             let ok = await state.steerPeers(targetIDs: targetIDs, text: text)
             if !ok {
@@ -3245,73 +3589,7 @@ private struct FluidBlurWordFlowLayout: Layout {
     }
 }
 
-// MARK: - Safe Inline Markdown Rendering for Room Chat Bubbles
-
-struct CoordinatorMarkdownToken: Equatable, Sendable {
-    let text: String
-    let isBold: Bool
-    let isItalic: Bool
-    let isCode: Bool
-}
-
-enum CoordinatorMarkdownText {
-    /// Parses inline Markdown (`**bold**`, `*italic*`, `` `code` ``, `[link](url)`) while
-    /// preserving whitespace and newlines, safely falling back to plain text on malformed input
-    /// so raw `**` asterisks never clutter chat bubbles.
-    static func attributed(from raw: String) -> AttributedString {
-        guard !raw.isEmpty else { return AttributedString() }
-        let normalized = stripDanglingEmphasisMarkers(raw)
-        if let parsed = try? AttributedString(
-            markdown: normalized,
-            options: .init(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace,
-                failurePolicy: .returnPartiallyParsedIfPossible
-            )
-        ) {
-            return parsed
-        }
-        return AttributedString(normalized.replacingOccurrences(of: "**", with: ""))
-    }
-
-    /// Splits Markdown text into styled word tokens for fluid blur-in streaming while keeping
-    /// inline bold/italic/code formatting active and stripping raw `**` delimiters mid-stream.
-    static func streamingTokens(from raw: String) -> [CoordinatorMarkdownToken] {
-        guard !raw.isEmpty else { return [] }
-        let parsed = attributed(from: raw)
-        var result: [CoordinatorMarkdownToken] = []
-        for run in parsed.runs {
-            let chunk = String(parsed[run.range].characters)
-            let intent = run.inlinePresentationIntent ?? []
-            let isBold = intent.contains(.stronglyEmphasized)
-            let isItalic = intent.contains(.emphasized)
-            let isCode = intent.contains(.code)
-            for word in chunk.split(whereSeparator: { $0.isWhitespace }) {
-                let cleaned = String(word)
-                guard !cleaned.isEmpty else { continue }
-                result.append(CoordinatorMarkdownToken(
-                    text: cleaned,
-                    isBold: isBold,
-                    isItalic: isItalic,
-                    isCode: isCode
-                ))
-            }
-        }
-        return result
-    }
-
-    /// Removes unmatched trailing `**` markers during partial streaming so raw asterisks
-    /// never flash on screen before the closing delimiter arrives.
-    static func stripDanglingEmphasisMarkers(_ raw: String) -> String {
-        let count = raw.components(separatedBy: "**").count - 1
-        guard count > 0, count % 2 != 0 else { return raw }
-        if let lastRange = raw.range(of: "**", options: .backwards) {
-            var copy = raw
-            copy.removeSubrange(lastRange)
-            return copy
-        }
-        return raw
-    }
-}
+// MARK: - Safe Inline Markdown Rendering (aliases RoomMarkdownText)
 
 private struct FluidBlurWordTokenView: View {
     let word: String
@@ -3395,7 +3673,7 @@ struct FluidBlurStreamingText: View {
     var emanation: Bool = false
 
     static func tokens(from raw: String) -> [String] {
-        CoordinatorMarkdownText.streamingTokens(from: raw).map(\.text)
+        RoomMarkdownText.streamingTokens(from: raw).map(\.text)
     }
 
     private var blurRadius: CGFloat { emanation ? 5.0 : 4.0 }
@@ -3403,7 +3681,7 @@ struct FluidBlurStreamingText: View {
     private var duration: Double { emanation ? 0.24 : 0.24 }
 
     var body: some View {
-        let styledTokens = CoordinatorMarkdownText.streamingTokens(from: text)
+        let styledTokens = RoomMarkdownText.streamingTokens(from: text)
         if styledTokens.isEmpty {
             EmptyView()
         } else {

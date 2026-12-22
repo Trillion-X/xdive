@@ -20,6 +20,7 @@ pub mod hub_ops;
 pub mod litert_coreai;
 pub mod mcp_ops;
 pub mod mcp_stdio;
+pub mod memory_store;
 pub mod moment_tours;
 pub mod platform;
 pub mod profiles;

@@ -581,7 +581,135 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (400, json!({ "ok": false, "error": e })),
             }
         }
+        ("GET", "/api/voice/lexicon") | ("GET", "/v1/voice/lexicon") => {
+            (200, state.voice_runtime().stt_registry().lexicon_get())
+        }
+        ("POST", "/api/voice/lexicon") | ("POST", "/v1/voice/lexicon") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            match state.voice_runtime().stt_registry().lexicon_update(&val) {
+                Ok(v) => (200, v),
+                Err(e) => (400, json!({ "ok": false, "error": e })),
+            }
+        }
+        ("GET", "/api/memory/facts") | ("GET", "/v1/memory/facts") => {
+            let q = req.query.get("q").map(String::as_str).unwrap_or("");
+            let limit = req
+                .query
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20)
+                .clamp(1, 200);
+            let include_inactive = matches!(
+                req.query.get("include_inactive").map(String::as_str),
+                Some("1" | "true" | "yes")
+            );
+            let facts = state.memory_store().search_facts(q, limit, include_inactive);
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "query": q,
+                    "count": facts.len(),
+                    "facts": facts,
+                    "status": state.memory_store().status_json(),
+                }),
+            )
+        }
+        ("POST", "/api/memory/facts") | ("POST", "/v1/memory/facts") => {
+            let Ok(input) = serde_json::from_slice::<crate::memory_store::ScreenFactInput>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid screen_fact JSON body" }));
+            };
+            match state.memory_store().record_screen_fact(&input) {
+                Ok(outcome) => (200, json!({ "ok": true, "outcome": outcome })),
+                Err(e) => (500, json!({ "ok": false, "error": e })),
+            }
+        }
+        ("DELETE", "/api/memory/facts") | ("DELETE", "/v1/memory/facts") => {
+            match state.memory_store().clear() {
+                Ok(cleared) => (200, json!({ "ok": true, "cleared": cleared })),
+                Err(e) => (500, json!({ "ok": false, "error": e })),
+            }
+        }
+        ("POST", "/api/memory/dream") | ("POST", "/v1/memory/dream") => {
+            match state.memory_store().auto_dream() {
+                Ok(report) => (200, json!({ "ok": true, "report": report })),
+                Err(e) => (500, json!({ "ok": false, "error": e })),
+            }
+        }
         ("GET", "/v1/actors") | ("GET", "/api/actors") => (200, state.list_actors(None)),
+        ("GET", "/api/peer-catalog") | ("GET", "/v1/peer-catalog") => {
+            (200, state.peer_catalog_payload())
+        }
+        ("POST", "/api/peers/spawn") | ("POST", "/v1/peers/spawn") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "peer spawn body must be an object" }));
+            };
+            match state.spawn_peer(obj) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", p)
+            if (p.starts_with("/api/peers/") || p.starts_with("/v1/peers/"))
+                && p.ends_with("/role") =>
+        {
+            let raw_id = p
+                .strip_prefix("/api/peers/")
+                .or_else(|| p.strip_prefix("/v1/peers/"))
+                .and_then(|s| s.strip_suffix("/role"))
+                .unwrap_or("");
+            let peer_id = percent_decode(raw_id);
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let role = val.get("role").and_then(|v| {
+                if v.is_null() {
+                    None
+                } else {
+                    v.as_str()
+                }
+            });
+            match state.set_peer_role(&peer_id, role) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("DELETE", p)
+            if (p.starts_with("/api/peers/") || p.starts_with("/v1/peers/"))
+                && !p
+                    .strip_prefix("/api/peers/")
+                    .or_else(|| p.strip_prefix("/v1/peers/"))
+                    .unwrap_or("")
+                    .contains('/') =>
+        {
+            let raw_id = p
+                .strip_prefix("/api/peers/")
+                .or_else(|| p.strip_prefix("/v1/peers/"))
+                .unwrap_or("");
+            let peer_id = percent_decode(raw_id);
+            match state.stop_peer(&peer_id) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("GET", "/api/rooms") | ("GET", "/v1/rooms") => (200, state.list_rooms_payload()),
+        ("POST", "/api/rooms") | ("POST", "/v1/rooms") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "room body must be an object" }));
+            };
+            match state.create_or_activate_room(obj) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
         ("GET", "/v1/wake/status") => (200, state.wake_status(req.query.get("chat").map(|s| s.as_str()))),
         ("GET", "/v1/stickers") | ("GET", "/api/stickers") => (200, state.sticker_catalog()),
         ("GET", "/v1/stickers/search") | ("GET", "/api/stickers/search") => {
@@ -1563,7 +1691,20 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/state")
         | (_, "/api/voice/settings")
         | (_, "/v1/voice/settings")
+        | (_, "/api/voice/lexicon")
+        | (_, "/v1/voice/lexicon")
+        | (_, "/api/memory/facts")
+        | (_, "/v1/memory/facts")
+        | (_, "/api/memory/dream")
+        | (_, "/v1/memory/dream")
         | (_, "/v1/actors")
+        | (_, "/api/actors")
+        | (_, "/api/peer-catalog")
+        | (_, "/v1/peer-catalog")
+        | (_, "/api/peers/spawn")
+        | (_, "/v1/peers/spawn")
+        | (_, "/api/rooms")
+        | (_, "/v1/rooms")
         | (_, "/v1/placed-items")
         | (_, "/api/placed-items")
         | (_, "/v1/stickers")
@@ -2096,6 +2237,184 @@ mod context_http_tests {
             &json!({ "ai_interruption_mode": "nonexistent_mode" }).to_string(),
         );
         assert_eq!(bad_code, 400);
+
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_and_socket_memory_facts_dream_clear_and_voice_lexicon() {
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xmem-{}-{seq}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.socket_path = dir.join("c.sock");
+        cfg.auto_approve_rules_path = dir.join("rules.json");
+        let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
+        handle
+            .state()
+            .voice_runtime()
+            .stt_registry()
+            .set_lexicon_path(dir.join("personal-lexicon.json"));
+        let addr = handle.http_addr();
+
+        // 1. POST /api/memory/facts (two facts with same subject + one password-app block)
+        let (c1, _, b1) = raw_http_call(
+            addr,
+            "POST",
+            "/api/memory/facts",
+            &[],
+            &json!({
+                "session_id": "s1",
+                "app_name": "Xcode",
+                "window_title": "xDive",
+                "fact_text": "Release status: building v1",
+                "frame_hash": "fh1",
+                "captured_at_ms": 1000,
+                "wal_seq": 1
+            })
+            .to_string(),
+        );
+        assert_eq!(c1, 200);
+        assert_eq!(serde_json::from_str::<Value>(&b1).unwrap()["outcome"]["status"], "stored");
+
+        let (c2, _, b2) = raw_http_call(
+            addr,
+            "POST",
+            "/api/memory/facts",
+            &[],
+            &json!({
+                "session_id": "s1",
+                "app_name": "Xcode",
+                "window_title": "xDive",
+                "fact_text": "Release status: shipped v2",
+                "frame_hash": "fh2",
+                "captured_at_ms": 2000,
+                "wal_seq": 2
+            })
+            .to_string(),
+        );
+        assert_eq!(c2, 200);
+        assert_eq!(serde_json::from_str::<Value>(&b2).unwrap()["outcome"]["status"], "stored");
+
+        let (cb, _, bb) = raw_http_call(
+            addr,
+            "POST",
+            "/api/memory/facts",
+            &[],
+            &json!({
+                "app_name": "1Password",
+                "window_title": "Private",
+                "fact_text": "should never store"
+            })
+            .to_string(),
+        );
+        assert_eq!(cb, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&bb).unwrap()["outcome"]["status"],
+            "blocked_sensitive_app"
+        );
+
+        // 2. POST /api/memory/dream consolidates v1 -> superseded by v2
+        let (cd, _, bd) = raw_http_call(addr, "POST", "/api/memory/dream", &[], "{}");
+        assert_eq!(cd, 200);
+        let dream_val: Value = serde_json::from_str(&bd).unwrap();
+        assert_eq!(dream_val["report"]["scanned"], 2);
+        assert_eq!(dream_val["report"]["consolidated"], 1);
+        assert_eq!(dream_val["report"]["active_remaining"], 1);
+
+        // 3. GET /api/memory/facts?q=Release&limit=5 returns only active v2
+        let (cg, _, bg) = raw_http_call(addr, "GET", "/api/memory/facts?q=Release&limit=5", &[], "");
+        assert_eq!(cg, 200);
+        let get_val: Value = serde_json::from_str(&bg).unwrap();
+        assert_eq!(get_val["count"], 1);
+        assert!(get_val["facts"][0]["fact_text"].as_str().unwrap().contains("shipped v2"));
+
+        // 4. DELETE /api/memory/facts clears store
+        let (cdel, _, bdel) = raw_http_call(addr, "DELETE", "/api/memory/facts", &[], "");
+        assert_eq!(cdel, 200);
+        assert_eq!(serde_json::from_str::<Value>(&bdel).unwrap()["cleared"], 2);
+
+        // 5. Socket ops round-trip: memory_store_fact -> memory_search -> memory_dream -> memory_clear
+        let st_req = json!({
+            "op": "memory_store_fact",
+            "session_id": "s2",
+            "app_name": "Notes",
+            "window_title": "Brand",
+            "fact_text": "Ethos launch copy ready",
+            "frame_hash": "sf1",
+            "captured_at_ms": 3000,
+            "wal_seq": 1
+        });
+        let r_store = crate::socket::dispatch_op(
+            handle.state(),
+            "memory_store_fact",
+            st_req.as_object().unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r_store["outcome"]["status"], "stored");
+        let r_search = crate::socket::dispatch_op(
+            handle.state(),
+            "memory_search",
+            json!({ "op": "memory_search", "q": "Ethos launch", "limit": 5 })
+                .as_object()
+                .unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r_search["count"], 1);
+        let r_dream = crate::socket::dispatch_op(
+            handle.state(),
+            "memory_dream",
+            json!({ "op": "memory_dream" }).as_object().unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r_dream["report"]["active_remaining"], 1);
+        let r_clear = crate::socket::dispatch_op(
+            handle.state(),
+            "memory_clear",
+            json!({ "op": "memory_clear" }).as_object().unwrap(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r_clear["cleared"], 1);
+
+        // 6. GET / POST /api/voice/lexicon
+        let (lc1, _, lb1) = raw_http_call(addr, "GET", "/api/voice/lexicon", &[], "");
+        assert_eq!(lc1, 200);
+        assert_eq!(serde_json::from_str::<Value>(&lb1).unwrap()["ok"], true);
+
+        let (lc2, _, lb2) = raw_http_call(
+            addr,
+            "POST",
+            "/api/voice/lexicon",
+            &[],
+            &json!({
+                "terms": ["Ethös", "Trillion X", "xDive", "Federer"],
+                "replacements": { "ex dive": "xDive" }
+            })
+            .to_string(),
+        );
+        assert_eq!(lc2, 200);
+        let lv2: Value = serde_json::from_str(&lb2).unwrap();
+        assert_eq!(lv2["loaded"], true);
+        assert_eq!(lv2["terms"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            handle
+                .state()
+                .voice_runtime()
+                .stt_registry()
+                .apply_lexicon("ethos and ex dive with federer"),
+            "Ethös and xDive with Federer"
+        );
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);

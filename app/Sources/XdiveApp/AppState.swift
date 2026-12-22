@@ -822,11 +822,17 @@ final class AppState: ObservableObject {
     @Published var silentAckActive: Bool = false
     /// Last real dispatch error when steering a peer directly fails (e.g. peer disconnected).
     @Published var peerDispatchError: String? = nil
+    /// Open-DATA peer catalog fetched from `GET /api/peer-catalog`.
+    @Published var peerCatalog: PeerCatalogPayload? = nil
+    /// Multi-room state fetched from `GET /api/rooms`.
+    @Published var rooms: [RoomSummary] = []
+    @Published var activeRoomID: String = "main"
     private var silentAckResetTask: Task<Void, Never>?
     private var turnEmittedAssistantOutput: Bool = false
     /// Optional injectable HTTP transports for deterministic unit testing.
     var deskEventTransport: ((URLRequest) async throws -> (Data, URLResponse))?
     var coordinatorMessagesTransport: ((URLRequest) async throws -> (Data, URLResponse))?
+    var peerTransport: ((URLRequest) async throws -> (Data, URLResponse))?
     /// Live popover visibility synced into `SoundCuePlayer` for context-aware sound gating.
     @Published var popoverIsOpen: Bool = false
     @Published var coordinatorChatExpanded: Bool = false
@@ -864,6 +870,14 @@ final class AppState: ObservableObject {
     /// Brief, non-intrusive 2.5 s notice shown when `Only my voice` filters an unmatched utterance.
     @Published var voiceGateNotice: String?
     private var voiceGateNoticeTask: Task<Void, Never>?
+
+    /// DND / quiet-hour diverted Locket Drops inbox (`drop_list` / `drop_ack`).
+    @Published var dropsInbox: [LocketDropItem] = []
+    @Published var unreadDropsCount: Int = 0
+
+    /// Cross-device continuity state (`device_attention_get` / `device_attention_set`).
+    @Published var activeAttentionDevice: String = "mac"
+    @Published var activeAttentionSeq: Int = 0
 
     /// Live AI-conjured moment tour launch status (V80-3).
     @Published var isStartingMomentTour: Bool = false
@@ -1273,6 +1287,11 @@ final class AppState: ObservableObject {
         if d.object(forKey: "disclosureAccepted") != nil {
             d.set(consent.stored, forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
+        }
+        if d === AppState.store {
+            Task { @MainActor [weak self] in
+                self?.wireMultimodalBridges()
+            }
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
@@ -2258,6 +2277,8 @@ final class AppState: ObservableObject {
             startDaemonActivityWebSocketIfNeeded()
             Task { @MainActor [weak self] in
                 await self?.refreshActors()
+                await self?.refreshPeerCatalog()
+                await self?.refreshRooms()
             }
         }
     }
@@ -2538,6 +2559,17 @@ final class AppState: ObservableObject {
             let provider = (row["provider"] as? String) ?? (row["kind"] as? String)
             let onCall = row["on_call"] as? Bool
             let isIdleZombie = row["is_idle_zombie"] as? Bool
+            let harnessKind = (row["harness_kind"] as? String) ?? (row["harnessKind"] as? String)
+            let modalities = (row["modalities"] as? [String])?
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let operatedTargets = ((row["operated_targets"] as? [String]) ?? (row["operatedTargets"] as? [String]))?
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let roomID = (row["room_id"] as? String) ?? (row["roomID"] as? String)
+            let ephemeralRole = (row["ephemeral_role"] as? String) ?? (row["ephemeralRole"] as? String)
+            let model = row["model"] as? String
+            let adapterID = (row["adapter_id"] as? String) ?? (row["adapterID"] as? String)
             out.append(
                 ActorSeen(
                     id: id,
@@ -2547,7 +2579,14 @@ final class AppState: ObservableObject {
                     speaking: speaking,
                     provider: provider,
                     on_call: onCall,
-                    is_idle_zombie: isIdleZombie
+                    is_idle_zombie: isIdleZombie,
+                    harnessKind: (harnessKind?.isEmpty == false) ? harnessKind : nil,
+                    modalities: (modalities?.isEmpty == false) ? modalities : nil,
+                    operatedTargets: (operatedTargets?.isEmpty == false) ? operatedTargets : nil,
+                    roomID: (roomID?.isEmpty == false) ? roomID : nil,
+                    ephemeralRole: (ephemeralRole?.isEmpty == false) ? ephemeralRole : nil,
+                    model: (model?.isEmpty == false) ? model : nil,
+                    adapterID: (adapterID?.isEmpty == false) ? adapterID : nil
                 )
             )
         }
@@ -4006,14 +4045,24 @@ final class AppState: ObservableObject {
         return (reply?["ok"] as? Bool) ?? false
     }
 
-    /// Sends a quick Locket note and/or inline surface drawing drop to `actor` via `drop_send`,
+    /// Sends a quick Locket note, inline surface drawing, and/or photo attachment drop to `actor` via `drop_send`,
     /// falling back cleanly to `actor_steer` if an older brain rejects `drop_send`.
-    func sendQuickDrop(to actor: ActorSeen, text: String, strokes: [[String: Any]] = []) async -> Bool {
+    func sendQuickDrop(
+        to actor: ActorSeen,
+        text: String,
+        strokes: [[String: Any]] = [],
+        imageData: Data? = nil,
+        imageMimeType: String = "image/png"
+    ) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !strokes.isEmpty else { return false }
+        let hasImage = (imageData?.isEmpty == false)
+        guard !trimmed.isEmpty || !strokes.isEmpty || hasImage else { return false }
 
         let socketPath = controlSocketPath
         let payloadKind: String = {
+            if hasImage && !strokes.isEmpty { return "annotated_image" }
+            if hasImage && !trimmed.isEmpty { return "image_note" }
+            if hasImage { return "image" }
             if !trimmed.isEmpty && !strokes.isEmpty { return "annotated_note" }
             return strokes.isEmpty ? "note" : "drawing"
         }()
@@ -4028,6 +4077,11 @@ final class AppState: ObservableObject {
         if !strokes.isEmpty {
             dropPayload["strokes"] = strokes
             dropPayload["stroke_count"] = strokes.count
+        }
+        if let imageData, !imageData.isEmpty {
+            dropPayload["image_base64"] = imageData.base64EncodedString()
+            dropPayload["image_mime_type"] = imageMimeType
+            dropPayload["image_size_bytes"] = imageData.count
         }
 
         let payload: [String: Any] = [
@@ -4048,18 +4102,16 @@ final class AppState: ObservableObject {
 
         // Graceful fallback to direct `actor_steer` if the running brain does not accept local `drop_send` yet.
         let fallbackText: String = {
-            if !trimmed.isEmpty && !strokes.isEmpty {
-                return "[Surface drop + \(strokes.count) sketch stroke(s)] \(trimmed)"
-            }
-            if !strokes.isEmpty {
-                return "[Surface sketch drop: \(strokes.count) stroke(s)]"
-            }
-            return trimmed
+            var parts: [String] = []
+            if hasImage { parts.append("image") }
+            if !strokes.isEmpty { parts.append("\(strokes.count) sketch stroke(s)") }
+            let prefix = parts.isEmpty ? "" : "[Surface drop + \(parts.joined(separator: ", "))] "
+            return prefix + trimmed
         }()
         var steerPayload: [String: Any] = [
             "op": "actor_steer",
             "actor_id": actor.id,
-            "text": fallbackText,
+            "text": fallbackText.isEmpty ? "[Surface drop]" : fallbackText,
             "modality": strokes.isEmpty ? "text" : "gesture",
         ]
         if !strokes.isEmpty {
@@ -4071,6 +4123,134 @@ final class AppState: ObservableObject {
         }
         let reply = try? await controlSocketSend(socketPath, steerPayload, 5.0)
         return (reply?["ok"] as? Bool) ?? false
+    }
+
+    /// Fetches Locket Drops routed to the local user's inbox (e.g. during DND / quiet hours).
+    @MainActor
+    @discardableResult
+    func refreshDropsInbox(unreadOnly: Bool = true) async -> [LocketDropItem] {
+        let req: [String: Any] = [
+            "op": "drop_list",
+            "actor_id": "actor:local",
+            "unread_only": unreadOnly,
+        ]
+        guard let reply = try? await controlSocketSend(controlSocketPath, req, 4.0),
+              let rawDrops = reply["drops"] as? [[String: Any]] else {
+            return dropsInbox
+        }
+        let parsed = rawDrops.compactMap(LocketDropItem.from(dictionary:))
+        dropsInbox = parsed
+        unreadDropsCount = parsed.filter { !$0.acked }.count
+        return parsed
+    }
+
+    /// Acknowledges / dismisses one Locket Drop in the inbox (`drop_ack`).
+    @MainActor
+    @discardableResult
+    func acknowledgeDrop(dropID: String) async -> Bool {
+        let trimmed = dropID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let req: [String: Any] = [
+            "op": "drop_ack",
+            "drop_id": trimmed,
+            "actor_id": "actor:local",
+        ]
+        guard let reply = try? await controlSocketSend(controlSocketPath, req, 4.0),
+              (reply["ok"] as? Bool) == true else {
+            return false
+        }
+        dropsInbox.removeAll { $0.id == trimmed }
+        unreadDropsCount = dropsInbox.filter { !$0.acked }.count
+        return true
+    }
+
+    /// Reads which device currently holds continuity attention (`device_attention_get`).
+    @MainActor
+    @discardableResult
+    func refreshDeviceAttention() async -> String {
+        guard let reply = try? await controlSocketSend(controlSocketPath, ["op": "device_attention_get"], 4.0) else {
+            return activeAttentionDevice
+        }
+        if let holder = reply["holder"] as? String, !holder.isEmpty {
+            activeAttentionDevice = holder
+        }
+        if let seq = (reply["seq"] as? NSNumber)?.intValue {
+            activeAttentionSeq = seq
+        }
+        return activeAttentionDevice
+    }
+
+    /// Hands continuity attention to `"mac"`, `"phone"`, or `"watch"` (`device_attention_set`).
+    @MainActor
+    @discardableResult
+    func handoffAttention(to surfaceID: String) async -> Bool {
+        let trimmed = surfaceID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        let req: [String: Any] = [
+            "op": "device_attention_set",
+            "surface_id": trimmed,
+        ]
+        guard let reply = try? await controlSocketSend(controlSocketPath, req, 4.0),
+              (reply["ok"] as? Bool) != false else {
+            return false
+        }
+        activeAttentionDevice = (reply["holder"] as? String) ?? trimmed
+        if let seq = (reply["seq"] as? NSNumber)?.intValue {
+            activeAttentionSeq = seq
+        }
+        return true
+    }
+
+    /// Connects live Vision eye/blink/hand events and AirPods silent-speech matches into `AppState` dispatch.
+    @MainActor
+    func wireMultimodalBridges() {
+        VisionMultimodalTracker.shared.onGestureDetected = { [weak self] event in
+            guard let self else { return }
+            self.handleMultimodalGesture(event)
+        }
+        HeadphoneSilentSpeechBridge.shared.onWordDetected = { [weak self] match in
+            guard let self else { return }
+            self.handleSilentSpeechMatch(match)
+        }
+    }
+
+    @MainActor
+    func handleMultimodalGesture(_ event: MultimodalGestureEvent) {
+        let socketPath = controlSocketPath
+        let send = controlSocketSend
+        let text = event.action?.isEmpty == false ? event.action! : event.id
+        var payload: [String: Any] = [
+            "op": "actor_steer",
+            "text": text,
+            "modality": event.modality,
+            "gesture": [
+                "id": event.id,
+                "modality": event.modality,
+                "confidence": event.confidence,
+                "timestamp_ms": event.timestampMs,
+            ],
+        ]
+        if let count = event.blinkCount {
+            payload["blink_count"] = count
+        }
+        Task {
+            _ = try? await send(socketPath, payload, 4.0)
+        }
+    }
+
+    @MainActor
+    func handleSilentSpeechMatch(_ match: SilentSpeechMatch) {
+        let socketPath = controlSocketPath
+        let send = controlSocketSend
+        let payload: [String: Any] = [
+            "op": "actor_steer",
+            "text": match.word,
+            "modality": "silent_speech",
+            "confidence": match.confidence,
+        ]
+        Task {
+            _ = try? await send(socketPath, payload, 4.0)
+        }
     }
 
     /// Copies the 1-line group call invite to the clipboard and asks the brain to auto-attach installed harnesses.
@@ -4435,5 +4615,56 @@ final class PermissionsModel: ObservableObject {
         default: break
         }
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }
+    }
+}
+
+/// One Locket Drop envelope returned by `drop_list` (used by the Popover Drops Inbox).
+struct LocketDropItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let fromActorID: String
+    let toActorID: String
+    let payloadKind: String
+    let text: String?
+    let hasImage: Bool
+    let strokeCount: Int
+    let deliveredChannel: String
+    let acked: Bool
+    let createdAt: String?
+
+    static func from(dictionary dict: [String: Any]) -> LocketDropItem? {
+        guard let dropID = dict["drop_id"] as? String, !dropID.isEmpty else {
+            return nil
+        }
+        let payload = dict["payload"] as? [String: Any] ?? [:]
+        let text = (payload["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let imageBase64 = payload["image_base64"] as? String
+        let strokeCount = (payload["stroke_count"] as? NSNumber)?.intValue
+            ?? (payload["strokes"] as? [[String: Any]])?.count
+            ?? 0
+        return LocketDropItem(
+            id: dropID,
+            fromActorID: (dict["from_actor_id"] as? String) ?? "unknown",
+            toActorID: (dict["to_actor_id"] as? String) ?? "actor:local",
+            payloadKind: (dict["payload_kind"] as? String) ?? (dict["kind"] as? String) ?? "note",
+            text: (text?.isEmpty == false) ? text : nil,
+            hasImage: (imageBase64?.isEmpty == false),
+            strokeCount: strokeCount,
+            deliveredChannel: (dict["delivered_channel"] as? String) ?? "inbox",
+            acked: (dict["acked"] as? Bool) ?? false,
+            createdAt: dict["created_at"] as? String
+        )
+    }
+
+    var senderDisplayName: String {
+        let raw = fromActorID.split(separator: ":").last.map(String.init) ?? fromActorID
+        return raw.replacingOccurrences(of: "-", with: " ").capitalized
+    }
+
+    var summaryText: String {
+        if let text, !text.isEmpty { return text }
+        if hasImage && strokeCount > 0 { return "Photo + \(strokeCount) sketch stroke(s)" }
+        if hasImage { return "Photo drop" }
+        if strokeCount > 0 { return "Sketch drop (\(strokeCount) stroke(s))" }
+        return payloadKind.replacingOccurrences(of: "_", with: " ").capitalized
     }
 }

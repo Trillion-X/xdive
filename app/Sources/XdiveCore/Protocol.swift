@@ -663,13 +663,45 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var working_on: String?
     /// Its voice is playing right now.
     public var speaking: Bool
-    /// Optional provider / harness identifier (e.g. "claude", "openai", "gemini", "opencode").
+    /// Optional provider / harness identifier (open DATA string, never a closed vendor enum).
     public var provider: String?
     /// True when actively connected to the live xdive call (`present` / MCP / live socket session);
     /// false when merely discovered passively as a disk process or transcript.
     public var on_call: Bool?
     /// True when an idle background terminal/process is marked as an idle zombie by actor discovery.
     public var is_idle_zombie: Bool?
+    /// Open-DATA harness kind (e.g. any self-describing string, never a closed enum).
+    public var harnessKind: String?
+    /// Open-DATA modalities supported by this peer (e.g. ["audio"], ["neural-bci"], etc.).
+    public var modalities: [String]?
+    /// Open-DATA targets operated by this peer (e.g. ["screen"], ["robot-arm"], etc.).
+    public var operatedTargets: [String]?
+    /// Room identifier this peer belongs to (`nil` defaults to `"main"`).
+    public var roomID: String?
+    /// Optional ephemeral role tag (e.g. "referee", "scribe") — never a forced permanent boss.
+    public var ephemeralRole: String?
+    /// Optional active model identifier supplied by daemon DATA.
+    public var model: String?
+    /// Optional adapter identifier from the open peer catalog.
+    public var adapterID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case voice
+        case working_on
+        case speaking
+        case provider
+        case on_call
+        case is_idle_zombie
+        case harnessKind = "harness_kind"
+        case modalities
+        case operatedTargets = "operated_targets"
+        case roomID = "room_id"
+        case ephemeralRole = "ephemeral_role"
+        case model
+        case adapterID = "adapter_id"
+    }
 
     /// Resolved call status: explicit `on_call` when provided by the brain, else inferred from live socket id or speech.
     public var isOnCall: Bool {
@@ -685,7 +717,14 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         speaking: Bool,
         provider: String? = nil,
         on_call: Bool? = nil,
-        is_idle_zombie: Bool? = nil
+        is_idle_zombie: Bool? = nil,
+        harnessKind: String? = nil,
+        modalities: [String]? = nil,
+        operatedTargets: [String]? = nil,
+        roomID: String? = nil,
+        ephemeralRole: String? = nil,
+        model: String? = nil,
+        adapterID: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -695,6 +734,32 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.provider = provider
         self.on_call = on_call
         self.is_idle_zombie = is_idle_zombie
+        self.harnessKind = harnessKind
+        self.modalities = modalities
+        self.operatedTargets = operatedTargets
+        self.roomID = roomID
+        self.ephemeralRole = ephemeralRole
+        self.model = model
+        self.adapterID = adapterID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? self.id
+        self.voice = try c.decodeIfPresent(String.self, forKey: .voice)
+        self.working_on = try c.decodeIfPresent(String.self, forKey: .working_on)
+        self.speaking = try c.decodeIfPresent(Bool.self, forKey: .speaking) ?? false
+        self.provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        self.on_call = try c.decodeIfPresent(Bool.self, forKey: .on_call)
+        self.is_idle_zombie = try c.decodeIfPresent(Bool.self, forKey: .is_idle_zombie)
+        self.harnessKind = try c.decodeIfPresent(String.self, forKey: .harnessKind)
+        self.modalities = try c.decodeIfPresent([String].self, forKey: .modalities)
+        self.operatedTargets = try c.decodeIfPresent([String].self, forKey: .operatedTargets)
+        self.roomID = try c.decodeIfPresent(String.self, forKey: .roomID)
+        self.ephemeralRole = try c.decodeIfPresent(String.self, forKey: .ephemeralRole)
+        self.model = try c.decodeIfPresent(String.self, forKey: .model)
+        self.adapterID = try c.decodeIfPresent(String.self, forKey: .adapterID)
     }
 }
 

@@ -78,6 +78,8 @@ struct TeammatesView: View {
     var onInvite: ((ActorSeen) -> Void)? = nil
     var onLeave: ((ActorSeen) -> Void)? = nil
     var onRename: ((ActorSeen) -> Void)? = nil
+    var onSetRole: ((ActorSeen) -> Void)? = nil
+    var onClearRole: ((ActorSeen) -> Void)? = nil
     var onRequestOpenIn: ((ActorSeen) -> Void)? = nil
     var onRequestMessage: ((ActorSeen) -> Void)? = nil
     var onSelectTargets: (([String]) -> Void)? = nil
@@ -109,6 +111,8 @@ struct TeammatesView: View {
         onInvite: ((ActorSeen) -> Void)? = nil,
         onLeave: ((ActorSeen) -> Void)? = nil,
         onRename: ((ActorSeen) -> Void)? = nil,
+        onSetRole: ((ActorSeen) -> Void)? = nil,
+        onClearRole: ((ActorSeen) -> Void)? = nil,
         onRequestOpenIn: ((ActorSeen) -> Void)? = nil,
         onRequestMessage: ((ActorSeen) -> Void)? = nil,
         onSelectTargets: (([String]) -> Void)? = nil,
@@ -133,6 +137,8 @@ struct TeammatesView: View {
         self.onInvite = onInvite
         self.onLeave = onLeave
         self.onRename = onRename
+        self.onSetRole = onSetRole
+        self.onClearRole = onClearRole
         self.onRequestOpenIn = onRequestOpenIn
         self.onRequestMessage = onRequestMessage
         self.onSelectTargets = onSelectTargets
@@ -275,6 +281,14 @@ struct TeammatesView: View {
                         hoverGlance.dismissImmediately()
                         onRename?(actor)
                     },
+                    onSetRole: onSetRole.map { cb in { actor in
+                        hoverGlance.dismissImmediately()
+                        cb(actor)
+                    }},
+                    onClearRole: onClearRole.map { cb in { actor in
+                        hoverGlance.dismissImmediately()
+                        cb(actor)
+                    }},
                     onViewSurface: { actor in
                         hoverGlance.dismissImmediately()
                         onViewSurface?(actor)
@@ -362,6 +376,8 @@ struct TeammatesScrollStripView: View, Equatable {
     let onInvite: (ActorSeen) -> Void
     let onLeave: (ActorSeen) -> Void
     let onRename: (ActorSeen) -> Void
+    var onSetRole: ((ActorSeen) -> Void)? = nil
+    var onClearRole: ((ActorSeen) -> Void)? = nil
     var onViewSurface: ((ActorSeen) -> Void)? = nil
     var onViewAllSurfaces: (() -> Void)? = nil
 
@@ -421,6 +437,10 @@ struct TeammatesScrollStripView: View, Equatable {
                     onInvite: (!isOnCall && hasInvite) ? { onInvite(actor) } : nil,
                     onLeave: (isOnCall && hasLeave) ? { onLeave(actor) } : nil,
                     onRename: hasRename ? { onRename(actor) } : nil,
+                    onSetRole: onSetRole.map { cb in { cb(actor) } },
+                    onClearRole: (onClearRole != nil && (actor.ephemeralRole?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false))
+                        ? { onClearRole?(actor) }
+                        : nil,
                     onViewSurface: hasViewSurface ? { onViewSurface?(actor) } : nil,
                     onViewAllSurfaces: hasViewAllSurfaces ? { onViewAllSurfaces?() } : nil
                 )
@@ -486,6 +506,8 @@ private struct ActorChip: View {
     var onInvite: (() -> Void)? = nil
     var onLeave: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
+    var onSetRole: (() -> Void)? = nil
+    var onClearRole: (() -> Void)? = nil
     var onViewSurface: (() -> Void)? = nil
     var onViewAllSurfaces: (() -> Void)? = nil
     @ViewState private var hovered = false
@@ -622,8 +644,24 @@ private struct ActorChip: View {
                     Label("Kick from call", systemImage: "phone.down")
                 }
             }
-            if let onRename {
+            if onSetRole != nil || onClearRole != nil || onRename != nil {
                 Divider()
+            }
+            if let onSetRole {
+                Button {
+                    onSetRole()
+                } label: {
+                    Label("Set role…", systemImage: "tag")
+                }
+            }
+            if let onClearRole {
+                Button {
+                    onClearRole()
+                } label: {
+                    Label("Clear role", systemImage: "tag.slash")
+                }
+            }
+            if let onRename {
                 Button {
                     onRename()
                 } label: {

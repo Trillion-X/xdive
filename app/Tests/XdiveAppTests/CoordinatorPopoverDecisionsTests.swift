@@ -295,7 +295,7 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(reloaded.popoverCustomWidth == 460)
         #expect(reloaded.popoverCustomHeight == 580)
 
-        let resizedView = PopoverView(state: reloaded, maximumHeight: 900, initialCoordinatorChatExpanded: true)
+        let resizedView = PopoverView(state: reloaded, maximumHeight: 900, initialRoomChatExpanded: true)
         #expect(resizedView.activeWidth == 460)
         #expect(resizedView.activeCustomHeight == 580)
 

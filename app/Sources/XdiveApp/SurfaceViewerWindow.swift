@@ -853,8 +853,8 @@ struct SurfaceViewerView: View {
             onTalk: { text in
                 await state.steerActor(actor, text: text)
             },
-            onDrop: { note, strokes in
-                await state.sendQuickDrop(to: actor, text: note, strokes: strokes)
+            onDrop: { note, strokes, imageData in
+                await state.sendQuickDrop(to: actor, text: note, strokes: strokes, imageData: imageData)
             },
             onDrawingModeChanged: { active in
                 controller.setDrawing(active, for: actor.id)
@@ -1173,7 +1173,7 @@ struct ActorSurfaceTileView: View {
     var interactiveEnabled: Bool = false
     var isSelectedInCanvas: Bool = false
     let onTalk: (String) async -> Bool
-    let onDrop: (String, [[String: Any]]) async -> Bool
+    let onDrop: (String, [[String: Any]], Data?) async -> Bool
     var onDrawingModeChanged: (Bool) -> Void = { _ in }
     var onInteractiveTap: ((CGPoint, CGSize) -> Void)? = nil
     let onAttachVirtualDisplay: () -> Void
@@ -1184,6 +1184,8 @@ struct ActorSurfaceTileView: View {
 
     @ViewState private var activeComposer: String = "" // "" | "talk" | "drop"
     @ViewState private var draftText: String = ""
+    @ViewState private var attachedImageData: Data? = nil
+    @ViewState private var attachedImagePreview: NSImage? = nil
     @ViewState private var sending: Bool = false
     @ViewState private var flashNote: String? = nil
     @ViewState private var flashIsError: Bool = false
@@ -1215,7 +1217,7 @@ struct ActorSurfaceTileView: View {
         if sending { return false }
         let hasText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if activeComposer == "drop" {
-            return hasText || drawingState.hasStrokes
+            return hasText || drawingState.hasStrokes || (attachedImageData?.isEmpty == false)
         }
         return hasText
     }
@@ -1478,6 +1480,32 @@ struct ActorSurfaceTileView: View {
 
                         if activeComposer == "drop" {
                             Button {
+                                pickDropImage()
+                            } label: {
+                                Image(systemName: "photo")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(attachedImageData != nil ? P.canopy : P.ink2)
+                                    .frame(width: 24, height: 24)
+                                    .buttonFace(primary: false, pressed: attachedImageData != nil, cornerRadius: Theme.Radius.chip)
+                            }
+                            .buttonStyle(TactilePressStyle())
+                            .xdiveTooltip("Attach photo or screenshot to drop")
+                            .accessibilityLabel("Attach image")
+
+                            Button {
+                                pasteDropImageFromClipboard()
+                            } label: {
+                                Image(systemName: "doc.on.clipboard")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(P.ink2)
+                                    .frame(width: 24, height: 24)
+                                    .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                            }
+                            .buttonStyle(TactilePressStyle())
+                            .xdiveTooltip("Paste image from clipboard")
+                            .accessibilityLabel("Paste image")
+
+                            Button {
                                 toggleDrawingMode()
                             } label: {
                                 HStack(spacing: 4) {
@@ -1511,6 +1539,33 @@ struct ActorSurfaceTileView: View {
                         .disabled(!canSubmitComposer)
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                if activeComposer == "drop", let preview = attachedImagePreview {
+                    HStack(spacing: 6) {
+                        Image(nsImage: preview)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 28, height: 28)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        Text("Image attached")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(P.ink2)
+                        Spacer(minLength: 4)
+                        Button {
+                            attachedImageData = nil
+                            attachedImagePreview = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(P.ink3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove attached image")
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(P.glassHover))
                 }
 
                 if let flashNote {
@@ -1942,13 +1997,47 @@ struct ActorSurfaceTileView: View {
         .accessibilityLabel("\(label) \(projection.spokenName)")
     }
 
+    private func pickDropImage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif, .tiff]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK,
+              let url = panel.url,
+              let raw = try? Data(contentsOf: url),
+              let image = NSImage(data: raw) else {
+            return
+        }
+        attachedImageData = raw
+        attachedImagePreview = image
+    }
+
+    private func pasteDropImageFromClipboard() {
+        let pb = NSPasteboard.general
+        if let png = pb.data(forType: .png), let img = NSImage(data: png) {
+            attachedImageData = png
+            attachedImagePreview = img
+            return
+        }
+        if let tiff = pb.data(forType: .tiff),
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]),
+           let img = NSImage(data: png) {
+            attachedImageData = png
+            attachedImagePreview = img
+        }
+    }
+
     private func submitComposer() {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let mode = activeComposer
         let strokesPayload = (mode == "drop") ? drawingState.serializedPayload() : []
+        let imagePayload = (mode == "drop") ? attachedImageData : nil
         let hasText = !trimmed.isEmpty
         let hasStrokes = !strokesPayload.isEmpty
-        guard !sending, (hasText || (mode == "drop" && hasStrokes)) else { return }
+        let hasImage = (imagePayload?.isEmpty == false)
+        guard !sending, (hasText || (mode == "drop" && (hasStrokes || hasImage))) else { return }
 
         if isDrawingOnSurface {
             exitDrawingMode()
@@ -1958,18 +2047,24 @@ struct ActorSurfaceTileView: View {
 
         Task { @MainActor in
             let ok = mode == "drop"
-                ? await onDrop(trimmed, strokesPayload)
+                ? await onDrop(trimmed, strokesPayload, imagePayload)
                 : await onTalk(trimmed)
             sending = false
             if ok {
                 draftText = ""
                 if mode == "drop" {
                     drawingState.clear()
+                    attachedImageData = nil
+                    attachedImagePreview = nil
                 }
                 activeComposer = ""
                 flashIsError = false
                 if mode == "drop" {
-                    if hasText && hasStrokes {
+                    if hasImage && hasText {
+                        flashNote = "Dropped photo & note to \(projection.spokenName)"
+                    } else if hasImage {
+                        flashNote = "Dropped photo to \(projection.spokenName)"
+                    } else if hasText && hasStrokes {
                         flashNote = "Dropped note & sketch to \(projection.spokenName)"
                     } else if hasStrokes {
                         flashNote = "Dropped sketch to \(projection.spokenName)"

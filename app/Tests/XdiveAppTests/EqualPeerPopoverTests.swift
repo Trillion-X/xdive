@@ -20,7 +20,52 @@ struct EqualPeerPopoverTests {
         state.pendingDecisions = []
         state.answer = nil
         state.answerIsProblem = false
+        state.peerCatalog = nil
+        state.rooms = []
+        state.activeRoomID = "main"
         return (state, store, suite)
+    }
+
+    private func renderPopoverPNG(
+        state: AppState,
+        colorScheme: ColorScheme,
+        appearanceName: NSAppearance.Name,
+        initialAddPeerExpanded: Bool = false,
+        initialAddPeerTab: String? = nil,
+        initialSelectedCatalogItemID: String? = nil,
+        outURL: URL
+    ) throws -> CGImage {
+        let appearance = try #require(NSAppearance(named: appearanceName))
+        let view = PopoverView(
+            state: state,
+            initialAddPeerExpanded: initialAddPeerExpanded,
+            initialAddPeerTab: initialAddPeerTab,
+            initialSelectedCatalogItemID: initialSelectedCatalogItemID,
+            showArrow: true,
+            arrowOffsetX: 180
+        )
+        .environment(\.colorScheme, colorScheme)
+        .environment(\.popoverShotStatic, true)
+        .environment(\.livingAvatarStatic, true)
+
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        var cgImage: CGImage?
+        appearance.performAsCurrentDrawingAppearance {
+            cgImage = renderer.cgImage
+        }
+        let img = try #require(cgImage, "Failed to render \(outURL.lastPathComponent)")
+        #expect(img.width == 720, "expected 360pt @2x = 720px, got \(img.width)")
+        #expect(img.height > 200)
+
+        let rep = NSBitmapImageRep(cgImage: img)
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        try png.write(to: outURL)
+        return img
+    }
+
+    private func makeHTTPResponse(url: URL, statusCode: Int = 200) -> HTTPURLResponse {
+        HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
     }
 
     @Test func targetedActorIDsRoutesDirectlyToActorSteerWithoutMention() async throws {
@@ -94,32 +139,538 @@ struct EqualPeerPopoverTests {
         #expect(failed == false)
     }
 
-    @Test func popoverSourceHasZeroCoordinatorBossOrQwenLockStrings() throws {
-        let popoverURL = URL(fileURLWithPath: #filePath)
+    @Test func popoverAndPeerCatalogHaveZeroClosedVendorOrCoordinatorStrings() throws {
+        let appRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/XdiveApp/PopoverView.swift")
-        let source = try String(contentsOf: popoverURL, encoding: .utf8)
-
-        for forbidden in [
-            "coordinatorSection",
-            "resolvedCoordinatorProvider",
-            "CoordinatorHeaderWorkingBadge",
-            "CoordinatorPulseDots",
-            "CoordinatorShimmerLabel",
-            "daemonCoordinator",
-            "beginCoordinatorThinking",
-            "state.ask(",
-            "8181",
-            "Qwen",
-            "qwen",
-            "No teammates connected",
-            "Mention a teammate",
-            "\"Coordinator\"",
+        for relPath in [
+            "Sources/XdiveApp/PopoverView.swift",
+            "Sources/XdiveApp/PeerCatalog.swift",
         ] {
-            #expect(!source.contains(forbidden), "PopoverView.swift must not contain '\(forbidden)'")
+            let source = try String(contentsOf: appRoot.appendingPathComponent(relPath), encoding: .utf8)
+            for forbidden in [
+                "coordinatorSection",
+                "resolvedCoordinatorProvider",
+                "CoordinatorHeaderWorkingBadge",
+                "CoordinatorPulseDots",
+                "CoordinatorShimmerLabel",
+                "daemonCoordinator",
+                "beginCoordinatorThinking",
+                "state.ask(",
+                "8181",
+                "Qwen",
+                "qwen",
+                "No teammates connected",
+                "Mention a teammate",
+                "Coordinator",
+                "Gemini Live",
+                "OpenAI Realtime",
+            ] {
+                #expect(!source.contains(forbidden), "\(relPath) must not contain '\(forbidden)'")
+            }
         }
+    }
+
+    @Test func actorSeenBackwardCompatibilityAndOpenDataFields() throws {
+        // 1. Legacy JSON without any new fields decodes cleanly
+        let legacyJSON = """
+        {"id":"peer:1","name":"Legacy Peer","speaking":false,"provider":"custom-p"}
+        """
+        let legacy = try JSONDecoder().decode(ActorSeen.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.id == "peer:1")
+        #expect(legacy.name == "Legacy Peer")
+        #expect(legacy.harnessKind == nil)
+        #expect(legacy.modalities == nil)
+        #expect(legacy.operatedTargets == nil)
+        #expect(legacy.roomID == nil)
+        #expect(legacy.ephemeralRole == nil)
+        #expect(legacy.model == nil)
+        #expect(legacy.adapterID == nil)
+
+        // 2. Full open-DATA JSON with unseen kind/modalities/targets decodes verbatim
+        let openJSON = """
+        {
+          "id": "peer:v9",
+          "name": "Arm Controller",
+          "speaking": true,
+          "provider": "lab-mesh",
+          "on_call": true,
+          "harness_kind": "continuous-reactive-v9",
+          "modalities": ["neural-bci"],
+          "operated_targets": ["robot-arm"],
+          "room_id": "lab-floor",
+          "ephemeral_role": "referee",
+          "model": "model-z",
+          "adapter_id": "unseen-99"
+        }
+        """
+        let openPeer = try JSONDecoder().decode(ActorSeen.self, from: Data(openJSON.utf8))
+        #expect(openPeer.harnessKind == "continuous-reactive-v9")
+        #expect(openPeer.modalities == ["neural-bci"])
+        #expect(openPeer.operatedTargets == ["robot-arm"])
+        #expect(openPeer.roomID == "lab-floor")
+        #expect(openPeer.ephemeralRole == "referee")
+        #expect(openPeer.model == "model-z")
+        #expect(openPeer.adapterID == "unseen-99")
+
+        // 3. AppState.parseActors handles the same open-DATA fields
+        let parsed = AppState.parseActors(from: [
+            [
+                "id": "peer:v9",
+                "name": "Arm Controller",
+                "speaking": true,
+                "on_call": true,
+                "harness_kind": "continuous-reactive-v9",
+                "modalities": ["neural-bci"],
+                "operated_targets": ["robot-arm"],
+                "room_id": "lab-floor",
+                "ephemeral_role": "referee",
+                "model": "model-z",
+                "adapter_id": "unseen-99",
+            ],
+        ])
+        #expect(parsed.count == 1)
+        #expect(parsed[0].harnessKind == "continuous-reactive-v9")
+        #expect(parsed[0].modalities == ["neural-bci"])
+        #expect(parsed[0].operatedTargets == ["robot-arm"])
+        #expect(parsed[0].ephemeralRole == "referee")
+    }
+
+    @Test func unseenOpenDataCatalogAndRoomPeerRenderWithoutEnumChanges() throws {
+        _ = NSApplication.shared
+        let (state, store, suite) = try makeIsolatedState(suiteSuffix: "unseen-open-data")
+        defer { store.removePersistentDomain(forName: suite) }
+
+        let catalogJSON = """
+        {
+          "ok": true,
+          "allow_custom": true,
+          "groups": [
+            {
+              "kind": "experimental-mesh",
+              "label": "Mesh",
+              "items": [
+                {
+                  "id": "unseen-99",
+                  "name": "Unseen Stream 99",
+                  "harness_kind": "continuous-reactive-v9",
+                  "modalities": ["neural-bci"],
+                  "operated_targets": ["robot-arm"],
+                  "default_model": "model-z",
+                  "installed": true
+                }
+              ]
+            },
+            {
+              "kind": "robotics",
+              "label": "Robotics",
+              "items": [
+                {
+                  "id": "arm-alpha",
+                  "name": "Arm Alpha",
+                  "harness_kind": "continuous-reactive-v9",
+                  "modalities": ["haptic"],
+                  "operated_targets": ["robot-arm"],
+                  "default_model": "ctrl-2",
+                  "installed": true
+                }
+              ]
+            }
+          ]
+        }
+        """
+        let catalog = try JSONDecoder().decode(PeerCatalogPayload.self, from: Data(catalogJSON.utf8))
+        #expect(catalog.groups.count == 2)
+        #expect(catalog.groups[0].kind == "experimental-mesh")
+        #expect(catalog.groups[0].items[0].harnessKind == "continuous-reactive-v9")
+        #expect(catalog.groups[0].items[0].modalities == ["neural-bci"])
+        #expect(catalog.groups[0].items[0].operatedTargets == ["robot-arm"])
+
+        state.peerCatalog = catalog
+        state.actors = [
+            ActorSeen(
+                id: "peer:unseen-99",
+                name: "Unseen Stream 99",
+                voice: nil,
+                working_on: "Synced",
+                speaking: false,
+                provider: nil,
+                on_call: true,
+                harnessKind: "continuous-reactive-v9",
+                modalities: ["neural-bci"],
+                operatedTargets: ["robot-arm"],
+                roomID: "main",
+                ephemeralRole: "referee",
+                model: "model-z",
+                adapterID: "unseen-99"
+            ),
+        ]
+
+        // Render with open + Add Peer launcher showing unseen group/kind/modality/target
+        let outDir = URL(fileURLWithPath: "/tmp/xdive-bucket3-proofs", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let img = try renderPopoverPNG(
+            state: state,
+            colorScheme: .dark,
+            appearanceName: .darkAqua,
+            initialAddPeerExpanded: true,
+            initialAddPeerTab: "experimental-mesh",
+            initialSelectedCatalogItemID: "unseen-99",
+            outURL: outDir.appendingPathComponent("popover-unseen-open-data-dark.png")
+        )
+        #expect(img.height > 300)
+        #expect(PopoverView.peerSubtitle(for: state.actors[0]) == "model-z")
+    }
+
+    @Test func multiRoomFilteringAndSwitching() throws {
+        let (state, store, suite) = try makeIsolatedState(suiteSuffix: "multi-room")
+        defer { store.removePersistentDomain(forName: suite) }
+
+        state.rooms = [
+            RoomSummary(id: "main", name: "Main", peerCount: 2, shared: false),
+            RoomSummary(id: "design", name: "Design Review", peerCount: 1, shared: true),
+        ]
+        state.activeRoomID = "main"
+        state.actors = [
+            ActorSeen(id: "a1", name: "Peer One", voice: nil, working_on: nil, speaking: false, on_call: true, harnessKind: "continuous-a", roomID: nil),
+            ActorSeen(id: "a2", name: "Peer Two", voice: nil, working_on: nil, speaking: false, on_call: true, harnessKind: "turn-b", roomID: "main"),
+            ActorSeen(id: "b1", name: "Peer Three", voice: nil, working_on: nil, speaking: false, on_call: true, harnessKind: "mesh-c", roomID: "design"),
+        ]
+
+        #expect(state.visibleRoomActors.map(\.id) == ["a1", "a2"])
+        #expect(state.activeRoomDisplayName == "Main")
+
+        state.selectRoom(id: "design")
+        #expect(state.activeRoomID == "design")
+        #expect(state.visibleRoomActors.map(\.id) == ["b1"])
+        #expect(state.activeRoomDisplayName == "Design Review")
+    }
+
+    @Test func peerCatalogAndRoomWireContracts() async throws {
+        let (state, store, suite) = try makeIsolatedState(suiteSuffix: "wire-contract")
+        defer { store.removePersistentDomain(forName: suite) }
+
+        var recorded: [(method: String, path: String, body: [String: Any]?)] = []
+        state.peerTransport = { req in
+            let url = req.url ?? URL(string: "http://127.0.0.1:8765/")!
+            let method = req.httpMethod ?? "GET"
+            let path = url.path
+            let bodyObj = req.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            recorded.append((method, path, bodyObj))
+
+            switch (method, path) {
+            case ("GET", "/api/peer-catalog"):
+                let json = """
+                {
+                  "ok": true,
+                  "allow_custom": true,
+                  "groups": [
+                    {
+                      "kind": "live-stream",
+                      "label": "Streaming",
+                      "items": [
+                        {
+                          "id": "adapter-1",
+                          "name": "Stream Peer Alpha",
+                          "harness_kind": "continuous-stream",
+                          "modalities": ["audio", "vision"],
+                          "operated_targets": ["screen"],
+                          "provider": "provider-a",
+                          "protocol_dialect": "ws-pcm-v1",
+                          "default_model": "alpha-1",
+                          "endpoint_url": "wss://example.invalid/live",
+                          "installed": true,
+                          "billing_tier": "api"
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """
+                return (Data(json.utf8), self.makeHTTPResponse(url: url))
+
+            case ("POST", "/api/peers/spawn"):
+                let json = """
+                {
+                  "ok": true,
+                  "peer": {
+                    "id": "peer:spawned-1",
+                    "name": "Stream Peer Alpha",
+                    "harness_kind": "continuous-stream",
+                    "modalities": ["audio", "vision"],
+                    "operated_targets": ["screen"],
+                    "adapter_id": "adapter-1",
+                    "provider": "provider-a",
+                    "model": "alpha-2",
+                    "room_id": "main",
+                    "ephemeral_role": "referee",
+                    "status": "Listening"
+                  }
+                }
+                """
+                return (Data(json.utf8), self.makeHTTPResponse(url: url))
+
+            case ("POST", "/api/peers/peer:spawned-1/role"):
+                let roleVal = bodyObj?["role"] as? String
+                let roleJSON = roleVal.map { "\"\($0)\"" } ?? "null"
+                let json = "{\"ok\":true,\"id\":\"peer:spawned-1\",\"ephemeral_role\":\(roleJSON)}"
+                return (Data(json.utf8), self.makeHTTPResponse(url: url))
+
+            case ("DELETE", "/api/peers/peer:spawned-1"):
+                let json = "{\"ok\":true,\"id\":\"peer:spawned-1\",\"removed\":true}"
+                return (Data(json.utf8), self.makeHTTPResponse(url: url))
+
+            case ("GET", "/api/rooms"):
+                let json = """
+                {
+                  "ok": true,
+                  "active_room_id": "main",
+                  "rooms": [
+                    {"id": "main", "name": "Main", "peer_count": 2, "shared": false},
+                    {"id": "war-room", "name": "War Room", "peer_count": 1, "shared": true}
+                  ]
+                }
+                """
+                return (Data(json.utf8), self.makeHTTPResponse(url: url))
+
+            case ("POST", "/api/rooms"):
+                let json = """
+                {
+                  "ok": true,
+                  "active_room_id": "sprint-42",
+                  "room": {"id": "sprint-42", "name": "Sprint 42"}
+                }
+                """
+                return (Data(json.utf8), self.makeHTTPResponse(url: url))
+
+            default:
+                return (Data("{}".utf8), self.makeHTTPResponse(url: url, statusCode: 404))
+            }
+        }
+
+        await state.refreshPeerCatalog()
+        #expect(state.peerCatalog?.groups.first?.items.first?.id == "adapter-1")
+
+        let spawned = await state.spawnPeer(
+            PeerSpawnRequest(
+                name: "Stream Peer Alpha",
+                harnessKind: "continuous-stream",
+                modalities: ["audio", "vision"],
+                operatedTargets: ["screen"],
+                adapterID: "adapter-1",
+                model: "alpha-2",
+                ephemeralRole: "referee"
+            )
+        )
+        #expect(spawned?.id == "peer:spawned-1")
+        let spawnedPeer = state.actors.first(where: { $0.id == "peer:spawned-1" })
+        #expect(spawnedPeer?.ephemeralRole == "referee")
+
+        let roleSet = await state.setPeerRole(peerID: "peer:spawned-1", role: "scribe")
+        #expect(roleSet == true)
+        #expect(state.actors.first(where: { $0.id == "peer:spawned-1" })?.ephemeralRole == "scribe")
+
+        let roleCleared = await state.setPeerRole(peerID: "peer:spawned-1", role: nil)
+        #expect(roleCleared == true)
+        #expect(state.actors.first(where: { $0.id == "peer:spawned-1" })?.ephemeralRole == nil)
+
+        let stopped = await state.stopPeer(peerID: "peer:spawned-1")
+        #expect(stopped == true)
+        let stillPresent = state.actors.contains(where: { $0.id == "peer:spawned-1" })
+        #expect(!stillPresent)
+
+        await state.refreshRooms()
+        #expect(state.rooms.count == 2)
+        #expect(state.activeRoomID == "main")
+
+        let created = await state.createRoom(name: "Sprint 42")
+        #expect(created?.id == "sprint-42")
+        #expect(state.activeRoomID == "sprint-42")
+
+        // Verify exact routes & HTTP verbs
+        let routes = recorded.map { "\($0.method) \($0.path)" }
+        #expect(routes.contains("GET /api/peer-catalog"))
+        #expect(routes.contains("POST /api/peers/spawn"))
+        #expect(routes.contains("POST /api/peers/peer:spawned-1/role"))
+        #expect(routes.contains("DELETE /api/peers/peer:spawned-1"))
+        #expect(routes.contains("GET /api/rooms"))
+        #expect(routes.contains("POST /api/rooms"))
+    }
+
+    @Test func rendersBucket3VisualProofsForAddPeerAndMixedPeersLightAndDark() throws {
+        _ = NSApplication.shared
+        let outDir = URL(fileURLWithPath: "/tmp/xdive-bucket3-proofs", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        // 1. Mixed equal-peer room: 2 concurrent streaming peers + 1 turn-based peer + 1 human + optional ephemeral role tag
+        let (mixedState, mixedStore, mixedSuite) = try makeIsolatedState(suiteSuffix: "bucket3-mixed")
+        defer { mixedStore.removePersistentDomain(forName: mixedSuite) }
+        mixedState.rooms = [
+            RoomSummary(id: "main", name: "Main", peerCount: 4, shared: false),
+            RoomSummary(id: "lab", name: "Lab", peerCount: 1, shared: true),
+        ]
+        mixedState.activeRoomID = "main"
+        mixedState.actors = [
+            ActorSeen(
+                id: "stream:alpha",
+                name: "Voice Alpha",
+                voice: "alloy",
+                working_on: "Watching diff",
+                speaking: true,
+                provider: "provider-a",
+                on_call: true,
+                harnessKind: "stream",
+                modalities: ["audio", "vision"],
+                operatedTargets: ["screen"],
+                roomID: "main",
+                ephemeralRole: "referee",
+                model: "alpha-rt"
+            ),
+            ActorSeen(
+                id: "stream:beta",
+                name: "Voice Beta",
+                voice: "nova",
+                working_on: "Listening",
+                speaking: false,
+                provider: "provider-b",
+                on_call: true,
+                harnessKind: "stream",
+                modalities: ["audio"],
+                operatedTargets: ["terminal"],
+                roomID: "main",
+                model: "beta-live"
+            ),
+            ActorSeen(
+                id: "turn:builder",
+                name: "Code Peer",
+                voice: nil,
+                working_on: "Running swift test",
+                speaking: false,
+                provider: "provider-c",
+                on_call: true,
+                harnessKind: "turn",
+                modalities: ["text"],
+                operatedTargets: ["repo"],
+                roomID: "main",
+                model: "coder-x"
+            ),
+            ActorSeen(
+                id: "human:alex",
+                name: "Alex",
+                voice: nil,
+                working_on: nil,
+                speaking: false,
+                provider: "human",
+                on_call: true,
+                harnessKind: "human",
+                modalities: ["audio"],
+                roomID: "main"
+            ),
+        ]
+
+        _ = try renderPopoverPNG(
+            state: mixedState,
+            colorScheme: .light,
+            appearanceName: .aqua,
+            outURL: outDir.appendingPathComponent("popover-mixed-peers-light.png")
+        )
+        _ = try renderPopoverPNG(
+            state: mixedState,
+            colorScheme: .dark,
+            appearanceName: .darkAqua,
+            outURL: outDir.appendingPathComponent("popover-mixed-peers-dark.png")
+        )
+
+        // 2. Open-DATA + Add Peer launcher showing dynamic groups (including unseen experimental group)
+        let (launcherState, launcherStore, launcherSuite) = try makeIsolatedState(suiteSuffix: "bucket3-add-peer")
+        defer { launcherStore.removePersistentDomain(forName: launcherSuite) }
+        launcherState.peerCatalog = PeerCatalogPayload(
+            ok: true,
+            allowCustom: true,
+            groups: [
+                PeerCatalogGroup(
+                    kind: "stream",
+                    label: "Streaming",
+                    items: [
+                        PeerCatalogItem(
+                            id: "stream-a",
+                            name: "Stream Peer A",
+                            harnessKind: "stream",
+                            modalities: ["audio", "vision"],
+                            operatedTargets: ["screen"],
+                            provider: "provider-a",
+                            defaultModel: "alpha-rt",
+                            installed: true,
+                            billingTier: "api"
+                        ),
+                        PeerCatalogItem(
+                            id: "stream-b",
+                            name: "Stream Peer B",
+                            harnessKind: "stream",
+                            modalities: ["audio"],
+                            operatedTargets: ["terminal"],
+                            provider: "provider-b",
+                            defaultModel: "beta-live",
+                            installed: true,
+                            billingTier: "api"
+                        ),
+                    ]
+                ),
+                PeerCatalogGroup(
+                    kind: "turn",
+                    label: "Turn-based",
+                    items: [
+                        PeerCatalogItem(
+                            id: "turn-cli",
+                            name: "CLI Peer",
+                            harnessKind: "turn",
+                            modalities: ["text"],
+                            operatedTargets: ["repo"],
+                            provider: "provider-c",
+                            defaultModel: "coder-x",
+                            installed: true,
+                            billingTier: "local"
+                        ),
+                    ]
+                ),
+                PeerCatalogGroup(
+                    kind: "experimental-mesh",
+                    label: "Mesh",
+                    items: [
+                        PeerCatalogItem(
+                            id: "unseen-99",
+                            name: "Unseen Stream 99",
+                            harnessKind: "continuous-reactive-v9",
+                            modalities: ["neural-bci"],
+                            operatedTargets: ["robot-arm"],
+                            defaultModel: "model-z",
+                            installed: true
+                        ),
+                    ]
+                ),
+            ]
+        )
+
+        _ = try renderPopoverPNG(
+            state: launcherState,
+            colorScheme: .light,
+            appearanceName: .aqua,
+            initialAddPeerExpanded: true,
+            initialAddPeerTab: "stream",
+            initialSelectedCatalogItemID: "stream-a",
+            outURL: outDir.appendingPathComponent("popover-add-peer-light.png")
+        )
+        _ = try renderPopoverPNG(
+            state: launcherState,
+            colorScheme: .dark,
+            appearanceName: .darkAqua,
+            initialAddPeerExpanded: true,
+            initialAddPeerTab: "stream",
+            initialSelectedCatalogItemID: "stream-a",
+            outURL: outDir.appendingPathComponent("popover-add-peer-dark.png")
+        )
     }
 
     @Test func rendersEqualPeerPopoverProofsInZeroPeerAndTwoPeerLightAndDark() throws {
@@ -167,30 +718,12 @@ struct EqualPeerPopoverTests {
                 (ColorScheme.light, NSAppearance.Name.aqua, "light"),
                 (ColorScheme.dark, NSAppearance.Name.darkAqua, "dark"),
             ] {
-                let appearance = try #require(NSAppearance(named: appearanceName))
-                let view = PopoverView(
+                _ = try renderPopoverPNG(
                     state: state,
-                    showArrow: true,
-                    arrowOffsetX: 180
+                    colorScheme: scheme,
+                    appearanceName: appearanceName,
+                    outURL: outDir.appendingPathComponent("popover-\(variant.label)-\(modeName).png")
                 )
-                .environment(\.colorScheme, scheme)
-                .environment(\.popoverShotStatic, true)
-                .environment(\.livingAvatarStatic, true)
-
-                let renderer = ImageRenderer(content: view)
-                renderer.scale = 2
-                var cgImage: CGImage?
-                appearance.performAsCurrentDrawingAppearance {
-                    cgImage = renderer.cgImage
-                }
-                let img = try #require(cgImage, "Failed to render \(variant.label) \(modeName)")
-                #expect(img.width == 720, "expected 360pt @2x = 720px, got \(img.width)")
-                #expect(img.height > 200)
-
-                let rep = NSBitmapImageRep(cgImage: img)
-                let png = try #require(rep.representation(using: .png, properties: [:]))
-                let fileURL = outDir.appendingPathComponent("popover-\(variant.label)-\(modeName).png")
-                try png.write(to: fileURL)
             }
         }
     }

@@ -80,6 +80,9 @@ let package = Package(
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("WebKit"),
+                .linkedFramework("CoreMotion"),
+                .linkedFramework("Vision"),
+                .linkedFramework("CoreImage"),
             ]
         ),
         .executableTarget(

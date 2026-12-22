@@ -936,7 +936,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     )
 
     for expanded in [false, true] {
-        let host = PopoverView(state: state, maximumHeight: 937, initialCoordinatorChatExpanded: expanded)
+        let host = PopoverView(state: state, maximumHeight: 937, initialRoomChatExpanded: expanded)
             .environment(\.popoverShotStatic, true)
             .environment(\.colorScheme, .dark)
         let renderer = ImageRenderer(content: host)
