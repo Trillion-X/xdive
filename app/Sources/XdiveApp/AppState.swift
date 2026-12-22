@@ -1066,6 +1066,22 @@ final class AppState: ObservableObject {
     private var reconnectWork: DispatchWorkItem?
     let memory: MemoryStore
     let loginItem: LaunchAtLogin
+    @Published private(set) var launchAtLoginEnabled: Bool = false
+    @Published private(set) var launchAtLoginNote: String? = nil
+
+    func refreshLaunchAtLogin() {
+        let nextOn = loginItem.isOn
+        let nextNote = loginItem.note
+        if launchAtLoginEnabled != nextOn { launchAtLoginEnabled = nextOn }
+        if launchAtLoginNote != nextNote { launchAtLoginNote = nextNote }
+    }
+
+    @discardableResult
+    func setLaunchAtLogin(_ on: Bool) -> Bool {
+        let ok = loginItem.set(on)
+        refreshLaunchAtLogin()
+        return ok
+    }
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
@@ -1192,6 +1208,8 @@ final class AppState: ObservableObject {
         self.overlay = OverlayController(model: BuddyModel(defaults: store))
         self.memory = memory
         self.loginItem = loginItem
+        self.launchAtLoginEnabled = loginItem.isOn
+        self.launchAtLoginNote = loginItem.note
         self.microphones = microphones
         self.mic = mic
         let d = store

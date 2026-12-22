@@ -144,6 +144,42 @@ struct CoordinatorDeskWindowTests {
         )
         #expect(signalScript?.contains("window.xdiveDeskBridge?.setVoiceSignal?.(") == true)
         #expect(signalScript?.contains("\"level\":0.64") == true)
+
+        let ctxScript = CoordinatorDeskWindowController.scriptForSetContextSummary(
+            mountsCount: 4,
+            mcpConnected: 2
+        )
+        #expect(ctxScript?.contains("window.xdiveDeskBridge?.setContextSummary?.(") == true)
+        #expect(ctxScript?.contains("\"mounts_count\":4") == true)
+        #expect(ctxScript?.contains("\"mcp_connected\":2") == true)
+    }
+
+    @Test func routesAtMentionInDeskSendDirectlyToExternalHarness() {
+        let state = onboardingState()
+        state.actors = makeActors()
+        var sentMessages: [(String, [String])] = []
+
+        let controller = CoordinatorDeskWindowController(
+            state: state,
+            onOpenSurfaceViewer: { _ in }
+        )
+        controller.onDeskSendOverride = { text, targets in
+            sentMessages.append((text, targets))
+        }
+
+        // Typed @Beta without explicit target chips resolves directly to worker-beta
+        controller.handleScriptMessage(body: [
+            "type": "desk:send",
+            "payload": ["text": "@Beta check the UI bundle"],
+        ])
+        #expect(sentMessages.count == 1)
+        #expect(sentMessages[0].1 == ["worker-beta"])
+
+        // Email address containing @alpha does NOT falsely match actor Alpha
+        #expect(CoordinatorDeskWindowController.resolveMentionedActorIDs(
+            in: "email test@alpha.com",
+            actors: makeActors()
+        ).isEmpty)
     }
 
     @Test func handsFreeEndpointTrackerAutoSendsAfterPauseAndNeverDoubleFires() {

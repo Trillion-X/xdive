@@ -189,6 +189,51 @@ struct OnboardingCraftTests {
         #expect(labels.contains { $0.contains("Press Escape twice to stop anytime.") })
     }
 
+    @MainActor
+    @Test func launchAtLoginToggleAppearsInOnboardingAndStaysInSyncWithSettings() async throws {
+        final class FakeLoginService: LoginItemService {
+            var state: LoginItemState = .off
+            var calls: [String] = []
+            func register() throws { calls.append("register"); state = .on }
+            func unregister() throws { calls.append("unregister"); state = .off }
+        }
+
+        let suite = "ai.xdive.onboarding-login-sync.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        store.removePersistentDomain(forName: suite)
+        defer { store.removePersistentDomain(forName: suite) }
+
+        let fakeService = FakeLoginService()
+        let state = AppState(store: store, loginItem: LaunchAtLogin(service: fakeService))
+        #expect(state.launchAtLoginEnabled == false)
+
+        // Personalize step exposes the Launch-at-Login control with VoiceOver label & hint.
+        let entries = await spoken(.personalize, state)
+        let loginEntry = try #require(entries.first { $0.control && $0.label == "Open xdive at login" })
+        #expect(!(loginEntry.hint ?? "").isEmpty)
+
+        // Turning it on updates SMAppService + AppState's published state shared with Settings > General > Startup.
+        #expect(state.setLaunchAtLogin(true))
+        #expect(fakeService.calls == ["register"])
+        #expect(state.loginItem.isOn == true)
+        #expect(state.launchAtLoginEnabled == true)
+
+        let entriesAfterOn = await spoken(.personalize, state)
+        let loginEntryAfterOn = try #require(entriesAfterOn.first { $0.control && $0.label == "Open xdive at login" })
+        #expect(!(loginEntryAfterOn.hint ?? "").isEmpty)
+
+        // Approval status from System Settings propagates cleanly to both Onboarding & Settings.
+        fakeService.state = .needsApproval
+        state.refreshLaunchAtLogin()
+        #expect(state.launchAtLoginEnabled == true)
+        #expect(state.launchAtLoginNote?.contains("Login Items") == true)
+
+        // Turning it off unregisters cleanly.
+        #expect(state.setLaunchAtLogin(false))
+        #expect(fakeService.calls == ["register", "unregister"])
+        #expect(state.launchAtLoginEnabled == false)
+    }
+
     // MARK: - Pixel luminance helper for dark/light parity check
 
     private func meanLuminance(of image: CGImage) -> Double {

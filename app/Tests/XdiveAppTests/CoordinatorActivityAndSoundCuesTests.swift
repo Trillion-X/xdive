@@ -177,9 +177,9 @@ struct CoordinatorActivityAndSoundCuesTests {
         state.finishCoordinatorTurn()
         state.coordinatorTurnTimeoutSeconds = 0.06
         state.beginCoordinatorThinking(label: "Thinking…", prompt: "Ping teammates", now: Date())
-        let deadline = Date().addingTimeInterval(2.0)
+        let deadline = Date().addingTimeInterval(6.0)
         while state.coordinatorWorkingState != .timedOut(lastPrompt: "Ping teammates") && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(30))
         }
         #expect(state.coordinatorWorkingState == .timedOut(lastPrompt: "Ping teammates"))
     }

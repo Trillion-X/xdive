@@ -1,15 +1,16 @@
 // tools/screens/show/coordinator-desk/CoordinatorDeskApp.tsx
 //
-// Streaming Coordinator Desk UI composed strictly from canonical tools/ui
-// primitives, Screen Look CSS custom properties, and xdive's concentric
-// rounded-rectangle visual system:
-//   - Dead-minimal top bar: overlapping Character Avatar + Provider AI Icon + name
-//   - Action Proofs       : DecisionActionCard (14px cards, 8px buttons & framed icon buttons)
-//   - Conversation Stream : tools/ui ChatThread + ActorIdentityBadge + RecordChipProvider
-//   - Minimal Composer    : DeskComposer (14px tray, 8px framed 30x30 tools & Send button)
-//   - Live Transport      : tools/screens LiveBridgeTransport (WS /ws + REST + WKScriptMessageHandler)
+// Thin Multiplayer Presence, Voice & External-Harness Coordination UI.
+// Separation of concerns: xdive is NOT a rival agent harness — it coordinates
+// external harnesses (Claude Code, Codex, T3, Hermes, Antigravity, Skydive)
+// connected via `xdive-daemon mcp` + read-only live context pointers.
 //
-// ZERO raw hex, ZERO raw rgba, ZERO pill buttons, ZERO bare floating icons, ZERO jargon labels.
+// Composed strictly from canonical `tools/ui` primitives & Screen Look tokens:
+//   - Live Presence Strip : Connected external harnesses + read-only context pointers
+//   - Human-in-the-Loop   : DecisionActionCard (1-click Approve / Hold / Jump to Surface)
+//   - Live Transcript     : tools/ui ChatThread + ActorIdentityBadge + RecordChipProvider
+//   - Thin Composer       : DeskComposer (@mention steering + hands-free voice wavelength)
+//   - Live Transport      : tools/screens LiveBridgeTransport (WS /ws + REST + WKScriptMessageHandler)
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatThread } from '../../../ui/show/chat/ChatThread';
@@ -58,7 +59,6 @@ export interface DeskEventRecord {
   partial?: boolean;
   worker_id?: string | null;
   decision_id?: string | null;
-  reply_to?: string | null;
   source_refs?: DeskSourceRef[];
   mentions?: DeskMention[];
 }
@@ -79,11 +79,6 @@ export interface DeskVoiceState {
   label?: string;
 }
 
-interface DeskLeadMode {
-  enabled: boolean;
-  leader_actor_id: string | null;
-}
-
 export interface DeskCoordinatorInfo {
   id: string;
   name: string;
@@ -94,12 +89,18 @@ export interface DeskCoordinatorInfo {
   tts_ready?: boolean;
 }
 
+export interface DeskContextSummary {
+  mounts_count: number;
+  mcp_connected?: number;
+}
+
 export interface XdiveDeskBridge {
   setState: (snapshot: Record<string, unknown>) => void;
   pushEvent: (event: Partial<DeskEventRecord>) => void;
   setActors: (actors: DeskActorRecord[]) => void;
   setDecisions: (decisions: DeskDecisionRecord[]) => void;
   setCoordinator?: (coordinator: Partial<DeskCoordinatorInfo>) => void;
+  setContextSummary?: (summary: Partial<DeskContextSummary>) => void;
   setVoiceState: (voice: DeskVoiceState) => void;
   setVoiceSignal?: (signal: DeskVoiceSignal) => void;
   setStatusNotice?: (message: string) => void;
@@ -119,8 +120,7 @@ declare global {
 }
 
 const MENTION_KINDS: RecordChipKinds = {
-  worker: { label: 'Workers', icon: 'Bot', colour: 'indigo' },
-  coordinator: { label: 'Coordinator', icon: 'Sparkles', colour: 'amber' },
+  worker: { label: 'Harnesses', icon: 'Bot', colour: 'indigo' },
 };
 
 const MAX_EVENTS = 256;
@@ -130,7 +130,7 @@ const RAW_HEX_SUFFIX_RE = /[-_:][0-9a-f]{6,}$/i;
 const PURE_HEX_ID_RE = /^[0-9a-f]{8,}$/i;
 const INTERNAL_MCP_SOCKET_RE = /^mcp_[0-9a-f]{8,}$/i;
 
-function humanizeActorLabel(raw: string | null | undefined, fallback = 'Coordinator'): string {
+function humanizeActorLabel(raw: string | null | undefined, fallback = 'Harness'): string {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
   if (!trimmed) return fallback;
   if (PURE_HEX_ID_RE.test(trimmed)) return fallback;
@@ -176,7 +176,7 @@ function normalizeEvent(raw: Partial<DeskEventRecord>): DeskEventRecord | null {
       ? 'You'
       : actorId === 'coordinator' || actorId === 'assistant' || actorId === 'coordinator:local'
         ? 'Coordinator'
-        : humanizeActorLabel(actorId, 'Worker');
+        : humanizeActorLabel(actorId, 'Harness');
   return {
     id: typeof raw.id === 'string' && raw.id.trim()
       ? raw.id.trim()
@@ -193,7 +193,6 @@ function normalizeEvent(raw: Partial<DeskEventRecord>): DeskEventRecord | null {
     partial: Boolean(raw.partial),
     worker_id: raw.worker_id ?? null,
     decision_id: raw.decision_id ?? null,
-    reply_to: raw.reply_to ?? null,
     source_refs: Array.isArray(raw.source_refs) ? raw.source_refs : [],
     mentions: Array.isArray(raw.mentions) ? raw.mentions : [],
   };
@@ -233,7 +232,7 @@ function normalizeDecisions(raw: unknown): DeskDecisionRecord[] {
       item_id: typeof d.item_id === 'string' ? d.item_id : undefined,
       title: String(d.title ?? 'Decision Required'),
       summary: typeof d.summary === 'string' ? d.summary : '',
-      made_by: typeof d.made_by === 'string' ? humanizeActorLabel(d.made_by, 'Coordinator') : 'Coordinator',
+      made_by: typeof d.made_by === 'string' ? humanizeActorLabel(d.made_by, 'Harness') : 'Harness',
       worker_id: typeof d.worker_id === 'string' ? d.worker_id : null,
       rule_pattern: typeof d.rule_pattern === 'string' ? d.rule_pattern : undefined,
       confidence: typeof d.confidence === 'number' ? d.confidence : undefined,
@@ -266,7 +265,7 @@ function normalizeActors(raw: unknown): DeskActorRecord[] {
     const avatarUrl = [a.avatar_url, a.avatar, a.image]
       .find((v): v is string => typeof v === 'string' && /^(?:https?:|data:image\/|\/)/i.test(v.trim()))
       ?.trim() ?? null;
-    const friendly = humanizeActorLabel(explicitName ?? id, 'Worker');
+    const friendly = humanizeActorLabel(explicitName ?? id, 'Harness');
     parsed.push({
       id,
       name: friendly,
@@ -297,18 +296,6 @@ function normalizeActors(raw: unknown): DeskActorRecord[] {
   return Array.from(byName.values());
 }
 
-function normalizeLeadMode(raw: unknown): DeskLeadMode | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  return {
-    enabled: Boolean(obj.enabled),
-    leader_actor_id:
-      typeof obj.leader_actor_id === 'string' && obj.leader_actor_id.trim()
-        ? obj.leader_actor_id.trim()
-        : null,
-  };
-}
-
 function normalizeCoordinator(raw: unknown): DeskCoordinatorInfo | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -326,23 +313,14 @@ function normalizeCoordinator(raw: unknown): DeskCoordinatorInfo | null {
   };
 }
 
-function shortModelName(raw?: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const tail = trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1) : trimmed;
-  return tail.replace(/-MLX-\d+bit$/i, '').replace(/-\d+bit$/i, '');
-}
-
 export function CoordinatorDeskApp() {
   const [events, setEvents] = useState<DeskEventRecord[]>([]);
   const [actors, setActors] = useState<DeskActorRecord[]>([]);
   const [decisions, setDecisions] = useState<DeskDecisionRecord[]>([]);
-  const [leadMode, setLeadMode] = useState<DeskLeadMode>({ enabled: false, leader_actor_id: null });
   const [coordinatorInfo, setCoordinatorInfo] = useState<DeskCoordinatorInfo | null>(null);
+  const [contextSummary, setContextSummary] = useState<DeskContextSummary>({ mounts_count: 0 });
   const [voice, setVoice] = useState<DeskVoiceState>({ listening: false, live: false });
   const [targetActorIds, setTargetActorIds] = useState<string[]>([]);
-  const [replying, setReplying] = useState<{ id: string; name: string; text: string; decisionId?: string } | null>(null);
   const [optimisticStatus, setOptimisticStatus] = useState<string | null>(null);
   const [showResolved, setShowResolved] = useState(false);
 
@@ -354,7 +332,7 @@ export function CoordinatorDeskApp() {
     typeof window !== 'undefined' && window.webkit?.messageHandlers?.xdiveLayer?.postMessage,
   );
 
-  const flashStatus = useCallback((message: string, durationMs = 4500) => {
+  const flashStatus = useCallback((message: string, durationMs = 4000) => {
     setOptimisticStatus(message);
     if (statusTimerRef.current !== null) {
       window.clearTimeout(statusTimerRef.current);
@@ -373,6 +351,26 @@ export function CoordinatorDeskApp() {
     };
   }, []);
 
+  // Load read-only pointer count lazily once when served over HTTP from xdive-daemon.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+    let cancelled = false;
+    fetch('/v1/coordinator/context', { headers: { Accept: 'application/json' } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || typeof data !== 'object') return;
+        const count = typeof (data as Record<string, unknown>).mounts_count === 'number'
+          ? ((data as Record<string, unknown>).mounts_count as number)
+          : 0;
+        setContextSummary((prev) => ({ ...prev, mounts_count: count }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const applySnapshot = useCallback((snapshot: Record<string, unknown>) => {
     if (Array.isArray(snapshot.desk_events)) {
       const normalized = snapshot.desk_events
@@ -385,10 +383,6 @@ export function CoordinatorDeskApp() {
     }
     if (Array.isArray(snapshot.decisions)) {
       setDecisions(normalizeDecisions(snapshot.decisions));
-    }
-    const parsedLead = normalizeLeadMode(snapshot.lead_mode);
-    if (parsedLead) {
-      setLeadMode(parsedLead);
     }
     const parsedCoordinator = normalizeCoordinator(snapshot.coordinator);
     if (parsedCoordinator) {
@@ -414,11 +408,6 @@ export function CoordinatorDeskApp() {
     }
     if (type === 'actors.updated' && Array.isArray(message.actors)) {
       setActors(normalizeActors(message.actors));
-      return;
-    }
-    if (type === 'lead_mode') {
-      const parsedLead = normalizeLeadMode(message.lead_mode ?? message);
-      if (parsedLead) setLeadMode(parsedLead);
       return;
     }
     if (type === 'coordinator:updated') {
@@ -506,6 +495,13 @@ export function CoordinatorDeskApp() {
         const parsed = normalizeCoordinator(nextCoord);
         if (parsed) setCoordinatorInfo(parsed);
       },
+      setContextSummary: (summary) => {
+        if (!summary || typeof summary !== 'object') return;
+        setContextSummary((prev) => ({
+          mounts_count: typeof summary.mounts_count === 'number' ? summary.mounts_count : prev.mounts_count,
+          mcp_connected: typeof summary.mcp_connected === 'number' ? summary.mcp_connected : prev.mcp_connected,
+        }));
+      },
       setVoiceState: (nextVoice) => {
         setVoice(nextVoice);
         if (!nextVoice.listening && !nextVoice.live) {
@@ -547,61 +543,13 @@ export function CoordinatorDeskApp() {
     return map;
   }, [actors]);
 
-  const eventsById = useMemo(() => {
-    const map = new Map<string, DeskEventRecord>();
-    for (const ev of events) map.set(ev.id, ev);
-    return map;
-  }, [events]);
-
-  // Single canonical Coordinator actor/identity — strictly bound to actual Coordinator model/provider
-  // (never hijacked by an Antigravity subagent or generic Swarm name).
-  const primaryActor = useMemo(() => {
-    const externalClientHarnesses = new Set([
-      'antigravity', 'agy', 'cursor', 'cursor-agent', 'windsurf',
-      'zed', 't3-code', 'opencode', 'open-code', 'pi', 'pi-agent', 'aider', 'goose',
-    ]);
-    const modelStr = (coordinatorInfo?.model ?? '').toLowerCase();
-    const inferredModelProvider = modelStr.includes('qwen')
-      ? 'qwen'
-      : modelStr.includes('claude')
-        ? 'claude'
-        : modelStr.includes('gpt') || modelStr.includes('o1') || modelStr.includes('o3')
-          ? 'openai'
-          : modelStr.includes('gemini')
-            ? 'gemini'
-            : modelStr.includes('deepseek')
-              ? 'deepseek'
-              : null;
-    const rawCoordProvider = (coordinatorInfo?.provider ?? '').trim().toLowerCase();
-    const safeCoordProvider =
-      rawCoordProvider && !externalClientHarnesses.has(rawCoordProvider)
-        ? rawCoordProvider
-        : null;
-    if (coordinatorInfo) {
-      const cleanName =
-        coordinatorInfo.name && !/^swarm\b/i.test(coordinatorInfo.name)
-          ? coordinatorInfo.name
-          : 'Coordinator';
-      return {
-        id: coordinatorInfo.id,
-        name: cleanName,
-        provider: inferredModelProvider ?? safeCoordProvider ?? 'qwen',
-        working_on: null,
-        speaking: false,
-        on_call: true,
-        avatar_url: null,
-      } satisfies DeskActorRecord;
-    }
-    return {
-      id: 'coordinator:local',
-      name: 'Coordinator',
-      provider: inferredModelProvider ?? 'qwen',
-      working_on: null,
-      speaking: false,
-      on_call: true,
-      avatar_url: null,
-    } satisfies DeskActorRecord;
-  }, [coordinatorInfo]);
+  // Thin multiplayer identity: prefer the active connected external harness or clean "Coordinator" label —
+  // never suppress external harnesses (Claude Code, Codex, T3, Hermes, Antigravity, Skydive).
+  const activeHeaderTitle = useMemo(() => {
+    const raw = coordinatorInfo?.name?.trim();
+    if (raw && !/^swarm\b/i.test(raw)) return raw;
+    return 'Coordinator';
+  }, [coordinatorInfo?.name]);
 
   const pendingDecisions = useMemo(() => {
     const sortOrder = (d: DeskDecisionRecord) => {
@@ -663,7 +611,7 @@ export function CoordinatorDeskApp() {
         payload,
       );
       transportRef.current?.sendNative({ type: 'decision:respond', payload });
-      flashStatus(`${choice.label} running…`);
+      flashStatus(`${choice.label} sent`);
 
       if (choiceKind === 'jump_to_worker' && decision.worker_id) {
         focusWorker(decision.worker_id, true);
@@ -672,19 +620,10 @@ export function CoordinatorDeskApp() {
     [flashStatus, focusWorker],
   );
 
-  const handleQuickReplyDecision = useCallback((decision: DeskDecisionRecord) => {
-    setReplying({
-      id: `decision:${decision.decision_id}`,
-      name: decision.made_by || primaryActor?.name || 'Coordinator',
-      text: decision.title,
-      decisionId: decision.decision_id,
-    });
-  }, [primaryActor?.name]);
-
   const handleSend = useCallback(
     async (draft: DeskComposerDraft): Promise<void> => {
       const text = draft.text.trim();
-      if (!text && draft.links.length === 0 && draft.files.length === 0) return;
+      if (!text) return;
 
       const mentionedWorkerIds = draft.mentions
         .filter((m) => m.kind === 'worker')
@@ -702,10 +641,7 @@ export function CoordinatorDeskApp() {
         text,
         partial: false,
         worker_id: mergedTargets.length === 1 ? mergedTargets[0] : null,
-        decision_id: replying?.decisionId ?? null,
-        reply_to: replying && !replying.decisionId ? replying.id : null,
         mentions: draft.mentions,
-        source_refs: draft.links.map((url) => ({ label: url, url })),
       };
       setEvents((prev) => upsertDeskEvent(prev, optimistic));
       requestAnimationFrame(() => {
@@ -715,26 +651,22 @@ export function CoordinatorDeskApp() {
         }
       });
 
-      const recipientName =
-        mergedTargets.length === 1
-          ? actorsById.get(mergedTargets[0]!)?.name ?? primaryActor?.name ?? 'Coordinator'
-          : primaryActor?.name ?? 'Coordinator';
-      flashStatus(`Thinking…`, 8000);
+      if (mergedTargets.length > 0) {
+        const names = mergedTargets
+          .map((id) => actorsById.get(id)?.name ?? humanizeActorLabel(id))
+          .join(', ');
+        flashStatus(`Sent to ${names}`, 3500);
+      } else {
+        flashStatus('Sent via xdive-daemon', 3500);
+      }
 
       const payload: Record<string, unknown> = {
         id: clientEventId,
         text,
         mentions: draft.mentions,
-        links: draft.links,
-        file_names: draft.files.map((f) => f.name),
         target_actor_ids: mergedTargets,
-        decision_id: replying?.decisionId ?? null,
-        reply_to: replying && !replying.decisionId ? replying.id : null,
       };
 
-      // Always route via REST to pure-Rust xdive-daemon Coordinator runtime when hosted on HTTP,
-      // AND fall back cleanly to native WKWebView bridge (`desk:send`) when running on file:// fallback
-      // so messages NEVER hang silently on "Thinking…"
       const postedHttp = Boolean(
         typeof window !== 'undefined' &&
           (window.location.protocol === 'http:' || window.location.protocol === 'https:'),
@@ -745,32 +677,18 @@ export function CoordinatorDeskApp() {
       if (isNativeHost && (!postedHttp || mergedTargets.length > 0)) {
         transportRef.current?.sendNative({ type: 'desk:send', payload });
       }
-      setReplying(null);
     },
-    [actorsById, flashStatus, isNativeHost, primaryActor?.name, replying, targetActorIds],
+    [actorsById, flashStatus, isNativeHost, targetActorIds],
   );
 
   const mentionOptions = useMemo<MentionOption[]>(() => {
-    const coordLabel = primaryActor?.name ?? 'Coordinator';
-    const workers: MentionOption[] = actors.map((actor) => ({
+    return actors.map((actor) => ({
       kind: 'worker',
       value: actor.id,
       label: actor.name,
-      detail: actor.working_on || (actor.speaking ? 'Speaking' : 'Connected'),
+      detail: actor.working_on || (actor.speaking ? 'Speaking' : 'Connected via MCP'),
     }));
-    const hasCoord = workers.some((w) => w.label.toLowerCase() === coordLabel.toLowerCase());
-    return hasCoord
-      ? workers
-      : [
-          {
-            kind: 'coordinator',
-            value: primaryActor?.id ?? 'coordinator:local',
-            label: coordLabel,
-            detail: shortModelName(coordinatorInfo?.model) ?? 'Coordinator',
-          },
-          ...workers,
-        ];
-  }, [actors, coordinatorInfo?.model, primaryActor?.id, primaryActor?.name]);
+  }, [actors]);
 
   const targetContexts = useMemo<DeskComposerContextChip[]>(() => {
     return targetActorIds.map((id) => {
@@ -785,7 +703,6 @@ export function CoordinatorDeskApp() {
 
   const chatEntries = useMemo<ChatEntry[]>(() => {
     return events.map((ev) => {
-      const replied = ev.reply_to ? eventsById.get(ev.reply_to) : undefined;
       const primaryRef = ev.source_refs?.[0];
       let attachment: ChatAttachment | undefined;
 
@@ -821,12 +738,10 @@ export function CoordinatorDeskApp() {
         text: ev.partial ? `${ev.text} …` : ev.text,
         at: ev.ts_iso,
         mentions: ev.mentions,
-        quote: replied ? { name: replied.actor_name, text: replied.text } : undefined,
         attachment,
-        onReply: () => setReplying({ id: ev.id, name: ev.actor_name, text: ev.text }),
       };
     });
-  }, [actorsById, events, eventsById, focusWorker, openSourceRef]);
+  }, [actorsById, events, focusWorker, openSourceRef]);
 
   const markOf = useCallback(
     (speaker: ChatSpeaker) => {
@@ -872,16 +787,8 @@ export function CoordinatorDeskApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isVoiceActive, toggleVoice]);
 
-  const activeName = primaryActor?.name ?? 'Coordinator';
-  const activeAvatar = primaryActor?.avatar_url ?? null;
-  const activeModelLabel = shortModelName(coordinatorInfo?.model);
-
-  const sendStarterPrompt = useCallback(
-    (promptText: string) => {
-      void handleSend({ text: promptText, files: [], links: [], mentions: [] });
-    },
-    [handleSend],
-  );
+  const connectedCount = contextSummary.mcp_connected ?? actors.length;
+  const pointersCount = contextSummary.mounts_count;
 
   const composerElement = (
     <DeskComposer
@@ -890,26 +797,11 @@ export function CoordinatorDeskApp() {
       mentionKinds={MENTION_KINDS}
       context={targetContexts}
       onRemoveContext={removeTargetContext}
-      replying={
-        replying
-          ? {
-              id: replying.id,
-              name: replying.name,
-              text: replying.text,
-              onCancel: () => setReplying(null),
-            }
-          : null
-      }
       voiceActive={isVoiceActive}
       voiceLabel={voice.label}
       voiceSignalChannel={voiceSignalChannel}
       onToggleVoice={toggleVoice}
-      onAttachNative={
-        isNativeHost
-          ? () => transportRef.current?.sendNative({ type: 'desk:attach', payload: {} })
-          : undefined
-      }
-      placeholder={`Message ${activeName} or @mention…`}
+      placeholder={actors.length > 0 ? 'Steer an @harness or speak live…' : 'Speak live or connect an AI harness…'}
       statusLine={optimisticStatus}
     />
   );
@@ -934,7 +826,6 @@ export function CoordinatorDeskApp() {
               makerProvider={makerActor?.provider}
               onChoose={handleDecisionChoice}
               onOpenProof={(dec, ref) => openSourceRef(ref, dec.decision_id)}
-              onQuickReply={handleQuickReplyDecision}
               onFocusWorker={(id) => focusWorker(id, true)}
             />
           );
@@ -972,7 +863,6 @@ export function CoordinatorDeskApp() {
                       makerProvider={makerActor?.provider}
                       onChoose={handleDecisionChoice}
                       onOpenProof={(dec, ref) => openSourceRef(ref, dec.decision_id)}
-                      onQuickReply={handleQuickReplyDecision}
                       onFocusWorker={(id) => focusWorker(id, true)}
                     />
                   );
@@ -1006,45 +896,34 @@ export function CoordinatorDeskApp() {
         background="none"
         data-slot="coordinator-desk"
       >
-        {/* Single unified top bar ONLY when opened standalone in browser (native WKWebView already provides the window bar) */}
+        {/* Standalone browser header (native WKWebView already renders the window chrome) */}
         {!isNativeHost ? (
           <Card
             variant="surface"
             padding="sm"
             layout="row"
             role="toolbar"
-            aria-label={activeName}
+            aria-label={activeHeaderTitle}
             data-slot="desk-status-pill"
             className="w-full shrink-0 justify-between"
           >
             <Container layout="horizontal" alignItems="center" gap="sm" flex={1} minWidth="0">
-              <ActorIdentityBadge
-                name={activeName}
-                actorId={primaryActor?.id}
-                provider={primaryActor?.provider}
-                avatarUrl={activeAvatar}
-                size={24}
-                showProvider
-                speaking={Boolean(primaryActor?.speaking)}
-              />
-              <Text
-                as="span"
-                variant="heading"
-                weight="semibold"
-                truncate
-              >
-                {activeName}
+              <Text as="span" variant="heading" weight="semibold" truncate>
+                {activeHeaderTitle}
               </Text>
-              {activeModelLabel ? (
-                <Text as="span" variant="caption" color="muted" truncate>
-                  {activeModelLabel}
-                </Text>
+              <Badge variant="muted-outline" size="sm">
+                <span>{`${connectedCount} MCP`}</span>
+              </Badge>
+              {pointersCount > 0 ? (
+                <Badge variant="muted-outline" size="sm">
+                  <span>{`${pointersCount} ${pointersCount === 1 ? 'pointer' : 'pointers'}`}</span>
+                </Badge>
               ) : null}
             </Container>
           </Card>
         ) : null}
 
-        {/* Action Cards + Conversation Stream (single calm scroll, generous spacing) */}
+        {/* Presence + Decisions + Live Stream */}
         <div
           ref={scrollBodyRef}
           className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5 [&_.chat-thread]:!min-h-0 [&_.chat-thread-column]:!px-1 [&_.chat-thread-column]:!py-1"
@@ -1070,32 +949,19 @@ export function CoordinatorDeskApp() {
               className="w-full shrink-0 gap-3"
             >
               <Container layout="horizontal" alignItems="center" justifyContent="between" gap="sm" width="full">
-                {isNativeHost ? (
-                  <Container layout="horizontal" alignItems="center" gap="sm" flex={1} minWidth="0">
-                    <ActorIdentityBadge
-                      name={activeName}
-                      actorId={primaryActor?.id}
-                      provider={primaryActor?.provider}
-                      avatarUrl={activeAvatar}
-                      size={26}
-                      showProvider
-                    />
-                    <Container layout="vertical" gap="none" flex={1} minWidth="0">
-                      <Text as="span" variant="body" weight="semibold" truncate className="text-[13.5px]">
-                        {activeName}
-                      </Text>
-                      <Text as="span" variant="caption" color="muted" truncate className="text-[12.5px]">
-                        {activeModelLabel
-                          ? `${activeModelLabel} · ${actors.length} ${actors.length === 1 ? 'agent' : 'agents'} connected`
-                          : `${actors.length} ${actors.length === 1 ? 'agent' : 'agents'} connected`}
-                      </Text>
-                    </Container>
-                  </Container>
-                ) : (
-                  <Text as="span" variant="caption" color="muted" truncate className="min-w-0 flex-1">
-                    {`${actors.length} ${actors.length === 1 ? 'agent' : 'agents'} connected`}
+                <Container layout="vertical" gap="none" flex={1} minWidth="0">
+                  <Text as="span" variant="body" weight="semibold" truncate className="text-[13.5px]">
+                    {connectedCount > 0
+                      ? `${connectedCount} ${connectedCount === 1 ? 'harness' : 'harnesses'} live on MCP`
+                      : 'Ready for external harnesses'}
                   </Text>
-                )}
+                  <Text as="span" variant="caption" color="muted" truncate className="text-[12px]">
+                    {pointersCount > 0
+                      ? `${pointersCount} read-only context ${pointersCount === 1 ? 'pointer' : 'pointers'} · xdive-daemon mcp`
+                      : 'xdive-daemon mcp · zero copy drift'}
+                  </Text>
+                </Container>
+
                 <Button
                   type="button"
                   variant={isVoiceActive ? 'primary' : 'secondary'}
@@ -1110,58 +976,54 @@ export function CoordinatorDeskApp() {
 
               {actors.length > 0 ? (
                 <Container layout="vertical" gap="xs" width="full" data-slot="desk-connected-agents">
-                  {actors.slice(0, 4).map((actor) => (
-                    <Button
+                  {actors.slice(0, 6).map((actor) => (
+                    <Container
                       key={actor.id}
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="w-full justify-start gap-2 px-2 !rounded-lg"
-                      onClick={() => focusWorker(actor.id, false)}
+                      layout="horizontal"
+                      alignItems="center"
+                      gap="xs"
+                      width="full"
                     >
-                      <ActorIdentityBadge
-                        name={actor.name}
-                        actorId={actor.id}
-                        provider={actor.provider}
-                        avatarUrl={actor.avatar_url}
-                        size={18}
-                        showProvider
-                      />
-                      <Text as="span" variant="body" weight="semibold" truncate className="text-[13px]">
-                        {actor.name}
-                      </Text>
-                      <Text as="span" variant="caption" color="muted" truncate className="min-w-0 flex-1 text-left text-[12.5px]">
-                        {actor.working_on || 'Not working'}
-                      </Text>
-                    </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-w-0 flex-1 justify-start gap-2 px-2 !rounded-lg"
+                        onClick={() => focusWorker(actor.id, false)}
+                      >
+                        <ActorIdentityBadge
+                          name={actor.name}
+                          actorId={actor.id}
+                          provider={actor.provider}
+                          avatarUrl={actor.avatar_url}
+                          size={18}
+                          showProvider
+                          speaking={Boolean(actor.speaking)}
+                        />
+                        <Text as="span" variant="body" weight="semibold" truncate className="text-[13px]">
+                          {actor.name}
+                        </Text>
+                        <Text as="span" variant="caption" color="muted" truncate className="min-w-0 flex-1 text-left text-[12px]">
+                          {actor.working_on || 'On call'}
+                        </Text>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Open ${actor.name} surface`}
+                        onClick={() => focusWorker(actor.id, true)}
+                      >
+                        <NamedIcon name="PictureInPicture2" size="xs" strokeWidth={2} aria-hidden="true" />
+                      </Button>
+                    </Container>
                   ))}
                 </Container>
               ) : (
-                <Text as="p" variant="body" color="muted" className="text-[13.5px] leading-relaxed">
-                  Ask a question, steer an agent with @mention, or tap Talk to speak out loud.
+                <Text as="p" variant="body" color="muted" className="text-[13px] leading-relaxed">
+                  Connect Claude Code, Codex, T3, Hermes, Antigravity, or Skydive via xdive-daemon mcp, or tap Talk.
                 </Text>
               )}
-
-              <Container layout="horizontal" alignItems="center" gap="xs" wrap width="full">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="!rounded-lg"
-                  onClick={() => sendStarterPrompt("What's running across connected agents right now?")}
-                >
-                  Status check
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="!rounded-lg"
-                  onClick={() => sendStarterPrompt('Summarize any pending decisions or blockers.')}
-                >
-                  Pending calls
-                </Button>
-              </Container>
             </Card>
           ) : null}
         </div>

@@ -1147,6 +1147,22 @@ struct PopoverView: View {
             mentionPickerSuppressed = false
             mentionHighlightedIndex = 0
         }
+        // Thin external-harness coordination: if the message @mentions connected external
+        // harnesses (Claude Code, Codex, T3, Hermes, Antigravity, Skydive), steer them directly
+        // via `actor_steer` over `xdive-daemon mcp` instead of routing through an internal agent loop.
+        let mentionedIDs = CoordinatorDeskWindowController.resolveMentionedActorIDs(
+            in: text,
+            actors: liveAgents.visible
+        )
+        if !mentionedIDs.isEmpty {
+            let targets = liveAgents.visible.filter { mentionedIDs.contains($0.id) }
+            let eventID = "desk:steer:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
+            state.recordCoordinatorMessage(id: eventID, role: "user", text: text, partial: false, modality: "typed")
+            Task { @MainActor in
+                _ = await sendMessage(to: targets, text: text)
+            }
+            return
+        }
         state.ask(text)
     }
 
@@ -1267,33 +1283,15 @@ struct PopoverView: View {
 
         VStack(alignment: .leading, spacing: 6) {
             if state.coordinatorMessages.isEmpty && state.coordinatorWorkingState == .idle {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Ask \(coordinatorName) anything, or speak hands-free.")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(
+                        liveAgents.visible.isEmpty
+                            ? "Connect any AI via xdive-daemon mcp, or speak hands-free."
+                            : "Steer any connected AI with @mention, or speak hands-free."
+                    )
                         .font(.system(size: 11.5, weight: .regular))
                         .foregroundStyle(P.ink3)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 6) {
-                        ForEach(["Status check", "Pending calls"], id: \.self) { prompt in
-                            Button {
-                                sendInlineChatMessage(
-                                    prompt == "Status check"
-                                        ? "What's running across connected agents right now?"
-                                        : "Summarize any pending decisions or blockers."
-                                )
-                            } label: {
-                                Text(prompt)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(P.ink2)
-                                    .padding(.horizontal, 9)
-                                    .frame(height: 24)
-                                    .background(
-                                        BorderlessTonalGlassWell(cornerRadius: Theme.Radius.button, lifted: true)
-                                    )
-                                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
-                            }
-                            .buttonStyle(TactilePressStyle())
-                        }
-                    }
                 }
                 .padding(.horizontal, 6)
                 .padding(.top, 4)

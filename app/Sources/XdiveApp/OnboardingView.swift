@@ -148,6 +148,7 @@ struct OnboardingView: View {
         .onAppear {
             perms.poll()
             mic.refresh()
+            state.refreshLaunchAtLogin()
             apps = SettingsView.appChoices(state.privateApp)
             if !isStatic {
                 if presentationMode == .express && previewExpressSnapshot == nil {
@@ -180,6 +181,7 @@ struct OnboardingView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             mic.refresh()
             perms.refresh()
+            state.refreshLaunchAtLogin()
         }
     }
 
@@ -867,6 +869,7 @@ struct OnboardingView: View {
 
                     expressContextPointersCard
                     expressHarnessesCard
+                    onboardingStartupRow
                     expressInlineDisclosureBox
 
                     if expressCustomizeOpen {

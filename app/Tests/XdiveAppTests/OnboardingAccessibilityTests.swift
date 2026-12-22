@@ -81,13 +81,13 @@ let expectedLabels: [OnboardingStep: [String]] = [
     .agent: ["Step 2 of 5: Agent", "Connect any AI", "Copy invite link", "Connect all", "Use your own API key instead", "Back", "Continue"],
     .share: ["Step 2 of 5: Agent, what is sent", "What is sent, and to whom", "xdive sends your screen",
              "Share: Whole screen", "Share: Private mode: one app", "Back", "I understand"],
-    .permissions: ["Step 3 of 5: Permissions", "Let xdive see, hear and act", "Accessibility: ", "Screen Recording: ",
+    .permissions: ["Step 3 of 5: Permissions", "Let xdive see, hear and act", "\(ControlPermission.name()): ", "Screen Recording: ",
                    "Microphone: ", "Back", "Continue"],
     .voice: ["Step 4 of 5: Voice", "Talk to it", "Hold Control and Option to talk, in any app", "Speech to text",
              "On this computer", "Cloud", "Replies", "Speak replies", "Text only",
              "Reply voice: On this computer", "Reply voice: OpenAI", "Play a test reply", "Back", "Continue"],
     .personalize: ["Step 5 of 5: Personalize", "Personalize xdive", "First name", "Last name",
-                   "Voice:", "Face:", "Silent speech:", "Custom gestures:", "Back", "Continue"],
+                   "Voice:", "Face:", "Silent speech:", "Custom gestures:", "Open xdive at login", "Back", "Continue"],
     .practice: ["All five steps done", "You're ready.", "Press Escape twice to stop anytime.", "Back", "Done"],
 ]
 
@@ -145,10 +145,10 @@ let expectedLabels: [OnboardingStep: [String]] = [
     labels = await spoken(.agent, state).map(\.label)
     #expect(labels.contains("Copy invite link"))
     #expect(!labels.contains("OpenAI API key"))
-    // Detected Claude shows Connect (real MCP install), never "Add Anthropic key".
+    // Detected Claude shows Connect (or Connected when already wired on disk), never "Add Anthropic key".
     state.agentAccounts = [.codex: .missing, .claude: .signedIn, .antigravity: .missing]
     labels = await spoken(.agent, state).map(\.label)
-    #expect(labels.contains("Connect Claude"))
+    #expect(labels.contains("Connect Claude") || labels.contains("Claude: connected"))
     #expect(!labels.contains("Add Anthropic key"))
 
     // Verify HarnessMCPInstaller writes & verifies real on-disk MCP configs across all major harnesses.

@@ -33,3 +33,14 @@ export const SCROLL_EDGE_STYLE = `
 @media (prefers-reduced-transparency:reduce), (forced-colors:active) { .bf-scroll-fade { -webkit-mask-image:none !important; mask-image:none !important; } }
 `;
 
+const SCROLL_EDGE_STYLE_ID = 'bf-scroll-edge-style';
+
+/** Installs `SCROLL_EDGE_STYLE` once per document. */
+export function installScrollEdgeStyle(doc: Document | null | undefined = typeof document !== 'undefined' ? document : null): void {
+  if (!doc || !doc.head || doc.getElementById(SCROLL_EDGE_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = SCROLL_EDGE_STYLE_ID;
+  style.textContent = SCROLL_EDGE_STYLE;
+  doc.head.appendChild(style);
+}
+

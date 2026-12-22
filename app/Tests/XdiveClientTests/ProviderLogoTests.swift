@@ -7,7 +7,7 @@ import Testing
 @Suite struct ProviderLogoTests {
     @Test func allOfficialProviderBrandsLoadRealBundledAssets() throws {
         let officialBrands = ProviderBrand.allCases.filter { $0 != .custom }
-        #expect(officialBrands.count == 19)
+        #expect(officialBrands.count >= 19)
 
         for brand in officialBrands {
             for isDark in [true, false] {

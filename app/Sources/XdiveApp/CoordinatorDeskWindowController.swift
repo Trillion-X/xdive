@@ -137,6 +137,13 @@ private struct CoordinatorDeskShellView: View {
                 .foregroundStyle(P.ink)
                 .lineLimit(1)
 
+            if !strip.visible.isEmpty {
+                Text("· \(strip.visible.count) MCP")
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(P.ink3)
+                    .lineLimit(1)
+            }
+
             Spacer(minLength: 6)
 
             Button {
@@ -421,7 +428,48 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
         syncTheme(isDark: isDarkAppearance(state.appearanceMode.nsAppearance))
         syncActors(state.actors)
         syncCoordinatorIdentity()
+        syncContextPointers()
         syncVoiceState(listening: state.listening, live: state.live, label: state.label.rawValue)
+    }
+
+    func syncContextPointers() {
+        let count = state.actors.count
+        if let script = Self.scriptForSetContextSummary(mountsCount: 0, mcpConnected: count) {
+            evaluate(script)
+        }
+        let contextURL = CoordinatorDeskWindowController.resolveDeskURL()
+            .deletingLastPathComponent()
+            .appendingPathComponent("v1/coordinator/context")
+        var req = URLRequest(url: contextURL)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 1.0
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.0
+        cfg.timeoutIntervalForResource = 1.5
+        cfg.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: cfg)
+        let task = session.dataTask(with: req) { [weak self] data, response, error in
+            defer { session.finishTasksAndInvalidate() }
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data,
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let mountsCount = obj["mounts_count"] as? Int else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let script = Self.scriptForSetContextSummary(
+                    mountsCount: mountsCount,
+                    mcpConnected: self.state.actors.count
+                ) {
+                    self.evaluate(script)
+                }
+            }
+        }
+        task.resume()
     }
 
     func syncCoordinatorIdentity() {
@@ -585,19 +633,22 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
         case "desk:send":
             let text = (payload["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
-            let targetIDs = (payload["target_actor_ids"] as? [String] ?? [])
+            let explicitTargetIDs = (payload["target_actor_ids"] as? [String] ?? [])
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
+            let resolvedTargetIDs = explicitTargetIDs.isEmpty
+                ? Self.resolveMentionedActorIDs(in: text, actors: state.actors)
+                : explicitTargetIDs
             if let override = onDeskSendOverride {
-                override(text, targetIDs)
+                override(text, resolvedTargetIDs)
                 return
             }
-            if !targetIDs.isEmpty {
+            if !resolvedTargetIDs.isEmpty {
                 let socketPath = state.controlSocketPath
                 let send = state.controlSocketSend
                 let steerPayload: [String: Any] = [
                     "op": "actor_steer",
-                    "targeted_actor_ids": targetIDs,
+                    "targeted_actor_ids": resolvedTargetIDs,
                     "text": text,
                     "modality": "text",
                 ]
@@ -623,22 +674,6 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
                 state.stopDeskVoice()
             }
             syncVoiceState(listening: state.listening, live: state.live, label: state.label.rawValue)
-
-        case "desk:attach":
-            let panel = NSOpenPanel()
-            panel.allowsMultipleSelection = true
-            panel.canChooseDirectories = false
-            panel.canChooseFiles = true
-            panel.prompt = "Attach"
-            panel.begin { [weak self] response in
-                guard response == .OK else { return }
-                let paths = panel.urls.map(\.path)
-                guard !paths.isEmpty else { return }
-                let joined = paths.joined(separator: "\n")
-                Task { @MainActor [weak self] in
-                    self?.state.ask("Attached file(s):\n\(joined)")
-                }
-            }
 
         case "worker:focus":
             let actorID = (payload["actor_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -748,6 +783,42 @@ final class CoordinatorDeskWindowController: NSObject, NSWindowDelegate, WKNavig
     static func scriptForSetTheme(isDark: Bool) -> String? {
         guard let encoded = ScreenLayerHostController.encodeJSONString(isDark ? "dark" : "light") else { return nil }
         return "window.xdiveDeskBridge?.setTheme(\(encoded));"
+    }
+
+    /// Resolves `@Name` mentions in a typed desk message directly to connected external harness IDs
+    /// so xdive steers external harnesses over `xdive-daemon mcp` instead of routing to an internal agent loop.
+    static func resolveMentionedActorIDs(in text: String, actors: [ActorSeen]) -> [String] {
+        guard !actors.isEmpty, text.contains("@") else { return [] }
+        let lower = text.lowercased()
+        var matched: [String] = []
+        for actor in actors {
+            let candidates = [
+                actor.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                ActiveActors.shortName(for: actor.name).trimmingCharacters(in: .whitespacesAndNewlines),
+            ].filter { !$0.isEmpty }
+            let hit = candidates.contains { candidate in
+                let token = "@\(candidate.lowercased())"
+                guard let range = lower.range(of: token) else { return false }
+                let beforeOK = range.lowerBound == lower.startIndex
+                    || lower[lower.index(before: range.lowerBound)].isWhitespace
+                let afterOK = range.upperBound == lower.endIndex
+                    || !lower[range.upperBound].isLetter && !lower[range.upperBound].isNumber
+                return beforeOK && afterOK
+            }
+            if hit && !matched.contains(actor.id) {
+                matched.append(actor.id)
+            }
+        }
+        return matched
+    }
+
+    static func scriptForSetContextSummary(mountsCount: Int, mcpConnected: Int) -> String? {
+        let payload: [String: Any] = [
+            "mounts_count": max(0, mountsCount),
+            "mcp_connected": max(0, mcpConnected),
+        ]
+        guard let json = ScreenLayerHostController.encodeJSON(payload) else { return nil }
+        return "window.xdiveDeskBridge?.setContextSummary?.(\(json));"
     }
 
     static func scriptForFocusWorkerContext(_ actorId: String) -> String? {

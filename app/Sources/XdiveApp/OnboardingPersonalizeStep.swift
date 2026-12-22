@@ -78,11 +78,15 @@ extension OnboardingView {
                 }
             }
             .frame(maxWidth: .infinity)
+
+            // Startup: Open xdive at login (synced live with Settings > General > Startup & SMAppService.mainApp)
+            onboardingStartupRow
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.profileShotStatic, isStatic)
         .onAppear {
             guard !isStatic else { return }
+            state.refreshLaunchAtLogin()
             Task {
                 await profileSetup.refresh()
                 hydratePersonalizeNameIfUnset()
@@ -226,6 +230,22 @@ extension OnboardingView {
         } else {
             await profileSetup.createProfile(name: combined)
         }
+    }
+
+    @ViewBuilder var onboardingStartupRow: some View {
+        OBSwitch(
+            title: "Open xdive at login",
+            detail: state.launchAtLoginNote ?? "Keep xdive ready in your Mac menu bar after a restart.",
+            isOn: Binding(
+                get: { state.launchAtLoginEnabled },
+                set: { on in state.setLaunchAtLogin(on) }
+            ),
+            hint: "Opens xdive automatically in your Mac menu bar when you sign in. Syncs with Settings > General > Startup."
+        )
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(GlassSurfaceBackground(elevated: false, cornerRadius: Theme.Radius.card))
     }
 
     private func personalizeHint(for kind: ProfileSetupKind) -> String {

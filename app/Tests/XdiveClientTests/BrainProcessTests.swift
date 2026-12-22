@@ -89,17 +89,27 @@ import Testing
         #expect(!b.running)
     }
 
-    @Test func brainThatExitsIsExplained() {
+    @Test func brainThatExitsIsExplained() throws {
+        let tmpBundle = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xdive-exits-\(UUID().uuidString).app", isDirectory: true)
+        let macOSDir = tmpBundle.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpBundle) }
+        try FileManager.default.createSymbolicLink(
+            at: macOSDir.appendingPathComponent("xdive-daemon"),
+            withDestinationURL: URL(fileURLWithPath: "/usr/bin/false")
+        )
+
         let b = BrainProcess()
-        b.install = BrainLaunch.Install(python: "/usr/bin/false")
-        b.bundlePath = "/nonexistent/app/build/xdive.app"
+        b.install = BrainLaunch.Install(python: nil, root: nil)
+        b.bundlePath = tmpBundle.path
         b.logURL = scratchLog("exits")
         b.startTimeout = 5
         guard case .failed(let why) = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:]) else {
             Issue.record("expected a failure")
             return
         }
-        #expect(why.contains("brain.log") || why.hasPrefix("The brain stopped"))
+        #expect(why.contains("brain.log") || why.hasPrefix("The brain stopped"), "why: \(why)")
         #expect(!b.running)
     }
 
@@ -328,7 +338,7 @@ import Testing
         let argv = arguments(of: first)
         #expect(Array(argv.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"], "argv: \(argv)")
         let log = b.logTail()
-        #expect(log.contains("audio stays on this Mac") && log.contains("Spanish"), "log: \(log)")
+        #expect(log.contains("\"daemon\":\"xdive-daemon\"") && log.contains("\"engine\":\"rust\"") && log.contains("\"event\":\"ready\""), "log: \(log)")
         #expect(go(BrainLaunch.Voice(local: true, language: "es")) == .started)
         #expect(b.process?.processIdentifier == first, "same settings, same brain")
         #expect(go(BrainLaunch.Voice(local: false, language: "es")) == .started)

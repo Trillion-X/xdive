@@ -449,8 +449,6 @@ struct SettingsView: View {
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
     @ViewState var microphoneList: [AudioInputDevice] = []
-    @ViewState var launchAtLogin = false
-    @ViewState var launchNote: String?
     @ViewState var memoryContents = MemoryStore.Contents()
     @ViewState private var showingMemoryItems = false
     @ViewState private var showingAdvancedBrain = false
@@ -1742,12 +1740,11 @@ struct SettingsView: View {
         SettingsSection(title: "Startup") {
             SettingsToggleRow(
                 title: "Open xdive at login",
-                subtitle: launchNote,
-                isOn: Binding(get: { launchAtLogin }, set: { on in
-                    state.loginItem.set(on)
-                    launchAtLogin = state.loginItem.isOn
-                    launchNote = state.loginItem.note
-                })
+                subtitle: state.launchAtLoginNote ?? "Keep xdive ready in your Mac menu bar after a restart.",
+                isOn: Binding(
+                    get: { state.launchAtLoginEnabled },
+                    set: { on in state.setLaunchAtLogin(on) }
+                )
             )
             SettingsToggleRow(
                 title: "Check for updates daily",
@@ -1756,8 +1753,10 @@ struct SettingsView: View {
             )
         }
         .onAppear {
-            launchAtLogin = state.loginItem.isOn
-            launchNote = state.loginItem.note
+            state.refreshLaunchAtLogin()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            state.refreshLaunchAtLogin()
         }
     }
 

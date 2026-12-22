@@ -1,9 +1,9 @@
 // tools/screens/show/coordinator-desk/DeskComposer.tsx
 //
-// Minimal xdive composer composed 100% from canonical `tools/ui` primitives
-// (`Card`, `Container`, `Textarea`, `Button`, `Badge`, `Text`, `NamedIcon`,
-// `MentionPicker`) and Screen Look tokens — ZERO raw hex/rgba, ZERO inline
-// Tailwind visual overrides.
+// Thin xdive voice + @mention steering composer composed 100% from canonical
+// `tools/ui` primitives (`Card`, `Container`, `Textarea`, `Button`, `Badge`,
+// `Text`, `NamedIcon`, `MentionPicker`) and Screen Look tokens.
+// Intentionally zero rival-IDE file uploads, quote threads, or local-agent bloat.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Card } from '../../../ui/show/card';
@@ -25,8 +25,6 @@ export interface DeskComposerMention {
 
 export interface DeskComposerDraft {
   text: string;
-  files: File[];
-  links: string[];
   mentions: DeskComposerMention[];
 }
 
@@ -36,31 +34,20 @@ export interface DeskComposerContextChip {
   icon?: string;
 }
 
-export interface DeskComposerReply {
-  id: string;
-  name: string;
-  text: string;
-  onCancel: () => void;
-}
-
 export interface DeskComposerProps {
   onSend: (draft: DeskComposerDraft) => Promise<void> | void;
   mentions: readonly MentionOption[];
   mentionKinds: RecordChipKinds;
   context?: readonly DeskComposerContextChip[];
   onRemoveContext?: (id: string) => void;
-  replying?: DeskComposerReply | null;
   voiceActive: boolean;
   voiceLabel?: string;
   voiceSignalChannel: DeskVoiceSignalChannel;
   onToggleVoice: (active: boolean, options?: { cancel?: boolean }) => void;
-  onAttachNative?: () => void;
   placeholder?: string;
   statusLine?: string | null;
   disabled?: boolean;
 }
-
-const LINK_RE = /^https?:\/\/\S+$/i;
 
 function findActiveMentionQuery(value: string, caret: number): { start: number; query: string } | null {
   const before = value.slice(0, caret);
@@ -77,19 +64,15 @@ export function DeskComposer({
   mentionKinds,
   context = [],
   onRemoveContext,
-  replying,
   voiceActive,
   voiceLabel,
   voiceSignalChannel,
   onToggleVoice,
-  onAttachNative,
-  placeholder = 'Message Coordinator or @mention…',
+  placeholder = 'Steer an @agent or speak live…',
   statusLine,
   disabled = false,
 }: DeskComposerProps) {
   const [text, setText] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
-  const [links, setLinks] = useState<string[]>([]);
   const [chosenMentions, setChosenMentions] = useState<DeskComposerMention[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -98,7 +81,6 @@ export function DeskComposer({
   const [highlighted, setHighlighted] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const filteredMentions = useMemo(() => {
     if (!mentionTrigger) return [];
@@ -109,7 +91,7 @@ export function DeskComposer({
     setHighlighted(0);
   }, [mentionTrigger?.query, mentionKind]);
 
-  const canSend = !disabled && !busy && (text.trim().length > 0 || files.length > 0 || links.length > 0);
+  const canSend = !disabled && !busy && text.trim().length > 0;
 
   const updateMentionFromCaret = useCallback((nextText: string, caret: number | null) => {
     if (caret === null) {
@@ -165,14 +147,10 @@ export function DeskComposer({
     const activeMentions = chosenMentions.filter((m) => trimmed.includes(`@${m.label}`));
     const draft: DeskComposerDraft = {
       text: trimmed,
-      files: files.slice(),
-      links: links.slice(),
       mentions: activeMentions,
     };
 
     setText('');
-    setFiles([]);
-    setLinks([]);
     setChosenMentions([]);
     setMentionTrigger(null);
     setBusy(true);
@@ -184,7 +162,7 @@ export function DeskComposer({
         textareaRef.current?.focus();
       });
     }
-  }, [canSend, chosenMentions, files, links, onSend, text]);
+  }, [canSend, chosenMentions, onSend, text]);
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -222,21 +200,6 @@ export function DeskComposer({
     [filteredMentions, handleSubmit, highlighted, insertMention, mentionTrigger],
   );
 
-  const handlePaste = useCallback((event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const pastedFiles = Array.from(event.clipboardData.files ?? []).filter((f) => f.size > 0);
-    if (pastedFiles.length > 0) {
-      event.preventDefault();
-      setFiles((prev) => [...prev, ...pastedFiles]);
-      return;
-    }
-    const pastedText = event.clipboardData.getData('text/plain').trim();
-    if (LINK_RE.test(pastedText)) {
-      setLinks((prev) => (prev.includes(pastedText) ? prev : [...prev, pastedText]));
-    }
-  }, []);
-
-  const hasMetaChips = context.length > 0 || files.length > 0 || links.length > 0;
-
   return (
     <div className="relative w-full" data-slot="desk-composer">
       {/* Floating @mention picker cleanly above the composer */}
@@ -255,7 +218,7 @@ export function DeskComposer({
             onKindChange={setMentionKind}
             highlighted={highlighted}
             onHighlight={setHighlighted}
-            label="Mention"
+            label="Target harness"
             allLabel="All"
             onChoose={insertMention}
           />
@@ -275,54 +238,8 @@ export function DeskComposer({
         data-slot="desk-composer-tray"
         className="w-full overflow-hidden transition-colors"
       >
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          aria-label="Attach files"
-          onChange={(event) => {
-            const picked = Array.from(event.target.files ?? []).filter((f) => f.size > 0);
-            if (picked.length > 0) setFiles((prev) => [...prev, ...picked]);
-            event.target.value = '';
-          }}
-        />
-
-        {/* Optional reply banner inside tray */}
-        {replying ? (
-          <Container
-            layout="horizontal"
-            alignItems="center"
-            justifyContent="between"
-            gap="xs"
-            width="full"
-            border="bottom"
-            background="secondary"
-            className="px-3 py-1.5"
-          >
-            <Container layout="horizontal" alignItems="center" gap="xs" flex={1} minWidth="0" overflow="hidden">
-              <NamedIcon name="Reply" size="xs" strokeWidth={2} aria-hidden="true" />
-              <Text as="span" variant="caption" weight="semibold" color="primary" className="shrink-0">
-                {replying.name}
-              </Text>
-              <Text as="span" variant="caption" color="muted" truncate>
-                {replying.text}
-              </Text>
-            </Container>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Cancel reply"
-              onClick={replying.onCancel}
-            >
-              <NamedIcon name="X" size="xs" strokeWidth={2} aria-hidden="true" />
-            </Button>
-          </Container>
-        ) : null}
-
-        {/* Optional context chips (@worker, attached files, pasted links) */}
-        {hasMetaChips ? (
+        {/* Targeted external harness chips (@Claude, @Codex, @T3, etc.) */}
+        {context.length > 0 ? (
           <Container layout="horizontal" alignItems="center" gap="xs" wrap width="full" className="px-3 pt-2.5">
             {context.map((chip) => (
               <Badge key={chip.id} variant="muted-outline" size="sm">
@@ -341,40 +258,10 @@ export function DeskComposer({
                 ) : null}
               </Badge>
             ))}
-            {files.map((file, idx) => (
-              <Badge key={`${file.name}:${idx}`} variant="muted-outline" size="sm">
-                <NamedIcon name="FileText" size="xs" strokeWidth={2} aria-hidden="true" />
-                <span className="max-w-[120px] truncate">{file.name}</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={`Remove ${file.name}`}
-                  onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
-                >
-                  <NamedIcon name="X" size="xs" strokeWidth={2} aria-hidden="true" />
-                </Button>
-              </Badge>
-            ))}
-            {links.map((url) => (
-              <Badge key={url} variant="info" size="sm">
-                <NamedIcon name="Link2" size="xs" strokeWidth={2} aria-hidden="true" />
-                <span className="max-w-[140px] truncate">{url.replace(/^https?:\/\//i, '')}</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={`Remove ${url}`}
-                  onClick={() => setLinks((prev) => prev.filter((item) => item !== url))}
-                >
-                  <NamedIcon name="X" size="xs" strokeWidth={2} aria-hidden="true" />
-                </Button>
-              </Badge>
-            ))}
           </Container>
         ) : null}
 
-        {/* Seamless auto-growing tools/ui Textarea — clean padding, readable 13.5px type, zero scrollbar */}
+        {/* Seamless auto-growing tools/ui Textarea */}
         <div className="w-full px-3.5 pt-3 pb-2">
           <Textarea
             ref={textareaRef}
@@ -400,12 +287,11 @@ export function DeskComposer({
               }
             }}
             onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
             className="min-h-[22px] w-full resize-none overflow-hidden px-0.5 py-0 text-[13.5px] leading-[1.45]"
           />
         </div>
 
-        {/* Bottom action rail: canonical Screen Look Threads wavelength ribbon when listening/live */}
+        {/* Bottom action rail: Screen Look Threads wavelength ribbon when listening/live */}
         <Container
           layout="horizontal"
           alignItems="center"
@@ -469,32 +355,13 @@ export function DeskComposer({
                   type="button"
                   variant="secondary"
                   size="icon"
-                  aria-label="Mention a worker"
+                  aria-label="Mention a connected harness"
                   disabled={disabled || busy}
                   data-slot="desk-mention-button"
                   className="!rounded-lg"
                   onClick={triggerMentionButton}
                 >
                   <NamedIcon name="AtSign" size="sm" strokeWidth={2} aria-hidden="true" />
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="icon"
-                  aria-label="Attach file"
-                  disabled={disabled || busy}
-                  data-slot="desk-attach-button"
-                  className="!rounded-lg"
-                  onClick={() => {
-                    if (onAttachNative) {
-                      onAttachNative();
-                    } else {
-                      fileInputRef.current?.click();
-                    }
-                  }}
-                >
-                  <NamedIcon name="Paperclip" size="sm" strokeWidth={2} aria-hidden="true" />
                 </Button>
 
                 {statusLine ? (
@@ -527,12 +394,7 @@ export function DeskComposer({
                   data-slot="desk-send-button"
                   className="shrink-0 !rounded-lg"
                 >
-                  <NamedIcon
-                    name="ArrowUp"
-                    size="sm"
-                    strokeWidth={2.4}
-                    aria-hidden="true"
-                  />
+                  <NamedIcon name="ArrowUp" size="sm" strokeWidth={2.4} aria-hidden="true" />
                 </Button>
               </Container>
             </>
