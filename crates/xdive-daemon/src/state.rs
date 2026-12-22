@@ -2496,6 +2496,14 @@ impl DaemonState {
                 }
             }
         }
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(include_str!(
+            "../../../tools/route-model-calls/read-data/agent-harnesses.json"
+        )) {
+            if let Some(obj) = parsed.as_object_mut() {
+                obj.insert("ok".to_string(), Value::Bool(true));
+            }
+            return parsed;
+        }
         json!({ "ok": true, "harnesses": [] })
     }
 
