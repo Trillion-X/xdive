@@ -1,28 +1,21 @@
 import SwiftUI
 
-/// Unified popover silhouette: continuous rounded rectangle seamlessly joined to
-/// a smooth Apple-curve rounded arrow caret (rounded apex + concave base fillets)
-/// on either the `.top` or `.bottom` edge.
-///
-/// Using one `InsettableShape` for the backing fill, refraction, specular border,
-/// and WindowServer shadow guarantees the arrow nub is 100% the exact same color
-/// as the popover body with zero AppKit `NSPopover` gray triangle seam.
+/// ONE canonical rounded-apex + concave-fillet Liquid Glass popover bubble shape supporting
+/// ALL 4 edges (`.top`, `.bottom`, `.leading`, `.trailing`) at ANY offset along that edge.
+/// Shared by `xdive` and `stream-operator-cockpit` via `tools/screen-look/do-work/swift`.
 public struct PopoverBubbleShape: InsettableShape {
-    public static let defaultCornerRadius: CGFloat = 18
-    public static let defaultArrowWidth: CGFloat = 24
-    public static let defaultArrowHeight: CGFloat = 10
-    public static let defaultApexRadius: CGFloat = 3
-    public static let defaultBaseFilletRadius: CGFloat = 5
+    public static let defaultCornerRadius: CGFloat = 14
+    public static let defaultArrowWidth: CGFloat = 20
+    public static let defaultArrowHeight: CGFloat = 8
+    public static let defaultApexRadius: CGFloat = 2.5
+    public static let defaultBaseFilletRadius: CGFloat = 4
 
     public var cornerRadius: CGFloat
     public var arrowWidth: CGFloat
     public var arrowHeight: CGFloat
-    /// Horizontal center of the arrow caret in local coordinates (`0...rect.width`).
-    /// `nil` centers the arrow at `rect.midX`. Clamped safely inside the corner radii.
     public var arrowOffsetX: CGFloat?
     public var apexRadius: CGFloat
     public var baseFilletRadius: CGFloat
-    /// Edge where the arrow caret protrudes (`.top` points up; `.bottom` points down).
     public var arrowEdge: Edge
     public var insetAmount: CGFloat
 
@@ -52,8 +45,6 @@ public struct PopoverBubbleShape: InsettableShape {
         return copy
     }
 
-    /// Clamps a requested arrow X center so the arrow base and concave fillets
-    /// always sit cleanly on the flat edge between the left and right corners.
     public static func clampedArrowOffsetX(
         _ proposed: CGFloat?,
         in width: CGFloat,
@@ -71,6 +62,25 @@ public struct PopoverBubbleShape: InsettableShape {
 
     public func path(in rect: CGRect) -> Path {
         guard rect.width > 0, rect.height > 0 else { return Path() }
+        // Generalized 4-edge support: compute ONE canonical top-arrow path in canonical (or transposed)
+        // coordinates, then map cleanly onto .top, .bottom, .leading, or .trailing at ANY offset!
+        if arrowEdge == .leading || arrowEdge == .trailing {
+            let transposed = CGRect(x: 0, y: 0, width: rect.height, height: rect.width)
+            let basePath = topArrowPath(in: transposed)
+            let xf: CGAffineTransform = (arrowEdge == .leading)
+                ? CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: rect.minX, ty: rect.minY)
+                : CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: rect.maxX, ty: rect.minY)
+            return basePath.applying(xf)
+        }
+        let basePath = topArrowPath(in: rect)
+        if arrowEdge == .bottom {
+            let flip = CGAffineTransform(translationX: 0, y: rect.minY + rect.maxY).scaledBy(x: 1, y: -1)
+            return basePath.applying(flip)
+        }
+        return basePath
+    }
+
+    private func topArrowPath(in rect: CGRect) -> Path {
         let inset = max(0, insetAmount)
         let r = rect.insetBy(dx: inset, dy: inset)
         guard r.width > 0, r.height > 0 else { return Path() }
@@ -101,8 +111,6 @@ public struct PopoverBubbleShape: InsettableShape {
             ? min(max(rect.minX + localArrowX, minAllowedX), maxAllowedX)
             : r.midX
 
-        // Solve exact tangent flanks from (ax ± halfW, bodyTop) to the apex circle
-        // centered at (ax, r.minY + apexR) so the rounded apex peaks at EXACTLY y = r.minY.
         let apexR = min(max(0.5, apexRadius), ah * 0.45, halfW * 0.45)
         let dyCenter = ah - apexR
         let distCenter = hypot(halfW, dyCenter)
@@ -118,51 +126,47 @@ public struct PopoverBubbleShape: InsettableShape {
 
         var path = Path()
         path.move(to: CGPoint(x: r.minX + cr, y: bodyTop))
-
-        // Left concave base fillet -> left flank -> rounded apex -> right flank -> right concave base fillet
-        path.addArc(
-            tangent1End: CGPoint(x: ax - halfW, y: bodyTop),
-            tangent2End: CGPoint(x: ax, y: yVirtual),
-            radius: baseFillet
-        )
-        path.addArc(
-            tangent1End: CGPoint(x: ax, y: yVirtual),
-            tangent2End: CGPoint(x: ax + halfW, y: bodyTop),
-            radius: apexR
-        )
-        path.addArc(
-            tangent1End: CGPoint(x: ax + halfW, y: bodyTop),
-            tangent2End: CGPoint(x: r.maxX - cr, y: bodyTop),
-            radius: baseFillet
-        )
-
-        // Four rounded body corners
-        path.addArc(
-            tangent1End: CGPoint(x: r.maxX, y: bodyTop),
-            tangent2End: CGPoint(x: r.maxX, y: r.maxY - cr),
-            radius: cr
-        )
-        path.addArc(
-            tangent1End: CGPoint(x: r.maxX, y: r.maxY),
-            tangent2End: CGPoint(x: r.minX + cr, y: r.maxY),
-            radius: cr
-        )
-        path.addArc(
-            tangent1End: CGPoint(x: r.minX, y: r.maxY),
-            tangent2End: CGPoint(x: r.minX, y: bodyTop + cr),
-            radius: cr
-        )
-        path.addArc(
-            tangent1End: CGPoint(x: r.minX, y: bodyTop),
-            tangent2End: CGPoint(x: r.minX + cr, y: bodyTop),
-            radius: cr
-        )
+        path.addArc(tangent1End: CGPoint(x: ax - halfW, y: bodyTop), tangent2End: CGPoint(x: ax, y: yVirtual), radius: baseFillet)
+        path.addArc(tangent1End: CGPoint(x: ax, y: yVirtual), tangent2End: CGPoint(x: ax + halfW, y: bodyTop), radius: apexR)
+        path.addArc(tangent1End: CGPoint(x: ax + halfW, y: bodyTop), tangent2End: CGPoint(x: r.maxX - cr, y: bodyTop), radius: baseFillet)
+        path.addArc(tangent1End: CGPoint(x: r.maxX, y: bodyTop), tangent2End: CGPoint(x: r.maxX, y: r.maxY - cr), radius: cr)
+        path.addArc(tangent1End: CGPoint(x: r.maxX, y: r.maxY), tangent2End: CGPoint(x: r.minX + cr, y: r.maxY), radius: cr)
+        path.addArc(tangent1End: CGPoint(x: r.minX, y: r.maxY), tangent2End: CGPoint(x: r.minX, y: bodyTop + cr), radius: cr)
+        path.addArc(tangent1End: CGPoint(x: r.minX, y: bodyTop), tangent2End: CGPoint(x: r.minX + cr, y: bodyTop), radius: cr)
         path.closeSubpath()
-
-        if arrowEdge == .bottom {
-            let flip = CGAffineTransform(translationX: 0, y: rect.minY + rect.maxY).scaledBy(x: 1, y: -1)
-            return path.applying(flip)
-        }
         return path
+    }
+}
+
+/// Canonical bottom-right corner resize hatch glyph for dockable & floating Screen Look popovers.
+public struct PopoverResizeCornerGlyph: View {
+    public var hovered: Bool
+    public var restingColor: Color
+    public var hoveredColor: Color
+
+    public init(
+        hovered: Bool = false,
+        restingColor: Color = Color.primary.opacity(0.28),
+        hoveredColor: Color = Color.primary.opacity(0.62)
+    ) {
+        self.hovered = hovered
+        self.restingColor = restingColor
+        self.hoveredColor = hoveredColor
+    }
+
+    public var body: some View {
+        Canvas { ctx, size in
+            var path = Path()
+            path.move(to: CGPoint(x: size.width - 1.5, y: size.height - 7.5))
+            path.addLine(to: CGPoint(x: size.width - 7.5, y: size.height - 1.5))
+            path.move(to: CGPoint(x: size.width - 1.5, y: size.height - 3.5))
+            path.addLine(to: CGPoint(x: size.width - 3.5, y: size.height - 1.5))
+            ctx.stroke(
+                path,
+                with: .color(hovered ? hoveredColor : restingColor),
+                style: StrokeStyle(lineWidth: 1.1, lineCap: .round)
+            )
+        }
+        .frame(width: 10, height: 10)
     }
 }

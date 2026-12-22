@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import SwiftUI
 import Testing
 import XdiveClient
@@ -441,9 +442,9 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 
 @Test func popoverBubbleShapeGeometryPlacesApexAtZeroAndClampsArrowSafelyInsideCorners() {
     let rect = CGRect(x: 0, y: 0, width: 360, height: 220)
-    let arrowH = PopoverBubbleShape.defaultArrowHeight // 10
-    let cornerR = PopoverBubbleShape.defaultCornerRadius // 18
-    let arrowW = PopoverBubbleShape.defaultArrowWidth // 24
+    let arrowH = PopoverBubbleShape.defaultArrowHeight // 8
+    let cornerR = PopoverBubbleShape.defaultCornerRadius // 14
+    let arrowW = PopoverBubbleShape.defaultArrowWidth // 20
 
     // Centered caret: apex peaks right at y = 0, body starts at y = arrowHeight.
     let centered = PopoverBubbleShape().path(in: rect)
@@ -469,8 +470,8 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     #expect(abs(insetBounds.maxY - (220 - 0.75)) < 0.25)
 
     // Clamped arrowOffsetX stays safely inside corner radii + half arrow footprint.
-    let minSafe = cornerR + arrowW / 2 + PopoverBubbleShape.defaultBaseFilletRadius // 35
-    let maxSafe = 360 - minSafe // 325
+    let minSafe = cornerR + arrowW / 2 + PopoverBubbleShape.defaultBaseFilletRadius // 28
+    let maxSafe = 360 - minSafe // 332
     #expect(PopoverBubbleShape.clampedArrowOffsetX(nil, in: 360) == 180)
     #expect(PopoverBubbleShape.clampedArrowOffsetX(-40, in: 360) == minSafe)
     #expect(PopoverBubbleShape.clampedArrowOffsetX(10, in: 360) == minSafe)
@@ -501,25 +502,28 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     #expect(abs(centered.arrowOffsetX - 180) < 0.01)
     #expect(PopoverPlacement.bubbleFrameInPanel(panelSize: centered.panelFrame.size).size == bubbleSize)
 
+    let minSafe = PopoverBubbleShape.defaultCornerRadius + PopoverBubbleShape.defaultArrowWidth / 2 + PopoverBubbleShape.defaultBaseFilletRadius // 28
+    let maxSafe = bubbleSize.width - minSafe // 332
+
     // Right-edge menu-bar icon: bubble clamps 8pt inside screen, arrow tracks icon.
     let rightEdgeIcon = CGRect(x: 1440, y: 950, width: 28, height: 32) // midX = 1454
     let rightClamped = PopoverPlacement.compute(bubbleSize: bubbleSize, buttonFrame: rightEdgeIcon, visibleFrame: visible)
     #expect(rightClamped.bubbleFrame.maxX == visible.maxX - PopoverPlacement.screenEdgeMargin)
     #expect(abs((rightClamped.bubbleFrame.minX + rightClamped.arrowOffsetX) - rightEdgeIcon.midX) < 0.5)
-    #expect(rightClamped.arrowOffsetX <= 325)
+    #expect(rightClamped.arrowOffsetX <= maxSafe)
 
     // Extreme far-right icon: arrowOffsetX clamps safely inside top-right corner radius.
     let extremeRightIcon = CGRect(x: 1490, y: 950, width: 22, height: 32) // midX = 1501
     let extremeRight = PopoverPlacement.compute(bubbleSize: bubbleSize, buttonFrame: extremeRightIcon, visibleFrame: visible)
     #expect(extremeRight.bubbleFrame.maxX == visible.maxX - PopoverPlacement.screenEdgeMargin)
-    #expect(extremeRight.arrowOffsetX == 325)
+    #expect(extremeRight.arrowOffsetX == maxSafe)
 
     // Far-left icon on a negative-origin secondary display: clamps cleanly inside visibleFrame.
     let leftDisplay = CGRect(x: -1440, y: 0, width: 1440, height: 875)
     let leftEdgeIcon = CGRect(x: -1430, y: 875, width: 24, height: 25)
     let leftClamped = PopoverPlacement.compute(bubbleSize: bubbleSize, buttonFrame: leftEdgeIcon, visibleFrame: leftDisplay)
     #expect(leftClamped.bubbleFrame.minX == leftDisplay.minX + PopoverPlacement.screenEdgeMargin)
-    #expect(leftClamped.arrowOffsetX == 35)
+    #expect(leftClamped.arrowOffsetX == minSafe)
 }
 
 @MainActor

@@ -1,3 +1,4 @@
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
@@ -12,17 +13,8 @@ extension EnvironmentValues {
     }
 }
 
-/// Resize edge/corner hit-target for user-resizable `PopoverPanel`.
-enum PopoverResizeEdge: Equatable, Sendable {
-    case left
-    case right
-    case bottom
-    case bottomLeft
-    case bottomRight
-
-    var affectsWidth: Bool { self != .bottom }
-    var affectsHeight: Bool { self == .bottom || self == .bottomLeft || self == .bottomRight }
-}
+/// Resize edge/corner hit-target for user-resizable `PopoverPanel` (shared via `ScreenLookMacChrome`).
+typealias PopoverResizeEdge = ScreenLookResizeEdge
 
 /// Exact concentric corner geometry for the equal-peer room cards, composer tray,
 /// mention dropdown, and decision actions. Every nested surface satisfies `R_outer - inset = R_inner`.
@@ -494,7 +486,7 @@ struct PopoverView: View {
                 .accessibilityHidden(true)
 
             if !shotStatic && onHeaderDragChanged != nil {
-                PopoverDragHandle(
+                ScreenLookPopoverDragHandle(
                     isFloating: isFloating,
                     onDragChanged: onHeaderDragChanged,
                     onDragEnded: onHeaderDragEnded
@@ -598,11 +590,15 @@ struct PopoverView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if onResizeChanged != nil || customHeight != nil || width != Self.fixedWidth {
-                PopoverResizeCornerGlyph(hovered: resizeGripHovered)
-                    .padding(.trailing, 8)
-                    .padding(.bottom, 8)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                PopoverResizeCornerGlyph(
+                    hovered: resizeGripHovered,
+                    restingColor: P.ink3.opacity(0.45),
+                    hoveredColor: P.ink2.opacity(0.85)
+                )
+                .padding(.trailing, 8)
+                .padding(.bottom, 8)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         .overlay {
@@ -891,7 +887,7 @@ struct PopoverView: View {
             .frame(minHeight: 24)
             .overlay {
                 if !shotStatic && onHeaderDragChanged != nil {
-                    PopoverDragHandle(
+                    ScreenLookPopoverDragHandle(
                         isFloating: isFloating,
                         onDragChanged: onHeaderDragChanged,
                         onDragEnded: onHeaderDragEnded
@@ -921,7 +917,7 @@ struct PopoverView: View {
                 .frame(minWidth: 2, maxWidth: .infinity, minHeight: 24, maxHeight: 24)
                 .overlay {
                     if !shotStatic && onHeaderDragChanged != nil {
-                        PopoverDragHandle(
+                        ScreenLookPopoverDragHandle(
                             isFloating: isFloating,
                             onDragChanged: onHeaderDragChanged,
                             onDragEnded: onHeaderDragEnded
@@ -1776,15 +1772,16 @@ struct PopoverView: View {
                 }
             } else if res.targets.isEmpty || !res.delivered {
                 state.peerDispatchError = "No voice peer in room · click + to add a streaming peer"
-            } else if res.targets.count == 1 {
-                let targetID = res.targets[0]
-                if let sole = visible.first(where: { $0.id == targetID }) {
-                    state.setPeerDispatchReceipt("Sent to \(ActiveActors.shortName(for: sole.name))")
-                } else {
-                    state.setPeerDispatchReceipt("Sent to 1 peer")
-                }
             } else {
-                state.setPeerDispatchReceipt("Sent to \(res.targets.count) peers")
+                let labelsByID = Dictionary(
+                    uniqueKeysWithValues: visible.map { ($0.id, ActiveActors.shortName(for: $0.name)) }
+                )
+                let receipt = res.deliveryReceipt(requestedTargetIDs: targetIDs, labelsByID: labelsByID)
+                if receipt.allSucceeded && receipt.deliveredLabels.count > 3 {
+                    state.setPeerDispatchReceipt("Sent to \(receipt.deliveredLabels.count) peers")
+                } else {
+                    state.setPeerDispatchReceipt(receipt.honestSummary(missingActionHint: "offline"))
+                }
             }
         }
     }
@@ -3087,27 +3084,6 @@ final class PopoverAnchorState: ObservableObject {
     var onDismissMentionPicker: (() -> Void)?
 }
 
-/// Whisper-quiet diagonal micro-grip indicator in the bottom-right corner of the resizable popover.
-private struct PopoverResizeCornerGlyph: View {
-    let hovered: Bool
-
-    var body: some View {
-        Canvas { ctx, size in
-            var path = Path()
-            path.move(to: CGPoint(x: size.width - 1.5, y: size.height - 7.5))
-            path.addLine(to: CGPoint(x: size.width - 7.5, y: size.height - 1.5))
-            path.move(to: CGPoint(x: size.width - 1.5, y: size.height - 3.5))
-            path.addLine(to: CGPoint(x: size.width - 3.5, y: size.height - 1.5))
-            ctx.stroke(
-                path,
-                with: .color(hovered ? P.ink2.opacity(0.85) : P.ink3.opacity(0.45)),
-                style: StrokeStyle(lineWidth: 1.1, lineCap: .round)
-            )
-        }
-        .frame(width: 10, height: 10)
-    }
-}
-
 /// First-mouse AppKit edge/corner resize hit-target for borderless `PopoverPanel`.
 /// Sets the appropriate macOS resize cursor on hover and runs an `NSEvent` tracking loop
 /// so dragging left/right/bottom edges or bottom corners resizes smoothly while keeping
@@ -3369,90 +3345,6 @@ private struct PopoverVisualEffectBackdrop: NSViewRepresentable {
         nsView.material = .popover
         nsView.blendingMode = .behindWindow
         nsView.state = .active
-    }
-}
-
-/// First-mouse AppKit drag handle placed over non-interactive header / top-strip
-/// regions of `PopoverView`.
-/// - When floating: initiates native WindowServer `performDrag(with:)` on the very
-///   first click (even when `xdive` is not the active app) so the window glides
-///   smoothly across all displays.
-/// - When docked: runs an AppKit `trackEvents` loop so tearing off past the 22pt
-///   threshold never cancels when SwiftUI re-renders without the top arrow caret.
-final class PopoverDragHandleNSView: NSView {
-    var isFloating: Bool = false
-    var onDragChanged: ((CGPoint) -> Void)?
-    var onDragEnded: (() -> Void)?
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override var mouseDownCanMoveWindow: Bool {
-        window?.isMovableByWindowBackground ?? false
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let window else {
-            super.mouseDown(with: event)
-            return
-        }
-        if isFloating && window.isMovable {
-            window.performDrag(with: event)
-            return
-        }
-        guard let onDragChanged else {
-            super.mouseDown(with: event)
-            return
-        }
-        let startScreenPoint = NSEvent.mouseLocation
-        var started = false
-        window.trackEvents(
-            matching: [.leftMouseDragged, .leftMouseUp],
-            timeout: NSEvent.foreverDuration,
-            mode: .eventTracking
-        ) { nextEvent, stop in
-            guard let nextEvent else { return }
-            switch nextEvent.type {
-            case .leftMouseDragged:
-                let current = NSEvent.mouseLocation
-                if !started {
-                    let dist = hypot(current.x - startScreenPoint.x, current.y - startScreenPoint.y)
-                    if dist >= 3 {
-                        started = true
-                        onDragChanged(startScreenPoint)
-                    }
-                }
-                if started {
-                    onDragChanged(current)
-                }
-            case .leftMouseUp:
-                if started {
-                    self.onDragEnded?()
-                }
-                stop.pointee = true
-            default:
-                break
-            }
-        }
-    }
-}
-
-private struct PopoverDragHandle: NSViewRepresentable {
-    let isFloating: Bool
-    let onDragChanged: ((CGPoint) -> Void)?
-    let onDragEnded: (() -> Void)?
-
-    func makeNSView(context: Context) -> PopoverDragHandleNSView {
-        let v = PopoverDragHandleNSView(frame: .zero)
-        v.isFloating = isFloating
-        v.onDragChanged = onDragChanged
-        v.onDragEnded = onDragEnded
-        return v
-    }
-
-    func updateNSView(_ nsView: PopoverDragHandleNSView, context: Context) {
-        nsView.isFloating = isFloating
-        nsView.onDragChanged = onDragChanged
-        nsView.onDragEnded = onDragEnded
     }
 }
 

@@ -51,6 +51,8 @@ let package = Package(
         .package(name: "CaptureTheScreen", path: "../tools/capture-the-screen/do-work/swift"),
         // The single shared OBS-safe AVCaptureSession camera bus (tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift).
         .package(name: "SharedCameraBus", path: "../tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift"),
+        // Canonical shared macOS menu-bar popover chrome, lossless dictation, and delivery receipts (synced from tool-registry tools/screen-look/do-work/swift; unique dir name avoids SwiftPM 6 identity clash with capture-the-screen/do-work/swift).
+        .package(name: "ScreenLookMacChrome", path: "../tools/screen-look/do-work/screen-look-swift"),
     ],
     targets: [
         // Pure Foundation + LocalAuthentication biometric gate: protocol, parser, mapping, event planning, kill switch.
@@ -66,6 +68,7 @@ let package = Package(
                 "XdiveCore",
                 .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
                 .product(name: "SharedCameraBus", package: "SharedCameraBus"),
+                .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
             ],
             resources: [.process("Resources"), .copy("AvatarPacks")],
             swiftSettings: v5,
@@ -87,14 +90,26 @@ let package = Package(
         ),
         .executableTarget(
             name: "XdiveApp",
-            dependencies: ["XdiveCore", "XdiveClient"],
+            dependencies: [
+                "XdiveCore",
+                "XdiveClient",
+                .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
+            ],
             resources: [.copy("Resources/HoloFoil.metal")],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security"), .linkedFramework("Metal"), .linkedFramework("WebKit")]
         ),
         .executableTarget(name: "xdive-client", dependencies: ["XdiveCore", "XdiveClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),
-        .testTarget(name: "XdiveAppTests", dependencies: ["XdiveApp"], swiftSettings: testSwift, linkerSettings: testLink),
+        .testTarget(
+            name: "XdiveAppTests",
+            dependencies: [
+                "XdiveApp",
+                .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
+            ],
+            swiftSettings: testSwift,
+            linkerSettings: testLink
+        ),
         .testTarget(name: "XdiveCoreTests", dependencies: ["XdiveCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(
             name: "XdiveClientTests",
@@ -103,6 +118,7 @@ let package = Package(
                 "XdiveClient",
                 .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
                 .product(name: "SharedCameraBus", package: "SharedCameraBus"),
+                .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
             ],
             swiftSettings: testSwift, linkerSettings: testLink),
     ]

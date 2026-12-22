@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Combine
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import Security
@@ -4072,6 +4073,24 @@ final class AppState: ObservableObject {
         let targets: [String]
         let dispatchedCount: Int
         let error: String?
+
+        func deliveryReceipt(requestedTargetIDs: [String], labelsByID: [String: String]) -> MultiTargetDeliveryReceipt {
+            let requested = requestedTargetIDs.isEmpty ? "all" : requestedTargetIDs.joined(separator: ",")
+            var entries: [TargetDeliveryEntry] = targets.map { id in
+                TargetDeliveryEntry(
+                    targetId: id,
+                    label: labelsByID[id] ?? (targets.count == 1 ? "1 peer" : id),
+                    status: delivered ? .delivered : .offline
+                )
+            }
+            let deliveredSet = Set(targets)
+            for id in requestedTargetIDs where !deliveredSet.contains(id) {
+                entries.append(
+                    TargetDeliveryEntry(targetId: id, label: labelsByID[id] ?? id, status: .offline)
+                )
+            }
+            return MultiTargetDeliveryReceipt(requestedTarget: requested, deliveries: entries)
+        }
     }
 
     /// Parses daemon socket responses wrapped as `{"value": {...}}` or flat `{...}`.

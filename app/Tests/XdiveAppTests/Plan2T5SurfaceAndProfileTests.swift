@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ScreenLookMacChrome
 import SwiftUI
 import Testing
 import XdiveClient
@@ -314,7 +315,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
             defer: false
         )
         let backdrop = DraggablePopoverVisualEffectView(frame: NSRect(x: 0, y: 0, width: 360, height: 220))
-        let handle = PopoverDragHandleNSView(frame: NSRect(x: 0, y: 180, width: 120, height: 24))
+        let handle = ScreenLookPopoverDragHandleNSView(frame: NSRect(x: 0, y: 180, width: 120, height: 24))
         backdrop.addSubview(handle)
         panel.contentView = backdrop
 
@@ -330,7 +331,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(backdrop.mouseDownCanMoveWindow == false)
         #expect(handle.mouseDownCanMoveWindow == false)
 
-        // Undocked floating mode: movable anywhere on background & drag handles on first mouse.
+        // Undocked floating mode: backdrop movable on background; shared handle dispatches `performDrag` explicitly.
         panel.applyFloatingMode(true)
         #expect(panel.isMovable == true)
         #expect(panel.isMovableByWindowBackground == true)
@@ -338,7 +339,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(panel.level == .floating)
         #expect(!panel.collectionBehavior.contains(.transient))
         #expect(backdrop.mouseDownCanMoveWindow == true)
-        #expect(handle.mouseDownCanMoveWindow == true)
+        #expect(handle.mouseDownCanMoveWindow == false)
 
         // Programmatic moves (outside a user drag) must not fire user-drag move callbacks.
         var dragMovedCount = 0

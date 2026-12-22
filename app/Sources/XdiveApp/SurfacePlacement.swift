@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ScreenLookMacChrome
 import XdiveCore
 
 // MARK: - Open JSON Spatial Chrome Contract (`SurfacePlacement`)
@@ -90,31 +91,27 @@ struct SurfaceDisplayMetrics: Equatable, Sendable {
 /// safety clamping, and snap-to-redock near the menu-bar `X` button.
 enum SurfacePlacementMath {
     static let edgeMargin: CGFloat = 12
-    static let tearOffDistanceThreshold: CGFloat = 22
-    static let redockSnapRadius: CGFloat = 42
-    static let redockTopBandHeight: CGFloat = 18
-    static let redockHorizontalTolerance: CGFloat = 110
+    static let tearOffDistanceThreshold: CGFloat = ScreenLookDockMath.tearOffThreshold
+    static let redockSnapRadius: CGFloat = ScreenLookDockMath.redockSnapRadius
+    static let redockTopBandHeight: CGFloat = ScreenLookDockMath.redockTopBandHeight
+    static let redockHorizontalTolerance: CGFloat = ScreenLookDockMath.redockHorizontalTolerance
 
-    /// True once a header drag exceeds the tear-off threshold so casual clicks never detach.
     static func shouldTearOff(dragDistance: CGFloat, threshold: CGFloat = tearOffDistanceThreshold) -> Bool {
-        dragDistance >= threshold
+        ScreenLookDockMath.shouldTearOff(dragDistance: dragDistance, threshold: threshold)
     }
 
-    /// True when a floating panel has been dragged back near the menu-bar `X` icon or top dock zone.
     static func shouldSnapToRedock(
         panelFrame: CGRect,
         buttonFrame: CGRect?,
         visibleFrame: CGRect,
         radius: CGFloat = redockSnapRadius
     ) -> Bool {
-        if let btn = buttonFrame {
-            let dist = hypot(panelFrame.midX - btn.midX, panelFrame.maxY - btn.minY)
-            if dist <= radius { return true }
-            let nearTop = abs(panelFrame.maxY - min(btn.minY, visibleFrame.maxY)) <= redockTopBandHeight
-            let nearX = abs(panelFrame.midX - btn.midX) <= redockHorizontalTolerance
-            if nearTop && nearX { return true }
-        }
-        return false
+        ScreenLookDockMath.shouldSnapToRedock(
+            panelFrame: panelFrame,
+            buttonFrame: buttonFrame,
+            visibleFrame: visibleFrame,
+            radius: radius
+        )
     }
 
     /// Resolves a floating `SurfacePlacement` into a strictly visible screen-space rect.
