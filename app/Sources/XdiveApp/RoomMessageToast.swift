@@ -4,12 +4,16 @@ import XdiveClient
 import XdiveCore
 
 /// Lightweight, borderless, immediately clickable top-right Liquid Glass notification toast
-/// with canonical `[Avatar]⫘[Provider Logo]`, tactile white buttons, and smooth slide/fade motion.
+/// with canonical 3-icon `[Avatar]⫘[Harness]⫘[Model]`, agent + session thread name,
+/// tactile white buttons, and smooth slide/fade motion.
 struct RoomToastMessage: Equatable, Identifiable {
     let id: String
     let speakerID: String
     let speakerName: String
     let provider: String?
+    let harness: String?
+    let model: String?
+    let sessionTitle: String?
     let text: String
     let timestamp: Date
 }
@@ -43,27 +47,37 @@ final class RoomMessageToastController {
         speakerID: String,
         speakerName: String,
         provider: String?,
+        harness: String? = nil,
+        model: String? = nil,
+        sessionTitle: String? = nil,
         text: String
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        // Never pop a toast for internal routing receipts or raw transport IDs.
-        if trimmed.hasPrefix("Sent to ") { return }
+        // Never pop a toast for internal routing receipts, raw transport IDs, or dead-end stream stubs (L101).
+        if trimmed.hasPrefix("Sent to ")
+            || trimmed.localizedCaseInsensitiveContains("Start a live voice model or add a key")
+            || trimmed.localizedCaseInsensitiveContains("no live stream server is listening") {
+            return
+        }
         let cleanName = ActiveActors.shortName(for: speakerName)
         let msg = RoomToastMessage(
             id: id.isEmpty ? UUID().uuidString : id,
             speakerID: speakerID,
             speakerName: cleanName.isEmpty ? "Peer" : cleanName,
             provider: provider,
+            harness: harness,
+            model: model,
+            sessionTitle: sessionTitle,
             text: trimmed,
             timestamp: Date()
         )
         hideOrderOutTask?.cancel()
         hideOrderOutTask = nil
-        model.current = msg
+        self.model.current = msg
         presentPanel()
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-            model.isPresented = true
+            self.model.isPresented = true
         }
         scheduleDismiss()
     }
@@ -167,13 +181,26 @@ private struct RoomMessageToastView: View {
                             actorId: msg.speakerID.isEmpty ? msg.speakerName : msg.speakerID,
                             size: 24,
                             status: .speaking,
-                            provider: msg.provider
+                            provider: msg.provider,
+                            harness: msg.harness,
+                            model: msg.model
                         )
 
-                        Text(msg.speakerName)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(P.ink)
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(msg.speakerName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(P.ink)
+                                .lineLimit(1)
+                                .layoutPriority(2)
+                            if let session = msg.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !session.isEmpty {
+                                Text("· \(session)")
+                                    .font(.system(size: 11, weight: .regular))
+                                    .foregroundStyle(P.ink2)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .layoutPriority(1)
+                            }
+                        }
 
                         Spacer(minLength: 4)
 

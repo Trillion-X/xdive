@@ -416,6 +416,90 @@ public enum ActiveActors {
         return nil
     }
 
+    /// Resolves distinct `(harness, model)` brand slugs for the 3-icon identity stack
+    /// `[Avatar] ⫘ [Harness] ⫘ [Model]` using explicit actor metadata first and safe
+    /// non-fabricated token inference only when distinct.
+    public static func harnessAndModel(for actor: ActorSeen) -> (harness: String?, model: String?) {
+        let harnessRaw: String? = [actor.harnessId, actor.provider]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty })
+        let harnessSlug: String? = {
+            if let raw = harnessRaw,
+               let brand = ProviderBrand.infer(actorId: actor.id, actorName: actor.name, explicitProvider: raw),
+               brand != .custom {
+                return brand.rawValue
+            }
+            return provider(for: actor)
+        }()
+
+        let explicitModel = actor.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelFromExplicit: String? = {
+            guard let explicitModel, !explicitModel.isEmpty else { return nil }
+            if let supp = SupplementalProviderBadgeBrand.resolve(actorId: "", explicitProvider: explicitModel) {
+                return supp.rawValue
+            }
+            if let brand = ProviderBrand.infer(actorId: "", actorName: nil, explicitProvider: explicitModel),
+               brand != .custom {
+                return brand.rawValue
+            }
+            return explicitModel
+        }()
+
+        let modelFromProviderOrTitle: String? = {
+            if let explicitProv = actor.provider?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !explicitProv.isEmpty {
+                if let supp = SupplementalProviderBadgeBrand.resolve(actorId: "", explicitProvider: explicitProv),
+                   supp.rawValue != harnessSlug {
+                    return supp.rawValue
+                }
+                if let brand = ProviderBrand.infer(actorId: "", actorName: nil, explicitProvider: explicitProv),
+                   brand != .custom,
+                   brand.rawValue != harnessSlug {
+                    return brand.rawValue
+                }
+            }
+            // Check sessionTitle / name for explicit model family tokens when daemon left `model == nil`
+            let combined = [actor.sessionTitle, actor.name]
+                .compactMap { $0?.lowercased() }
+                .joined(separator: " ")
+            if !combined.isEmpty {
+                if combined.contains("gemini") || combined.contains("gemma") || combined.contains("neon") || combined.contains("helium") || combined.contains("carbon") {
+                    if harnessSlug != "gemini" { return "gemini" }
+                } else if combined.contains("claude") || combined.contains("sonnet") || combined.contains("opus") || combined.contains("haiku") {
+                    if harnessSlug != "anthropic" { return "anthropic" }
+                } else if combined.contains("gpt") || combined.contains("codex") || combined.contains("openai") {
+                    if harnessSlug != "openai" { return "openai" }
+                } else if combined.contains("qwen") {
+                    if harnessSlug != "qwen" { return "qwen" }
+                } else if combined.contains("deepseek") {
+                    if harnessSlug != "deepseek" { return "deepseek" }
+                }
+            }
+            return nil
+        }()
+
+        let resolvedModel = modelFromExplicit ?? modelFromProviderOrTitle
+        if let resolvedModel, resolvedModel == harnessSlug {
+            return (harnessSlug, nil)
+        }
+        return (harnessSlug, resolvedModel)
+    }
+
+    /// Clean, human-readable session thread title (never raw UUIDs, empty strings, or duplicate display names).
+    public static func cleanedSessionTitle(for actor: ActorSeen) -> String? {
+        guard let raw = actor.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        if isInternalTransportID(raw) { return nil }
+        let short = shortName(for: actor.name).trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.caseInsensitiveCompare(short) == .orderedSame
+            || raw.caseInsensitiveCompare(actor.name.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame {
+            return nil
+        }
+        return raw
+    }
+
     /// Returns live active & `idle_ready` actors: speaking first, then active/on-call agents,
     /// then `idle_ready` / active disk work, deduplicated ONLY by `actor.id` (never by bare provider name)
     /// so every spawned subagent and distinct live session stays visible. Peers with `lifecycle == "dormant"`
@@ -2922,7 +3006,7 @@ public struct AmbientAvatarActivityRing: View {
     }
 }
 
-/// Drop-in identity stack combining `ActorIdentityStack` (`[Avatar]⫘[ProviderLogo]`)
+/// Drop-in identity stack combining `ActorIdentityStack` (`[Avatar]⫘[Harness]⫘[Model]`)
 /// with the live pre-click `AmbientAvatarActivityRing` aligned strictly onto the avatar circle.
 public struct AmbientActorIdentityStack: View {
     public let actorId: String
@@ -2930,6 +3014,8 @@ public struct AmbientActorIdentityStack: View {
     public let status: ActorAvatarStatus
     public let speechLevel: Double
     public let provider: String?
+    public let harness: String?
+    public let model: String?
     public let lookOverride: CGPoint?
     public let blinkOverride: Double?
     public let mouthOverride: Double?
@@ -2940,6 +3026,8 @@ public struct AmbientActorIdentityStack: View {
         status: ActorAvatarStatus = .idle,
         speechLevel: Double = 0,
         provider: String? = nil,
+        harness: String? = nil,
+        model: String? = nil,
         lookOverride: CGPoint? = nil,
         blinkOverride: Double? = nil,
         mouthOverride: Double? = nil
@@ -2949,6 +3037,8 @@ public struct AmbientActorIdentityStack: View {
         self.status = status
         self.speechLevel = speechLevel
         self.provider = provider
+        self.harness = harness
+        self.model = model
         self.lookOverride = lookOverride
         self.blinkOverride = blinkOverride
         self.mouthOverride = mouthOverride
@@ -2961,6 +3051,8 @@ public struct AmbientActorIdentityStack: View {
             status: status,
             speechLevel: speechLevel,
             provider: provider,
+            harness: harness,
+            model: model,
             lookOverride: lookOverride,
             blinkOverride: blinkOverride,
             mouthOverride: mouthOverride

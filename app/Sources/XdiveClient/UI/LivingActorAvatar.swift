@@ -1245,14 +1245,15 @@ public struct SupplementalProviderCircleBadge: View {
     }
 }
 
-/// Horizontally level, equal-diameter overlapping identity pair:
-/// `[LivingActorAvatar (with status ring)] ⫘ [ProviderCircleBadge]`.
+/// Horizontally level, equal-diameter overlapping identity stack:
+/// `[LivingActorAvatar (with status ring)] ⫘ [HarnessBadge] ⫘ [ModelBadge]`.
 ///
-/// - Left circle (`zIndex(2)`): `LivingActorAvatar` at full `size`, `showCornerBadge: false`,
+/// - Circle 1 (`zIndex(3)`): `LivingActorAvatar` at full `size`, `showCornerBadge: false`,
 ///   wrapped in its single clean `statusRing`.
-/// - Right circle (`zIndex(1)`): equal-diameter `ProviderCircleBadge` (or `SupplementalProviderCircleBadge`
-///   for providers such as Qwen) overlapped by `overlap(for: size)` (`30%`) with a crisp `1.5pt`
-///   negative-space cutout arc separating the two circles on any light/dark glass surface.
+/// - Circle 2 (`zIndex(2)`): equal-diameter Harness badge (when known) overlapped by
+///   `overlap(for: size)` (`30%`) with a crisp `1.5pt` negative-space cutout arc.
+/// - Circle 3 (`zIndex(1)`): equal-diameter Model badge (when known and distinct from harness)
+///   overlapped by `overlap(for: size)` (`30%`) with the same `1.5pt` negative-space cutout arc.
 public struct ActorIdentityStack: View {
     public static let overlapFraction: CGFloat = 0.30
     public static let cutoutWidth: CGFloat = 1.5
@@ -1262,6 +1263,8 @@ public struct ActorIdentityStack: View {
     public let status: ActorAvatarStatus
     public let speechLevel: Double
     public let provider: String?
+    public let harness: String?
+    public let model: String?
     public let lookOverride: CGPoint?
     public let blinkOverride: Double?
     public let mouthOverride: Double?
@@ -1272,6 +1275,8 @@ public struct ActorIdentityStack: View {
         status: ActorAvatarStatus = .idle,
         speechLevel: Double = 0,
         provider: String? = nil,
+        harness: String? = nil,
+        model: String? = nil,
         lookOverride: CGPoint? = nil,
         blinkOverride: Double? = nil,
         mouthOverride: Double? = nil
@@ -1281,33 +1286,87 @@ public struct ActorIdentityStack: View {
         self.status = status
         self.speechLevel = speechLevel
         self.provider = provider
+        self.harness = harness
+        self.model = model
         self.lookOverride = lookOverride
         self.blinkOverride = blinkOverride
         self.mouthOverride = mouthOverride
     }
 
+    private enum ResolvedBadge: Equatable {
+        case brand(ProviderBrand)
+        case supplemental(SupplementalProviderBadgeBrand)
+
+        var dedupeKey: String {
+            switch self {
+            case .brand(let b): return "brand:\(b.rawValue)"
+            case .supplemental(let s): return "supp:\(s.rawValue)"
+            }
+        }
+    }
+
+    private func resolveBadge(explicit: String?, allowActorIdInference: Bool) -> ResolvedBadge? {
+        let trimmed = explicit?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            if let supp = SupplementalProviderBadgeBrand.resolve(actorId: "", explicitProvider: trimmed) {
+                return .supplemental(supp)
+            }
+            if let brand = ProviderBrand.infer(actorId: "", actorName: nil, explicitProvider: trimmed),
+               brand != .custom,
+               brand.assetName != nil {
+                return .brand(brand)
+            }
+        }
+        if allowActorIdInference {
+            if let supp = SupplementalProviderBadgeBrand.resolve(actorId: actorId, explicitProvider: trimmed) {
+                return .supplemental(supp)
+            }
+            if let brand = ProviderBrand.infer(actorId: actorId, actorName: nil, explicitProvider: trimmed),
+               brand != .custom,
+               brand.assetName != nil {
+                return .brand(brand)
+            }
+        }
+        return nil
+    }
+
+    private var resolvedBadges: [ResolvedBadge] {
+        var badges: [ResolvedBadge] = []
+        let primaryHarness = resolveBadge(explicit: harness, allowActorIdInference: harness == nil && model == nil)
+            ?? resolveBadge(explicit: provider, allowActorIdInference: true)
+        if let primaryHarness {
+            badges.append(primaryHarness)
+        }
+        if let modelBadge = resolveBadge(explicit: model, allowActorIdInference: false),
+           !badges.contains(modelBadge) {
+            badges.append(modelBadge)
+        }
+        return badges
+    }
+
     /// Supplemental provider brand rendered when explicit/inferred metadata targets a brand
     /// not covered by `ProviderBrand` (e.g., Qwen).
     public var resolvedSupplementalBrand: SupplementalProviderBadgeBrand? {
-        SupplementalProviderBadgeBrand.resolve(actorId: actorId, explicitProvider: provider)
+        for badge in resolvedBadges {
+            if case .supplemental(let s) = badge { return s }
+        }
+        return nil
     }
 
-    /// Official provider brand to render in the right circle (`nil` when unknown, `.custom`, or handled by a supplemental mark).
+    /// Official provider brand to render in the first logo circle (`nil` when unknown or supplemental).
     public var resolvedBrand: ProviderBrand? {
-        if resolvedSupplementalBrand != nil {
-            return nil
+        for badge in resolvedBadges {
+            if case .brand(let b) = badge { return b }
         }
-        guard let brand = ProviderBrand.infer(actorId: actorId, actorName: nil, explicitProvider: provider),
-              brand != .custom,
-              brand.assetName != nil else {
-            return nil
-        }
-        return brand
+        return nil
     }
 
-    /// True when the overlapping 2nd AI model circle is rendered alongside the living avatar.
+    /// Number of overlapping logo circles rendered beside the living avatar (`0`, `1`, or `2`).
+    public var badgeCount: Int { resolvedBadges.count }
+
+    /// True when at least one overlapping logo circle is rendered alongside the living avatar.
     public var hasProviderBadge: Bool {
-        resolvedBrand != nil || resolvedSupplementalBrand != nil
+        !resolvedBadges.isEmpty
     }
 
     /// Horizontal overlap in points (`round(size * 0.30)` -> 7pt at 22pt, 8pt at 26pt).
@@ -1315,15 +1374,26 @@ public struct ActorIdentityStack: View {
         round(size * overlapFraction)
     }
 
-    /// Combined width of the stack (`2 * size - overlap` when a provider logo is present, else `size`).
+    /// Combined width of the stack (`size + badgeCount * (size - overlap)`).
     public var totalWidth: CGFloat {
-        hasProviderBadge ? (size * 2 - Self.overlap(for: size)) : size
+        let count = badgeCount
+        guard count > 0 else { return size }
+        return size + CGFloat(count) * (size - Self.overlap(for: size))
+    }
+
+    @ViewBuilder
+    private func badgeCircle(_ badge: ResolvedBadge) -> some View {
+        switch badge {
+        case .supplemental(let supplemental):
+            SupplementalProviderCircleBadge(brand: supplemental, size: size)
+        case .brand(let brand):
+            ProviderCircleBadge(brand: brand, size: size)
+        }
     }
 
     public var body: some View {
         let overlap = Self.overlap(for: size)
-        let supplemental = resolvedSupplementalBrand
-        let brand = resolvedBrand
+        let badges = resolvedBadges
 
         HStack(alignment: .center, spacing: -overlap) {
             LivingActorAvatar(
@@ -1331,17 +1401,17 @@ public struct ActorIdentityStack: View {
                 size: size,
                 speaking: status == .speaking,
                 speechLevel: speechLevel,
-                provider: provider,
+                provider: harness ?? provider ?? model,
                 showCornerBadge: false,
                 statusRing: status,
                 lookOverride: lookOverride,
                 blinkOverride: blinkOverride,
                 mouthOverride: mouthOverride
             )
-            .zIndex(2)
+            .zIndex(Double(badges.count + 2))
 
-            if let supplemental {
-                SupplementalProviderCircleBadge(brand: supplemental, size: size)
+            ForEach(Array(badges.enumerated()), id: \.offset) { index, badge in
+                badgeCircle(badge)
                     .mask(
                         AvatarOverlapCutoutShape(
                             stepX: size - overlap,
@@ -1349,17 +1419,7 @@ public struct ActorIdentityStack: View {
                         )
                         .fill(style: FillStyle(eoFill: true))
                     )
-                    .zIndex(1)
-            } else if let brand {
-                ProviderCircleBadge(brand: brand, size: size)
-                    .mask(
-                        AvatarOverlapCutoutShape(
-                            stepX: size - overlap,
-                            cutoutRadius: size * 0.5 + Self.cutoutWidth
-                        )
-                        .fill(style: FillStyle(eoFill: true))
-                    )
-                    .zIndex(1)
+                    .zIndex(Double(badges.count + 1 - index))
             }
         }
         .frame(height: size)

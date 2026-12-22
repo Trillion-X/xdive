@@ -1652,7 +1652,9 @@ public struct ActorHoverGlanceCard: View {
     public var onInvite: ((ActorSeen) -> Void)?
     public var onLeave: ((ActorSeen) -> Void)?
     public var onRename: ((ActorSeen) -> Void)?
+    public var onRenameInline: ((ActorSeen, String) -> Void)?
     public var onViewSurface: ((ActorSeen) -> Void)?
+    public var renamingExpanded: Binding<Bool>?
 
     @ObservedObject private var audioStore: ActorAudioPreferencesStore
     @ObservedObject private var cursorVisibilityStore: AgentCursorVisibilityStore
@@ -1662,6 +1664,8 @@ public struct ActorHoverGlanceCard: View {
     @State private var fallbackMessage = false
     @State private var fallbackAudioMixer = false
     @State private var fallbackDraggingSlider = false
+    @State private var fallbackRenaming = false
+    @State private var renameDraft = ""
     @State private var messageDraft = ""
     @State private var sending = false
     @State private var sentNotice = false
@@ -1672,6 +1676,7 @@ public struct ActorHoverGlanceCard: View {
     @State private var cursorEyeHovered = false
     @State private var callActionHovered = false
     @FocusState private var composerFocused: Bool
+    @FocusState private var renameFieldFocused: Bool
 
     public init(
         actor: ActorSeen,
@@ -1692,6 +1697,7 @@ public struct ActorHoverGlanceCard: View {
         messageExpanded: Binding<Bool>? = nil,
         audioMixerExpanded: Binding<Bool>? = nil,
         isDraggingAudioSlider: Binding<Bool>? = nil,
+        renamingExpanded: Binding<Bool>? = nil,
         audioStore: ActorAudioPreferencesStore = .shared,
         cursorVisibilityStore: AgentCursorVisibilityStore = .shared,
         onLoadHarnesses: (() -> Void)? = nil,
@@ -1702,6 +1708,7 @@ public struct ActorHoverGlanceCard: View {
         onInvite: ((ActorSeen) -> Void)? = nil,
         onLeave: ((ActorSeen) -> Void)? = nil,
         onRename: ((ActorSeen) -> Void)? = nil,
+        onRenameInline: ((ActorSeen, String) -> Void)? = nil,
         onViewSurface: ((ActorSeen) -> Void)? = nil
     ) {
         self.actor = actor
@@ -1722,6 +1729,7 @@ public struct ActorHoverGlanceCard: View {
         self.messageExpanded = messageExpanded
         self.audioMixerExpanded = audioMixerExpanded
         self.isDraggingAudioSlider = isDraggingAudioSlider
+        self.renamingExpanded = renamingExpanded
         self._audioStore = ObservedObject(wrappedValue: audioStore)
         self._cursorVisibilityStore = ObservedObject(wrappedValue: cursorVisibilityStore)
         self.onLoadHarnesses = onLoadHarnesses
@@ -1732,6 +1740,7 @@ public struct ActorHoverGlanceCard: View {
         self.onInvite = onInvite
         self.onLeave = onLeave
         self.onRename = onRename
+        self.onRenameInline = onRenameInline
         self.onViewSurface = onViewSurface
     }
 
@@ -1780,22 +1789,92 @@ public struct ActorHoverGlanceCard: View {
         let workLine = meaningfulWorkLine
 
         VStack(alignment: .leading, spacing: 10) {
-            // 1. Canonical Screen Look identity header (living avatar + provider badge + name + status)
+            // 1. Canonical 3-icon Screen Look identity header:
+            //    [Avatar] ⫘ [Harness] ⫘ [Model] + inline-renameable Agent Name + Session Thread Name
+            let hm = ActiveActors.harnessAndModel(for: actor)
+            let sessionTitle = ActiveActors.cleanedSessionTitle(for: actor)
+            let isRenamingBinding = renamingExpanded ?? $fallbackRenaming
             HStack(spacing: 10) {
                 AmbientActorIdentityStack(
                     actorId: resolvedKey,
                     size: 28,
                     status: model.status,
                     speechLevel: model.status == .speaking ? speechLevel : 0,
-                    provider: model.providerSlug
+                    provider: model.providerSlug,
+                    harness: hm.harness,
+                    model: hm.model
                 )
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.spokenName)
-                        .font(Theme.Typography.body.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if isRenamingBinding.wrappedValue {
+                        HStack(spacing: 4) {
+                            TextField("Agent name", text: $renameDraft)
+                                .textFieldStyle(.plain)
+                                .font(Theme.Typography.body.weight(.semibold))
+                                .foregroundStyle(Theme.Palette.ink)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(Theme.Palette.glassWell)
+                                )
+                                .focused($renameFieldFocused)
+                                .onSubmit {
+                                    let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmed.isEmpty {
+                                        onRenameInline?(actor, trimmed)
+                                    }
+                                    isRenamingBinding.wrappedValue = false
+                                }
+                            Button {
+                                let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !trimmed.isEmpty {
+                                    onRenameInline?(actor, trimmed)
+                                }
+                                isRenamingBinding.wrappedValue = false
+                            } label: {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(Theme.Palette.landed)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else {
+                        HStack(spacing: 5) {
+                            Text(model.spokenName)
+                                .font(Theme.Typography.body.weight(.semibold))
+                                .foregroundStyle(Theme.Palette.ink)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+
+                            if onRenameInline != nil || onRename != nil {
+                                Button {
+                                    if onRenameInline != nil {
+                                        renameDraft = model.spokenName
+                                        isRenamingBinding.wrappedValue = true
+                                        renameFieldFocused = true
+                                    } else {
+                                        onRename?(actor)
+                                    }
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(Theme.Palette.ink3)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Rename \(model.spokenName)")
+                                .accessibilityLabel("Rename \(model.spokenName)")
+                            }
+                        }
+                    }
+
+                    if let sessionTitle {
+                        Text(sessionTitle)
+                            .font(Theme.Typography.caption.weight(.medium))
+                            .foregroundStyle(Theme.Palette.ink2)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
 
                     // Only show provider / non-redundant subtitle (never repeat "Working" above a live work/preview card)
                     HStack(spacing: 5) {
@@ -1804,6 +1883,13 @@ public struct ActorHoverGlanceCard: View {
                                 .font(Theme.Typography.caption)
                                 .foregroundStyle(Theme.Palette.ink3)
                                 .lineLimit(1)
+                        }
+                        if let m = actor.model?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+                            Text("· \(m)")
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(Theme.Palette.ink3)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         if thumbnail == nil && workLine == nil {
                             if model.providerDisplayName != nil {
@@ -1822,7 +1908,9 @@ public struct ActorHoverGlanceCard: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                onViewSurface?(actor)
+                if !isRenamingBinding.wrappedValue {
+                    onViewSurface?(actor)
+                }
             }
 
             // 2. Adaptive visual surface: real live desktop/window frame scaled to FIT (never cropping off
@@ -2437,9 +2525,10 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var messageExpanded: Bool = false
     @Published public var audioMixerExpanded: Bool = false
     @Published public var isDraggingAudioSlider: Bool = false
+    @Published public var renamingExpanded: Bool = false
 
     public var isInteracting: Bool {
-        openInPresented || messageExpanded || audioMixerExpanded || isDraggingAudioSlider
+        openInPresented || messageExpanded || audioMixerExpanded || isDraggingAudioSlider || renamingExpanded
     }
 
     public init() {}
@@ -2458,6 +2547,7 @@ public final class ActorHoverGlanceState: ObservableObject {
         messageExpanded = false
         audioMixerExpanded = false
         isDraggingAudioSlider = false
+        renamingExpanded = false
     }
 }
 
@@ -2505,6 +2595,7 @@ private struct ActorHoverGlanceHostView: View {
     let onInvite: ((ActorSeen) -> Void)?
     let onLeave: ((ActorSeen) -> Void)?
     let onRename: ((ActorSeen) -> Void)?
+    let onRenameInline: ((ActorSeen, String) -> Void)?
     let onViewSurface: ((ActorSeen) -> Void)?
 
     var body: some View {
@@ -2529,6 +2620,7 @@ private struct ActorHoverGlanceHostView: View {
                     messageExpanded: $state.messageExpanded,
                     audioMixerExpanded: $state.audioMixerExpanded,
                     isDraggingAudioSlider: $state.isDraggingAudioSlider,
+                    renamingExpanded: $state.renamingExpanded,
                     cursorVisibilityStore: cursorVisibilityStore,
                     onLoadHarnesses: { onLoadHarnesses?(actor) },
                     onOpenIn: onOpenIn,
@@ -2538,6 +2630,7 @@ private struct ActorHoverGlanceHostView: View {
                     onInvite: onInvite,
                     onLeave: onLeave,
                     onRename: onRename,
+                    onRenameInline: onRenameInline,
                     onViewSurface: onViewSurface
                 )
                 .onHover { hovering in
@@ -2553,6 +2646,9 @@ private struct ActorHoverGlanceHostView: View {
                     onInteractionChanged(state.isInteracting)
                 }
                 .onChange(of: state.isDraggingAudioSlider) { _, _ in
+                    onInteractionChanged(state.isInteracting)
+                }
+                .onChange(of: state.renamingExpanded) { _, _ in
                     onInteractionChanged(state.isInteracting)
                 }
                 .background(GeometryReader { g in
@@ -2599,6 +2695,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     public var onInvite: ((ActorSeen) -> Void)?
     public var onLeave: ((ActorSeen) -> Void)?
     public var onRename: ((ActorSeen) -> Void)?
+    public var onRenameInline: ((ActorSeen, String) -> Void)?
     public var onViewSurface: ((ActorSeen) -> Void)?
 
     private var panel: ActorHoverGlancePanel?
@@ -2767,11 +2864,12 @@ public final class ActorHoverGlanceController: ObservableObject {
     }
 
     public func interactionChanged(_ interacting: Bool) {
-        panel?.allowKeyWindow = state.messageExpanded
+        let needsKeyboard = state.messageExpanded || state.renamingExpanded
+        panel?.allowKeyWindow = needsKeyboard
         if state.audioMixerExpanded {
             XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
         }
-        if state.messageExpanded {
+        if needsKeyboard {
             panel?.makeKeyAndOrderFront(nil)
         }
         if interacting {
@@ -3015,6 +3113,9 @@ public final class ActorHoverGlanceController: ObservableObject {
             onRename: { [weak self] actor in
                 self?.onRename?(actor)
                 self?.dismissImmediately()
+            },
+            onRenameInline: { [weak self] actor, nextName in
+                self?.onRenameInline?(actor, nextName)
             },
             onViewSurface: { [weak self] actor in
                 self?.onViewSurface?(actor)

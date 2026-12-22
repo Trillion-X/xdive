@@ -78,6 +78,7 @@ struct TeammatesView: View {
     var onInvite: ((ActorSeen) -> Void)? = nil
     var onLeave: ((ActorSeen) -> Void)? = nil
     var onRename: ((ActorSeen) -> Void)? = nil
+    var onRenameInline: ((ActorSeen, String) -> Void)? = nil
     var onSetRole: ((ActorSeen) -> Void)? = nil
     var onClearRole: ((ActorSeen) -> Void)? = nil
     var onRequestOpenIn: ((ActorSeen) -> Void)? = nil
@@ -113,6 +114,7 @@ struct TeammatesView: View {
         onInvite: ((ActorSeen) -> Void)? = nil,
         onLeave: ((ActorSeen) -> Void)? = nil,
         onRename: ((ActorSeen) -> Void)? = nil,
+        onRenameInline: ((ActorSeen, String) -> Void)? = nil,
         onSetRole: ((ActorSeen) -> Void)? = nil,
         onClearRole: ((ActorSeen) -> Void)? = nil,
         onRequestOpenIn: ((ActorSeen) -> Void)? = nil,
@@ -140,6 +142,7 @@ struct TeammatesView: View {
         self.onInvite = onInvite
         self.onLeave = onLeave
         self.onRename = onRename
+        self.onRenameInline = onRenameInline
         self.onSetRole = onSetRole
         self.onClearRole = onClearRole
         self.onRequestOpenIn = onRequestOpenIn
@@ -220,6 +223,7 @@ struct TeammatesView: View {
                         hoverGlance.onInvite = onInvite
                         hoverGlance.onLeave = onLeave
                         hoverGlance.onRename = onRename
+                        hoverGlance.onRenameInline = onRenameInline
                         hoverGlance.onViewSurface = onViewSurface
                         hoverGlance.state.installedHarnesses = installedHarnesses
                         hoverGlance.state.loadingHarnesses = loadingHarnesses
@@ -542,6 +546,8 @@ private struct ActorChip: View {
 
     var body: some View {
         let isRaised = selected || actor.speaking || needsAttention || isOnCall
+        let hm = ActiveActors.harnessAndModel(for: actor)
+        let sessionTitle = ActiveActors.cleanedSessionTitle(for: actor)
         return Button(action: onTap) {
             Group {
                 if let label = chipLabel {
@@ -551,15 +557,27 @@ private struct ActorChip: View {
                             size: 22,
                             status: actorStatus,
                             speechLevel: actor.speaking ? speechLevel : 0,
-                            provider: resolvedProvider
+                            provider: resolvedProvider,
+                            harness: hm.harness,
+                            model: hm.model
                         )
 
-                        Text(label)
-                            .font(.system(size: 11.5, weight: isRaised ? .semibold : .medium))
-                            .foregroundStyle(isRaised ? P.ink : P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: 110, alignment: .leading)
+                        HStack(spacing: 4) {
+                            Text(label)
+                                .font(.system(size: 11.5, weight: isRaised ? .semibold : .medium))
+                                .foregroundStyle(isRaised ? P.ink : P.ink2)
+                                .lineLimit(1)
+                                .layoutPriority(2)
+                            if let sessionTitle {
+                                Text("· \(sessionTitle)")
+                                    .font(.system(size: 10.5, weight: .regular))
+                                    .foregroundStyle(P.ink3)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .layoutPriority(1)
+                            }
+                        }
+                        .frame(maxWidth: sessionTitle != nil ? 196 : 110, alignment: .leading)
                     }
                     // Equal leading & vertical inset around the 22pt avatar inside the 28pt chip (`(28 - 22) / 2 == 3pt`).
                     .padding(.leading, 3)
@@ -570,7 +588,9 @@ private struct ActorChip: View {
                         size: 22,
                         status: actorStatus,
                         speechLevel: actor.speaking ? speechLevel : 0,
-                        provider: resolvedProvider
+                        provider: resolvedProvider,
+                        harness: hm.harness,
+                        model: hm.model
                     )
                     .padding(.horizontal, 3)
                 }

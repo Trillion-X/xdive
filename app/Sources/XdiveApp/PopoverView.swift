@@ -463,6 +463,8 @@ struct PopoverView: View {
     @ViewState private var savedTurnTargets: [String]? = nil
     @ViewState private var selectedKindFilter: String? = nil
     @ViewState private var liveBurstExpanded: Bool = false
+    @ViewState private var inlineRenamingActorID: String? = nil
+    @ViewState private var inlineRenameDraft: String = ""
     @ViewState private var stepsHovered = false
     @ViewState private var showAddPeerLauncher: Bool
     @ViewState private var showRoomSwitcherCard: Bool = false
@@ -2172,6 +2174,9 @@ struct PopoverView: View {
                     onInvite: { _ in copyInviteAndAttach() },
                     onLeave: { removePeer(for: $0) },
                     onRename: { state.promptRenameActor($0) },
+                    onRenameInline: { actor, nextName in
+                        _ = state.renameActor(actor, to: nextName)
+                    },
                     onSetRole: { state.promptSetPeerRole(for: $0) },
                     onClearRole: { actor in
                         Task { @MainActor in
@@ -2228,7 +2233,9 @@ struct PopoverView: View {
         let shortName = ActiveActors.shortName(for: actor.name)
         let displayName = shortName.isEmpty ? actor.name : shortName
         let provider = ActiveActors.provider(for: actor, fallback: nil)
+        let hm = ActiveActors.harnessAndModel(for: actor)
         let sessionTitle = Self.cleanedSessionTitle(for: actor)
+        let isRenamingThisRow = inlineRenamingActorID == actor.id
         let roleTag = actor.ephemeralRole?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let turnOnlyDisabled = (state.voiceCaptureMode == .liveDuplex) && !ActorCapabilities.supportsLiveStream(actor)
 
@@ -2276,16 +2283,68 @@ struct PopoverView: View {
                         size: 22,
                         status: ActiveActors.status(for: actor, needsAttention: hasPendingDecision),
                         speechLevel: actor.speaking ? state.overlay.model.audioMeter.level : 0,
-                        provider: provider
+                        provider: provider,
+                        harness: hm.harness,
+                        model: hm.model
                     )
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
-                            Text(displayName)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(P.ink)
-                                .lineLimit(1)
-                                .layoutPriority(2)
+                            if isRenamingThisRow {
+                                TextField("Name", text: $inlineRenameDraft)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(P.ink)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(P.glassWell)
+                                    )
+                                    .frame(maxWidth: 128)
+                                    .onSubmit {
+                                        let trimmed = inlineRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if !trimmed.isEmpty {
+                                            _ = state.renameActor(actor, to: trimmed)
+                                        }
+                                        inlineRenamingActorID = nil
+                                    }
+                                    .onKeyPress(.escape) {
+                                        inlineRenamingActorID = nil
+                                        return .handled
+                                    }
+                                Button {
+                                    let trimmed = inlineRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmed.isEmpty {
+                                        _ = state.renameActor(actor, to: trimmed)
+                                    }
+                                    inlineRenamingActorID = nil
+                                } label: {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(P.landed)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Text(displayName)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(P.ink)
+                                    .lineLimit(1)
+                                    .layoutPriority(2)
+                                if !shotStatic {
+                                    Button {
+                                        inlineRenameDraft = displayName
+                                        inlineRenamingActorID = actor.id
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 9, weight: .medium))
+                                            .foregroundStyle(P.ink3.opacity(0.75))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .xdiveTooltip("Rename \(displayName)")
+                                    .accessibilityLabel("Rename \(displayName)")
+                                }
+                            }
                             if let sessionTitle {
                                 Text("· \(sessionTitle)")
                                     .font(.system(size: 11.5, weight: .regular))

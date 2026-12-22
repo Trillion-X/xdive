@@ -810,7 +810,7 @@ final class AppState: ObservableObject {
 
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
-    var onPeerMessageToast: ((String, String, String?, String) -> Void)?
+    var onPeerMessageToast: ((String, String, String?, String?, String?, String?, String) -> Void)?
 
     /// Strict 3-state modality separation: `.idle`, `.liveDuplex` (streaming peers only), `.turnDictate` (lossless single-turn dictation).
     @Published var voiceCaptureMode: VoiceCaptureMode = .idle
@@ -2579,6 +2579,10 @@ final class AppState: ObservableObject {
         case "room:toast":
             let text = (payload["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !text.isEmpty else { return }
+            if text.localizedCaseInsensitiveContains("Start a live voice model or add a key")
+                || text.localizedCaseInsensitiveContains("no live stream server is listening") {
+                return
+            }
             let speakerId = (payload["speaker_id"] as? String) ?? ""
             let rawName = (payload["speaker_name"] as? String) ?? ""
             let matchedActor = actors.first {
@@ -2587,7 +2591,9 @@ final class AppState: ObservableObject {
             }
             let displayName = matchedActor?.name ?? (rawName.isEmpty ? "Peer" : rawName)
             let provider = matchedActor?.provider
-            onPeerMessageToast?(speakerId, displayName, provider, text)
+            let hm = matchedActor.map { ActiveActors.harnessAndModel(for: $0) }
+            let sessionTitle = matchedActor.flatMap { ActiveActors.cleanedSessionTitle(for: $0) }
+            onPeerMessageToast?(speakerId, displayName, provider, hm?.harness, hm?.model, sessionTitle, text)
 
         case "desk:event":
             let ev = (payload["event"] as? [String: Any]) ?? payload
@@ -2639,7 +2645,9 @@ final class AppState: ObservableObject {
                     let displayName = matchedActor?.name ?? speakerName ?? "Peer"
                     let inferredProvider = matchedActor?.provider
                         ?? ActiveActors.provider(for: ActorSeen(id: resolvedId, name: displayName, voice: nil, working_on: nil, speaking: false, provider: nil))
-                    onPeerMessageToast?(resolvedId, displayName, inferredProvider, trimmedReply)
+                    let hm = matchedActor.map { ActiveActors.harnessAndModel(for: $0) }
+                    let sessionTitle = matchedActor.flatMap { ActiveActors.cleanedSessionTitle(for: $0) }
+                    onPeerMessageToast?(resolvedId, displayName, inferredProvider, hm?.harness, hm?.model, sessionTitle, trimmedReply)
                 }
             }
 

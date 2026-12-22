@@ -273,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
         }
-        state.onPeerMessageToast = { [weak self] speakerID, speakerName, provider, text in
+        state.onPeerMessageToast = { [weak self] speakerID, speakerName, provider, harness, model, sessionTitle, text in
             Task { @MainActor in
                 RoomMessageToastController.shared.onReply = { [weak self] _ in
                     self?.openCommandBoxAction()
@@ -283,6 +283,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     speakerID: speakerID,
                     speakerName: speakerName,
                     provider: provider,
+                    harness: harness,
+                    model: model,
+                    sessionTitle: sessionTitle,
                     text: text
                 )
             }

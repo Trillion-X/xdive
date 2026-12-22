@@ -5943,23 +5943,16 @@ impl DaemonState {
                         cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
                     }) || peer.harness_kind.eq_ignore_ascii_case("stream");
                     if is_stream {
-                        let notice = if let Some(url) = peer.endpoint_url.as_deref() {
-                            format!("{} heard you, but no live stream server is listening at {} yet.", peer.name, url)
-                        } else {
-                            format!("{} heard you. Start a live voice model or add a key in Settings to hear replies.", peer.name)
-                        };
-                        self.broadcast_ws(&json!({
-                            "type": "room:toast",
-                            "id": format!("stream-status:{}", now_epoch_ms()),
-                            "speaker_id": peer.id,
-                            "speaker_name": peer.name,
-                            "text": notice,
-                            "modality": modality,
-                        }));
+                        // Never broadcast a dead-end "heard you. Start a live voice model or add a key"
+                        // fake-reply toast (L101). Return a structured setup_required receipt instead.
                         receipts.push(json!({
                             "actor_id": peer.id,
-                            "mode": "stream_status",
-                            "reason": "no_live_stream_endpoint",
+                            "mode": "setup_required",
+                            "reason": if peer.endpoint_url.is_some() {
+                                "stream_endpoint_unreachable"
+                            } else {
+                                "no_live_stream_endpoint"
+                            },
                         }));
                         continue;
                     }
