@@ -1425,15 +1425,15 @@ struct PopoverView: View {
                     }
                 }
                 .padding(.horizontal, 6)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
+                .padding(.top, 16)
+                .padding(.bottom, 22)
 
                 if shotStatic {
                     messageList
                         .modifier(
                             ChatStreamScrollFadeModifier(
                                 staticTopProgress: visibleMessages.count > 2 ? 1.0 : 0.0,
-                                staticBottomProgress: 0.0
+                                staticBottomProgress: visibleMessages.count > 2 ? 0.85 : 0.0
                             )
                         )
                     if isCustomHeight {
@@ -1468,11 +1468,14 @@ struct PopoverView: View {
                         }
                         .frame(
                             minHeight: isCustomHeight ? 72 : nil,
-                            idealHeight: isCustomHeight ? nil : min(max(chatThreadHeight, 44), 156),
-                            maxHeight: isCustomHeight ? .infinity : min(max(chatThreadHeight, 44), 156)
+                            idealHeight: isCustomHeight ? nil : min(max(chatThreadHeight, 44), 172),
+                            maxHeight: isCustomHeight ? .infinity : min(max(chatThreadHeight, 44), 172)
                         )
                         .scrollBounceBehavior(.basedOnSize)
                         .modifier(ChatStreamScrollFadeModifier())
+                        .padding(.top, -10)
+                        .padding(.bottom, -14)
+                        .zIndex(0)
 
                         Group {
                             if #available(macOS 15.0, *) {
@@ -1566,6 +1569,7 @@ struct PopoverView: View {
                 waveActive: waveActive,
                 canSend: canSend
             )
+            .zIndex(2)
         }
         .padding(PopoverCoordinatorMetrics.chatBodyInset)
         .frame(maxHeight: isCustomHeight ? .infinity : nil, alignment: .top)
@@ -3339,8 +3343,8 @@ private struct CoordinatorThreadWorkingPill: View {
 /// Metrics & pure scroll-overflow math for the Coordinator chat stream progressive opacity + blur edges.
 /// Mirrors `SettingsTopScrollFadeScrim` (Raycast-grade progressive translucency, never a hard opaque wall).
 enum ChatStreamScrollFadeMetrics {
-    static let topFadeHeight: CGFloat = 28
-    static let bottomFadeHeight: CGFloat = 22
+    static let topFadeHeight: CGFloat = 46
+    static let bottomFadeHeight: CGFloat = 44
     static let fadeStartOverflow: CGFloat = 2
     static let fadeFullOverflow: CGFloat = 24
     static let topBlurMaxOpacity: Double = 0.72
@@ -3379,46 +3383,9 @@ struct ChatStreamScrollEdgeProgress: Equatable, Sendable {
     var bottom: Double = 0
 }
 
-private struct ChatStreamEdgeBlurScrim: View {
-    enum Edge { case top, bottom }
-
-    let edge: Edge
-    let progress: Double
-
-    private var height: CGFloat {
-        edge == .top ? ChatStreamScrollFadeMetrics.topFadeHeight : ChatStreamScrollFadeMetrics.bottomFadeHeight
-    }
-
-    private var maxOpacity: Double {
-        edge == .top ? ChatStreamScrollFadeMetrics.topBlurMaxOpacity : ChatStreamScrollFadeMetrics.bottomBlurMaxOpacity
-    }
-
-    private var alphaMask: LinearGradient {
-        LinearGradient(
-            stops: ChatStreamScrollFadeMetrics.edgeBlurMaskStops.map {
-                Gradient.Stop(color: Color.black.opacity($0.opacity), location: $0.location)
-            },
-            startPoint: edge == .top ? .top : .bottom,
-            endPoint: edge == .top ? .bottom : .top
-        )
-    }
-
-    var body: some View {
-        let clamped = min(1.0, max(0.0, progress))
-        Rectangle()
-            .fill(.ultraThinMaterial)
-            .mask(alphaMask)
-            .frame(maxWidth: .infinity)
-            .frame(height: height)
-            .opacity(clamped * maxOpacity)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-}
-
-/// Applies Raycast-grade progressive opacity fade + subtle `.ultraThinMaterial` blur dissolution
-/// on the top and bottom edges of the Coordinator chat message stream whenever messages overflow,
-/// eliminating hard clipping against the header bar and composer tray.
+/// Applies smooth 6-stop under-glass dissolution to true `0.00` alpha at both the top (`Coordinator`
+/// header) and bottom (composer tray) edges of the Coordinator chat message stream whenever messages
+/// overflow, eliminating any harsh flat horizontal cut line or 100%-opacity container edge.
 struct ChatStreamScrollFadeModifier: ViewModifier {
     var staticTopProgress: Double? = nil
     var staticBottomProgress: Double? = nil
@@ -3479,9 +3446,12 @@ struct ChatStreamScrollFadeModifier: ViewModifier {
                 VStack(spacing: 0) {
                     LinearGradient(
                         stops: [
-                            .init(color: Color.black.opacity(1.0 - 0.94 * top), location: 0.0),
-                            .init(color: Color.black.opacity(1.0 - 0.42 * top), location: 0.45),
-                            .init(color: Color.black, location: 1.0),
+                            .init(color: Color.black.opacity(1.0 - 1.00 * top), location: 0.00),
+                            .init(color: Color.black.opacity(1.0 - 1.00 * top), location: 0.18),
+                            .init(color: Color.black.opacity(1.0 - 0.88 * top), location: 0.38),
+                            .init(color: Color.black.opacity(1.0 - 0.54 * top), location: 0.62),
+                            .init(color: Color.black.opacity(1.0 - 0.18 * top), location: 0.84),
+                            .init(color: Color.black, location: 1.00),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -3492,21 +3462,18 @@ struct ChatStreamScrollFadeModifier: ViewModifier {
 
                     LinearGradient(
                         stops: [
-                            .init(color: Color.black, location: 0.0),
-                            .init(color: Color.black.opacity(1.0 - 0.38 * bottom), location: 0.55),
-                            .init(color: Color.black.opacity(1.0 - 0.90 * bottom), location: 1.0),
+                            .init(color: Color.black, location: 0.00),
+                            .init(color: Color.black.opacity(1.0 - 0.18 * bottom), location: 0.16),
+                            .init(color: Color.black.opacity(1.0 - 0.54 * bottom), location: 0.38),
+                            .init(color: Color.black.opacity(1.0 - 0.88 * bottom), location: 0.62),
+                            .init(color: Color.black.opacity(1.0 - 1.00 * bottom), location: 0.82),
+                            .init(color: Color.black.opacity(1.0 - 1.00 * bottom), location: 1.00),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                     .frame(height: ChatStreamScrollFadeMetrics.bottomFadeHeight)
                 }
-            }
-            .overlay(alignment: .top) {
-                ChatStreamEdgeBlurScrim(edge: .top, progress: top)
-            }
-            .overlay(alignment: .bottom) {
-                ChatStreamEdgeBlurScrim(edge: .bottom, progress: bottom)
             }
     }
 }
