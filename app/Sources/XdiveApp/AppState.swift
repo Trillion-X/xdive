@@ -828,6 +828,9 @@ final class AppState: ObservableObject {
     @Published var peerDispatchReceipt: String? = nil
     private var peerDispatchReceiptResetTask: Task<Void, Never>?
     /// Open-DATA peer catalog fetched from `GET /api/peer-catalog`.
+    /// Persistent open/tab state for the inline Add Peer launcher so clicking away never resets it.
+    @Published var addPeerLauncherOpen: Bool = false
+    @Published var addPeerSelectedTab: String = ""
     @Published var peerCatalog: PeerCatalogPayload? = nil
     /// Multi-room state fetched from `GET /api/rooms`.
     @Published var rooms: [RoomSummary] = []
@@ -2512,13 +2515,18 @@ final class AppState: ObservableObject {
             if !mine && !partial {
                 turnEmittedAssistantOutput = true
                 triggerCoordinatorReplySound(for: text, now: now)
-                let resolvedId = speakerId ?? (ev["actor_id"] as? String) ?? ""
-                let matchedActor = actors.first {
-                    (!resolvedId.isEmpty && $0.id.lowercased() == resolvedId.lowercased())
-                        || (speakerName != nil && $0.name.lowercased() == speakerName!.lowercased())
+                let trimmedReply = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedReply.hasPrefix("Sent to ") {
+                    let resolvedId = speakerId ?? (ev["actor_id"] as? String) ?? ""
+                    let matchedActor = actors.first {
+                        (!resolvedId.isEmpty && $0.id.lowercased() == resolvedId.lowercased())
+                            || (speakerName != nil && $0.name.lowercased() == speakerName!.lowercased())
+                    }
+                    let displayName = matchedActor?.name ?? speakerName ?? "Peer"
+                    let inferredProvider = matchedActor?.provider
+                        ?? ActiveActors.provider(for: ActorSeen(id: resolvedId, name: displayName, voice: nil, working_on: nil, speaking: false, provider: nil))
+                    onPeerMessageToast?(resolvedId, displayName, inferredProvider, trimmedReply)
                 }
-                let displayName = matchedActor?.name ?? speakerName ?? "Peer"
-                onPeerMessageToast?(resolvedId, displayName, matchedActor?.provider, text)
             }
 
         default:

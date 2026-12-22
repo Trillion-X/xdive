@@ -55,7 +55,8 @@ struct EqualPeerPopoverTests {
             cgImage = renderer.cgImage
         }
         let img = try #require(cgImage, "Failed to render \(outURL.lastPathComponent)")
-        #expect(img.width == 720, "expected 360pt @2x = 720px, got \(img.width)")
+        let expectedWidthPx = Int(PopoverView.fixedWidth) * 2
+        #expect(img.width == expectedWidthPx, "expected \(Int(PopoverView.fixedWidth))pt @2x = \(expectedWidthPx)px, got \(img.width)")
         #expect(img.height > 200)
 
         let rep = NSBitmapImageRep(cgImage: img)

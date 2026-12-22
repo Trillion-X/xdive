@@ -129,9 +129,9 @@ enum InlineMentionParser {
 /// Default width 360, user-resizable across `340...640` × `260...840`.
 struct PopoverView: View {
     /// Default horizontal width when no custom user width is saved.
-    static let fixedWidth: CGFloat = 360
-    /// User-resizable width bounds (`340...640`).
-    static let minWidth: CGFloat = 340
+    static let fixedWidth: CGFloat = 416
+    /// User-resizable width bounds (`360...640`).
+    static let minWidth: CGFloat = 360
     static let maxWidth: CGFloat = 640
     /// User-resizable height bounds (`260...840`).
     static let minHeight: CGFloat = 260
@@ -225,6 +225,8 @@ struct PopoverView: View {
     @ViewState private var targetedActorIDs: [String] = []
     @ViewState private var stepsHovered = false
     @ViewState private var showAddPeerLauncher: Bool
+    @ViewState private var showUnifiedInviteCard: Bool = false
+    @ViewState private var inviteDismissTask: Task<Void, Never>? = nil
     @ViewState private var inviteCopied = false
     @ViewState private var inviteHovered = false
     @ViewState private var showDropsInboxPopover = false
@@ -301,7 +303,7 @@ struct PopoverView: View {
         self.onOpenSurfaceViewer = onOpenSurfaceViewer
         _stepsExpanded = ViewState(initialValue: initialStepsExpanded)
         _coordinatorChatExpanded = ViewState(initialValue: initialRoomChatExpanded)
-        _showAddPeerLauncher = ViewState(initialValue: initialAddPeerExpanded)
+        _showAddPeerLauncher = ViewState(initialValue: initialAddPeerExpanded || state.addPeerLauncherOpen)
         _inlineChatDraft = ViewState(initialValue: initialInlineChatDraft)
         _mentionPickerForcedOpen = ViewState(initialValue: initialMentionPickerOpen)
     }
@@ -548,7 +550,7 @@ struct PopoverView: View {
             .padding(.top, activeArrowHeight + 16)
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
-            .frame(width: width)
+            .frame(width: width, alignment: .top)
             .frame(height: (customHeight != nil && coordinatorChatExpanded) ? customHeight : nil, alignment: .top)
         }
 
@@ -558,8 +560,8 @@ struct PopoverView: View {
                     .frame(width: width, height: customHeight, alignment: .top)
             } else {
                 cardBody
-                    .frame(width: width)
-                    .frame(maxHeight: effectiveMaxHeight)
+                    .frame(width: width, alignment: .top)
+                    .frame(maxHeight: effectiveMaxHeight, alignment: .top)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -925,68 +927,57 @@ struct PopoverView: View {
                     }
                 }
 
-            if shotStatic {
-                Button(action: copyInviteAndAttach) {
-                    inviteHeaderLabel
+            Button {
+                withAnimation(Theme.Motion.snappy) {
+                    showUnifiedInviteCard.toggle()
                 }
-                .buttonStyle(TactilePressStyle())
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite someone to your screen")
-            } else {
-                Menu {
-                    Button {
-                        Task { @MainActor in
-                            if !state.surfaceShare.isSharing {
+                if showUnifiedInviteCard && !state.surfaceShare.isSharing {
+                    Task { @MainActor in
+                        _ = await state.surfaceShare.startSharing()
+                    }
+                }
+            } label: {
+                inviteHeaderLabel
+            }
+            .buttonStyle(TactilePressStyle())
+            .fixedSize(horizontal: true, vertical: false)
+            .onHover { hovering in
+                inviteHovered = hovering
+                guard !shotStatic else { return }
+                if hovering {
+                    inviteDismissTask?.cancel()
+                    inviteDismissTask = nil
+                    if !showUnifiedInviteCard {
+                        withAnimation(Theme.Motion.snappy) {
+                            showUnifiedInviteCard = true
+                        }
+                        if !state.surfaceShare.isSharing {
+                            Task { @MainActor in
                                 _ = await state.surfaceShare.startSharing()
                             }
-                            if let link = state.surfaceShare.shareLink, !link.isEmpty {
-                                let pb = NSPasteboard.general
-                                pb.clearContents()
-                                pb.setString(link, forType: .string)
-                                withAnimation(Theme.Motion.snappy) { inviteCopied = true }
-                                Task { @MainActor in
-                                    try? await Task.sleep(for: .milliseconds(1500))
-                                    withAnimation(Theme.Motion.snappy) { inviteCopied = false }
-                                }
-                                showShareQRPopover = true
-                            }
                         }
-                    } label: {
-                        Label("Share screen link & QR (Friend / Phone)", systemImage: "qrcode")
                     }
-
-                    Button {
-                        copyInviteAndAttach()
-                    } label: {
-                        Label("Copy AI invite (T3 / Claude / Codex)", systemImage: "sparkles")
+                } else {
+                    inviteDismissTask?.cancel()
+                    inviteDismissTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(320))
+                        guard !Task.isCancelled, !inviteHovered else { return }
+                        withAnimation(Theme.Motion.snappy) {
+                            showUnifiedInviteCard = false
+                        }
                     }
-                } label: {
-                    inviteHeaderLabel
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize(horizontal: true, vertical: false)
-                .onHover { inviteHovered = $0 }
-                .xdiveTooltip(
-                    "Share screen link or invite an AI",
-                    visibleTriggerLabel: inviteCopied ? "Copied" : "Invite"
-                )
-                .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite someone to your screen")
             }
+            .xdiveTooltip(
+                "Invite anyone to this room",
+                visibleTriggerLabel: inviteCopied ? "Copied" : "Invite"
+            )
+            .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
 
-            HStack(spacing: 1) {
+            HStack(spacing: 4) {
                 if !showProblem {
                     PartyPresencePill(controller: state.partyPresence, compactIconOnly: true)
-                }
-                if state.surfaceShare.isSharing && !state.surfaceShare.isLoopbackRefused {
-                    CompactHeaderIconButton(
-                        icon: "qrcode",
-                        tooltip: "Show QR code to join on phone"
-                    ) {
-                        showShareQRPopover.toggle()
-                    }
-                    .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
-                        ShareQRCodePopoverContent(link: state.surfaceShare.shareLink ?? "")
-                    }
+                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                 }
                 Button {
                     showDropsInboxPopover.toggle()
@@ -996,9 +987,10 @@ struct PopoverView: View {
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "tray")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(state.unreadDropsCount > 0 ? P.canopy : P.ink2)
                             .frame(width: 24, height: 24)
+                            .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                         if state.unreadDropsCount > 0 {
                             Text("\(min(state.unreadDropsCount, 99))")
                                 .font(.system(size: 8.5, weight: .bold))
@@ -1193,22 +1185,116 @@ struct PopoverView: View {
     }
 
     private var inviteHeaderLabel: some View {
-        HStack(spacing: 3.5) {
-            Image(systemName: inviteCopied ? "checkmark" : "plus")
-                .font(.system(size: 9.5, weight: .semibold))
+        HStack(spacing: 4) {
+            Image(systemName: inviteCopied ? "checkmark" : "paperplane")
+                .font(.system(size: 10, weight: .semibold))
             Text(inviteCopied ? "Copied" : "Invite")
                 .font(.system(size: 11, weight: .medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .foregroundStyle(inviteCopied ? P.landed : (inviteHovered ? P.ink : P.ink2))
-        .padding(.horizontal, 7)
+        .foregroundStyle(inviteCopied ? P.landed : (showUnifiedInviteCard || inviteHovered ? P.ink : P.ink2))
+        .padding(.horizontal, 8)
         .frame(height: 24)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                .fill(inviteCopied ? P.landedSoft : (inviteHovered ? P.glassHover : Color.clear))
-        )
+        .glassControlFace(elevated: showUnifiedInviteCard, cornerRadius: Theme.Radius.chip)
         .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var unifiedInviteCard: some View {
+        let liveLink = state.surfaceShare.shareLink ?? ""
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Invite anyone to \(state.activeRoomDisplayName)")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                Spacer(minLength: 4)
+                Button {
+                    withAnimation(Theme.Motion.snappy) {
+                        showUnifiedInviteCard = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(P.ink2)
+                        .frame(width: 20, height: 20)
+                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
+                }
+                .buttonStyle(TactilePressStyle(isIcon: true))
+            }
+
+            HStack(spacing: 8) {
+                if !liveLink.isEmpty {
+                    Text(liveLink)
+                        .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                        .foregroundStyle(P.ink2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text("Starting room link…")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(P.ink3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Button {
+                    let textToCopy = liveLink.isEmpty ? GroupCallInvite.line(port: state.controlSocketPort) : liveLink
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(textToCopy, forType: .string)
+                    withAnimation(Theme.Motion.snappy) { inviteCopied = true }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(1500))
+                        withAnimation(Theme.Motion.snappy) { inviteCopied = false }
+                    }
+                } label: {
+                    Image(systemName: inviteCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(inviteCopied ? P.landed : P.ink)
+                        .frame(width: 26, height: 24)
+                        .background {
+                            TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                        }
+                }
+                .buttonStyle(TactilePressStyle(isIcon: true))
+                .xdiveTooltip("Copy universal room link")
+
+                if !liveLink.isEmpty {
+                    Button {
+                        showShareQRPopover.toggle()
+                    } label: {
+                        Image(systemName: "qrcode")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(P.ink)
+                            .frame(width: 26, height: 24)
+                            .background {
+                                TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                            }
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .xdiveTooltip("Show QR code")
+                    .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
+                        ShareQRCodePopoverContent(link: liveLink)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, lifted: false)
+            )
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
+        .onHover { hovering in
+            inviteHovered = hovering
+            if hovering {
+                inviteDismissTask?.cancel()
+                inviteDismissTask = nil
+            }
+        }
     }
 
     @ViewBuilder
@@ -1281,6 +1367,9 @@ struct PopoverView: View {
             mcpCommand: Self.mcpSetupCommand,
             initialTabKind: initialAddPeerTab,
             initialSelectedItemID: initialSelectedCatalogItemID,
+            onOpenCustomSettings: {
+                openSettings()
+            },
             onSpawn: { req in
                 let spawned = await state.spawnPeer(req)
                 return spawned != nil
@@ -1288,6 +1377,7 @@ struct PopoverView: View {
             onClose: {
                 withAnimation(Theme.Motion.snappy) {
                     showAddPeerLauncher = false
+                    state.addPeerLauncherOpen = false
                 }
             }
         )
@@ -1297,90 +1387,96 @@ struct PopoverView: View {
     @ViewBuilder
     var equalPeerRoomSection: some View {
         let visible = liveAgents.visible
-        if visible.isEmpty {
-            emptyRoomState
-        } else {
-            let avatarKeys = Self.distinctAvatarKeys(for: visible)
-            let pendingActorKeys = Set(state.pendingDecisions.flatMap { decision in
-                [decision.madeBy, decision.workerID]
-                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                    .filter { !$0.isEmpty }
-            })
+        let avatarKeys = Self.distinctAvatarKeys(for: visible)
+        let pendingActorKeys = Set(state.pendingDecisions.flatMap { decision in
+            [decision.madeBy, decision.workerID]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        })
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    roomHeaderTitle
+        VStack(alignment: .leading, spacing: 6) {
+            if showUnifiedInviteCard {
+                unifiedInviteCard
+            }
 
+            HStack(spacing: 6) {
+                roomHeaderTitle
+
+                Button {
+                    withAnimation(Theme.Motion.snappy) {
+                        showAddPeerLauncher.toggle()
+                        state.addPeerLauncherOpen = showAddPeerLauncher
+                    }
+                    if showAddPeerLauncher && state.peerCatalog == nil && state.decisionsTransport == nil && state.peerTransport == nil {
+                        Task { @MainActor in
+                            await state.refreshPeerCatalog()
+                        }
+                    }
+                } label: {
+                    Image(systemName: showAddPeerLauncher ? "xmark" : "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(P.ink)
+                        .frame(width: 22, height: 22)
+                        .glassControlFace(elevated: showAddPeerLauncher, cornerRadius: Theme.Radius.chip)
+                }
+                .buttonStyle(TactilePressStyle(isIcon: true))
+                .accessibilityLabel("Add peer")
+                .xdiveTooltip("Add peer to room")
+
+                Spacer(minLength: 6)
+
+                if !state.coordinatorMessages.isEmpty || coordinatorChatExpanded {
                     Button {
                         withAnimation(Theme.Motion.snappy) {
-                            showAddPeerLauncher.toggle()
-                        }
-                        if showAddPeerLauncher && state.peerCatalog == nil && state.decisionsTransport == nil && state.peerTransport == nil {
-                            Task { @MainActor in
-                                await state.refreshPeerCatalog()
-                            }
+                            coordinatorChatExpanded.toggle()
                         }
                     } label: {
-                        Image(systemName: showAddPeerLauncher ? "xmark" : "plus")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(showAddPeerLauncher ? P.canopy : P.ink2)
-                            .frame(width: 20, height: 20)
-                            .glassControlFace(elevated: showAddPeerLauncher, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle(isIcon: true))
-                    .accessibilityLabel("Add peer")
-                    .xdiveTooltip("Add peer to room")
-
-                    Spacer(minLength: 6)
-
-                    if !state.coordinatorMessages.isEmpty || coordinatorChatExpanded {
-                        Button {
-                            withAnimation(Theme.Motion.snappy) {
-                                coordinatorChatExpanded.toggle()
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            if !state.coordinatorMessages.isEmpty {
+                                Text("\(min(state.coordinatorMessages.count, 99))")
+                                    .font(.system(size: 10, weight: .semibold))
                             }
-                        } label: {
-                            HStack(spacing: 3.5) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                if !state.coordinatorMessages.isEmpty {
-                                    Text("\(min(state.coordinatorMessages.count, 99))")
-                                        .font(.system(size: 10, weight: .semibold))
-                                }
-                            }
-                            .foregroundStyle(coordinatorChatExpanded ? P.canopy : P.ink2)
-                            .padding(.horizontal, 6)
-                            .frame(height: 20)
-                            .glassControlFace(elevated: coordinatorChatExpanded, cornerRadius: Theme.Radius.chip)
                         }
-                        .buttonStyle(TactilePressStyle())
-                        .accessibilityLabel(coordinatorChatExpanded ? "Hide room messages" : "Show room messages")
-                        .xdiveTooltip("Room messages")
+                        .foregroundStyle(coordinatorChatExpanded ? P.ink : P.ink2)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .glassControlFace(elevated: coordinatorChatExpanded, cornerRadius: Theme.Radius.chip)
                     }
+                    .buttonStyle(TactilePressStyle())
+                    .accessibilityLabel(coordinatorChatExpanded ? "Hide room messages" : "Show room messages")
+                    .xdiveTooltip("Room messages")
+                }
 
+                if !visible.isEmpty {
                     Button {
                         clearTargets()
                     } label: {
                         Text(targetedActorIDs.isEmpty ? "All" : "All (\(targetedActorIDs.count) picked)")
                             .font(.system(size: 10.5, weight: targetedActorIDs.isEmpty ? .semibold : .medium))
-                            .foregroundStyle(targetedActorIDs.isEmpty ? P.ink : P.canopy)
-                            .padding(.horizontal, 7)
-                            .frame(height: 20)
+                            .foregroundStyle(P.ink)
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
                             .glassControlFace(elevated: targetedActorIDs.isEmpty, cornerRadius: Theme.Radius.chip)
                     }
                     .buttonStyle(TactilePressStyle())
                     .accessibilityLabel("Target all peers in room")
                 }
-                .padding(.horizontal, 2)
+            }
+            .padding(.horizontal, 2)
 
-                if showAddPeerLauncher {
-                    addPeerLauncherPanel
-                }
+            if showAddPeerLauncher {
+                addPeerLauncherPanel
+            }
 
-                if coordinatorChatExpanded {
-                    roomMessagesFeedSection
-                }
+            if coordinatorChatExpanded {
+                roomMessagesFeedSection
+            }
 
-                if visible.count <= 4 && !hasActivity {
+            if visible.isEmpty {
+                EmptyView()
+            } else if visible.count <= 4 && !hasActivity {
                     VStack(spacing: 0) {
                         ForEach(Array(visible.enumerated()), id: \.element.id) { index, actor in
                             let isTargeted = targetedActorIDs.contains(actor.id)
@@ -1449,13 +1545,13 @@ struct PopoverView: View {
                     )
                 }
 
-                if isLiveOn && !hasStreamingVoicePeer {
+                if isLiveOn && !hasStreamingVoicePeer && !visible.isEmpty {
                     HStack(spacing: 5) {
                         Circle()
                             .fill(P.canopy.opacity(0.75))
                             .frame(width: 5, height: 5)
                             .accessibilityHidden(true)
-                        Text("Listening for peers · Click + to add a live voice AI")
+                        Text("Listening · Click + to add a live voice peer")
                             .font(.system(size: 10.5, weight: .regular))
                             .foregroundStyle(P.ink3)
                             .lineLimit(1)
@@ -1465,7 +1561,6 @@ struct PopoverView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Peers in room")
-        }
     }
 
     private var hasStreamingVoicePeer: Bool {
@@ -1483,73 +1578,6 @@ struct PopoverView: View {
                 return m.contains("audio") || m.contains("voice") || m.contains("stream") || m.contains("duplex") || m.contains("realtime")
             }
         }
-    }
-
-    private var emptyRoomState: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Invite a friend or connect any AI")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(P.ink)
-                .frame(maxWidth: .infinity, alignment: .center)
-
-            HStack(spacing: 8) {
-                Button(action: copyInviteAndAttach) {
-                    HStack(spacing: 5) {
-                        Image(systemName: inviteCopied ? "checkmark" : "link")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(inviteCopied ? "Copied link" : "Copy invite link")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(inviteCopied ? P.landed : P.buttonPrimaryText)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 30)
-                    .background {
-                        if inviteCopied {
-                            RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
-                                .fill(P.landedSoft)
-                        } else {
-                            TactileButtonFace(primary: true, pressed: false, cornerRadius: PopoverRoomMetrics.decisionButtonRadius)
-                        }
-                    }
-                }
-                .buttonStyle(TactilePressStyle())
-                .accessibilityLabel("Copy invite link")
-
-                Button {
-                    withAnimation(Theme.Motion.snappy) {
-                        showAddPeerLauncher.toggle()
-                    }
-                    if showAddPeerLauncher && state.peerCatalog == nil && state.decisionsTransport == nil && state.peerTransport == nil {
-                        Task { @MainActor in
-                            await state.refreshPeerCatalog()
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: showAddPeerLauncher ? "xmark.circle" : "plus.circle")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("Connect an AI")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(showAddPeerLauncher ? P.canopy : P.ink)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 30)
-                    .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.decisionButtonRadius)
-                }
-                .buttonStyle(TactilePressStyle())
-                .accessibilityLabel("Connect an AI")
-            }
-
-            if showAddPeerLauncher {
-                addPeerLauncherPanel
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .glassControlFace(elevated: false, cornerRadius: PopoverRoomMetrics.cardRadius)
     }
 
     private func equalPeerRow(
@@ -3181,15 +3209,15 @@ private struct CompactHeaderIconButton: View {
                             : (destructive && hovered ? P.cutaway : (hovered ? P.ink : P.ink2)))
                 )
                 .frame(width: 24, height: 24)
-                .background(
+                .glassControlFace(elevated: isActive || hovered, cornerRadius: Theme.Radius.chip)
+                .overlay(
                     RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
                         .fill(
                             mutedAlert
-                                ? P.cutaway.opacity(hovered ? 0.18 : 0.11)
-                                : (isActive
-                                    ? P.canopy.opacity(hovered ? 0.18 : 0.12)
-                                    : (hovered ? (destructive ? P.cutaway.opacity(0.12) : P.glassHover) : Color.clear))
+                                ? P.cutaway.opacity(hovered ? 0.18 : 0.12)
+                                : (destructive && hovered ? P.cutaway.opacity(0.14) : Color.clear)
                         )
+                        .allowsHitTesting(false)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
         }
@@ -3818,15 +3846,27 @@ private struct VoiceWavelengthEmanationStrip: View {
     let text: String
     let reduceMotion: Bool
 
+    /// Rolling 2-line tail so live dictation shows every newest word without ever
+    /// expanding/contracting or bobbing the menu-bar popover height.
+    private var rollingTailText: String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 108 else { return trimmed }
+        let tail = trimmed.suffix(108)
+        if let firstSpace = tail.firstIndex(of: " ") {
+            return "…" + String(tail[tail.index(after: firstSpace)...])
+        }
+        return "…" + String(tail)
+    }
+
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Image(systemName: "waveform")
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(P.canopy.opacity(0.85))
                 .accessibilityHidden(true)
 
             FluidBlurStreamingText(
-                text: text,
+                text: rollingTailText,
                 isStreaming: true,
                 fontSize: 11.5,
                 weight: .medium,
@@ -3834,10 +3874,12 @@ private struct VoiceWavelengthEmanationStrip: View {
                 reduceMotion: reduceMotion,
                 emanation: true
             )
+            .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.vertical, 6)
+        .frame(height: 40, alignment: .center)
         .background(
             BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.composerTrayRadius, lifted: false)
         )

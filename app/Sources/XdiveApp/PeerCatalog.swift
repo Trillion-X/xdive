@@ -649,7 +649,7 @@ extension AppState {
     }
 }
 
-// MARK: - 100% Open-DATA Inline `+ Add Peer` Launcher
+// MARK: - 100% Open-DATA Inline `+ Add Peer` Launcher (Zero Dumb Inputs, Zero Borders)
 
 struct AddPeerLauncherView: View {
     let catalog: PeerCatalogPayload?
@@ -657,48 +657,29 @@ struct AddPeerLauncherView: View {
     let mcpCommand: String
     var initialTabKind: String? = nil
     var initialSelectedItemID: String? = nil
+    var onOpenCustomSettings: (() -> Void)? = nil
     let onSpawn: (PeerSpawnRequest) async -> Bool
     let onClose: () -> Void
 
     @State private var selectedTabKind: String = ""
     @State private var selectedItemID: String? = nil
-    @State private var modelOverride: String = ""
-    @State private var roleTag: String = ""
-    @State private var customHarnessKind: String = ""
-    @State private var customModalities: String = ""
-    @State private var customOperatedTargets: String = ""
-    @State private var customDialect: String = ""
-    @State private var customEndpoint: String = ""
-    @State private var customModel: String = ""
-    @State private var customName: String = ""
     @State private var isSubmitting: Bool = false
-    @State private var snippetCopied: Bool = false
-    @State private var showUnavailableOptions: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.popoverShotStatic) private var shotStatic
-
-    private static let customTabKind = "__custom__"
 
     private var groups: [PeerCatalogGroup] {
         catalog?.groups ?? []
     }
 
-    private var allowsCustom: Bool {
-        catalog?.allowCustom ?? true
-    }
-
     private var effectiveTabKind: String {
-        if !selectedTabKind.isEmpty {
-            if selectedTabKind == Self.customTabKind && allowsCustom { return selectedTabKind }
-            if groups.contains(where: { $0.kind == selectedTabKind }) { return selectedTabKind }
+        if !selectedTabKind.isEmpty, groups.contains(where: { $0.kind == selectedTabKind }) {
+            return selectedTabKind
         }
-        if let initTab = initialTabKind, !initTab.isEmpty {
-            if initTab == Self.customTabKind && allowsCustom { return initTab }
-            if groups.contains(where: { $0.kind == initTab }) { return initTab }
+        if let initTab = initialTabKind, !initTab.isEmpty, groups.contains(where: { $0.kind == initTab }) {
+            return initTab
         }
-        if let first = groups.first { return first.kind }
-        return allowsCustom ? Self.customTabKind : ""
+        return groups.first?.kind ?? ""
     }
 
     private var activeGroup: PeerCatalogGroup? {
@@ -720,6 +701,7 @@ struct AddPeerLauncherView: View {
         mcpCommand: String,
         initialTabKind: String? = nil,
         initialSelectedItemID: String? = nil,
+        onOpenCustomSettings: (() -> Void)? = nil,
         onSpawn: @escaping (PeerSpawnRequest) async -> Bool,
         onClose: @escaping () -> Void
     ) {
@@ -728,6 +710,7 @@ struct AddPeerLauncherView: View {
         self.mcpCommand = mcpCommand
         self.initialTabKind = initialTabKind
         self.initialSelectedItemID = initialSelectedItemID
+        self.onOpenCustomSettings = onOpenCustomSettings
         self.onSpawn = onSpawn
         self.onClose = onClose
         _selectedTabKind = State(initialValue: initialTabKind ?? "")
@@ -736,25 +719,40 @@ struct AddPeerLauncherView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Header
             HStack(spacing: 6) {
-                Text("Add peer to \(activeRoomName)")
+                Text("Add to \(activeRoomName)")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(P.ink)
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                if let onOpenCustomSettings {
+                    Button(action: onOpenCustomSettings) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 9.5, weight: .medium))
+                            Text("Custom")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundStyle(P.ink2)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .xdiveTooltip("Configure custom adapters in Settings")
+                }
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(P.ink3)
-                        .frame(width: 20, height: 20)
+                        .foregroundStyle(P.ink2)
+                        .frame(width: 22, height: 22)
                         .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                 }
                 .buttonStyle(TactilePressStyle(isIcon: true))
                 .accessibilityLabel("Close add peer launcher")
             }
 
-            // Dynamic open-DATA tab pills + optional Custom tab
+            // Dynamic open-DATA borderless tactile tab pills
             if shotStatic {
                 tabPillsRow
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -765,54 +763,14 @@ struct AddPeerLauncherView: View {
                 }
             }
 
-            if effectiveTabKind == Self.customTabKind {
-                customEndpointForm
-            } else if let group = activeGroup {
+            if let group = activeGroup {
                 catalogGroupSection(group)
             } else {
-                Text("No adapters reported yet. Use Custom or attach over stdio below.")
+                Text("Loading peers…")
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(P.ink3)
                     .padding(.vertical, 4)
             }
-
-            // External stdio attach snippet (always available)
-            HStack(spacing: 6) {
-                Text(mcpCommand)
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(P.ink2)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Button {
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(mcpCommand, forType: .string)
-                    withAnimation(Theme.Motion.snappy) {
-                        snippetCopied = true
-                    }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(1500))
-                        withAnimation(Theme.Motion.snappy) {
-                            snippetCopied = false
-                        }
-                    }
-                } label: {
-                    Text(snippetCopied ? "Copied" : "Copy")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(snippetCopied ? P.landed : P.ink2)
-                        .padding(.horizontal, 7)
-                        .frame(height: 20)
-                        .glassControlFace(elevated: true, cornerRadius: Theme.Radius.chip)
-                }
-                .buttonStyle(TactilePressStyle())
-                .accessibilityLabel("Copy MCP setup command")
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, lifted: false)
-            )
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -834,6 +792,7 @@ struct AddPeerLauncherView: View {
                 || tail.contains("—")
                 || tail.contains("Full-Duplex")
                 || tail.contains("MoE ")
+                || tail.contains("Parakeet +")
             if hasNoise {
                 text = String(text[..<range.lowerBound])
             }
@@ -844,201 +803,92 @@ struct AddPeerLauncherView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func rowStatusTag(for item: PeerCatalogItem) -> String {
-        if item.installed {
-            return "Ready"
-        }
-        if item.billingTier == "paid" {
-            return "Key needed"
-        }
-        return "Not set up"
-    }
-
     @ViewBuilder
     private func catalogItemRow(_ item: PeerCatalogItem, isSelected: Bool) -> some View {
         let displayName = Self.cleanDisplayName(item.name)
-        let statusTag = Self.rowStatusTag(for: item)
         Button {
             withAnimation(Theme.Motion.snappy) {
                 selectedItemID = item.id
-                modelOverride = ""
             }
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Circle()
-                    .fill(item.installed ? P.landed : P.ink3.opacity(0.38))
+                    .fill(item.installed ? P.landed : P.ink3.opacity(0.32))
                     .frame(width: 6, height: 6)
                     .accessibilityHidden(true)
 
                 Text(displayName.isEmpty ? item.name : displayName)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(item.installed ? P.ink : P.ink2)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 Spacer(minLength: 6)
 
-                Text(statusTag)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(item.installed ? P.landed : P.ink3)
-                    .lineLimit(1)
-
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(P.canopy)
+                if !item.installed {
+                    Text(item.billingTier == "paid" ? "Key" : "Setup")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(P.ink3)
+                        .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
             .background(
                 RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
-                    .fill(isSelected ? P.canopy.opacity(colorScheme == .dark ? 0.16 : 0.10) : Color.clear)
+                    .fill(isSelected ? P.glassHover : Color.clear)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(displayName.isEmpty ? item.name : displayName), \(statusTag)")
+        .accessibilityLabel(displayName.isEmpty ? item.name : displayName)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
     private func catalogGroupSection(_ group: PeerCatalogGroup) -> some View {
         let activeItem = selectedItem
-        let readyItems = group.items.filter(\.installed)
-        let moreItems = group.items.filter { !$0.installed }
-        let showingMore = showUnavailableOptions || readyItems.isEmpty
-            || moreItems.contains(where: { $0.id == activeItem?.id })
         let listContent = VStack(spacing: 2) {
-            ForEach(readyItems) { item in
+            ForEach(group.items) { item in
                 catalogItemRow(item, isSelected: activeItem?.id == item.id)
-            }
-            if !moreItems.isEmpty {
-                if !readyItems.isEmpty {
-                    Button {
-                        withAnimation(Theme.Motion.snappy) {
-                            showUnavailableOptions.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: showingMore ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 8.5, weight: .semibold))
-                            Text(showingMore ? "Hide unconfigured (\(moreItems.count))" : "More options (\(moreItems.count))")
-                                .font(.system(size: 10, weight: .medium))
-                            Spacer(minLength: 4)
-                        }
-                        .foregroundStyle(P.ink3)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                if showingMore {
-                    ForEach(moreItems) { item in
-                        catalogItemRow(item, isSelected: activeItem?.id == item.id)
-                    }
-                }
             }
         }
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if shotStatic {
                 listContent
-                    .frame(maxHeight: 192, alignment: .top)
+                    .frame(maxHeight: 196, alignment: .top)
                     .clipped()
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
                     listContent
                 }
-                .frame(maxHeight: 192)
+                .frame(maxHeight: 196)
             }
 
             if let item = activeItem {
-                VStack(spacing: 5) {
-                    HStack(spacing: 6) {
-                        compactField(
-                            title: "Model",
-                            placeholder: item.defaultModel ?? "Model (optional)",
-                            text: $modelOverride
-                        )
-                        compactField(
-                            title: "Role",
-                            placeholder: "Role (optional)",
-                            text: $roleTag
-                        )
+                Button {
+                    submitCatalogItem(item)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(isSubmitting ? "Adding…" : "Add to room")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
                     }
-
-                    Button {
-                        submitCatalogItem(item)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(isSubmitting ? "Adding…" : "Add to room")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(P.buttonPrimaryText)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 28)
-                        .background {
-                            TactileButtonFace(primary: true, pressed: false, cornerRadius: PopoverRoomMetrics.decisionButtonRadius)
-                        }
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .disabled(isSubmitting)
-                    .accessibilityLabel("Add \(item.name) to room")
-                }
-            }
-        }
-    }
-
-    private var customEndpointForm: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                compactField(title: "Name", placeholder: "Peer name", text: $customName)
-                compactField(title: "Harness kind", placeholder: "harness_kind", text: $customHarnessKind)
-            }
-            HStack(spacing: 6) {
-                compactField(title: "Modalities", placeholder: "modality (comma-sep)", text: $customModalities)
-                compactField(title: "Operated targets", placeholder: "operated_target (comma-sep)", text: $customOperatedTargets)
-            }
-            HStack(spacing: 6) {
-                compactField(title: "Dialect", placeholder: "protocol_dialect", text: $customDialect)
-                compactField(title: "Model", placeholder: "model", text: $customModel)
-            }
-            compactField(title: "Endpoint URL", placeholder: "endpoint_url (e.g. wss:// or http://)", text: $customEndpoint)
-            compactField(title: "Role", placeholder: "Role (optional)", text: $roleTag)
-
-            let canSubmit = !customHarnessKind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !isSubmitting
-            Button {
-                submitCustomPeer()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(isSubmitting ? "Adding…" : "Add to room")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(canSubmit ? P.buttonPrimaryText : P.ink3)
-                .frame(maxWidth: .infinity)
-                .frame(height: 28)
-                .background {
-                    if canSubmit {
+                    .foregroundStyle(P.buttonPrimaryText)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 29)
+                    .background {
                         TactileButtonFace(primary: true, pressed: false, cornerRadius: PopoverRoomMetrics.decisionButtonRadius)
-                    } else {
-                        RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
-                            .fill(P.hairline)
                     }
                 }
+                .buttonStyle(TactilePressStyle())
+                .disabled(isSubmitting)
+                .accessibilityLabel("Add \(item.name) to room")
             }
-            .buttonStyle(TactilePressStyle())
-            .disabled(!canSubmit)
-            .accessibilityLabel("Add custom peer to room")
         }
     }
 
@@ -1050,147 +900,46 @@ struct AddPeerLauncherView: View {
                     withAnimation(Theme.Motion.snappy) {
                         selectedTabKind = group.kind
                         selectedItemID = group.items.first?.id
-                        modelOverride = ""
-                        showUnavailableOptions = false
                     }
                 } label: {
                     Text(group.label)
-                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? P.buttonPrimaryText : P.ink2)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? P.ink : P.ink2)
                         .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
+                        .padding(.horizontal, 10)
+                        .frame(height: 24)
                         .background {
-                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                .fill(isSelected ? P.canopy : P.glassWell)
+                            if isSelected {
+                                TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                            } else {
+                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                                    .fill(Color.clear)
+                            }
                         }
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                .strokeBorder(isSelected ? P.canopy.opacity(0.6) : P.hairline, lineWidth: 0.75)
-                        )
                 }
                 .buttonStyle(TactilePressStyle())
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
-
-            if allowsCustom {
-                let isCustom = effectiveTabKind == Self.customTabKind
-                Button {
-                    withAnimation(Theme.Motion.snappy) {
-                        selectedTabKind = Self.customTabKind
-                    }
-                } label: {
-                    Text("Custom")
-                        .font(.system(size: 10.5, weight: isCustom ? .semibold : .medium))
-                        .foregroundStyle(isCustom ? P.buttonPrimaryText : P.ink2)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background {
-                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                .fill(isCustom ? P.canopy : P.glassWell)
-                        }
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                .strokeBorder(isCustom ? P.canopy.opacity(0.6) : P.hairline, lineWidth: 0.75)
-                        )
-                }
-                .buttonStyle(TactilePressStyle())
-                .accessibilityAddTraits(isCustom ? .isSelected : [])
-            }
         }
-    }
-
-    private func compactField(title: String, placeholder: String, text: Binding<String>) -> some View {
-        Group {
-            if shotStatic {
-                let isEmpty = text.wrappedValue.isEmpty
-                Text(isEmpty ? placeholder : text.wrappedValue)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(isEmpty ? P.ink3 : P.ink)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                TextField(placeholder, text: text)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(P.ink)
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 26)
-        .background(
-            BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, lifted: false)
-        )
-        .accessibilityLabel(title)
-    }
-
-    private static func splitOpenTokens(_ raw: String) -> [String]? {
-        let items = raw
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return items.isEmpty ? nil : items
     }
 
     private func submitCatalogItem(_ item: PeerCatalogItem) {
         guard !isSubmitting else { return }
-        let chosenModel = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        let chosenRole = roleTag.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = PeerSpawnRequest(
-            name: item.name,
+            name: Self.cleanDisplayName(item.name),
             harnessKind: item.harnessKind,
             modalities: item.modalities,
             operatedTargets: item.operatedTargets,
             adapterID: item.id,
-            model: chosenModel.isEmpty ? item.defaultModel : chosenModel,
+            model: item.defaultModel,
             endpointURL: item.endpointURL,
-            protocolDialect: item.protocolDialect,
-            ephemeralRole: chosenRole.isEmpty ? nil : chosenRole
+            protocolDialect: item.protocolDialect
         )
         isSubmitting = true
         Task { @MainActor in
             let ok = await onSpawn(req)
             isSubmitting = false
             if ok {
-                modelOverride = ""
-                roleTag = ""
-                onClose()
-            }
-        }
-    }
-
-    private func submitCustomPeer() {
-        let kind = customHarnessKind.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !kind.isEmpty, !isSubmitting else { return }
-        let trimmedName = customName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedDialect = customDialect.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedEndpoint = customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedModel = customModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedRole = roleTag.trimmingCharacters(in: .whitespacesAndNewlines)
-        let req = PeerSpawnRequest(
-            name: trimmedName.isEmpty ? nil : trimmedName,
-            harnessKind: kind,
-            modalities: Self.splitOpenTokens(customModalities),
-            operatedTargets: Self.splitOpenTokens(customOperatedTargets),
-            model: trimmedModel.isEmpty ? nil : trimmedModel,
-            endpointURL: trimmedEndpoint.isEmpty ? nil : trimmedEndpoint,
-            protocolDialect: trimmedDialect.isEmpty ? nil : trimmedDialect,
-            ephemeralRole: trimmedRole.isEmpty ? nil : trimmedRole
-        )
-        isSubmitting = true
-        Task { @MainActor in
-            let ok = await onSpawn(req)
-            isSubmitting = false
-            if ok {
-                customName = ""
-                customHarnessKind = ""
-                customModalities = ""
-                customOperatedTargets = ""
-                customDialect = ""
-                customEndpoint = ""
-                customModel = ""
-                roleTag = ""
                 onClose()
             }
         }

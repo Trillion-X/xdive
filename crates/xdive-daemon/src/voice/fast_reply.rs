@@ -731,8 +731,11 @@ impl FastReplyClient {
 
         let cancelled = cancel_flag.load(Ordering::Acquire);
         if decision.fast_spoke && !actors_woken.is_empty() && !cancelled {
-            let names = actors_woken.join(", ");
-            let ack = format!("Sent to {names}");
+            let ack = if actors_woken.len() == 1 {
+                "Sent to 1 peer".to_string()
+            } else {
+                format!("Sent to {} peers", actors_woken.len())
+            };
             on_clause(&ack);
             FastReplyOutcome {
                 reply_text: ack.clone(),

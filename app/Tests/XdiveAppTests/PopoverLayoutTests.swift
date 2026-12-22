@@ -31,8 +31,8 @@ import XdiveCore
     let compactLimit = min(screenLimit, PopoverView.maxCompactHeight)
     let host = PopoverView(state: state, maximumHeight: screenLimit, initialStepsExpanded: true).makeController()
     // AppKit places the popover from this size, before the first window layout.
-    #expect(host.preferredContentSize.width == 360)
-    #expect(host.view.frame.width == 360)
+    #expect(host.preferredContentSize.width == PopoverView.fixedWidth)
+    #expect(host.view.frame.width == PopoverView.fixedWidth)
     let window = NSWindow(contentViewController: host)
     defer { window.orderOut(nil) }
 
@@ -48,7 +48,7 @@ import XdiveCore
         for _ in 0..<120 {
             host.view.layoutSubtreeIfNeeded()
             let size = host.sizeThatFits(in: CGSize(width: 360, height: screenLimit))
-            if size.width == 360, size.height > 120, size.height <= expectedMax {
+            if size.width == PopoverView.fixedWidth, size.height > 120, size.height <= expectedMax {
                 return size
             }
             try await Task.sleep(for: .milliseconds(10))
@@ -73,7 +73,7 @@ import XdiveCore
     }
 
     let idle = try await settleCompact(expectedMax: 260)
-    #expect(idle.width == 360 && idle.height <= 260)
+    #expect(idle.width == PopoverView.fixedWidth && idle.height <= 260)
 
     // 30 dead historical transcripts must NEVER inflate the popover.
     state.actors = (1...30).map { i in
@@ -141,8 +141,8 @@ import XdiveCore
     let expandedHost = PopoverView(state: state, initialStepsExpanded: true).makeController()
     let collapsedSize = collapsedHost.preferredContentSize
     let expandedSize = expandedHost.preferredContentSize
-    #expect(collapsedSize.width == 360)
-    #expect(expandedSize.width == 360)
+    #expect(collapsedSize.width == PopoverView.fixedWidth)
+    #expect(expandedSize.width == PopoverView.fixedWidth)
     #expect(collapsedSize.height <= 360, "default popover with collapsed steps must stay airy and compact (\(collapsedSize.height) pt)")
     #expect(expandedSize.height > collapsedSize.height + 100, "expanding the 5-step trace should reveal all step rows (\(expandedSize.height) vs \(collapsedSize.height))")
 }
@@ -307,7 +307,7 @@ private final class StubLoginItemService: LoginItemService {
 
     // Popover renders cleanly with the primary Allow + Stop CTA inside the card.
     let host = PopoverView(state: state, maximumHeight: 937).makeController()
-    #expect(host.preferredContentSize.width == 360)
+    #expect(host.preferredContentSize.width == PopoverView.fixedWidth)
     #expect(host.preferredContentSize.height <= PopoverView.maxCompactHeight)
 
     // Clicking Allow advances the waiting step and invokes the callback.
@@ -560,7 +560,8 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
             rendered = renderer.cgImage
         }
         let image = try #require(rendered, "PopoverView failed to render in \(scheme) mode")
-        #expect(image.width == 720, "expected 360pt @2x = 720px, got \(image.width)")
+        let expectedPx = Int(PopoverView.fixedWidth) * 2
+        #expect(image.width == expectedPx, "expected \(Int(PopoverView.fixedWidth))pt @2x = \(expectedPx)px, got \(image.width)")
         #expect(image.height > 280, "expected full popover height @2x, got \(image.height)")
 
         // Sample alpha at the triangle tip center (x = 180pt -> 360px, y = 4pt -> 8px) vs
@@ -944,7 +945,8 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
         let renderer = ImageRenderer(content: host)
         renderer.scale = 2
         let cg = try #require(renderer.cgImage, "PopoverView failed to render (expanded=\(expanded))")
-        #expect(cg.width == 720, "long working step must never push popover beyond 360pt: \(cg.width / 2)")
+        let expectedPx = Int(PopoverView.fixedWidth) * 2
+        #expect(cg.width == expectedPx, "long working step must never push popover beyond \(Int(PopoverView.fixedWidth))pt: \(cg.width / 2)")
         #expect(cg.height >= 200)
     }
 

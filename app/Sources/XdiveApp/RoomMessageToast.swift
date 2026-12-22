@@ -3,8 +3,8 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
-/// Lightweight, immediately clickable top-right Liquid Glass notification toast for live room peer messages.
-/// Never click-through (`ignoresMouseEvents = false`) so the user can click Reply or Dismiss without `⌘⇧D`.
+/// Lightweight, borderless, immediately clickable top-right Liquid Glass notification toast
+/// with canonical `[Avatar]⫘[Provider Logo]`, tactile white buttons, and smooth slide/fade motion.
 struct RoomToastMessage: Equatable, Identifiable {
     let id: String
     let speakerID: String
@@ -17,6 +17,7 @@ struct RoomToastMessage: Equatable, Identifiable {
 @MainActor
 final class RoomMessageToastModel: ObservableObject {
     @Published var current: RoomToastMessage?
+    @Published var isPresented: Bool = false
     @Published var isHovered: Bool = false
 }
 
@@ -32,6 +33,7 @@ final class RoomMessageToastController {
     private let model = RoomMessageToastModel()
     private var panel: RoomMessageToastPanel?
     private var dismissTask: Task<Void, Never>?
+    private var hideOrderOutTask: Task<Void, Never>?
     var onReply: ((RoomToastMessage) -> Void)?
 
     private init() {}
@@ -45,6 +47,8 @@ final class RoomMessageToastController {
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // Never pop a toast for internal routing receipts or raw transport IDs.
+        if trimmed.hasPrefix("Sent to ") { return }
         let cleanName = ActiveActors.shortName(for: speakerName)
         let msg = RoomToastMessage(
             id: id.isEmpty ? UUID().uuidString : id,
@@ -54,22 +58,35 @@ final class RoomMessageToastController {
             text: trimmed,
             timestamp: Date()
         )
+        hideOrderOutTask?.cancel()
+        hideOrderOutTask = nil
         model.current = msg
         presentPanel()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            model.isPresented = true
+        }
         scheduleDismiss()
     }
 
     func dismiss() {
         dismissTask?.cancel()
         dismissTask = nil
-        model.current = nil
-        panel?.orderOut(nil)
+        withAnimation(.easeInOut(duration: 0.22)) {
+            model.isPresented = false
+        }
+        hideOrderOutTask?.cancel()
+        hideOrderOutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(240))
+            guard let self, !Task.isCancelled, !self.model.isPresented else { return }
+            self.model.current = nil
+            self.panel?.orderOut(nil)
+        }
     }
 
     private func scheduleDismiss() {
         dismissTask?.cancel()
         dismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: .seconds(12))
             guard let self, !Task.isCancelled else { return }
             if self.model.isHovered {
                 self.scheduleDismiss()
@@ -82,9 +99,9 @@ final class RoomMessageToastController {
     private func presentPanel() {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width: CGFloat = 332
-        let height: CGFloat = 112
-        let margin: CGFloat = 16
+        let width: CGFloat = 368
+        let height: CGFloat = 128
+        let margin: CGFloat = 14
         let origin = CGPoint(
             x: visible.maxX - width - margin,
             y: visible.maxY - height - margin
@@ -100,7 +117,7 @@ final class RoomMessageToastController {
             )
             p.isOpaque = false
             p.backgroundColor = .clear
-            p.hasShadow = true
+            p.hasShadow = false
             p.level = .floating
             p.ignoresMouseEvents = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
@@ -142,69 +159,80 @@ private struct RoomMessageToastView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        if let msg = model.current {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 8) {
-                    LivingActorAvatar(
-                        actorId: msg.speakerID.isEmpty ? msg.speakerName : msg.speakerID,
-                        size: 22,
-                        speaking: true,
-                        showCornerBadge: false
-                    )
+        ZStack(alignment: .topTrailing) {
+            if let msg = model.current {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        ActorIdentityStack(
+                            actorId: msg.speakerID.isEmpty ? msg.speakerName : msg.speakerID,
+                            size: 24,
+                            status: .speaking,
+                            provider: msg.provider
+                        )
 
-                    Text(msg.speakerName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(P.ink)
-                        .lineLimit(1)
+                        Text(msg.speakerName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(P.ink)
+                            .lineLimit(1)
 
-                    Spacer(minLength: 4)
+                        Spacer(minLength: 4)
 
-                    Button {
-                        onReply(msg)
-                    } label: {
-                        Text("Reply")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(P.canopy)
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .glassControlFace(elevated: true, cornerRadius: Theme.Radius.chip)
+                        Button {
+                            onReply(msg)
+                        } label: {
+                            Text("Reply")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(P.ink)
+                                .padding(.horizontal, 10)
+                                .frame(height: 24)
+                                .background {
+                                    TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                                }
+                        }
+                        .buttonStyle(TactilePressStyle())
+
+                        Button(action: onDismiss) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(P.ink2)
+                                .frame(width: 24, height: 24)
+                                .background {
+                                    TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                                }
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .accessibilityLabel("Dismiss message")
                     }
-                    .buttonStyle(TactilePressStyle())
 
-                    Button(action: onDismiss) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(P.ink3)
-                            .frame(width: 22, height: 22)
-                            .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle(isIcon: true))
-                    .accessibilityLabel("Dismiss message")
+                    Text(msg.text)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(P.ink2)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-
-                Text(msg.text)
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(P.ink2)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(colorScheme == .dark ? Color.black.opacity(0.46) : Color.white.opacity(0.72))
+                        )
+                        .shadow(
+                            color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.16),
+                            radius: 16,
+                            x: 0,
+                            y: 8
+                        )
+                }
+                .onHover(perform: onHoverChanged)
+                .offset(x: model.isPresented ? 0 : 28)
+                .opacity(model.isPresented ? 1 : 0)
+                .padding(10)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(colorScheme == .dark ? Color.black.opacity(0.45) : Color.white.opacity(0.65))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(P.hairline, lineWidth: 1)
-                    )
-            }
-            .onHover(perform: onHoverChanged)
-            .padding(4)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
     }
 }
