@@ -228,7 +228,9 @@ fn reason_phrase(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        410 => "Gone",
         413 => "Payload Too Large",
+        422 => "Unprocessable Entity",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         _ => "OK",
@@ -560,7 +562,18 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
     write_json_response(&mut stream, status, &payload);
 }
 
+fn has_forbidden_query_secret(query: &HashMap<String, String>) -> bool {
+    query
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("token") || k.eq_ignore_ascii_case("k"))
+}
+
 fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
+    // Gate H4: Never accept secret capability tokens or E2EE keys in query strings on /v1/surfaces/*.
+    if req.path.starts_with("/v1/surfaces/") && has_forbidden_query_secret(&req.query) {
+        return (400, json!({ "ok": false, "error": "TOKEN_QUERY_FORBIDDEN" }));
+    }
+
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => (200, state.health_payload()),
         ("GET", "/status") => (200, state.status_payload()),
@@ -639,8 +652,137 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             }
         }
         ("GET", "/v1/actors") | ("GET", "/api/actors") => (200, state.list_actors(None)),
-        ("GET", "/api/peer-catalog") | ("GET", "/v1/peer-catalog") => {
+        ("GET", "/api/peer-catalog") | ("GET", "/v1/peer-catalog")
+        | ("GET", "/api/peers/catalog") | ("GET", "/v1/peers/catalog") => {
             (200, state.peer_catalog_payload())
+        }
+        ("POST", "/api/peer-catalog/import") | ("POST", "/v1/peer-catalog/import") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            match state.import_catalog_pack(&val) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", "/api/custom-adapters") | ("POST", "/v1/custom-adapters") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            match state.add_custom_adapter(&val) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("GET", "/api/peer-presets") | ("GET", "/v1/peer-presets") => {
+            (200, state.list_peer_presets())
+        }
+        ("PUT", "/api/peer-presets") | ("PUT", "/v1/peer-presets")
+        | ("POST", "/api/peer-presets") | ("POST", "/v1/peer-presets") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            match state.upsert_peer_preset(&val) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("DELETE", p)
+            if p == "/api/peer-presets"
+                || p == "/v1/peer-presets"
+                || p.starts_with("/api/peer-presets/")
+                || p.starts_with("/v1/peer-presets/") =>
+        {
+            let id = p
+                .strip_prefix("/api/peer-presets/")
+                .or_else(|| p.strip_prefix("/v1/peer-presets/"))
+                .map(percent_decode)
+                .or_else(|| req.query.get("id").cloned())
+                .unwrap_or_default();
+            if id.is_empty() {
+                return (400, json!({ "ok": false, "error": "peer preset id is required" }));
+            }
+            match state.delete_peer_preset(&id) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("GET", "/api/teams") | ("GET", "/v1/teams") => (200, state.list_teams()),
+        ("PUT", "/api/teams") | ("PUT", "/v1/teams")
+        | ("POST", "/api/teams") | ("POST", "/v1/teams") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            match state.upsert_team(&val) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", p)
+            if (p.starts_with("/api/teams/") || p.starts_with("/v1/teams/"))
+                && p.ends_with("/join") =>
+        {
+            let raw_id = p
+                .strip_prefix("/api/teams/")
+                .or_else(|| p.strip_prefix("/v1/teams/"))
+                .and_then(|s| s.strip_suffix("/join"))
+                .unwrap_or("");
+            let team_id = percent_decode(raw_id);
+            let room_override = serde_json::from_slice::<Value>(&req.body)
+                .ok()
+                .and_then(|v| v.get("room_id").and_then(|x| x.as_str()).map(String::from));
+            match state.join_team(&team_id, room_override.as_deref()) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("DELETE", p)
+            if p == "/api/teams"
+                || p == "/v1/teams"
+                || p.starts_with("/api/teams/")
+                || p.starts_with("/v1/teams/") =>
+        {
+            let id = p
+                .strip_prefix("/api/teams/")
+                .or_else(|| p.strip_prefix("/v1/teams/"))
+                .map(percent_decode)
+                .or_else(|| req.query.get("id").cloned())
+                .unwrap_or_default();
+            if id.is_empty() {
+                return (400, json!({ "ok": false, "error": "team id is required" }));
+            }
+            match state.delete_team(&id) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("GET", "/api/selected-harnesses") | ("GET", "/v1/selected-harnesses") => {
+            (200, state.get_selected_harnesses())
+        }
+        ("PUT", "/api/selected-harnesses") | ("PUT", "/v1/selected-harnesses")
+        | ("POST", "/api/selected-harnesses") | ("POST", "/v1/selected-harnesses") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            match state.set_selected_harnesses(&val) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("GET", "/api/harnesses/open-prefs") | ("GET", "/v1/harnesses/open-prefs") => {
+            let resp = crate::harness_attach::dispatch_harness_op("harness_open_prefs_get", &json!({}))
+                .unwrap_or_else(|| json!({ "ok": false, "error": "harness_open_prefs_get failed" }));
+            (200, resp)
+        }
+        ("PUT", "/api/harnesses/open-prefs") | ("PUT", "/v1/harnesses/open-prefs")
+        | ("POST", "/api/harnesses/open-prefs") | ("POST", "/v1/harnesses/open-prefs") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let resp = crate::harness_attach::dispatch_harness_op("harness_open_prefs_set", &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": "harness_open_prefs_set failed" }));
+            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
+            (code, resp)
         }
         ("POST", "/api/peers/spawn") | ("POST", "/v1/peers/spawn") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
@@ -650,6 +792,27 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 return (400, json!({ "ok": false, "error": "peer spawn body must be an object" }));
             };
             match state.spawn_peer(obj) {
+                Ok(resp) => (200, resp),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", p)
+            if (p.starts_with("/api/peers/") || p.starts_with("/v1/peers/"))
+                && p.ends_with("/identity") =>
+        {
+            let raw_id = p
+                .strip_prefix("/api/peers/")
+                .or_else(|| p.strip_prefix("/v1/peers/"))
+                .and_then(|s| s.strip_suffix("/identity"))
+                .unwrap_or("");
+            let peer_id = percent_decode(raw_id);
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "identity body must be an object" }));
+            };
+            match state.rename_peer_identity(&peer_id, obj) {
                 Ok(resp) => (200, resp),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
@@ -1701,6 +1864,20 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/actors")
         | (_, "/api/peer-catalog")
         | (_, "/v1/peer-catalog")
+        | (_, "/api/peers/catalog")
+        | (_, "/v1/peers/catalog")
+        | (_, "/api/peer-catalog/import")
+        | (_, "/v1/peer-catalog/import")
+        | (_, "/api/custom-adapters")
+        | (_, "/v1/custom-adapters")
+        | (_, "/api/peer-presets")
+        | (_, "/v1/peer-presets")
+        | (_, "/api/teams")
+        | (_, "/v1/teams")
+        | (_, "/api/selected-harnesses")
+        | (_, "/v1/selected-harnesses")
+        | (_, "/api/harnesses/open-prefs")
+        | (_, "/v1/harnesses/open-prefs")
         | (_, "/api/peers/spawn")
         | (_, "/v1/peers/spawn")
         | (_, "/api/rooms")
@@ -1883,6 +2060,127 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         ("POST", "/api/devices/reply-follow") | ("POST", "/v1/devices/reply-follow") => {
             crate::device_sync::handle_post_devices_reply_follow(state.device_sync(), &req.body)
         }
+        ("POST", "/api/devices/watch-pair") | ("POST", "/v1/devices/watch-pair") => {
+            let auth = req.headers.get("authorization").map(String::as_str);
+            crate::device_sync::handle_post_devices_watch_pair(
+                state.device_sync(),
+                state,
+                auth,
+                &req.body,
+            )
+        }
+        ("POST", "/v1/surfaces/share") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "body must be a JSON object" }));
+            };
+            match state
+                .surfaces_party()
+                .dispatch_surface_op(state, "surface_share", obj, None)
+            {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", "/v1/surfaces/revoke") => {
+            let obj = if req.body.is_empty() {
+                serde_json::Map::new()
+            } else {
+                let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                    return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+                };
+                let Some(m) = val.as_object().cloned() else {
+                    return (400, json!({ "ok": false, "error": "body must be a JSON object" }));
+                };
+                m
+            };
+            let mut resp = match state
+                .surfaces_party()
+                .dispatch_surface_op(state, "surface_revoke", &obj, None)
+            {
+                Ok(v) => v,
+                Err(e) => return (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            };
+            let room_id = resp
+                .get("room_id")
+                .and_then(|v| v.as_str())
+                .or_else(|| obj.get("room_id").and_then(|v| v.as_str()));
+            if let Some(rid) = room_id.filter(|s| !s.trim().is_empty()) {
+                let watch_revoked = state.device_sync().revoke_watch_room(rid);
+                if let Some(m) = resp.as_object_mut() {
+                    m.insert("watch_revoked".to_string(), watch_revoked);
+                }
+            }
+            (200, resp)
+        }
+        ("GET", "/v1/surfaces/routes") => {
+            let mut m = serde_json::Map::new();
+            for (k, v) in &req.query {
+                if v == "true" {
+                    m.insert(k.clone(), Value::Bool(true));
+                } else if v == "false" {
+                    m.insert(k.clone(), Value::Bool(false));
+                } else {
+                    m.insert(k.clone(), Value::String(v.clone()));
+                }
+            }
+            match state
+                .surfaces_party()
+                .dispatch_surface_op(state, "surface_routes", &m, None)
+            {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("GET", "/v1/surfaces/list") => {
+            let mut m = serde_json::Map::new();
+            for (k, v) in &req.query {
+                if v == "true" {
+                    m.insert(k.clone(), Value::Bool(true));
+                } else if v == "false" {
+                    m.insert(k.clone(), Value::Bool(false));
+                } else {
+                    m.insert(k.clone(), Value::String(v.clone()));
+                }
+            }
+            match state
+                .surfaces_party()
+                .dispatch_surface_op(state, "surface_list", &m, None)
+            {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("POST", "/v1/surfaces/cursor-handoff") => {
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let Some(obj) = val.as_object() else {
+                return (400, json!({ "ok": false, "error": "body must be a JSON object" }));
+            };
+            match state.surfaces_party().record_cursor_handoff(obj) {
+                Ok((deduplicated, event)) => {
+                    if !deduplicated {
+                        state.broadcast_ws(&json!({
+                            "type": "surfaces.cursor_handoff",
+                            "payload": event,
+                        }));
+                    }
+                    (200, json!({ "ok": true, "deduplicated": deduplicated, "event": event }))
+                }
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
+        ("GET", "/v1/surfaces/cursor-handoff") => {
+            let room_id = req.query.get("room_id").map(String::as_str).unwrap_or("");
+            let after_seq = req.query.get("after_seq").and_then(|s| s.parse::<u64>().ok());
+            match state.surfaces_party().list_cursor_handoffs(room_id, after_seq) {
+                Ok(v) => (200, v),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            }
+        }
         _ => {
             if let Some(res) = crate::screen_safety_a11y::dispatch_safety_a11y_route(
                 state,
@@ -1969,6 +2267,149 @@ mod context_http_tests {
         assert_eq!(get_resp["speech_rate"], 1.15);
         assert_eq!(get_resp["speak_replies"], false);
         assert_eq!(get_resp["muted"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_surfaces_gate_h4_cursor_handoff_and_watch_pair_routes() {
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-http-wave1-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
+        let state = Arc::new(DaemonState::new(cfg));
+
+        // 1. Gate H4: reject ?token= and ?k= on /v1/surfaces/*
+        for (method, path, qs_key, qs_val) in [
+            ("GET", "/v1/surfaces/list", "token", "secret"),
+            ("GET", "/v1/surfaces/routes", "k", "e2ee_key"),
+            ("GET", "/v1/surfaces/cursor-handoff", "token", "abc"),
+            ("POST", "/v1/surfaces/share", "TOKEN", "abc"),
+            ("POST", "/v1/surfaces/revoke", "K", "xyz"),
+            ("POST", "/v1/surfaces/cursor-handoff", "token", "nope"),
+        ] {
+            let mut req = make_req(method, path, Vec::new());
+            req.query.insert(qs_key.to_string(), qs_val.to_string());
+            let (code, body) = route_http(&state, &req);
+            assert_eq!(code, 400, "{method} {path}?{qs_key}= must return 400");
+            assert_eq!(body["error"], "TOKEN_QUERY_FORBIDDEN");
+        }
+
+        // 2. Cursor handoff POST -> dedupe -> GET with after_seq
+        let h1 = serde_json::to_vec(&json!({
+            "handoff_id": "ho-1",
+            "room_id": "room_ho",
+            "from_device_id": "mac-1",
+            "to_device_id": "iphone-1",
+            "from_edge": "right",
+            "to_edge": "left",
+            "normalized_y": 0.42,
+            "velocity_pt_s": 1150.0,
+            "sent_mono_ms": 123456,
+            "cursor_skin_id": "titanium-x",
+            "peer_id": "peer-a"
+        }))
+        .unwrap();
+        let (c1, r1) = route_http(&state, &make_req("POST", "/v1/surfaces/cursor-handoff", h1.clone()));
+        assert_eq!(c1, 200);
+        assert_eq!(r1["deduplicated"], false);
+        assert_eq!(r1["event"]["seq"], 1);
+        assert_eq!(r1["event"]["normalized_y"], 0.42);
+
+        // Duplicate handoff_id is idempotent
+        let (c1d, r1d) = route_http(&state, &make_req("POST", "/v1/surfaces/cursor-handoff", h1));
+        assert_eq!(c1d, 200);
+        assert_eq!(r1d["deduplicated"], true);
+        assert_eq!(r1d["event"]["seq"], 1);
+
+        let h2 = serde_json::to_vec(&json!({
+            "handoff_id": "ho-2",
+            "room_id": "room_ho",
+            "from_device_id": "iphone-1",
+            "to_device_id": "mac-1",
+            "from_edge": "left",
+            "to_edge": "right",
+            "normalized_y": 1.8, // clamped to 1.0
+            "velocity_pt_s": 880.0,
+            "sent_mono_ms": 124000
+        }))
+        .unwrap();
+        let (c2, r2) = route_http(&state, &make_req("POST", "/v1/surfaces/cursor-handoff", h2));
+        assert_eq!(c2, 200);
+        assert_eq!(r2["event"]["seq"], 2);
+        assert_eq!(r2["event"]["normalized_y"], 1.0);
+
+        let mut get_all = make_req("GET", "/v1/surfaces/cursor-handoff", Vec::new());
+        get_all.query.insert("room_id".to_string(), "room_ho".to_string());
+        let (ga_code, ga_body) = route_http(&state, &get_all);
+        assert_eq!(ga_code, 200);
+        assert_eq!(ga_body["count"], 2);
+        assert_eq!(ga_body["latest_seq"], 2);
+
+        let mut get_after = make_req("GET", "/v1/surfaces/cursor-handoff", Vec::new());
+        get_after.query.insert("room_id".to_string(), "room_ho".to_string());
+        get_after.query.insert("after_seq".to_string(), "1".to_string());
+        let (gaf_code, gaf_body) = route_http(&state, &get_after);
+        assert_eq!(gaf_code, 200);
+        assert_eq!(gaf_body["count"], 1);
+        assert_eq!(gaf_body["handoffs"][0]["handoff_id"], "ho-2");
+
+        // 3. Watch-pair HTTP round-trip on both /api and /v1 + revoke via /v1/surfaces/revoke
+        let mint_body = serde_json::to_vec(&json!({
+            "action": "mint",
+            "room_id": "room_wp",
+            "room_url": "https://join.goxdive.com/r/room_wp",
+            "e2ee_key": "k_wp_test",
+            "ttl_s": 120
+        }))
+        .unwrap();
+        let (mc, mr) = route_http(&state, &make_req("POST", "/api/devices/watch-pair", mint_body));
+        assert_eq!(mc, 200);
+        let code = mr["pair_code"].as_str().unwrap().to_string();
+        let tok = mr["watch_room_token"].as_str().unwrap().to_string();
+
+        let redeem_body = serde_json::to_vec(&json!({
+            "action": "redeem",
+            "pair_code": code,
+            "device_name": "Apple Watch"
+        }))
+        .unwrap();
+        let (rc, rr) = route_http(&state, &make_req("POST", "/v1/devices/watch-pair", redeem_body.clone()));
+        assert_eq!(rc, 200);
+        assert_eq!(rr["watch_room_token"], tok);
+        assert_eq!(rr["token_kind"], "room_bearer");
+
+        // Consumed code rejected with 410
+        let (rc2, _) = route_http(&state, &make_req("POST", "/v1/devices/watch-pair", redeem_body));
+        assert_eq!(rc2, 410);
+
+        // Verify via Authorization: Bearer header
+        let mut ver_req = make_req(
+            "POST",
+            "/v1/devices/watch-pair",
+            serde_json::to_vec(&json!({ "action": "verify" })).unwrap(),
+        );
+        ver_req
+            .headers
+            .insert("authorization".to_string(), format!("Bearer {tok}"));
+        let (vc, vr) = route_http(&state, &ver_req);
+        assert_eq!(vc, 200);
+        assert_eq!(vr["valid"], true);
+
+        // Revoking the surface room also revokes Watch tokens for that room
+        let rev_surf = serde_json::to_vec(&json!({ "room_id": "room_wp" })).unwrap();
+        let (rvc, rvr) = route_http(&state, &make_req("POST", "/v1/surfaces/revoke", rev_surf));
+        assert_eq!(rvc, 200);
+        assert_eq!(rvr["watch_revoked"]["ok"], true);
+
+        let (vc2, _) = route_http(&state, &ver_req);
+        assert_eq!(vc2, 410);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2415,6 +2856,152 @@ mod context_http_tests {
                 .apply_lexicon("ethos and ex dive with federer"),
             "Ethös and xDive with Federer"
         );
+
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w1_w2_http_crud_identity_presets_teams_selected_custom_and_catalog_import() {
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-w1-w2-http-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.socket_path = dir.join("control.sock");
+        cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
+        let mut handle = crate::DaemonHandle::start(cfg).unwrap();
+        let addr = handle.http_addr();
+
+        // 1. POST /api/peers/{id}/identity
+        let (c1, _, b1) = raw_http_call(
+            addr,
+            "POST",
+            "/api/peers/agy%3A7540c7ed-33d6-49d5-afe5-806169cb5839/identity",
+            &[],
+            &json!({ "name": "Robbie", "pinned": true }).to_string(),
+        );
+        assert_eq!(c1, 200, "body={b1}");
+        let j1: Value = serde_json::from_str(&b1).unwrap();
+        assert_eq!(j1["identity"]["call_name"], "Robbie");
+        assert_eq!(j1["identity"]["name_locked"], true);
+
+        // 2. GET / PUT / DELETE /api/peer-presets
+        let (c2, _, b2) = raw_http_call(
+            addr,
+            "PUT",
+            "/api/peer-presets",
+            &[],
+            &json!({
+                "id": "peer-preset:test-emma",
+                "name": "Test Emma",
+                "harness_kind": "stream",
+                "engine_id": "openai_gpt_live_1_2",
+                "context_profile": { "mode": "none" }
+            })
+            .to_string(),
+        );
+        assert_eq!(c2, 200, "body={b2}");
+        let (c2g, _, b2g) = raw_http_call(addr, "GET", "/api/peer-presets", &[], "");
+        assert_eq!(c2g, 200);
+        let j2g: Value = serde_json::from_str(&b2g).unwrap();
+        assert!(j2g["peers"].as_array().unwrap().iter().any(|p| p["id"] == "peer-preset:test-emma"));
+
+        // 3. PUT / GET / POST join / DELETE /api/teams
+        let (c3, _, b3) = raw_http_call(
+            addr,
+            "PUT",
+            "/api/teams",
+            &[],
+            &json!({
+                "id": "team:ship",
+                "slug": "ship",
+                "name": "Ship Squad",
+                "members": [{ "peer_id": "peer-preset:test-emma", "role_label": "Voice Lead", "auto_join": true }]
+            })
+            .to_string(),
+        );
+        assert_eq!(c3, 200, "body={b3}");
+        let (c3j, _, b3j) = raw_http_call(addr, "POST", "/api/teams/team%3Aship/join", &[], "{}");
+        assert_eq!(c3j, 200, "body={b3j}");
+        let j3j: Value = serde_json::from_str(&b3j).unwrap();
+        assert_eq!(j3j["count"], 1);
+        let (c3d, _, _) = raw_http_call(addr, "DELETE", "/api/teams/team%3Aship", &[], "");
+        assert_eq!(c3d, 200);
+        let (c2d, _, _) = raw_http_call(addr, "DELETE", "/api/peer-presets/peer-preset%3Atest-emma", &[], "");
+        assert_eq!(c2d, 200);
+
+        // 4. PUT / GET /api/selected-harnesses
+        let (c4, _, b4) = raw_http_call(
+            addr,
+            "PUT",
+            "/api/selected-harnesses",
+            &[],
+            &json!({
+                "completed_onboarding_multiselect": true,
+                "selected_turn_ids": ["claude-code", "codex"],
+                "selected_stream_ids": ["openai_gpt_live_1_2"]
+            })
+            .to_string(),
+        );
+        assert_eq!(c4, 200, "body={b4}");
+        let (c4g, _, b4g) = raw_http_call(addr, "GET", "/api/selected-harnesses", &[], "");
+        assert_eq!(c4g, 200);
+        assert_eq!(serde_json::from_str::<Value>(&b4g).unwrap()["completed_onboarding_multiselect"], true);
+
+        // 5. POST /api/custom-adapters + POST /api/peer-catalog/import (and FORBIDDEN_SECRET_KEYS reject)
+        let (c5bad, _, _) = raw_http_call(
+            addr,
+            "POST",
+            "/api/custom-adapters",
+            &[],
+            &json!({ "id": "bad", "api_key": "sk-1234" }).to_string(),
+        );
+        assert_eq!(c5bad, 400);
+
+        let (c5ok, _, b5ok) = raw_http_call(
+            addr,
+            "POST",
+            "/api/custom-adapters",
+            &[],
+            &json!({
+                "id": "custom-reactive-v9",
+                "name": "Reactive V9",
+                "harness_kind": "continuous-reactive-v9",
+                "capabilities": ["telemetry_stream"]
+            })
+            .to_string(),
+        );
+        assert_eq!(c5ok, 200, "body={b5ok}");
+        let j5ok: Value = serde_json::from_str(&b5ok).unwrap();
+        assert!(j5ok["catalog"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["kind"] == "continuous-reactive-v9"));
+
+        let (c6, _, b6) = raw_http_call(
+            addr,
+            "POST",
+            "/api/peer-catalog/import",
+            &[],
+            &json!({
+                "pack_id": "team-pack",
+                "adapters": [{ "id": "pack-agent", "name": "Pack Agent", "harness_kind": "robot" }]
+            })
+            .to_string(),
+        );
+        assert_eq!(c6, 200, "body={b6}");
+        let j6: Value = serde_json::from_str(&b6).unwrap();
+        assert!(j6["catalog"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["kind"] == "robot"));
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);

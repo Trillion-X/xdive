@@ -40,6 +40,8 @@ fn run_bench(root_arg: Option<&str>) {
         mono_now: None,
         active_window_s: 180.0,
         working_window_s: 90.0,
+        idle_inline_window_s: None,
+        idle_drawer_window_s: None,
         parent_tail_bytes: 1_048_576,
     };
 

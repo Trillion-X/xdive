@@ -24,11 +24,6 @@ enum AgentSeatNamesStore {
         var names: [DefaultSeatName]
     }
 
-    private struct SavedSeatPayload: Codable {
-        var name: String
-        var voice: String?
-    }
-
     static var configDir: URL {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".xdive")
     }
@@ -60,36 +55,39 @@ enum AgentSeatNamesStore {
         }
     }
 
+    /// Reads saved seats read-only from live daemon actors and legacy `seats.json` (never writes `seats.json` directly).
     static func loadSavedSeats() -> [SavedSeat] {
+        var byKey: [String: SavedSeat] = [:]
+        for actor in AppState.shared.actors {
+            let key = actor.canonicalKey ?? actor.id
+            byKey[key] = SavedSeat(id: key, name: actor.name, voice: actor.voice ?? "")
+        }
         let candidates = [seatsURL, XdiveDataMove.legacyConfigURL(fileName: "seats.json")]
         for url in candidates {
-            if let data = try? Data(contentsOf: url),
-               let map = try? JSONDecoder().decode([String: SavedSeatPayload].self, from: data) {
-                return map.keys.sorted().map { key in
-                    let row = map[key]!
-                    return SavedSeat(id: key, name: row.name, voice: row.voice ?? "")
-                }
+            guard let data = try? Data(contentsOf: url),
+                  let raw = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
+                continue
             }
+            for (key, row) in raw where byKey[key] == nil {
+                guard let name = (row["name"] as? String) ?? (row["call_name"] as? String),
+                      !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    continue
+                }
+                let voice = (row["voice"] as? String) ?? (row["voice_id"] as? String) ?? ""
+                byKey[key] = SavedSeat(id: key, name: name, voice: voice)
+            }
+            break
         }
-        return []
+        return byKey.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    /// Routes seat renames canonically through the daemon `POST /api/peers/{canonicalKey}/identity`
+    /// endpoint (with fallback to `seats.set`), never overwriting `~/.xdive/seats.json` from Swift.
     static func renameSavedSeat(id: String, to newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let sourceURL = FileManager.default.fileExists(atPath: seatsURL.path)
-            ? seatsURL
-            : XdiveDataMove.legacyConfigURL(fileName: "seats.json")
-        guard let data = try? Data(contentsOf: sourceURL),
-              var map = try? JSONDecoder().decode([String: SavedSeatPayload].self, from: data),
-              var row = map[id] else { return }
-        row.name = trimmed
-        map[id] = row
-        try? FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let out = try? enc.encode(map) {
-            try? out.write(to: seatsURL, options: .atomic)
+        Task { @MainActor in
+            await AppState.shared.persistPeerIdentityRename(canonicalKey: id, name: trimmed, fallbackSeatKey: id)
         }
     }
 }
@@ -222,9 +220,13 @@ struct AgentSeatNamesSection: View {
     }
 
     private func commitSeatRename(_ id: String) {
-        AgentSeatNamesStore.renameSavedSeat(id: id, to: editingSeatName)
+        let trimmed = editingSeatName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        AgentSeatNamesStore.renameSavedSeat(id: id, to: trimmed)
+        if let idx = savedSeats.firstIndex(where: { $0.id == id }) {
+            savedSeats[idx].name = trimmed
+        }
         editingSeatID = nil
-        savedSeats = AgentSeatNamesStore.loadSavedSeats()
     }
 
     private func seatVoiceSummary(_ voice: String) -> String {

@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "about": "Open DATA starter presets for persistent named streaming and turn-based peers. Context pointers default to mode=none (0 bytes injected).",
+  "peers": [
+    {
+      "id": "peer-preset:local-reflex",
+      "name": "Maya",
+      "harness_kind": "stream",
+      "engine_id": "cascaded_local_splash_kokoro",
+      "model": "cascaded-local",
+      "voice_id": "record:voice:kokoro-af_bella",
+      "tunables": {},
+      "avatar": {
+        "living_face_preset": "maya_calm",
+        "accent_css": "#34C759",
+        "cursor_skin_id": "orb-emerald"
+      },
+      "modalities": ["duplex_audio", "text"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "context_profile": {
+        "mode": "none",
+        "inherit_room_context": false,
+        "max_bytes": 32768,
+        "pointers": []
+      },
+      "pinned": false
+    },
+    {
+      "id": "peer-preset:emma-gpt-live",
+      "name": "Emma",
+      "harness_kind": "stream",
+      "engine_id": "openai_gpt_live_1_2",
+      "model": "gpt-live-1.2",
+      "voice_id": "shimmer",
+      "tunables": {
+        "speech_eagerness": "medium"
+      },
+      "avatar": {
+        "living_face_preset": "emma_warm",
+        "accent_css": "#6E56CF",
+        "cursor_skin_id": "orb-violet"
+      },
+      "modalities": ["duplex_audio", "video", "screen", "text"],
+      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "client_delegation", "barge_in"],
+      "context_profile": {
+        "mode": "none",
+        "inherit_room_context": false,
+        "max_bytes": 32768,
+        "pointers": []
+      },
+      "delegation": {
+        "mode": "client",
+        "target_peer_ids": [],
+        "allow_room_mcp_tools": true
+      },
+      "pinned": false
+    },
+    {
+      "id": "peer-preset:freya-gemini-live",
+      "name": "Freya",
+      "harness_kind": "stream",
+      "engine_id": "gemini_live_duplex_1",
+      "model": "gemini-live-duplex-1",
+      "voice_id": "Aoede",
+      "tunables": {},
+      "avatar": {
+        "living_face_preset": "freya_bright",
+        "accent_css": "#0A84FF",
+        "cursor_skin_id": "orb-cobalt"
+      },
+      "modalities": ["duplex_audio", "video", "screen", "text"],
+      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in"],
+      "context_profile": {
+        "mode": "none",
+        "inherit_room_context": false,
+        "max_bytes": 32768,
+        "pointers": []
+      },
+      "pinned": false
+    },
+    {
+      "id": "peer-preset:claude-worker",
+      "name": "Claude Builder",
+      "harness_kind": "turn",
+      "engine_id": "claude-code",
+      "model": "default",
+      "avatar": {
+        "accent_css": "#D97757",
+        "cursor_skin_id": "arrow-amber"
+      },
+      "modalities": ["text", "code"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
+      "context_profile": {
+        "mode": "none",
+        "inherit_room_context": false,
+        "max_bytes": 32768,
+        "pointers": []
+      },
+      "pinned": false
+    },
+    {
+      "id": "peer-preset:codex-worker",
+      "name": "Codex Builder",
+      "harness_kind": "turn",
+      "engine_id": "codex",
+      "model": "default",
+      "avatar": {
+        "accent_css": "#10A37F",
+        "cursor_skin_id": "arrow-emerald"
+      },
+      "modalities": ["text", "code"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
+      "context_profile": {
+        "mode": "none",
+        "inherit_room_context": false,
+        "max_bytes": 32768,
+        "pointers": []
+      },
+      "pinned": false
+    }
+  ]
+}

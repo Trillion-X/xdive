@@ -1,6 +1,7 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "registry_id": "voice-engines",
+  "harness_kind": "stream",
   "about": "Open BUDAG DATA registry of selectable Streaming Voice Engines and Local STT Engines (cascaded local, native full-duplex local, custom fine-tunes, cloud realtime, and Tier-1 commercial-clean STT models). Zero closed enums in Rust/Swift/TS/Python.",
   "settings_ui": {
     "section_id": "coordinator_voice_engine",
@@ -486,12 +487,24 @@
     {
       "id": "cascaded_local_splash_kokoro",
       "display_name": "Cascaded Local (Parakeet + Splash Qwen4 + Kokoro)",
+      "provider": "local",
+      "harness_kind": "stream",
       "family": "cascaded_duplex",
       "transport_adapter_id": "cascaded_duplex",
+      "wire_dialect": "local_cascade_inproc",
+      "default_model": "cascaded-local",
       "billing_tier": "free_local",
       "requires_explicit_user_pick": false,
       "duplex_mode": "vad_barge_in_cascade",
       "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "text"],
+      "operated_targets": ["screen", "room", "delegated_peers"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "local_runtime", "label": "Built-in Local Cascade", "endpoint": "http://127.0.0.1:8179" }
+        ]
+      },
       "platforms": [
         "macos_arm64"
       ],
@@ -504,12 +517,24 @@
     {
       "id": "cascaded_local_neuralsplice",
       "display_name": "Cascaded Local via NeuralSplice (:18092 Cross-OS)",
+      "provider": "local",
+      "harness_kind": "stream",
       "family": "cascaded_duplex",
       "transport_adapter_id": "cascaded_duplex",
+      "wire_dialect": "local_cascade_inproc",
+      "default_model": "cascaded-neuralsplice",
       "billing_tier": "free_local",
       "requires_explicit_user_pick": false,
       "duplex_mode": "vad_barge_in_cascade",
       "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "local_endpoint", "label": "NeuralSplice Local Server", "endpoint": "http://127.0.0.1:18092" }
+        ]
+      },
       "platforms": [
         "macos_arm64",
         "linux_x86_64",
@@ -525,9 +550,13 @@
     {
       "id": "duplex_qwen3_4b",
       "display_name": "Duplex-Qwen3-4B (Apache-2.0 — 80ms Full-Duplex Streaming, arXiv:2612.28729)",
+      "provider": "local",
+      "harness_kind": "stream",
       "family": "native_full_duplex_local",
       "hf_repo_id": "aradhye/duplex-qwen3-4b",
       "transport_adapter_id": "duplex_qwen3_4b_ws",
+      "wire_dialect": "openai_realtime_ws",
+      "default_model": "duplex-qwen3-4b",
       "endpoint_env": "XDIVE_DUPLEX_QWEN3_4B_URL",
       "default_endpoint": "ws://127.0.0.1:8793/duplex",
       "local_cache_hint": "~/.cache/huggingface/hub/models--aradhye--duplex-qwen3-4b",
@@ -535,6 +564,15 @@
       "requires_explicit_user_pick": false,
       "duplex_mode": "native_frame_synchronous_80ms",
       "tool_orchestration_mode": "hybrid_reflex_plus_brain",
+      "modalities": ["duplex_audio", "text"],
+      "operated_targets": ["screen", "room", "delegated_peers"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "local_endpoint", "label": "Local Duplex WebSocket", "endpoint": "ws://127.0.0.1:8793/duplex", "endpoint_env": "XDIVE_DUPLEX_QWEN3_4B_URL" },
+          { "kind": "download_weights", "label": "HuggingFace Weights", "hf_repo_id": "aradhye/duplex-qwen3-4b" }
+        ]
+      },
       "platforms": [
         "macos_arm64",
         "linux_x86_64"
@@ -549,14 +587,26 @@
     {
       "id": "xdive_duplex_2b_local",
       "display_name": "xdive Duplex 2B (Own Fine-Tune: LFM3-Audio-2B + Caramel-2 + Brain Handoff)",
+      "provider": "local",
+      "harness_kind": "stream",
       "family": "custom_local_finetune",
       "transport_adapter_id": "external_duplex",
+      "wire_dialect": "openai_realtime_ws",
+      "default_model": "xdive-duplex-2b",
       "endpoint_env": "XDIVE_DUPLEX_2B_URL",
       "default_endpoint": "ws://127.0.0.1:8790/duplex",
       "billing_tier": "free_local",
       "requires_explicit_user_pick": false,
       "duplex_mode": "native_frame_synchronous_80ms",
       "tool_orchestration_mode": "hybrid_reflex_plus_brain",
+      "modalities": ["duplex_audio", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "local_endpoint", "label": "Local Duplex WebSocket", "endpoint": "ws://127.0.0.1:8790/duplex", "endpoint_env": "XDIVE_DUPLEX_2B_URL" }
+        ]
+      },
       "platforms": [
         "macos_arm64",
         "linux_x86_64"
@@ -570,14 +620,28 @@
     {
       "id": "minicpm_o_4_5_duplex",
       "display_name": "MiniCPM-o 4.5 (9B Apache-2.0 Full-Duplex Vision + Audio)",
+      "provider": "openbmb",
+      "harness_kind": "stream",
       "family": "native_omni_duplex",
+      "hf_repo_id": "openbmb/MiniCPM-o-4_5",
       "transport_adapter_id": "external_duplex",
+      "wire_dialect": "openai_realtime_ws",
+      "default_model": "MiniCPM-o-4_5",
       "endpoint_env": "XDIVE_MINICPM_O_URL",
       "default_endpoint": "ws://127.0.0.1:8791/duplex",
       "billing_tier": "free_local",
       "requires_explicit_user_pick": false,
       "duplex_mode": "native_tdm_proactive_1hz",
       "tool_orchestration_mode": "hybrid_reflex_plus_brain",
+      "modalities": ["duplex_audio", "video", "screen", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "live_video", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "local_endpoint", "label": "Local MiniCPM-o Server", "endpoint": "ws://127.0.0.1:8791/duplex", "endpoint_env": "XDIVE_MINICPM_O_URL" },
+          { "kind": "download_weights", "label": "HuggingFace Weights", "hf_repo_id": "openbmb/MiniCPM-o-4_5" }
+        ]
+      },
       "platforms": [
         "macos_arm64",
         "linux_x86_64",
@@ -592,14 +656,28 @@
     {
       "id": "qwen3_omni_30b_a3b",
       "display_name": "Qwen3-Omni-30B-A3B (Apache-2.0 MoE Omni Brain+Audio)",
+      "provider": "qwen",
+      "harness_kind": "stream",
       "family": "native_omni_turn_streaming",
+      "hf_repo_id": "Qwen/Qwen3-Omni-30B-A3B-Instruct",
       "transport_adapter_id": "external_duplex",
+      "wire_dialect": "openai_realtime_ws",
+      "default_model": "Qwen3-Omni-30B-A3B-Instruct",
       "endpoint_env": "XDIVE_QWEN3_OMNI_URL",
       "default_endpoint": "ws://127.0.0.1:8792/duplex",
       "billing_tier": "free_local",
       "requires_explicit_user_pick": false,
       "duplex_mode": "turn_streaming_vad_barge_in",
       "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "video", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "local_endpoint", "label": "Local Qwen3-Omni Server", "endpoint": "ws://127.0.0.1:8792/duplex", "endpoint_env": "XDIVE_QWEN3_OMNI_URL" },
+          { "kind": "download_weights", "label": "HuggingFace Weights", "hf_repo_id": "Qwen/Qwen3-Omni-30B-A3B-Instruct" }
+        ]
+      },
       "platforms": [
         "macos_arm64",
         "linux_x86_64"
@@ -611,14 +689,196 @@
       "enabled": true
     },
     {
-      "id": "gemini_live_duplex",
-      "display_name": "Gemini Live Duplex 1 (Cloud Paid — Explicit Pick Required)",
+      "id": "kyutai_unmute_local",
+      "display_name": "Kyutai Unmute (Apache-2.0/MIT Local Streaming STT + TTS 1.6B)",
+      "provider": "kyutai",
+      "harness_kind": "stream",
+      "family": "native_full_duplex_local",
+      "transport_adapter_id": "kyutai_unmute_ws",
+      "wire_dialect": "openai_realtime_ws",
+      "default_model": "kyutai-unmute-1.6b",
+      "endpoint_env": "XDIVE_KYUTAI_UNMUTE_URL",
+      "default_endpoint": "ws://127.0.0.1:8794/duplex",
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "duplex_mode": "streaming_semantic_vad",
+      "tool_orchestration_mode": "hybrid_reflex_plus_brain",
+      "modalities": ["duplex_audio", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "local_endpoint", "label": "Kyutai Unmute WebSocket", "endpoint": "ws://127.0.0.1:8794/duplex", "endpoint_env": "XDIVE_KYUTAI_UNMUTE_URL" }
+        ]
+      },
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64"
+      ],
+      "min_ram_gb": 8,
+      "license": "Apache-2.0 / MIT",
+      "commercial_safe": true,
+      "status": "available_downloadable",
+      "enabled": true
+    },
+    {
+      "id": "mistral_voxtral_realtime",
+      "display_name": "Mistral Voxtral Realtime (Open-Weights Local Streaming Audio)",
+      "provider": "mistral",
+      "harness_kind": "stream",
+      "family": "native_full_duplex_local",
+      "transport_adapter_id": "local_omni_ws",
+      "wire_dialect": "openai_realtime_ws",
+      "default_model": "voxtral-realtime",
+      "endpoint_env": "XDIVE_VOXTRAL_URL",
+      "default_endpoint": "ws://127.0.0.1:8795/duplex",
+      "billing_tier": "free_local",
+      "requires_explicit_user_pick": false,
+      "duplex_mode": "streaming_audio_local",
+      "tool_orchestration_mode": "hybrid_reflex_plus_brain",
+      "modalities": ["duplex_audio", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "local_endpoint", "label": "Local Voxtral Server", "endpoint": "ws://127.0.0.1:8795/duplex", "endpoint_env": "XDIVE_VOXTRAL_URL" }
+        ]
+      },
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64"
+      ],
+      "min_ram_gb": 8,
+      "license": "Apache-2.0",
+      "commercial_safe": true,
+      "status": "available_downloadable",
+      "enabled": true
+    },
+    {
+      "id": "openai_gpt_live_1_2",
+      "display_name": "OpenAI GPT-Live-1.2 (Full-Duplex A/V + Client Delegation)",
+      "provider": "openai",
+      "harness_kind": "stream",
+      "family": "cloud_full_duplex_delegated",
+      "transport_adapter_id": "openai_live_sessions",
+      "wire_dialect": "openai_live_sessions_v1",
+      "default_model": "gpt-live-1.2",
+      "available_models": ["gpt-live-1.2", "gpt-live-1.2-quip", "gpt-live-1.1", "gpt-live-1"],
+      "default_endpoint": "https://api.openai.com/v1/live/sessions",
+      "transports": ["webrtc", "websocket", "sip"],
+      "api_key_env": "OPENAI_API_KEY",
+      "billing_tier": "paid",
+      "requires_explicit_user_pick": true,
+      "duplex_mode": "cloud_native_full_duplex_av",
+      "delegation_modes": ["client", "responses"],
+      "default_delegation_mode": "client",
+      "tunables": {
+        "speech_eagerness": ["low", "medium", "high"]
+      },
+      "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "video", "screen", "text"],
+      "operated_targets": ["screen", "room", "delegated_peers"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "live_video", "client_delegation", "barge_in"],
+      "pricing": {
+        "voice_per_min_usd": 0.05,
+        "video_per_min_usd": 0.07,
+        "standby_per_min_usd": 0.02
+      },
+      "setup": {
+        "methods": [
+          { "kind": "api_key", "env_var": "OPENAI_API_KEY", "provider": "openai", "label": "OpenAI API Key", "key_url": "https://platform.openai.com/api-keys" }
+        ]
+      },
+      "platforms": [
+        "macos_arm64",
+        "ios_arm64",
+        "watchos",
+        "linux_x86_64",
+        "windows_x86_64",
+        "web"
+      ],
+      "min_ram_gb": 1,
+      "license": "OpenAI API Terms",
+      "commercial_safe": true,
+      "status": "available_cloud",
+      "enabled": true
+    },
+    {
+      "id": "gemini_live_1",
+      "display_name": "Gemini Live 1 (GA Production Turn-Streaming Voice + Video)",
+      "provider": "gemini",
+      "harness_kind": "stream",
+      "family": "cloud_realtime",
+      "transport_adapter_id": "gemini_live_bidi",
+      "wire_dialect": "gemini_bidi_ws",
+      "default_model": "gemini-live-1",
+      "available_models": ["gemini-live-1"],
+      "api_key_env": "GEMINI_API_KEY",
+      "billing_tier": "paid",
+      "requires_explicit_user_pick": true,
+      "duplex_mode": "cloud_bidi_turn_streaming",
+      "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "video", "screen", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in"],
+      "pricing": {
+        "in_text_per_m": 0.75,
+        "in_audio_per_m": 3.0,
+        "in_image_per_m": 1.0,
+        "out_text_per_m": 4.5,
+        "out_audio_per_m": 12.0
+      },
+      "setup": {
+        "methods": [
+          { "kind": "api_key", "env_var": "GEMINI_API_KEY", "provider": "gemini", "label": "Gemini API Key", "key_url": "https://aistudio.google.com/apikey" }
+        ]
+      },
+      "platforms": [
+        "macos_arm64",
+        "ios_arm64",
+        "watchos",
+        "linux_x86_64",
+        "windows_x86_64",
+        "web"
+      ],
+      "min_ram_gb": 1,
+      "license": "Google Cloud / Gemini API Terms",
+      "commercial_safe": true,
+      "status": "available_cloud",
+      "enabled": true
+    },
+    {
+      "id": "gemini_live_duplex_1",
+      "aliases": ["gemini_live_duplex"],
+      "display_name": "Gemini Live Duplex 1 (Cloud Full-Duplex A/V + Active Backchannel)",
+      "provider": "gemini",
+      "harness_kind": "stream",
       "family": "cloud_realtime",
       "transport_adapter_id": "gemini_live_duplex",
+      "wire_dialect": "gemini_interactions_ws",
+      "default_model": "gemini-live-duplex-1",
+      "available_models": ["gemini-live-duplex-1"],
+      "default_endpoint": "wss://generativelanguage.googleapis.com/v1beta/interactions/live",
+      "api_key_env": "GEMINI_API_KEY",
       "billing_tier": "paid",
       "requires_explicit_user_pick": true,
       "duplex_mode": "cloud_native_full_duplex",
       "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "video", "screen", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "live_video", "barge_in"],
+      "pricing": {
+        "voice_per_min_usd": 0.09,
+        "video_per_min_usd": 0.105,
+        "standby_per_min_usd": 0.02,
+        "in_text_per_m": 1.5,
+        "out_text_per_m": 7.5
+      },
+      "setup": {
+        "methods": [
+          { "kind": "api_key", "env_var": "GEMINI_API_KEY", "provider": "gemini", "label": "Gemini API Key", "key_url": "https://aistudio.google.com/apikey" }
+        ]
+      },
       "platforms": [
         "macos_arm64",
         "ios_arm64",
@@ -635,13 +895,27 @@
     },
     {
       "id": "openai_realtime_gpt_live",
-      "display_name": "OpenAI Realtime / GPT Live (Cloud Paid — Explicit Pick Required)",
+      "display_name": "OpenAI Realtime (gpt-realtime-2.1 WS — Explicit Pick Required)",
+      "provider": "openai",
+      "harness_kind": "stream",
       "family": "cloud_realtime",
       "transport_adapter_id": "gpt_live",
+      "wire_dialect": "openai_realtime_ws",
+      "default_model": "gpt-realtime-2.1",
+      "available_models": ["gpt-realtime-2.1", "gpt-realtime-2.1-mini"],
+      "api_key_env": "OPENAI_API_KEY",
       "billing_tier": "paid",
       "requires_explicit_user_pick": true,
       "duplex_mode": "cloud_native_full_duplex",
       "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "screen", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "api_key", "env_var": "OPENAI_API_KEY", "provider": "openai", "label": "OpenAI API Key", "key_url": "https://platform.openai.com/api-keys" }
+        ]
+      },
       "platforms": [
         "macos_arm64",
         "ios_arm64",
@@ -652,6 +926,116 @@
       ],
       "min_ram_gb": 1,
       "license": "OpenAI API Terms",
+      "commercial_safe": true,
+      "status": "available_cloud",
+      "enabled": true
+    },
+    {
+      "id": "xai_grok_voice_3",
+      "display_name": "xAI Grok Voice 3.0 (Sub-second S2S Realtime)",
+      "provider": "xai",
+      "harness_kind": "stream",
+      "family": "cloud_realtime",
+      "transport_adapter_id": "xai_grok_voice_ws",
+      "wire_dialect": "openai_realtime_ws",
+      "default_model": "grok-voice-3",
+      "default_endpoint": "wss://api.x.ai/v1/realtime",
+      "api_key_env": "XAI_API_KEY",
+      "billing_tier": "paid",
+      "requires_explicit_user_pick": true,
+      "duplex_mode": "cloud_native_full_duplex",
+      "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "api_key", "env_var": "XAI_API_KEY", "provider": "xai", "label": "xAI API Key", "key_url": "https://console.x.ai" }
+        ]
+      },
+      "platforms": [
+        "macos_arm64",
+        "ios_arm64",
+        "linux_x86_64",
+        "windows_x86_64",
+        "web"
+      ],
+      "min_ram_gb": 1,
+      "license": "xAI API Terms",
+      "commercial_safe": true,
+      "status": "available_cloud",
+      "enabled": true
+    },
+    {
+      "id": "qwen3_8_omni_flash_realtime",
+      "display_name": "Qwen3.8-Omni-Flash-Realtime (DashScope A/V Semantic VAD)",
+      "provider": "qwen",
+      "harness_kind": "stream",
+      "family": "cloud_realtime",
+      "transport_adapter_id": "qwen_omni_ws",
+      "wire_dialect": "openai_realtime_ws",
+      "default_model": "qwen3.8-omni-flash-realtime",
+      "default_endpoint": "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime",
+      "api_key_env": "DASHSCOPE_API_KEY",
+      "billing_tier": "paid",
+      "requires_explicit_user_pick": true,
+      "duplex_mode": "cloud_native_full_duplex",
+      "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "video", "text"],
+      "operated_targets": ["screen", "room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in"],
+      "pricing": {
+        "in_audio_per_m": 0.93,
+        "in_image_per_m": 0.23,
+        "out_audio_per_m": 1.87
+      },
+      "setup": {
+        "methods": [
+          { "kind": "api_key", "env_var": "DASHSCOPE_API_KEY", "provider": "qwen", "label": "DashScope API Key" }
+        ]
+      },
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64",
+        "windows_x86_64",
+        "web"
+      ],
+      "min_ram_gb": 1,
+      "license": "Alibaba Cloud Model Studio Terms",
+      "commercial_safe": true,
+      "status": "available_cloud",
+      "enabled": true
+    },
+    {
+      "id": "amazon_nova_2_sonic",
+      "display_name": "Amazon Nova 2 Sonic (Bedrock Bidirectional Streaming)",
+      "provider": "aws",
+      "harness_kind": "stream",
+      "family": "cloud_realtime",
+      "transport_adapter_id": "realtime_native",
+      "wire_dialect": "bedrock_bidi_stream",
+      "default_model": "amazon.nova-2-sonic-v1:0",
+      "api_key_env": "AWS_ACCESS_KEY_ID",
+      "billing_tier": "paid",
+      "requires_explicit_user_pick": true,
+      "duplex_mode": "cloud_native_full_duplex",
+      "tool_orchestration_mode": "native",
+      "modalities": ["duplex_audio", "text"],
+      "operated_targets": ["room"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "setup": {
+        "methods": [
+          { "kind": "api_key", "env_var": "AWS_ACCESS_KEY_ID", "provider": "aws", "label": "AWS Bedrock Credentials" }
+        ]
+      },
+      "platforms": [
+        "macos_arm64",
+        "linux_x86_64",
+        "windows_x86_64",
+        "web"
+      ],
+      "min_ram_gb": 1,
+      "license": "AWS Service Terms",
       "commercial_safe": true,
       "status": "available_cloud",
       "enabled": true

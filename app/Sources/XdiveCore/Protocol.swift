@@ -684,6 +684,26 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var model: String?
     /// Optional adapter identifier from the open peer catalog.
     public var adapterID: String?
+    /// Harness-owned human session/thread title (never overwrites `name`).
+    public var sessionTitle: String?
+    /// Durable canonical identity key across transports and restarts.
+    public var canonicalKey: String?
+    /// Open-DATA lifecycle state (`"active"`, `"idle_ready"`, `"dormant"`, `"archived"`).
+    public var lifecycle: String?
+    /// Seconds elapsed since last recorded turn/activity.
+    public var idleSeconds: Double?
+    /// Native harness session/thread identifier for deep-linking.
+    public var sessionId: String?
+    /// Workspace working directory path for deep-linking and window matching.
+    public var cwd: String?
+    /// Canonical harness identifier from `agent-harnesses.json`.
+    public var harnessId: String?
+    /// Known host window title for AX window focusing and glance matching.
+    public var windowTitle: String?
+    /// Open-DATA capability tags declared by this peer (e.g. `["realtime_stream"]`, `["telemetry_stream"]`).
+    public var capabilities: [String]?
+    /// True when the daemon currently holds an active streaming audio/data slot for this peer.
+    public var hasStreamSlot: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -701,6 +721,16 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         case ephemeralRole = "ephemeral_role"
         case model
         case adapterID = "adapter_id"
+        case sessionTitle = "session_title"
+        case canonicalKey = "canonical_key"
+        case lifecycle
+        case idleSeconds = "idle_s"
+        case sessionId = "session_id"
+        case cwd
+        case harnessId = "harness_id"
+        case windowTitle = "window_title"
+        case capabilities
+        case hasStreamSlot = "has_stream_slot"
     }
 
     /// Resolved call status: explicit `on_call` when provided by the brain, else inferred from live socket id or speech.
@@ -724,7 +754,17 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         roomID: String? = nil,
         ephemeralRole: String? = nil,
         model: String? = nil,
-        adapterID: String? = nil
+        adapterID: String? = nil,
+        sessionTitle: String? = nil,
+        canonicalKey: String? = nil,
+        lifecycle: String? = nil,
+        idleSeconds: Double? = nil,
+        sessionId: String? = nil,
+        cwd: String? = nil,
+        harnessId: String? = nil,
+        windowTitle: String? = nil,
+        capabilities: [String]? = nil,
+        hasStreamSlot: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -741,6 +781,16 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.ephemeralRole = ephemeralRole
         self.model = model
         self.adapterID = adapterID
+        self.sessionTitle = sessionTitle
+        self.canonicalKey = canonicalKey
+        self.lifecycle = lifecycle
+        self.idleSeconds = idleSeconds
+        self.sessionId = sessionId
+        self.cwd = cwd
+        self.harnessId = harnessId
+        self.windowTitle = windowTitle
+        self.capabilities = capabilities
+        self.hasStreamSlot = hasStreamSlot
     }
 
     public init(from decoder: Decoder) throws {
@@ -760,6 +810,16 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.ephemeralRole = try c.decodeIfPresent(String.self, forKey: .ephemeralRole)
         self.model = try c.decodeIfPresent(String.self, forKey: .model)
         self.adapterID = try c.decodeIfPresent(String.self, forKey: .adapterID)
+        self.sessionTitle = try c.decodeIfPresent(String.self, forKey: .sessionTitle)
+        self.canonicalKey = try c.decodeIfPresent(String.self, forKey: .canonicalKey)
+        self.lifecycle = try c.decodeIfPresent(String.self, forKey: .lifecycle)
+        self.idleSeconds = try c.decodeIfPresent(Double.self, forKey: .idleSeconds)
+        self.sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+        self.cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        self.harnessId = try c.decodeIfPresent(String.self, forKey: .harnessId)
+        self.windowTitle = try c.decodeIfPresent(String.self, forKey: .windowTitle)
+        self.capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
+        self.hasStreamSlot = try c.decodeIfPresent(Bool.self, forKey: .hasStreamSlot)
     }
 }
 
@@ -776,6 +836,9 @@ public struct InstalledHarnessItem: Codable, Equatable, Identifiable, Sendable {
     public var accepts_workspace_arg: Bool?
     public var cli_resume_flag: [String]?
     public var terminal: String?
+    public var isFavorite: Bool
+    public var openPrecision: String?
+    public var bundleId: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -789,6 +852,9 @@ public struct InstalledHarnessItem: Codable, Equatable, Identifiable, Sendable {
         case accepts_workspace_arg
         case cli_resume_flag
         case terminal
+        case isFavorite = "is_favorite"
+        case openPrecision = "open_precision"
+        case bundleId = "bundle_id"
     }
 
     public init(
@@ -802,7 +868,10 @@ public struct InstalledHarnessItem: Codable, Equatable, Identifiable, Sendable {
         is_host: Bool = false,
         accepts_workspace_arg: Bool? = nil,
         cli_resume_flag: [String]? = nil,
-        terminal: String? = nil
+        terminal: String? = nil,
+        isFavorite: Bool = false,
+        openPrecision: String? = nil,
+        bundleId: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -815,6 +884,9 @@ public struct InstalledHarnessItem: Codable, Equatable, Identifiable, Sendable {
         self.accepts_workspace_arg = accepts_workspace_arg
         self.cli_resume_flag = cli_resume_flag
         self.terminal = terminal
+        self.isFavorite = isFavorite
+        self.openPrecision = openPrecision
+        self.bundleId = bundleId
     }
 
     public init(from decoder: Decoder) throws {
@@ -831,6 +903,215 @@ public struct InstalledHarnessItem: Codable, Equatable, Identifiable, Sendable {
         self.accepts_workspace_arg = try c.decodeIfPresent(Bool.self, forKey: .accepts_workspace_arg)
         self.cli_resume_flag = try c.decodeIfPresent([String].self, forKey: .cli_resume_flag)
         self.terminal = try c.decodeIfPresent(String.self, forKey: .terminal)
+        self.isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        self.openPrecision = try c.decodeIfPresent(String.self, forKey: .openPrecision)
+        self.bundleId = try c.decodeIfPresent(String.self, forKey: .bundleId)
+    }
+}
+
+/// Hint instructing the client to focus an existing macOS window by bundle ID and title substrings.
+public struct WindowFocusHint: Codable, Equatable, Sendable {
+    public var bundleIDs: [String]
+    public var titleContainsAny: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case bundleIDs = "bundle_ids"
+        case titleContainsAny = "title_contains_any"
+    }
+
+    public init(bundleIDs: [String] = [], titleContainsAny: [String] = []) {
+        self.bundleIDs = bundleIDs
+        self.titleContainsAny = titleContainsAny
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.bundleIDs = try c.decodeIfPresent([String].self, forKey: .bundleIDs) ?? []
+        self.titleContainsAny = try c.decodeIfPresent([String].self, forKey: .titleContainsAny) ?? []
+    }
+}
+
+/// Clipboard rescue payload copied when exact-thread deep-linking degrades to app activation.
+public struct ClipboardFallback: Codable, Equatable, Sendable {
+    public var value: String
+    public var label: String?
+
+    public init(value: String, label: String? = nil) {
+        self.value = value
+        self.label = label
+    }
+}
+
+/// Structured response from the daemon's `actor_open_in` control operation.
+public struct ActorOpenInResult: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var stepKind: String?
+    public var precision: String?
+    public var windowFocusHint: WindowFocusHint?
+    public var clipboardFallback: ClipboardFallback?
+    public var toast: String?
+    public var error: String?
+    public var executed: Bool?
+    public var resolvedURL: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case stepKind = "step_kind"
+        case precision
+        case windowFocusHint = "window_focus_hint"
+        case clipboardFallback = "clipboard_fallback"
+        case toast
+        case error
+        case executed
+        case resolvedURL = "resolved_url"
+    }
+
+    public init(
+        ok: Bool,
+        stepKind: String? = nil,
+        precision: String? = nil,
+        windowFocusHint: WindowFocusHint? = nil,
+        clipboardFallback: ClipboardFallback? = nil,
+        toast: String? = nil,
+        error: String? = nil,
+        executed: Bool? = nil,
+        resolvedURL: String? = nil
+    ) {
+        self.ok = ok
+        self.stepKind = stepKind
+        self.precision = precision
+        self.windowFocusHint = windowFocusHint
+        self.clipboardFallback = clipboardFallback
+        self.toast = toast
+        self.error = error
+        self.executed = executed
+        self.resolvedURL = resolvedURL
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.stepKind = try c.decodeIfPresent(String.self, forKey: .stepKind)
+        self.precision = try c.decodeIfPresent(String.self, forKey: .precision)
+        self.windowFocusHint = try c.decodeIfPresent(WindowFocusHint.self, forKey: .windowFocusHint)
+        self.clipboardFallback = try c.decodeIfPresent(ClipboardFallback.self, forKey: .clipboardFallback)
+        self.toast = try c.decodeIfPresent(String.self, forKey: .toast)
+        self.error = try c.decodeIfPresent(String.self, forKey: .error)
+        self.executed = try c.decodeIfPresent(Bool.self, forKey: .executed)
+        self.resolvedURL = try c.decodeIfPresent(String.self, forKey: .resolvedURL)
+    }
+}
+
+/// Open-DATA predicates defining which peers support continuous live streaming (`modality-routing-policy.json`).
+public struct ModalityRoutingPolicy: Codable, Equatable, Sendable {
+    public struct Predicates: Codable, Equatable, Sendable {
+        public var capabilitiesAny: [String]
+        public var modalitiesAny: [String]
+        public var harnessKindsAny: [String]
+
+        enum CodingKeys: String, CodingKey {
+            case capabilitiesAny = "capabilities_any"
+            case modalitiesAny = "modalities_any"
+            case harnessKindsAny = "harness_kinds_any"
+        }
+
+        public static let `default` = Predicates(
+            capabilitiesAny: ["realtime_stream", "duplex_audio", "live_audio_stream", "telemetry_stream"],
+            modalitiesAny: ["duplex_audio", "realtime_voice", "live_stream"],
+            harnessKindsAny: ["stream", "realtime", "duplex"]
+        )
+
+        public init(
+            capabilitiesAny: [String] = Predicates.default.capabilitiesAny,
+            modalitiesAny: [String] = Predicates.default.modalitiesAny,
+            harnessKindsAny: [String] = Predicates.default.harnessKindsAny
+        ) {
+            self.capabilitiesAny = capabilitiesAny
+            self.modalitiesAny = modalitiesAny
+            self.harnessKindsAny = harnessKindsAny
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let d = Self.default
+            self.capabilitiesAny = try c.decodeIfPresent([String].self, forKey: .capabilitiesAny) ?? d.capabilitiesAny
+            self.modalitiesAny = try c.decodeIfPresent([String].self, forKey: .modalitiesAny) ?? d.modalitiesAny
+            self.harnessKindsAny = try c.decodeIfPresent([String].self, forKey: .harnessKindsAny) ?? d.harnessKindsAny
+        }
+    }
+
+    public var schemaVersion: Int
+    public var liveStreamCapabilityPredicates: Predicates
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case liveStreamCapabilityPredicates = "live_stream_capability_predicates"
+    }
+
+    public static let `default` = ModalityRoutingPolicy()
+
+    public init(
+        schemaVersion: Int = 1,
+        liveStreamCapabilityPredicates: Predicates = .default
+    ) {
+        self.schemaVersion = schemaVersion
+        self.liveStreamCapabilityPredicates = liveStreamCapabilityPredicates
+    }
+
+    public init(
+        capabilitiesAny: [String],
+        modalitiesAny: [String] = Predicates.default.modalitiesAny,
+        harnessKindsAny: [String] = Predicates.default.harnessKindsAny
+    ) {
+        self.schemaVersion = 1
+        self.liveStreamCapabilityPredicates = Predicates(
+            capabilitiesAny: capabilitiesAny,
+            modalitiesAny: modalitiesAny,
+            harnessKindsAny: harnessKindsAny
+        )
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        self.liveStreamCapabilityPredicates = try c.decodeIfPresent(
+            Predicates.self,
+            forKey: .liveStreamCapabilityPredicates
+        ) ?? .default
+    }
+}
+
+/// Open-DATA capability evaluator for peers (zero hardcoded vendor/provider names).
+public enum ActorCapabilities {
+    /// True when `actor` declares live-streaming capability via `hasStreamSlot`, `capabilities`,
+    /// `modalities`, or `harnessKind` according to open-DATA `policy`. Never checks vendor names.
+    public static func supportsLiveStream(
+        _ actor: ActorSeen,
+        policy: ModalityRoutingPolicy = .default
+    ) -> Bool {
+        if actor.hasStreamSlot == true {
+            return true
+        }
+        let preds = policy.liveStreamCapabilityPredicates
+        if let caps = actor.capabilities, !caps.isEmpty {
+            let wanted = Set(preds.capabilitiesAny.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            if caps.contains(where: { wanted.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }) {
+                return true
+            }
+        }
+        if let mods = actor.modalities, !mods.isEmpty {
+            let wanted = Set(preds.modalitiesAny.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            if mods.contains(where: { wanted.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }) {
+                return true
+            }
+        }
+        if let kind = actor.harnessKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !kind.isEmpty {
+            let wanted = Set(preds.harnessKindsAny.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            if wanted.contains(kind) {
+                return true
+            }
+        }
+        return false
     }
 }
 

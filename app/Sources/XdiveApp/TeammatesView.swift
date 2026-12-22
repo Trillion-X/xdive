@@ -86,6 +86,7 @@ struct TeammatesView: View {
     var onViewSurface: ((ActorSeen) -> Void)? = nil
     var onViewAllSurfaces: (() -> Void)? = nil
     var mutedActorIDs: Set<String> = []
+    var isLiveDuplex: Bool = false
     var onToggleMute: ((ActorSeen) -> Void)? = nil
     @ViewState private var localOpenInPresented = false
     @ViewState private var localMessageExpanded = false
@@ -104,6 +105,7 @@ struct TeammatesView: View {
         loadingHarnesses: Bool = false,
         inviteCopied: Bool = false,
         mutedActorIDs: Set<String> = [],
+        isLiveDuplex: Bool = false,
         onLoadHarnesses: ((ActorSeen) -> Void)? = nil,
         onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)? = nil,
         onSendMessage: ((ActorSeen, String) async -> Bool)? = nil,
@@ -130,6 +132,7 @@ struct TeammatesView: View {
         self.loadingHarnesses = loadingHarnesses
         self.inviteCopied = inviteCopied
         self.mutedActorIDs = mutedActorIDs
+        self.isLiveDuplex = isLiveDuplex
         self.onLoadHarnesses = onLoadHarnesses
         self.onOpenIn = onOpenIn
         self.onSendMessage = onSendMessage
@@ -194,6 +197,7 @@ struct TeammatesView: View {
                     attentionActorID: attentionActorID,
                     focusedActorID: focusedActorID,
                     targetedActorIDs: Set(targetedActorIDs),
+                    isLiveDuplex: isLiveDuplex,
                     shotStatic: shotStatic,
                     hasOpenIn: onRequestOpenIn != nil || onOpenIn != nil,
                     hasMessage: onRequestMessage != nil || onSendMessage != nil,
@@ -359,6 +363,7 @@ struct TeammatesScrollStripView: View, Equatable {
     let attentionActorID: String?
     let focusedActorID: String?
     var targetedActorIDs: Set<String> = []
+    var isLiveDuplex: Bool = false
     let shotStatic: Bool
     let hasOpenIn: Bool
     let hasMessage: Bool
@@ -389,6 +394,7 @@ struct TeammatesScrollStripView: View, Equatable {
             && lhs.attentionActorID == rhs.attentionActorID
             && lhs.focusedActorID == rhs.focusedActorID
             && lhs.targetedActorIDs == rhs.targetedActorIDs
+            && lhs.isLiveDuplex == rhs.isLiveDuplex
             && lhs.shotStatic == rhs.shotStatic
             && lhs.hasOpenIn == rhs.hasOpenIn
             && lhs.hasMessage == rhs.hasMessage
@@ -412,25 +418,32 @@ struct TeammatesScrollStripView: View, Equatable {
     }
 
     private var chipRow: some View {
-        let avatarKeys = PopoverView.distinctAvatarKeys(for: visible)
+        let ordered = isLiveDuplex
+            ? visible.filter { ActorCapabilities.supportsLiveStream($0) } + visible.filter { !ActorCapabilities.supportsLiveStream($0) }
+            : visible
+        let avatarKeys = PopoverView.distinctAvatarKeys(for: ordered)
         return HStack(spacing: 5) {
-            ForEach(visible, id: \.id) { actor in
+            ForEach(ordered, id: \.id) { actor in
                 let isOnCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
                 let avatarKey = avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor)
                 let isTargeted = targetedActorIDs.contains(actor.id)
+                let turnOnlyDisabled = isLiveDuplex && !ActorCapabilities.supportsLiveStream(actor)
                 ActorChip(
                     actor: actor,
                     avatarKey: avatarKey,
                     isOnCall: isOnCall,
                     speechLevel: actor.speaking ? speakingSpeechLevel : 0,
                     needsAttention: attentionActorID == actor.id,
-                    selected: isTargeted || focusedActorID == actor.id,
-                    targeted: isTargeted,
+                    selected: !turnOnlyDisabled && (isTargeted || focusedActorID == actor.id),
+                    targeted: !turnOnlyDisabled && isTargeted,
                     hasAnyTargets: !targetedActorIDs.isEmpty,
                     shotStatic: shotStatic,
-                    onTap: { onTap(actor) },
+                    onTap: {
+                        guard !turnOnlyDisabled else { return }
+                        onTap(actor)
+                    },
                     onHoverChange: onHoverActor.map { cb in { inside, rect in cb(actor, avatarKey, inside, rect) } },
-                    onToggleTarget: onToggleTarget.map { cb in { cb(actor) } },
+                    onToggleTarget: turnOnlyDisabled ? nil : onToggleTarget.map { cb in { cb(actor) } },
                     onClearTargets: onClearTargets,
                     onOpenIn: hasOpenIn ? { onOpenIn(actor) } : nil,
                     onMessage: hasMessage ? { onMessage(actor) } : nil,
@@ -444,6 +457,7 @@ struct TeammatesScrollStripView: View, Equatable {
                     onViewSurface: hasViewSurface ? { onViewSurface?(actor) } : nil,
                     onViewAllSurfaces: hasViewAllSurfaces ? { onViewAllSurfaces?() } : nil
                 )
+                .opacity(turnOnlyDisabled ? 0.42 : 1.0)
             }
             if overflowCount > 0 {
                 Text("+\(overflowCount)")

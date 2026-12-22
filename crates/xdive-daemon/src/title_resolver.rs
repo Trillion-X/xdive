@@ -1,0 +1,713 @@
+//! `< 1ms` cached read-only session title & cross-harness alias resolver.
+//!
+//! Driven by `title_sources` in `agent-harnesses.json` (zero hardcoded vendor switches).
+//! Uses `SQLITE_OPEN_READONLY` + `busy_timeout=50ms` so it never creates files or blocks
+//! T3 Code, Antigravity, or Codex writers.
+
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, CString};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::os::raw::{c_char, c_int};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const SQLITE_OK: c_int = 0;
+const SQLITE_ROW: c_int = 100;
+const SQLITE_DONE: c_int = 101;
+const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
+const SQLITE_OPEN_NOMUTEX: c_int = 0x0000_8000;
+
+#[repr(C)]
+struct Sqlite3 {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct Sqlite3Stmt {
+    _private: [u8; 0],
+}
+
+#[link(name = "sqlite3")]
+extern "C" {
+    fn sqlite3_open_v2(
+        filename: *const c_char,
+        pp_db: *mut *mut Sqlite3,
+        flags: c_int,
+        z_vfs: *const c_char,
+    ) -> c_int;
+    fn sqlite3_close(db: *mut Sqlite3) -> c_int;
+    fn sqlite3_busy_timeout(db: *mut Sqlite3, ms: c_int) -> c_int;
+    fn sqlite3_prepare_v2(
+        db: *mut Sqlite3,
+        z_sql: *const c_char,
+        n_byte: c_int,
+        pp_stmt: *mut *mut Sqlite3Stmt,
+        pz_tail: *mut *const c_char,
+    ) -> c_int;
+    fn sqlite3_finalize(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_column_count(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_column_name(stmt: *mut Sqlite3Stmt, col: c_int) -> *const c_char;
+    fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, col: c_int) -> *const u8;
+    fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
+    fn sqlite3_column_int64(stmt: *mut Sqlite3Stmt, col: c_int) -> i64;
+}
+
+struct RoSqlite {
+    raw: *mut Sqlite3,
+}
+
+impl Drop for RoSqlite {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe {
+                let _ = sqlite3_close(self.raw);
+            }
+            self.raw = ptr::null_mut();
+        }
+    }
+}
+
+impl RoSqlite {
+    fn open_ro(path: &Path) -> Option<Self> {
+        if !path.is_file() {
+            return None;
+        }
+        let c_path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+        let mut raw: *mut Sqlite3 = ptr::null_mut();
+        let rc = unsafe {
+            sqlite3_open_v2(
+                c_path.as_ptr(),
+                &mut raw,
+                SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX,
+                ptr::null(),
+            )
+        };
+        if rc != SQLITE_OK || raw.is_null() {
+            if !raw.is_null() {
+                unsafe {
+                    let _ = sqlite3_close(raw);
+                }
+            }
+            return None;
+        }
+        unsafe {
+            let _ = sqlite3_busy_timeout(raw, 50);
+        }
+        Some(Self { raw })
+    }
+
+    fn query_rows(&self, sql: &str) -> Vec<HashMap<String, String>> {
+        let mut stmt: *mut Sqlite3Stmt = ptr::null_mut();
+        let bytes = sql.as_bytes();
+        let rc = unsafe {
+            sqlite3_prepare_v2(
+                self.raw,
+                bytes.as_ptr() as *const c_char,
+                bytes.len() as c_int,
+                &mut stmt,
+                ptr::null_mut(),
+            )
+        };
+        if rc != SQLITE_OK || stmt.is_null() {
+            return Vec::new();
+        }
+        let col_count = unsafe { sqlite3_column_count(stmt) }.max(0);
+        let col_names: Vec<String> = (0..col_count)
+            .map(|c| {
+                let p = unsafe { sqlite3_column_name(stmt, c) };
+                if p.is_null() {
+                    format!("col_{c}")
+                } else {
+                    unsafe { CStr::from_ptr(p).to_string_lossy().into_owned() }
+                }
+            })
+            .collect();
+
+        let mut rows = Vec::new();
+        loop {
+            let step_rc = unsafe { sqlite3_step(stmt) };
+            if step_rc == SQLITE_ROW {
+                let mut row = HashMap::with_capacity(col_count as usize);
+                for (c, name) in col_names.iter().enumerate() {
+                    let ptr = unsafe { sqlite3_column_text(stmt, c as c_int) };
+                    let val = if ptr.is_null() {
+                        String::new()
+                    } else {
+                        let len = unsafe { sqlite3_column_bytes(stmt, c as c_int) }.max(0) as usize;
+                        let sl = unsafe { std::slice::from_raw_parts(ptr, len) };
+                        String::from_utf8_lossy(sl).into_owned()
+                    };
+                    if val.is_empty() {
+                        let n = unsafe { sqlite3_column_int64(stmt, c as c_int) };
+                        if n != 0 {
+                            row.insert(name.clone(), n.to_string());
+                            continue;
+                        }
+                    }
+                    row.insert(name.clone(), val);
+                }
+                rows.push(row);
+            } else if step_rc == SQLITE_DONE {
+                break;
+            } else {
+                break;
+            }
+        }
+        unsafe {
+            let _ = sqlite3_finalize(stmt);
+        }
+        rows
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedTitle {
+    pub title: String,
+    pub source_id: String,
+    pub priority: i32,
+}
+
+#[derive(Debug, Default)]
+struct TitleCacheState {
+    refreshed_at: Option<Instant>,
+    titles_by_key: HashMap<String, ResolvedTitle>,
+    alias_pairs: Vec<(String, String)>,
+    not_fully_idle_ids: HashSet<String>,
+    active_lock_ids: HashSet<String>,
+}
+
+pub struct TitleResolver {
+    home_dir: PathBuf,
+    ttl: Duration,
+    cache: Mutex<TitleCacheState>,
+    sources_override: Option<Vec<Value>>,
+}
+
+fn sanitize_title(raw: &str, max_chars: Option<usize>) -> Option<String> {
+    let normalized = raw.replace("\\n", "\n");
+    let first_line = normalized
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())?
+        .trim_start_matches('#')
+        .trim();
+    let collapsed = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let cap = max_chars.unwrap_or(96);
+    if collapsed.chars().count() > cap {
+        let clipped: String = collapsed.chars().take(cap.saturating_sub(1)).collect();
+        Some(format!("{}…", clipped.trim_end()))
+    } else {
+        Some(collapsed)
+    }
+}
+
+fn expand_home(tmpl: &str, home: &Path) -> String {
+    tmpl.replace("{home}", &home.to_string_lossy())
+}
+
+/// Simple 1-level or 2-level `*` glob expander (zero external crate dependency).
+fn expand_simple_glob(pattern: &str) -> Vec<PathBuf> {
+    if !pattern.contains('*') {
+        let p = PathBuf::from(pattern);
+        return if p.exists() { vec![p] } else { Vec::new() };
+    }
+    let parts: Vec<&str> = pattern.split('/').collect();
+    let mut current: Vec<PathBuf> = if pattern.starts_with('/') {
+        vec![PathBuf::from("/")]
+    } else {
+        vec![PathBuf::from(".")]
+    };
+    for part in parts {
+        if part.is_empty() {
+            continue;
+        }
+        let mut next = Vec::new();
+        if part.contains('*') {
+            let (prefix, suffix) = part.split_once('*').unwrap_or(("", ""));
+            for dir in &current {
+                let Ok(rd) = fs::read_dir(dir) else {
+                    continue;
+                };
+                for ent in rd.flatten() {
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(prefix) && name.ends_with(suffix) {
+                        next.push(ent.path());
+                    }
+                }
+            }
+        } else {
+            for dir in &current {
+                let cand = dir.join(part);
+                if cand.exists() {
+                    next.push(cand);
+                }
+            }
+        }
+        current = next;
+        if current.is_empty() {
+            break;
+        }
+    }
+    current
+}
+
+fn read_jsonl_tail_title(path: &Path, tail_bytes: usize, fields: &[(String, String)]) -> Option<String> {
+    let mut fh = File::open(path).ok()?;
+    let len = fh.metadata().ok()?.len() as usize;
+    let start = len.saturating_sub(tail_bytes);
+    if start > 0 {
+        fh.seek(SeekFrom::Start(start as u64)).ok()?;
+    }
+    let mut buf = Vec::with_capacity(len - start);
+    fh.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut best_rank: Option<(usize, String)> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let row_type = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        for (rank, (want_type, key)) in fields.iter().enumerate() {
+            if row_type == want_type {
+                if let Some(raw_title) = obj.get(key).and_then(|v| v.as_str()) {
+                    if let Some(clean) = sanitize_title(raw_title, Some(96)) {
+                        // Prefer lower rank (custom-title < ai-title < summary), and later line on tie
+                        if best_rank.as_ref().map(|(r, _)| rank <= *r).unwrap_or(true) {
+                            best_rank = Some((rank, clean));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best_rank.map(|(_, t)| t)
+}
+
+fn embedded_title_sources() -> Vec<Value> {
+    let raw = include_str!("../../../tools/route-model-calls/read-data/agent-harnesses.json");
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v.get("title_sources").and_then(|a| a.as_array()).cloned())
+        .unwrap_or_default()
+}
+
+fn insert_if_higher_priority(
+    map: &mut HashMap<String, ResolvedTitle>,
+    key: String,
+    title: &str,
+    source_id: &str,
+    priority: i32,
+) {
+    let k = key.trim().to_ascii_lowercase();
+    if k.is_empty() {
+        return;
+    }
+    let replace = map
+        .get(&k)
+        .map(|cur| priority >= cur.priority)
+        .unwrap_or(true);
+    if replace {
+        map.insert(
+            k,
+            ResolvedTitle {
+                title: title.to_string(),
+                source_id: source_id.to_string(),
+                priority,
+            },
+        );
+    }
+}
+
+impl TitleResolver {
+    pub fn new(home_dir: PathBuf) -> Self {
+        Self {
+            home_dir,
+            ttl: Duration::from_secs(5),
+            cache: Mutex::new(TitleCacheState::default()),
+            sources_override: None,
+        }
+    }
+
+    pub fn with_sources(home_dir: PathBuf, sources: Vec<Value>) -> Self {
+        Self {
+            home_dir,
+            ttl: Duration::from_secs(5),
+            cache: Mutex::new(TitleCacheState::default()),
+            sources_override: Some(sources),
+        }
+    }
+
+    pub fn invalidate(&self) {
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.refreshed_at = None;
+        }
+    }
+
+    pub fn refresh_if_stale(&self) {
+        let Ok(mut guard) = self.cache.lock() else {
+            return;
+        };
+        if let Some(ts) = guard.refreshed_at {
+            if ts.elapsed() < self.ttl {
+                return;
+            }
+        }
+        let sources = self
+            .sources_override
+            .clone()
+            .unwrap_or_else(embedded_title_sources);
+
+        let mut titles_by_key: HashMap<String, ResolvedTitle> = HashMap::new();
+        let mut alias_pairs: Vec<(String, String)> = Vec::new();
+        let mut not_fully_idle_ids: HashSet<String> = HashSet::new();
+        let mut active_lock_ids: HashSet<String> = HashSet::new();
+
+        for src in &sources {
+            let source_id = src.get("id").and_then(|v| v.as_str()).unwrap_or("unknown");
+            let kind = src.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let priority = src.get("priority").and_then(|v| v.as_i64()).unwrap_or(50) as i32;
+            let max_chars = src
+                .get("sanitize_first_line_max_chars")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+
+            if kind == "sqlite_ro" {
+                let query = src.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                if query.is_empty() {
+                    continue;
+                }
+                let mut db_paths: Vec<PathBuf> = Vec::new();
+                if let Some(p) = src.get("db_path").and_then(|v| v.as_str()) {
+                    let expanded = PathBuf::from(expand_home(p, &self.home_dir));
+                    if expanded.is_file() {
+                        db_paths.push(expanded);
+                    }
+                }
+                if let Some(g) = src.get("db_glob").and_then(|v| v.as_str()) {
+                    db_paths.extend(expand_simple_glob(&expand_home(g, &self.home_dir)));
+                }
+                if db_paths.is_empty() {
+                    if let Some(fg) = src.get("fallback_glob").and_then(|v| v.as_str()) {
+                        db_paths.extend(expand_simple_glob(&expand_home(fg, &self.home_dir)));
+                    }
+                }
+                if let Some(locks_dir) = src.get("locks_dir").and_then(|v| v.as_str()) {
+                    let ldir = PathBuf::from(expand_home(locks_dir, &self.home_dir));
+                    if let Ok(rd) = fs::read_dir(&ldir) {
+                        for ent in rd.flatten() {
+                            if let Some(stem) = ent.path().file_stem().and_then(|s| s.to_str()) {
+                                active_lock_ids.insert(stem.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                }
+
+                for dbp in db_paths {
+                    let Some(db) = RoSqlite::open_ro(&dbp) else {
+                        continue;
+                    };
+                    for row in db.query_rows(query) {
+                        let raw_title = row.get("title").map(|s| s.as_str()).unwrap_or("");
+                        let clean_title = sanitize_title(raw_title, max_chars);
+
+                        // T3 provider_threads join: extract T3 thread_id + provider_thread_id (e.g. native-thread:<uuid>)
+                        let thread_id = row.get("thread_id").map(|s| s.trim()).filter(|s| !s.is_empty());
+                        let provider_tid = row
+                            .get("provider_thread_id")
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty());
+                        let conv_id = row
+                            .get("conversation_id")
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty());
+                        let generic_id = row.get("id").map(|s| s.trim()).filter(|s| !s.is_empty());
+
+                        if row.get("not_fully_idle").map(|s| s.as_str()) == Some("1") {
+                            if let Some(cid) = conv_id {
+                                not_fully_idle_ids.insert(cid.to_ascii_lowercase());
+                                not_fully_idle_ids.insert(format!("agy:{}", cid.to_ascii_lowercase()));
+                            }
+                        }
+
+                        if let (Some(tid), Some(ptid)) = (thread_id, provider_tid) {
+                            let bare_native = ptid
+                                .strip_prefix("native-thread:")
+                                .or_else(|| ptid.strip_prefix("agy:"))
+                                .unwrap_or(ptid);
+                            if !bare_native.is_empty() && bare_native != tid {
+                                alias_pairs.push((
+                                    format!("t3:{tid}"),
+                                    format!("agy:{bare_native}"),
+                                ));
+                            }
+                            if let Some(ref ct) = clean_title {
+                                insert_if_higher_priority(&mut titles_by_key, tid.to_string(), ct, source_id, priority);
+                                insert_if_higher_priority(&mut titles_by_key, format!("t3:{tid}"), ct, source_id, priority);
+                                insert_if_higher_priority(&mut titles_by_key, bare_native.to_string(), ct, source_id, priority);
+                                insert_if_higher_priority(&mut titles_by_key, format!("agy:{bare_native}"), ct, source_id, priority);
+                                insert_if_higher_priority(&mut titles_by_key, format!("session:{bare_native}"), ct, source_id, priority);
+                            }
+                        } else if let Some(cid) = conv_id {
+                            if let Some(ref ct) = clean_title {
+                                insert_if_higher_priority(&mut titles_by_key, cid.to_string(), ct, source_id, priority);
+                                insert_if_higher_priority(&mut titles_by_key, format!("agy:{cid}"), ct, source_id, priority);
+                                insert_if_higher_priority(&mut titles_by_key, format!("session:{cid}"), ct, source_id, priority);
+                            }
+                        } else if let Some(gid) = generic_id {
+                            if let Some(ref ct) = clean_title {
+                                insert_if_higher_priority(&mut titles_by_key, gid.to_string(), ct, source_id, priority);
+                                insert_if_higher_priority(&mut titles_by_key, format!("codex:{gid}"), ct, source_id, priority);
+                                insert_if_higher_priority(&mut titles_by_key, format!("session:{gid}"), ct, source_id, priority);
+                            }
+                        }
+                    }
+                }
+            } else if kind == "jsonl_tail" {
+                let Some(glob_pat) = src.get("glob").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let tail_bytes = src
+                    .get("tail_bytes")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(65536) as usize;
+                let fields: Vec<(String, String)> = src
+                    .get("title_fields_in_order")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                let t = item.get("type")?.as_str()?.to_string();
+                                let k = item.get("key")?.as_str()?.to_string();
+                                Some((t, k))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| {
+                        vec![
+                            ("custom-title".into(), "customTitle".into()),
+                            ("ai-title".into(), "aiTitle".into()),
+                            ("summary".into(), "summary".into()),
+                        ]
+                    });
+                // Bound disk work: sort matched JSONLs by mtime desc and inspect newest 64
+                let mut candidates: Vec<(std::time::SystemTime, PathBuf)> =
+                    expand_simple_glob(&expand_home(glob_pat, &self.home_dir))
+                        .into_iter()
+                        .filter_map(|p| {
+                            let mt = fs::metadata(&p).ok()?.modified().ok()?;
+                            Some((mt, p))
+                        })
+                        .collect();
+                candidates.sort_by(|a, b| b.0.cmp(&a.0));
+                candidates.truncate(64);
+                for (_, path) in candidates {
+                    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if let Some(clean) = read_jsonl_tail_title(&path, tail_bytes, &fields) {
+                        insert_if_higher_priority(&mut titles_by_key, stem.to_string(), &clean, source_id, priority);
+                        insert_if_higher_priority(&mut titles_by_key, format!("claude:{stem}"), &clean, source_id, priority);
+                        insert_if_higher_priority(&mut titles_by_key, format!("session:{stem}"), &clean, source_id, priority);
+                    }
+                }
+            }
+        }
+
+        guard.titles_by_key = titles_by_key;
+        guard.alias_pairs = alias_pairs;
+        guard.not_fully_idle_ids = not_fully_idle_ids;
+        guard.active_lock_ids = active_lock_ids;
+        guard.refreshed_at = Some(Instant::now());
+    }
+
+    pub fn lookup_title(
+        &self,
+        session_id: Option<&str>,
+        actor_id: Option<&str>,
+        where_map: Option<&HashMap<String, String>>,
+    ) -> Option<ResolvedTitle> {
+        self.refresh_if_stale();
+        let guard = self.cache.lock().ok()?;
+        let mut keys: Vec<String> = Vec::new();
+        if let Some(sid) = session_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            keys.push(sid.to_ascii_lowercase());
+            keys.push(format!("agy:{}", sid.to_ascii_lowercase()));
+            keys.push(format!("t3:{}", sid.to_ascii_lowercase()));
+            keys.push(format!("claude:{}", sid.to_ascii_lowercase()));
+            keys.push(format!("codex:{}", sid.to_ascii_lowercase()));
+        }
+        if let Some(aid) = actor_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            keys.push(aid.to_ascii_lowercase());
+            if let Some((_, rhs)) = aid.split_once(':') {
+                keys.push(rhs.to_ascii_lowercase());
+            }
+        }
+        if let Some(wm) = where_map {
+            for v in wm.values() {
+                let clean = v.trim().to_ascii_lowercase();
+                if !clean.is_empty() {
+                    keys.push(clean);
+                }
+            }
+        }
+        let mut best: Option<ResolvedTitle> = None;
+        for k in keys {
+            if let Some(hit) = guard.titles_by_key.get(&k) {
+                if best.as_ref().map(|b| hit.priority > b.priority).unwrap_or(true) {
+                    best = Some(hit.clone());
+                }
+            }
+        }
+        best
+    }
+
+    pub fn alias_pairs(&self) -> Vec<(String, String)> {
+        self.refresh_if_stale();
+        self.cache
+            .lock()
+            .map(|g| g.alias_pairs.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn is_open_in_host(&self, id: &str) -> bool {
+        self.refresh_if_stale();
+        let low = id.trim().to_ascii_lowercase();
+        let bare = low.split_once(':').map(|(_, r)| r).unwrap_or(&low);
+        self.cache
+            .lock()
+            .map(|g| {
+                g.not_fully_idle_ids.contains(&low)
+                    || g.not_fully_idle_ids.contains(bare)
+                    || g.active_lock_ids.contains(bare)
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[link(name = "sqlite3")]
+    extern "C" {
+        fn sqlite3_exec(
+            db: *mut Sqlite3,
+            sql: *const c_char,
+            cb: Option<unsafe extern "C" fn(*mut std::os::raw::c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int>,
+            arg: *mut std::os::raw::c_void,
+            errmsg: *mut *mut c_char,
+        ) -> c_int;
+    }
+
+    fn create_test_db(path: &Path, sql: &str) {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p).unwrap();
+        }
+        let c_path = CString::new(path.to_string_lossy().as_bytes()).unwrap();
+        let mut db: *mut Sqlite3 = ptr::null_mut();
+        let rc = unsafe { sqlite3_open_v2(c_path.as_ptr(), &mut db, 0x0000_0002 | 0x0000_0004, ptr::null()) };
+        assert_eq!(rc, SQLITE_OK);
+        let c_sql = CString::new(sql).unwrap();
+        let rc2 = unsafe { sqlite3_exec(db, c_sql.as_ptr(), None, ptr::null_mut(), ptr::null_mut()) };
+        assert_eq!(rc2, SQLITE_OK);
+        unsafe { sqlite3_close(db) };
+    }
+
+    #[test]
+    fn resolves_t3_antigravity_claude_and_codex_titles_and_registers_aliases() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let home = std::env::temp_dir().join(format!("xdive-title-resolver-{nonce}"));
+        fs::create_dir_all(&home).unwrap();
+
+        // 1. T3 statev2.sqlite (priority 100)
+        create_test_db(
+            &home.join(".t3/userdata/statev2.sqlite"),
+            r#"
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_provider_threads (
+                provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT
+            );
+            INSERT INTO orchestration_v2_projection_threads VALUES
+                ('5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'neon lead for lots of stuff', '2026-12-22T20:00:00Z', NULL, NULL);
+            INSERT INTO orchestration_v2_projection_provider_threads VALUES
+                ('native-thread:7540c7ed-33d6-49d5-afe5-806169cb5839', '5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'idle');
+            "#,
+        );
+
+        // 2. Antigravity conversation_summaries.db (priority 80)
+        create_test_db(
+            &home.join(".gemini/antigravity/conversation_summaries.db"),
+            r#"
+            CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY, title TEXT, status TEXT,
+                not_fully_idle INTEGER, killed INTEGER, parent_conversation_id TEXT, last_modified_time INTEGER
+            );
+            INSERT INTO conversation_summaries VALUES
+                ('7540c7ed-33d6-49d5-afe5-806169cb5839', 'Setting Up Gemini Neon', 'idle', 1, 0, NULL, 1766400000);
+            "#,
+        );
+
+        // 3. Claude JSONL tail (custom-title beats ai-title)
+        let claude_dir = home.join(".claude/projects/xdive");
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::write(
+            claude_dir.join("2a751e34-1111-2222-3333-444444444444.jsonl"),
+            "{\"type\":\"ai-title\",\"aiTitle\":\"Auto AI Title\"}\n{\"type\":\"custom-title\",\"customTitle\":\"Custom Renamed Claude\"}\n",
+        )
+        .unwrap();
+
+        // 4. Codex state_5.sqlite + lock
+        create_test_db(
+            &home.join(".codex/state_5.sqlite"),
+            r#"
+            CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, cwd TEXT, updated_at INTEGER);
+            INSERT INTO threads VALUES ('01a29e6d-1111-2222-3333-444444444444', 'Fix all daemon tests right now\nSecond line details', '/tmp/xdive', 1766400000);
+            "#,
+        );
+        fs::create_dir_all(home.join(".codex/thread-writer-locks")).unwrap();
+        fs::write(home.join(".codex/thread-writer-locks/01a29e6d-1111-2222-3333-444444444444.lock"), "1").unwrap();
+
+        let resolver = TitleResolver::new(home.clone());
+
+        // T3 title (prio 100) wins over Antigravity summary title (prio 80) for 7540c7ed
+        let t_agy = resolver
+            .lookup_title(Some("7540c7ed-33d6-49d5-afe5-806169cb5839"), None, None)
+            .unwrap();
+        assert_eq!(t_agy.title, "neon lead for lots of stuff");
+        assert!(resolver.is_open_in_host("agy:7540c7ed-33d6-49d5-afe5-806169cb5839"));
+
+        let pairs = resolver.alias_pairs();
+        assert!(pairs.contains(&(
+            "t3:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d".into(),
+            "agy:7540c7ed-33d6-49d5-afe5-806169cb5839".into()
+        )));
+
+        let t_claude = resolver
+            .lookup_title(Some("2a751e34-1111-2222-3333-444444444444"), None, None)
+            .unwrap();
+        assert_eq!(t_claude.title, "Custom Renamed Claude");
+
+        let t_codex = resolver
+            .lookup_title(Some("01a29e6d-1111-2222-3333-444444444444"), None, None)
+            .unwrap();
+        assert_eq!(t_codex.title, "Fix all daemon tests right now");
+        assert!(resolver.is_open_in_host("codex:01a29e6d-1111-2222-3333-444444444444"));
+
+        let _ = fs::remove_dir_all(&home);
+    }
+}

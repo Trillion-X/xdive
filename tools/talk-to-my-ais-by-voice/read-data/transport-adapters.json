@@ -188,7 +188,7 @@
       "allows_live_start": true,
       "duplex": true,
       "local_voice": false,
-      "default_provider": "gemini-live:gemini-4-live",
+      "default_provider": "gemini-live:gemini-live-1",
       "audio_rate": 16000,
       "output_audio_rate": 24000,
       "enabled": true,
@@ -430,6 +430,89 @@
       "output_audio_rate": 24000,
       "fps": 1.0,
       "provider_prefix": "gander",
+      "enabled": true
+    },
+    "openai_live_sessions": {
+      "id": "openai_live_sessions",
+      "kind": "realtime_native",
+      "wire_dialect": "openai_live_sessions_v1",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "OpenAI GPT-Live-1.2 Live Sessions API (POST /v1/live/sessions, full-duplex A/V + client/responses delegation + speech_eagerness).",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": false,
+      "default_provider": "openai-live:gpt-live-1.2",
+      "audio_rate": 24000,
+      "output_audio_rate": 24000,
+      "enabled": true,
+      "endpoint": {
+        "url_template": "https://{host}/v1/live/sessions",
+        "ws_url_template": "wss://{host}/v1/live/sessions?model={model}",
+        "default_host": "api.openai.com",
+        "base_url_env": "OPENAI_BASE_URL",
+        "auth_header": "Authorization",
+        "auth_scheme": "Bearer",
+        "credential_name": "OPENAI_API_KEY",
+        "max_frame_bytes": 16777216
+      },
+      "session_policy": {
+        "setup_event_type": "session.update",
+        "delegation_default": "client",
+        "delegation_modes": ["client", "responses"],
+        "speech_eagerness_default": "medium",
+        "supports_text_turns": true,
+        "emits_server_interrupted": true,
+        "emits_tool_cancel": true
+      },
+      "video_policy": {
+        "mode": "realtime_video_stream",
+        "max_fps": 1.0,
+        "max_edge_px": 1280,
+        "jpeg_quality": 80
+      },
+      "pricing": {
+        "voice_per_min_usd": 0.05,
+        "video_per_min_usd": 0.07,
+        "standby_per_min_usd": 0.02
+      }
+    },
+    "xai_grok_voice_ws": {
+      "id": "xai_grok_voice_ws",
+      "kind": "realtime_native",
+      "wire_dialect": "openai_realtime_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "xAI Grok Voice 3.0 OpenAI-Realtime-WS compatible full-duplex audio endpoint.",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": false,
+      "default_provider": "xai:grok-voice-3",
+      "audio_rate": 24000,
+      "output_audio_rate": 24000,
+      "enabled": true,
+      "endpoint": {
+        "url_template": "wss://{host}/v1/realtime?model={model}",
+        "default_host": "api.x.ai",
+        "base_url_env": "XAI_BASE_URL",
+        "auth_header": "Authorization",
+        "auth_scheme": "Bearer",
+        "credential_name": "XAI_API_KEY",
+        "max_frame_bytes": 16777216
+      }
+    },
+    "kyutai_unmute_ws": {
+      "id": "kyutai_unmute_ws",
+      "kind": "external_duplex",
+      "fallback_kind": "cascaded_duplex",
+      "wire_dialect": "openai_realtime_ws",
+      "fallback_adapter": "cascaded_duplex",
+      "description": "Local Kyutai Unmute (Apache-2.0/MIT streaming STT + semantic VAD + Kyutai TTS 1.6B wrapping any LLM).",
+      "allows_live_start": true,
+      "duplex": true,
+      "local_voice": true,
+      "endpoint_env": "XDIVE_KYUTAI_UNMUTE_URL",
+      "default_endpoint": "ws://127.0.0.1:8794/duplex",
+      "audio_rate": 24000,
+      "output_audio_rate": 24000,
       "enabled": true
     }
   }

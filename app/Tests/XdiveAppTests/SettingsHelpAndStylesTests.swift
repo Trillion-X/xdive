@@ -220,7 +220,8 @@ import XdiveCore
         #expect(SettingsMetrics.rowHorizontalPadding == 16)
         #expect(SettingsMetrics.rowMinHeight >= 40)
         #expect(SettingsMetrics.cardCornerRadius == Theme.Radius.card)
-        #expect(SettingsView.Pane.allCases.count == 11)
+        #expect(SettingsView.Pane.allCases.count == 12)
+        #expect(SettingsView.Pane.allCases.contains(.harnesses))
         #expect(SettingsView.Pane.allCases.contains(.history))
         #expect(SettingsView.Pane.allCases.contains(.layers))
         #expect(SettingsView.Pane.allCases.contains(.sharing))
@@ -282,6 +283,7 @@ import XdiveCore
             .history: "Recent tasks, steps, and timings from this computer.",
             .profiles: "Voiceprint, face, silent speech, and custom gestures.",
             .voice: "Microphone, on-device speech, and spoken replies.",
+            .harnesses: "Connected harnesses, streaming engines, custom adapters, and context pointers.",
             .models: "Providers, custom models, harnesses, and agent names.",
             .safety: "Confirmations, emergency stop, and direct control.",
             .shortcuts: "Hotkeys for talking, typing, and stopping everything.",

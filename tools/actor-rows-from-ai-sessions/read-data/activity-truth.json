@@ -1,11 +1,28 @@
 {
-  "about": "DATA-driven activity truth policy for filtering idle zombie OS terminal processes from the active live strip. Zero hardcoded app-name hacks: a discovered process is excluded from active_strip (is_idle_zombie=true) unless on_call, pinned, or recent_activity_age_s <= working_window_s.",
-  "working_window_s": 300.0,
+  "schema_version": 2,
+  "about": "DATA-driven 4-state session lifecycle and activity truth policy. Separates transport liveness from execution activity: finished turns stay idle_ready (visible & wakeable), 30m-4h sessions collapse to dormant, >4h closed sessions archive.",
+  "working_window_s": 180.0,
+  "active_working_window_s": 180.0,
+  "idle_inline_window_s": 1800.0,
+  "idle_drawer_window_s": 14400.0,
+  "listener_ttl_s": 600.0,
   "cpu_active_pct_threshold": 1.0,
+  "max_inline_idle_peers": 6,
+  "archive_threshold_s": 14400.0,
   "exclude_idle_zombies_from_active_strip": true,
   "active_strip_include_when": [
     "on_call",
     "recent_activity_within_window",
-    "pinned"
+    "pinned",
+    "idle_ready"
+  ],
+  "always_keep_in_room_when": [
+    "speaking",
+    "working",
+    "needs_you",
+    "mcp_present_held",
+    "spawned_peer",
+    "pinned_by_user",
+    "open_host_lock_or_not_fully_idle"
   ]
 }

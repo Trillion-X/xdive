@@ -1,0 +1,1176 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+
+/// Preferred caret edge for a floating `ScreenLookHoverPopoverPanel`.
+/// - `.top`: caret sits on the popover's top edge (popover opens below trigger).
+/// - `.bottom`: caret sits on the popover's bottom edge (popover opens above trigger).
+/// - `.leading`: caret sits on the popover's left edge (popover opens right of trigger).
+/// - `.trailing`: caret sits on the popover's right edge (popover opens left of trigger).
+public enum PopoverArrowEdge: Equatable, Sendable {
+    case top
+    case bottom
+    case leading
+    case trailing
+
+    public var swiftUIEdge: Edge {
+        switch self {
+        case .top: return .top
+        case .bottom: return .bottom
+        case .leading: return .leading
+        case .trailing: return .trailing
+        }
+    }
+}
+
+// MARK: - Safe Corridor (Floating-UI `safePolygon` 2D geometry)
+
+/// Exact 2D Floating-UI `safePolygon` corridor geometry between a trigger exit point and a
+/// floating popover frame. Moving diagonally across the gap from trigger to any corner or interior
+/// point of the popover stays inside the convex corridor so the popover never flickers shut.
+public enum ScreenLookSafeCorridor {
+    /// Returns the counter-clockwise convex corridor polygon spanning the buffered trigger exit
+    /// point and the buffered popover target rectangle.
+    public static func polygon(
+        from exitPoint: CGPoint,
+        to targetRect: CGRect,
+        buffer: CGFloat = 6
+    ) -> [CGPoint] {
+        guard !targetRect.isNull, targetRect.width > 0, targetRect.height > 0 else {
+            return []
+        }
+        let b = max(0, buffer)
+        let r = targetRect.insetBy(dx: -b, dy: -b)
+
+        var pts: [CGPoint] = [
+            CGPoint(x: r.minX, y: r.minY),
+            CGPoint(x: r.maxX, y: r.minY),
+            CGPoint(x: r.maxX, y: r.maxY),
+            CGPoint(x: r.minX, y: r.maxY),
+        ]
+        if b > 0 {
+            pts.append(CGPoint(x: exitPoint.x - b, y: exitPoint.y - b))
+            pts.append(CGPoint(x: exitPoint.x + b, y: exitPoint.y - b))
+            pts.append(CGPoint(x: exitPoint.x + b, y: exitPoint.y + b))
+            pts.append(CGPoint(x: exitPoint.x - b, y: exitPoint.y + b))
+        } else {
+            pts.append(exitPoint)
+        }
+        return convexHullCCW(pts)
+    }
+
+    /// Returns `true` when `point` lies inside the popover target rect (with `buffer`) or inside
+    /// the 2D safe triangle/quad corridor from `exitPoint` to the nearest facing corners of `to`.
+    public static func contains(
+        point: CGPoint,
+        from exitPoint: CGPoint,
+        to targetRect: CGRect,
+        buffer: CGFloat = 6
+    ) -> Bool {
+        guard !targetRect.isNull, targetRect.width > 0, targetRect.height > 0 else {
+            return false
+        }
+        let b = max(0, buffer)
+        let expanded = targetRect.insetBy(dx: -b, dy: -b)
+        if expanded.contains(point) {
+            return true
+        }
+        if b > 0 {
+            let exitBox = CGRect(x: exitPoint.x - b, y: exitPoint.y - b, width: b * 2, height: b * 2)
+            if exitBox.contains(point) {
+                return true
+            }
+        }
+        let hull = polygon(from: exitPoint, to: targetRect, buffer: b)
+        guard hull.count >= 3 else { return false }
+        return pointInConvexPolygonCCW(point, polygon: hull)
+    }
+
+    // Andrew's monotone chain — O(n log n) on <= 8 points, returns CCW convex hull.
+    private static func convexHullCCW(_ input: [CGPoint]) -> [CGPoint] {
+        let sorted = input.sorted { a, b in
+            if a.x != b.x { return a.x < b.x }
+            return a.y < b.y
+        }
+        var unique: [CGPoint] = []
+        unique.reserveCapacity(sorted.count)
+        for p in sorted {
+            if let last = unique.last, abs(last.x - p.x) < 1e-6, abs(last.y - p.y) < 1e-6 {
+                continue
+            }
+            unique.append(p)
+        }
+        guard unique.count >= 3 else { return unique }
+
+        var lower: [CGPoint] = []
+        lower.reserveCapacity(unique.count)
+        for p in unique {
+            while lower.count >= 2 && cross(lower[lower.count - 2], lower[lower.count - 1], p) <= 0 {
+                lower.removeLast()
+            }
+            lower.append(p)
+        }
+
+        var upper: [CGPoint] = []
+        upper.reserveCapacity(unique.count)
+        for p in unique.reversed() {
+            while upper.count >= 2 && cross(upper[upper.count - 2], upper[upper.count - 1], p) <= 0 {
+                upper.removeLast()
+            }
+            upper.append(p)
+        }
+
+        lower.removeLast()
+        upper.removeLast()
+        return lower + upper
+    }
+
+    private static func cross(_ o: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+    }
+
+    private static func pointInConvexPolygonCCW(_ p: CGPoint, polygon: [CGPoint]) -> Bool {
+        let count = polygon.count
+        guard count >= 3 else { return false }
+        let epsilon: CGFloat = -1e-5
+        for i in 0..<count {
+            let a = polygon[i]
+            let b = polygon[(i + 1) % count]
+            if cross(a, b, p) < epsilon {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+// MARK: - Placement Math
+
+/// Pure screen-space placement calculator for `ScreenLookHoverPopoverPanel` with automatic
+/// bottom/top (and leading/trailing) screen flip and clamped caret offset.
+public struct ScreenLookHoverPopoverPlacement: Equatable, Sendable {
+    public let frame: CGRect
+    public let arrowEdge: PopoverArrowEdge
+    public let arrowOffset: CGFloat
+    public let caretAnchor: UnitPoint
+
+    public init(frame: CGRect, arrowEdge: PopoverArrowEdge, arrowOffset: CGFloat, caretAnchor: UnitPoint) {
+        self.frame = frame
+        self.arrowEdge = arrowEdge
+        self.arrowOffset = arrowOffset
+        self.caretAnchor = caretAnchor
+    }
+
+    public static func compute(
+        bubbleSize: CGSize,
+        triggerRect: CGRect,
+        visibleFrame: CGRect,
+        preferredArrowEdge: PopoverArrowEdge = .top,
+        gap: CGFloat = 4,
+        edgeMargin: CGFloat = 8,
+        cornerRadius: CGFloat = PopoverBubbleShape.defaultCornerRadius,
+        arrowWidth: CGFloat = PopoverBubbleShape.defaultArrowWidth,
+        baseFilletRadius: CGFloat = PopoverBubbleShape.defaultBaseFilletRadius
+    ) -> ScreenLookHoverPopoverPlacement {
+        let maxW = max(44, (visibleFrame.width - edgeMargin * 2).rounded(.down))
+        let maxH = max(44, (visibleFrame.height - edgeMargin * 2).rounded(.down))
+        let w = min(max(44, ceil(bubbleSize.width)), maxW)
+        let h = min(max(44, ceil(bubbleSize.height)), maxH)
+
+        let minX = (visibleFrame.minX + edgeMargin).rounded(.up)
+        let maxX = max(minX, (visibleFrame.maxX - edgeMargin - w).rounded(.down))
+        let minY = (visibleFrame.minY + edgeMargin).rounded(.up)
+        let maxY = max(minY, (visibleFrame.maxY - edgeMargin - h).rounded(.down))
+
+        let resolvedEdge: PopoverArrowEdge
+        let originX: CGFloat
+        let originY: CGFloat
+
+        switch preferredArrowEdge {
+        case .top, .bottom:
+            let belowY = (triggerRect.minY - gap - h).rounded(.down)
+            let aboveY = (triggerRect.maxY + gap).rounded(.up)
+            let fitsBelow = belowY >= minY
+            let fitsAbove = (aboveY + h) <= (visibleFrame.maxY - edgeMargin)
+
+            if preferredArrowEdge == .top {
+                if fitsBelow || !fitsAbove {
+                    resolvedEdge = .top
+                    originY = min(max(belowY, minY), maxY)
+                } else {
+                    resolvedEdge = .bottom
+                    originY = min(max(aboveY, minY), maxY)
+                }
+            } else {
+                if fitsAbove || !fitsBelow {
+                    resolvedEdge = .bottom
+                    originY = min(max(aboveY, minY), maxY)
+                } else {
+                    resolvedEdge = .top
+                    originY = min(max(belowY, minY), maxY)
+                }
+            }
+
+            let rawX = (triggerRect.midX - w * 0.5).rounded()
+            originX = min(max(rawX, minX), maxX)
+
+        case .leading, .trailing:
+            let rightX = (triggerRect.maxX + gap).rounded(.up)
+            let leftX = (triggerRect.minX - gap - w).rounded(.down)
+            let fitsRight = (rightX + w) <= (visibleFrame.maxX - edgeMargin)
+            let fitsLeft = leftX >= minX
+
+            if preferredArrowEdge == .leading {
+                if fitsRight || !fitsLeft {
+                    resolvedEdge = .leading
+                    originX = min(max(rightX, minX), maxX)
+                } else {
+                    resolvedEdge = .trailing
+                    originX = min(max(leftX, minX), maxX)
+                }
+            } else {
+                if fitsLeft || !fitsRight {
+                    resolvedEdge = .trailing
+                    originX = min(max(leftX, minX), maxX)
+                } else {
+                    resolvedEdge = .leading
+                    originX = min(max(rightX, minX), maxX)
+                }
+            }
+
+            let rawY = (triggerRect.midY - h * 0.5).rounded()
+            originY = min(max(rawY, minY), maxY)
+        }
+
+        let frame = CGRect(x: originX, y: originY, width: w, height: h)
+        let arrowOffset: CGFloat
+        let caretAnchor: UnitPoint
+
+        switch resolvedEdge {
+        case .top:
+            arrowOffset = PopoverBubbleShape.clampedArrowOffsetX(
+                triggerRect.midX - frame.minX,
+                in: w,
+                cornerRadius: cornerRadius,
+                arrowWidth: arrowWidth,
+                baseFilletRadius: baseFilletRadius
+            )
+            caretAnchor = UnitPoint(x: max(0, min(1, arrowOffset / max(1, w))), y: 0)
+        case .bottom:
+            arrowOffset = PopoverBubbleShape.clampedArrowOffsetX(
+                triggerRect.midX - frame.minX,
+                in: w,
+                cornerRadius: cornerRadius,
+                arrowWidth: arrowWidth,
+                baseFilletRadius: baseFilletRadius
+            )
+            caretAnchor = UnitPoint(x: max(0, min(1, arrowOffset / max(1, w))), y: 1)
+        case .leading:
+            // SwiftUI Y increases downward while AppKit screen Y increases upward.
+            let swiftUIOffsetY = frame.maxY - triggerRect.midY
+            arrowOffset = PopoverBubbleShape.clampedArrowOffsetX(
+                swiftUIOffsetY,
+                in: h,
+                cornerRadius: cornerRadius,
+                arrowWidth: arrowWidth,
+                baseFilletRadius: baseFilletRadius
+            )
+            caretAnchor = UnitPoint(x: 0, y: max(0, min(1, arrowOffset / max(1, h))))
+        case .trailing:
+            let swiftUIOffsetY = frame.maxY - triggerRect.midY
+            arrowOffset = PopoverBubbleShape.clampedArrowOffsetX(
+                swiftUIOffsetY,
+                in: h,
+                cornerRadius: cornerRadius,
+                arrowWidth: arrowWidth,
+                baseFilletRadius: baseFilletRadius
+            )
+            caretAnchor = UnitPoint(x: 1, y: max(0, min(1, arrowOffset / max(1, h))))
+        }
+
+        return ScreenLookHoverPopoverPlacement(
+            frame: frame,
+            arrowEdge: resolvedEdge,
+            arrowOffset: arrowOffset,
+            caretAnchor: caretAnchor
+        )
+    }
+}
+
+// MARK: - Group Coordinator (65ms cold / 0ms warm sibling / 220ms grace / isInteracting)
+
+/// Shared `@MainActor` coordinator for sibling hover-popover triggers:
+/// - `65ms` cold dwell (skips accidental fly-throughs while feeling instant)
+/// - `0ms` warm sibling handoff (when another popover in the group is open or closed `<300ms` ago)
+/// - `220ms` leave grace
+/// - `isInteracting` pauses dismissal while dragging sliders or reordering rows
+@MainActor
+public final class ScreenLookHoverPopoverGroup: ObservableObject {
+    @Published public private(set) var activeID: String?
+    @Published public private(set) var pinnedID: String?
+    @Published public var isInteracting: Bool = false {
+        didSet {
+            guard oldValue != isInteracting else { return }
+            if isInteracting {
+                dismissTask?.cancel()
+                dismissTask = nil
+            } else if let current = activeID,
+                      pinnedID != current,
+                      pendingHoverID != current,
+                      !isPointerInsideActivePanel {
+                scheduleDismiss(for: current)
+            }
+        }
+    }
+
+    public var coldDwellMs: Int
+    public var warmWindowMs: Int
+    public var leaveGraceMs: Int
+    public private(set) var lastClosedAt: Date?
+
+    internal var nowProvider: () -> Date
+
+    private struct Registration {
+        var onPresent: () -> Void
+        var onDismiss: () -> Void
+        var isPointerProtected: () -> Bool
+    }
+
+    private var registrations: [String: Registration] = [:]
+    private var pendingHoverID: String?
+    private var isPointerInsideActivePanel: Bool = false
+    private var dwellTask: Task<Void, Never>?
+    private var dismissTask: Task<Void, Never>?
+
+    public init(
+        coldDwellMs: Int = 65,
+        warmWindowMs: Int = 300,
+        leaveGraceMs: Int = 220
+    ) {
+        self.coldDwellMs = coldDwellMs
+        self.warmWindowMs = warmWindowMs
+        self.leaveGraceMs = leaveGraceMs
+        self.nowProvider = { Date() }
+    }
+
+    deinit {
+        dwellTask?.cancel()
+        dismissTask?.cancel()
+    }
+
+    /// True when a sibling popover is currently open or one closed less than `warmWindowMs` (`300ms`) ago.
+    public var isWarm: Bool {
+        if activeID != nil { return true }
+        guard let closedAt = lastClosedAt else { return false }
+        return nowProvider().timeIntervalSince(closedAt) * 1000.0 < Double(warmWindowMs)
+    }
+
+    /// Registers presentation/dismissal callbacks for a member ID in this group.
+    public func register(
+        id: String,
+        onPresent: @escaping () -> Void,
+        onDismiss: @escaping () -> Void,
+        isPointerProtected: @escaping () -> Bool = { false }
+    ) {
+        registrations[id] = Registration(
+            onPresent: onPresent,
+            onDismiss: onDismiss,
+            isPointerProtected: isPointerProtected
+        )
+    }
+
+    /// Unregisters a member ID when its view disappears, dismissing it if currently active.
+    public func unregister(id: String) {
+        if activeID == id {
+            dismiss(id: id, recordWarmTimestamp: false)
+        }
+        if pendingHoverID == id {
+            pendingHoverID = nil
+            dwellTask?.cancel()
+            dwellTask = nil
+        }
+        registrations.removeValue(forKey: id)
+    }
+
+    /// Begins hover intent for `id`. Opens synchronously in `0ms` when warm (sibling open or
+    /// closed `<300ms` ago), otherwise waits `coldDwellMs` (`65ms`).
+    public func beginHover(id: String) {
+        dismissTask?.cancel()
+        dismissTask = nil
+        dwellTask?.cancel()
+        dwellTask = nil
+        pendingHoverID = id
+
+        if activeID == id {
+            return
+        }
+
+        if isWarm || coldDwellMs <= 0 {
+            activateImmediately(id: id, pin: false)
+            return
+        }
+
+        let delay = coldDwellMs
+        dwellTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard let self, !Task.isCancelled, self.pendingHoverID == id else { return }
+            self.activateImmediately(id: id, pin: false)
+        }
+    }
+
+    /// Signals pointer exit from trigger `id`, cancelling pending cold dwell or arming the
+    /// `leaveGraceMs` (`220ms`) dismissal timer.
+    public func endHover(id: String) {
+        if pendingHoverID == id {
+            pendingHoverID = nil
+            dwellTask?.cancel()
+            dwellTask = nil
+        }
+        guard activeID == id else { return }
+        if pinnedID == id || isInteracting {
+            return
+        }
+        if registrations[id]?.isPointerProtected() == true {
+            return
+        }
+        scheduleDismiss(for: id)
+    }
+
+    /// Click-to-toggle/pin support (keyboard & pointer accessibility).
+    public func toggleClickPin(id: String) {
+        dwellTask?.cancel()
+        dwellTask = nil
+        dismissTask?.cancel()
+        dismissTask = nil
+
+        if activeID == id && pinnedID == id {
+            dismissAll(recordWarmTimestamp: true)
+            return
+        }
+        activateImmediately(id: id, pin: true)
+    }
+
+    /// Sets click-pin state explicitly (used to sync an external `isClickPinned: Binding<Bool>?`).
+    public func setClickPinned(_ pinned: Bool, id: String) {
+        if pinned {
+            if activeID != id || pinnedID != id {
+                activateImmediately(id: id, pin: true)
+            }
+        } else {
+            if pinnedID == id {
+                pinnedID = nil
+            }
+            if activeID == id {
+                dismiss(id: id, recordWarmTimestamp: true)
+            }
+        }
+    }
+
+    /// Reports whether the pointer is currently inside the floating popover panel for `id`.
+    public func notifyPointerInsidePanel(_ inside: Bool, id: String) {
+        guard activeID == id else { return }
+        isPointerInsideActivePanel = inside
+        if inside {
+            dismissTask?.cancel()
+            dismissTask = nil
+        } else if pinnedID != id && !isInteracting && pendingHoverID != id {
+            scheduleDismiss(for: id)
+        }
+    }
+
+    /// Dismisses a specific popover ID if it is currently active.
+    public func dismiss(id: String, recordWarmTimestamp: Bool = true) {
+        guard activeID == id else { return }
+        dismissAll(recordWarmTimestamp: recordWarmTimestamp)
+    }
+
+    /// Dismisses the active popover cleanly and cancels all pending timers.
+    public func dismissAll(recordWarmTimestamp: Bool = true) {
+        dwellTask?.cancel()
+        dwellTask = nil
+        dismissTask?.cancel()
+        dismissTask = nil
+        pendingHoverID = nil
+        isPointerInsideActivePanel = false
+
+        let previousID = activeID
+        activeID = nil
+        pinnedID = nil
+
+        if let previousID {
+            registrations[previousID]?.onDismiss()
+            if recordWarmTimestamp {
+                lastClosedAt = nowProvider()
+            }
+        }
+    }
+
+    private func activateImmediately(id: String, pin: Bool) {
+        let previousID = activeID
+        if let previousID, previousID != id {
+            activeID = nil
+            if pinnedID == previousID {
+                pinnedID = nil
+            }
+            isPointerInsideActivePanel = false
+            registrations[previousID]?.onDismiss()
+        }
+        activeID = id
+        if pin {
+            pinnedID = id
+        } else if pinnedID != id {
+            pinnedID = nil
+        }
+        registrations[id]?.onPresent()
+    }
+
+    private func scheduleDismiss(for id: String) {
+        dismissTask?.cancel()
+        let grace = max(0, leaveGraceMs)
+        dismissTask = Task { @MainActor [weak self] in
+            if grace > 0 {
+                try? await Task.sleep(for: .milliseconds(grace))
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.activeID == id,
+                  self.pinnedID != id,
+                  !self.isInteracting,
+                  self.pendingHoverID != id,
+                  !self.isPointerInsideActivePanel else {
+                return
+            }
+            if self.registrations[id]?.isPointerProtected() == true {
+                return
+            }
+            self.dismissAll(recordWarmTimestamp: true)
+        }
+    }
+}
+
+// MARK: - Borderless Liquid Glass Hover Popover Panel
+
+@MainActor
+private final class HoverPopoverRenderModel: ObservableObject {
+    @Published var arrowEdge: PopoverArrowEdge = .top
+    @Published var arrowOffset: CGFloat = 0
+    @Published var caretAnchor: UnitPoint = .top
+    @Published var isVisible: Bool = false
+    @Published var bodyContent: AnyView = AnyView(EmptyView())
+}
+
+private struct HoverPopoverBubbleChrome: View {
+    @ObservedObject var model: HoverPopoverRenderModel
+    let onHoverChanged: (Bool) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var arrowHeight: CGFloat { PopoverBubbleShape.defaultArrowHeight }
+    private var cornerRadius: CGFloat { PopoverBubbleShape.defaultCornerRadius }
+
+    private var contentInsets: EdgeInsets {
+        switch model.arrowEdge {
+        case .top:
+            return EdgeInsets(top: arrowHeight + 6, leading: 8, bottom: 8, trailing: 8)
+        case .bottom:
+            return EdgeInsets(top: 8, leading: 8, bottom: arrowHeight + 6, trailing: 8)
+        case .leading:
+            return EdgeInsets(top: 8, leading: arrowHeight + 6, bottom: 8, trailing: 8)
+        case .trailing:
+            return EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: arrowHeight + 6)
+        }
+    }
+
+    var body: some View {
+        let shape = PopoverBubbleShape(
+            cornerRadius: cornerRadius,
+            arrowWidth: PopoverBubbleShape.defaultArrowWidth,
+            arrowHeight: arrowHeight,
+            arrowOffsetX: model.arrowOffset,
+            arrowEdge: model.arrowEdge.swiftUIEdge
+        )
+        let shouldReduceMotion = reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        model.bodyContent
+            .padding(contentInsets)
+            .background(.regularMaterial)
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+            )
+            .scaleEffect(
+                shouldReduceMotion ? 1.0 : (model.isVisible ? 1.0 : 0.96),
+                anchor: model.caretAnchor
+            )
+            .opacity(model.isVisible ? 1.0 : 0.0)
+            .animation(shouldReduceMotion ? nil : .easeOut(duration: 0.12), value: model.isVisible)
+            .onHover(perform: onHoverChanged)
+    }
+}
+
+/// Borderless Liquid Glass `NSPanel` clipped to `PopoverBubbleShape` with caret pointing at the
+/// trigger, `120ms` caret-tip scale-in micro-animation (respecting Reduce Motion), `100ms`
+/// real-cursor `NSEvent.mouseLocation` watchdog, auto bottom/top screen flip, and non-focus-stealing
+/// `orderFrontRegardless()` presentation.
+public final class ScreenLookHoverPopoverPanel: KeyablePanel {
+    public var onDismiss: (() -> Void)?
+    public var onPointerHoverChanged: ((Bool) -> Void)?
+    public var isDismissalPaused: (() -> Bool)?
+
+    public var triggerScreenRect: CGRect = .zero
+    public var safeCorridorExitPoint: CGPoint?
+    public var safeCorridorBuffer: CGFloat = 6
+    public var watchdogIntervalMs: Int = 100
+    public var leaveGraceMs: Int = 220
+
+    private let renderModel = HoverPopoverRenderModel()
+    private var watchdogTask: Task<Void, Never>?
+    private var outsideSince: Date?
+    private var localClickMonitor: Any?
+    private var globalClickMonitor: Any?
+    private var currentPreferredEdge: PopoverArrowEdge = .top
+    private var currentGap: CGFloat = 4
+    private var currentEdgeMargin: CGFloat = 8
+
+    public override var canBecomeKey: Bool { true }
+    public override var canBecomeMain: Bool { false }
+
+    public convenience init(contentRect: NSRect = NSRect(x: 0, y: 0, width: 220, height: 120)) {
+        self.init(
+            contentRect: contentRect,
+            floatingLevel: NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2),
+            resizable: false,
+            allowsBecomingMain: false
+        )
+        // `ClickThroughHostingView` already delivers first-mouse clicks; disabling double-dispatch
+        // prevents duplicate button actions while `becomesKeyOnlyIfNeeded == true`.
+        self.reDispatchesFirstClickWhenInactive = false
+        self.isReleasedWhenClosed = false
+        self.becomesKeyOnlyIfNeeded = true
+        self.hidesOnDeactivate = false
+        self.isOpaque = false
+        self.backgroundColor = .clear
+        self.hasShadow = true
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        self.sharingType = .readOnly
+    }
+
+    deinit {
+        watchdogTask?.cancel()
+        if let localClickMonitor {
+            NSEvent.removeMonitor(localClickMonitor)
+        }
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+        }
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        onDismiss?()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Escape
+            onDismiss?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    /// Returns `true` when the real cursor (`NSEvent.mouseLocation`) is inside the panel, inside
+    /// the trigger rect, or inside the 2D `ScreenLookSafeCorridor` between the trigger exit point
+    /// and the panel frame.
+    @MainActor
+    public func isPointerInSafeRegion(mouseLocation: CGPoint = NSEvent.mouseLocation) -> Bool {
+        if frame.insetBy(dx: -4, dy: -4).contains(mouseLocation) {
+            return true
+        }
+        if !triggerScreenRect.isEmpty,
+           triggerScreenRect.insetBy(dx: -4, dy: -4).contains(mouseLocation) {
+            return true
+        }
+        if let exitPoint = safeCorridorExitPoint,
+           ScreenLookSafeCorridor.contains(
+               point: mouseLocation,
+               from: exitPoint,
+               to: frame,
+               buffer: safeCorridorBuffer
+           ) {
+            return true
+        }
+        return false
+    }
+
+    /// Presents SwiftUI `content` inside this borderless Liquid Glass `PopoverBubbleShape` panel
+    /// anchored to `triggerRect` (in AppKit screen coordinates), auto-flipping bottom/top to stay
+    /// inside `screen.visibleFrame`, without stealing focus from the parent popover.
+    @MainActor
+    public func present<Content: View>(
+        anchoredTo triggerRect: CGRect,
+        preferredArrowEdge: PopoverArrowEdge = .top,
+        gap: CGFloat = 4,
+        edgeMargin: CGFloat = 8,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        triggerScreenRect = triggerRect
+        currentPreferredEdge = preferredArrowEdge
+        currentGap = gap
+        currentEdgeMargin = edgeMargin
+        outsideSince = nil
+        renderModel.arrowEdge = preferredArrowEdge
+        renderModel.bodyContent = AnyView(content())
+
+        let chrome = HoverPopoverBubbleChrome(
+            model: renderModel,
+            onHoverChanged: { [weak self] hovering in
+                guard let self else { return }
+                if hovering {
+                    self.safeCorridorExitPoint = nil
+                    self.outsideSince = nil
+                }
+                self.onPointerHoverChanged?(hovering)
+            }
+        )
+
+        let placement = measureAndComputePlacement(for: chrome)
+        renderModel.arrowEdge = placement.arrowEdge
+        renderModel.arrowOffset = placement.arrowOffset
+        renderModel.caretAnchor = placement.caretAnchor
+
+        let shouldReduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        renderModel.isVisible = shouldReduceMotion
+
+        let clickThrough = ClickThroughHostingView(rootView: chrome, prefersTransparentBackground: true)
+        clickThrough.frame = NSRect(origin: .zero, size: placement.frame.size)
+        clickThrough.autoresizingMask = [.width, .height]
+        contentView = clickThrough
+
+        setFrame(placement.frame, display: true)
+        orderFrontRegardless()
+
+        if !shouldReduceMotion {
+            DispatchQueue.main.async { [weak self] in
+                self?.renderModel.isVisible = true
+            }
+        }
+
+        installOutsideClickMonitors()
+        startPointerWatchdog()
+    }
+
+    /// Updates live SwiftUI content while the panel is already visible and refits its anchored frame.
+    @MainActor
+    public func updateContent<Content: View>(@ViewBuilder _ content: () -> Content) {
+        guard isVisible else { return }
+        renderModel.bodyContent = AnyView(content())
+        let chrome = HoverPopoverBubbleChrome(
+            model: renderModel,
+            onHoverChanged: { [weak self] hovering in
+                guard let self else { return }
+                if hovering {
+                    self.safeCorridorExitPoint = nil
+                    self.outsideSince = nil
+                }
+                self.onPointerHoverChanged?(hovering)
+            }
+        )
+        let placement = measureAndComputePlacement(for: chrome)
+        renderModel.arrowEdge = placement.arrowEdge
+        renderModel.arrowOffset = placement.arrowOffset
+        renderModel.caretAnchor = placement.caretAnchor
+        if abs(placement.frame.width - frame.width) > 1
+            || abs(placement.frame.height - frame.height) > 1
+            || abs(placement.frame.minX - frame.minX) > 1
+            || abs(placement.frame.minY - frame.minY) > 1 {
+            setFrame(placement.frame, display: true)
+        }
+    }
+
+    @MainActor
+    private func measureAndComputePlacement(for chrome: HoverPopoverBubbleChrome) -> ScreenLookHoverPopoverPlacement {
+        let visibleFrame = screenContaining(rect: triggerScreenRect)?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let maxW = max(80, visibleFrame.width - currentEdgeMargin * 2)
+        let maxH = max(80, visibleFrame.height - currentEdgeMargin * 2)
+
+        let sizer = NSHostingController(rootView: chrome)
+        sizer.sizingOptions = []
+        let fitted = sizer.sizeThatFits(in: CGSize(width: maxW, height: maxH))
+        let bubbleSize = CGSize(
+            width: max(60, ceil(fitted.width)),
+            height: max(44, ceil(fitted.height))
+        )
+
+        return ScreenLookHoverPopoverPlacement.compute(
+            bubbleSize: bubbleSize,
+            triggerRect: triggerScreenRect,
+            visibleFrame: visibleFrame,
+            preferredArrowEdge: currentPreferredEdge,
+            gap: currentGap,
+            edgeMargin: currentEdgeMargin
+        )
+    }
+
+    /// Cleanly dismisses the hover panel and stops the cursor watchdog and event monitors.
+    @MainActor
+    public func dismissPanel() {
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        outsideSince = nil
+        safeCorridorExitPoint = nil
+        removeOutsideClickMonitors()
+        renderModel.isVisible = false
+        orderOut(nil)
+    }
+
+    @MainActor
+    private func startPointerWatchdog() {
+        watchdogTask?.cancel()
+        let intervalMs = max(25, watchdogIntervalMs)
+        watchdogTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(intervalMs))
+                guard let self, !Task.isCancelled, self.isVisible else { return }
+                if self.isDismissalPaused?() == true {
+                    self.outsideSince = nil
+                    continue
+                }
+                let mouse = NSEvent.mouseLocation
+                if self.frame.insetBy(dx: -4, dy: -4).contains(mouse) {
+                    self.safeCorridorExitPoint = nil
+                    self.outsideSince = nil
+                    continue
+                }
+                if self.isPointerInSafeRegion(mouseLocation: mouse) {
+                    self.outsideSince = nil
+                    continue
+                }
+                let now = Date()
+                if let started = self.outsideSince {
+                    if now.timeIntervalSince(started) * 1000.0 >= Double(self.leaveGraceMs) {
+                        self.onDismiss?()
+                        return
+                    }
+                } else {
+                    self.outsideSince = now
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func installOutsideClickMonitors() {
+        removeOutsideClickMonitors()
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, self.isVisible else { return event }
+            let clickScreen = NSEvent.mouseLocation
+            let insidePanel = self.frame.contains(clickScreen)
+            let insideTrigger = !self.triggerScreenRect.isEmpty && self.triggerScreenRect.contains(clickScreen)
+            if !insidePanel && !insideTrigger {
+                self.onDismiss?()
+            }
+            return event
+        }
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isVisible else { return }
+                let clickScreen = NSEvent.mouseLocation
+                let insidePanel = self.frame.contains(clickScreen)
+                let insideTrigger = !self.triggerScreenRect.isEmpty && self.triggerScreenRect.contains(clickScreen)
+                if !insidePanel && !insideTrigger {
+                    self.onDismiss?()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func removeOutsideClickMonitors() {
+        if let localClickMonitor {
+            NSEvent.removeMonitor(localClickMonitor)
+            self.localClickMonitor = nil
+        }
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+            self.globalClickMonitor = nil
+        }
+    }
+
+    private func screenContaining(rect: CGRect) -> NSScreen? {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        if let exact = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
+            return exact
+        }
+        return NSScreen.screens.first(where: { $0.frame.intersects(rect) }) ?? NSScreen.main
+    }
+}
+
+// MARK: - Invisible Trigger Anchor + SwiftUI ViewModifier
+
+/// Non-hit-testing AppKit anchor view that reports exact screen coordinates of its SwiftUI trigger
+/// and tracks `mouseEntered`/`mouseExited` with `.activeAlways` (works reliably inside non-activating
+/// menu-bar `NSPanel` windows).
+private final class ScreenLookHoverAnchorNSView: NSView {
+    var onMouseEntered: ((CGRect) -> Void)?
+    var onMouseExited: ((CGPoint) -> Void)?
+    var onScreenRectResolved: ((CGRect) -> Void)?
+
+    private var hoverTrackingArea: NSTrackingArea?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let rect = currentScreenRect() {
+            onScreenRectResolved?(rect)
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if let rect = currentScreenRect() {
+            onScreenRectResolved?(rect)
+        }
+    }
+
+    func currentScreenRect() -> CGRect? {
+        guard let window, bounds.width > 0, bounds.height > 0 else { return nil }
+        let inWindow = convert(bounds, to: nil)
+        return window.convertToScreen(inWindow)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if let rect = currentScreenRect() {
+            onScreenRectResolved?(rect)
+            onMouseEntered?(rect)
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onMouseExited?(NSEvent.mouseLocation)
+    }
+}
+
+private struct ScreenLookHoverAnchorRepresentable: NSViewRepresentable {
+    let onMouseEntered: (CGRect) -> Void
+    let onMouseExited: (CGPoint) -> Void
+    let onScreenRectResolved: (CGRect) -> Void
+
+    func makeNSView(context: Context) -> ScreenLookHoverAnchorNSView {
+        let view = ScreenLookHoverAnchorNSView(frame: .zero)
+        view.onMouseEntered = onMouseEntered
+        view.onMouseExited = onMouseExited
+        view.onScreenRectResolved = onScreenRectResolved
+        return view
+    }
+
+    func updateNSView(_ nsView: ScreenLookHoverAnchorNSView, context: Context) {
+        nsView.onMouseEntered = onMouseEntered
+        nsView.onMouseExited = onMouseExited
+        nsView.onScreenRectResolved = onScreenRectResolved
+        if let rect = nsView.currentScreenRect() {
+            onScreenRectResolved(rect)
+        }
+    }
+}
+
+@MainActor
+private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
+    private var panel: ScreenLookHoverPopoverPanel?
+    private var lastTriggerRect: CGRect = .zero
+    private var lastExternalPinMutationTime: CFAbsoluteTime = 0
+    private var latestContentBuilder: () -> AnyView = { AnyView(EmptyView()) }
+
+    func setLatestContent<Content: View>(_ content: @escaping () -> Content) {
+        latestContentBuilder = { AnyView(content()) }
+        if let panel, panel.isVisible {
+            panel.updateContent { AnyView(content()) }
+        }
+    }
+
+    func updateTriggerRect(_ rect: CGRect) {
+        guard !rect.isEmpty else { return }
+        lastTriggerRect = rect
+        panel?.triggerScreenRect = rect
+    }
+
+    func markExternalPinMutation() {
+        lastExternalPinMutationTime = CFAbsoluteTimeGetCurrent()
+    }
+
+    var shouldSuppressTapToggleAfterExternalPinMutation: Bool {
+        CFAbsoluteTimeGetCurrent() - lastExternalPinMutationTime < 0.05
+    }
+
+    func recordTriggerExit(at screenPoint: CGPoint) {
+        panel?.safeCorridorExitPoint = screenPoint
+    }
+
+    func isPointerProtected() -> Bool {
+        guard let panel, panel.isVisible else { return false }
+        return panel.isPointerInSafeRegion()
+    }
+
+    func present(
+        id: String,
+        group: ScreenLookHoverPopoverGroup,
+        arrowEdge: PopoverArrowEdge
+    ) {
+        guard !lastTriggerRect.isEmpty else { return }
+        let targetPanel = panel ?? ScreenLookHoverPopoverPanel()
+        panel = targetPanel
+        targetPanel.leaveGraceMs = group.leaveGraceMs
+        targetPanel.onDismiss = { [weak group] in
+            group?.dismiss(id: id, recordWarmTimestamp: true)
+        }
+        targetPanel.onPointerHoverChanged = { [weak group] inside in
+            group?.notifyPointerInsidePanel(inside, id: id)
+        }
+        targetPanel.isDismissalPaused = { [weak group] in
+            guard let group else { return false }
+            return group.isInteracting || group.pinnedID == id
+        }
+        let builder = latestContentBuilder
+        targetPanel.present(
+            anchoredTo: lastTriggerRect,
+            preferredArrowEdge: arrowEdge,
+            content: builder
+        )
+    }
+
+    func dismiss() {
+        panel?.dismissPanel()
+    }
+}
+
+private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifier {
+    let id: String
+    @ObservedObject var group: ScreenLookHoverPopoverGroup
+    let arrowEdge: PopoverArrowEdge
+    let isClickPinned: Binding<Bool>?
+    let enabled: Bool
+    let popoverContent: () -> PopoverContent
+
+    @StateObject private var controller = ScreenLookHoverPopoverInstanceController()
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if enabled {
+                    ScreenLookHoverAnchorRepresentable(
+                        onMouseEntered: { rect in
+                            controller.updateTriggerRect(rect)
+                            controller.setLatestContent(popoverContent)
+                            group.beginHover(id: id)
+                        },
+                        onMouseExited: { exitPoint in
+                            controller.recordTriggerExit(at: exitPoint)
+                            group.endHover(id: id)
+                        },
+                        onScreenRectResolved: { rect in
+                            controller.updateTriggerRect(rect)
+                            controller.setLatestContent(popoverContent)
+                        }
+                    )
+                }
+            }
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    if isClickPinned != nil && controller.shouldSuppressTapToggleAfterExternalPinMutation {
+                        return
+                    }
+                    controller.setLatestContent(popoverContent)
+                    group.toggleClickPin(id: id)
+                }
+            )
+            .accessibilityAction {
+                controller.setLatestContent(popoverContent)
+                group.toggleClickPin(id: id)
+            }
+            .onAppear {
+                controller.setLatestContent(popoverContent)
+                registerWithGroup()
+                if isClickPinned?.wrappedValue == true {
+                    group.setClickPinned(true, id: id)
+                }
+            }
+            .onDisappear {
+                controller.dismiss()
+                group.unregister(id: id)
+            }
+            .onChange(of: group.pinnedID) { _, newPinned in
+                guard let binding = isClickPinned else { return }
+                let shouldBePinned = (newPinned == id)
+                if binding.wrappedValue != shouldBePinned {
+                    binding.wrappedValue = shouldBePinned
+                }
+            }
+            .onChange(of: isClickPinned?.wrappedValue ?? false) { _, newValue in
+                guard isClickPinned != nil else { return }
+                controller.markExternalPinMutation()
+                controller.setLatestContent(popoverContent)
+                group.setClickPinned(newValue, id: id)
+            }
+    }
+
+    private func registerWithGroup() {
+        group.register(
+            id: id,
+            onPresent: {
+                controller.present(
+                    id: id,
+                    group: group,
+                    arrowEdge: arrowEdge
+                )
+            },
+            onDismiss: {
+                controller.dismiss()
+            },
+            isPointerProtected: {
+                controller.isPointerProtected()
+            }
+        )
+    }
+}
+
+public extension View {
+    /// Attaches a canonical borderless Liquid Glass hover-and-click popover anchored directly to
+    /// this trigger view with Floating-UI safe-corridor mouse handoff, `65ms` cold dwell / `0ms`
+    /// warm sibling switch, `220ms` leave grace, `100ms` real-cursor watchdog, and click-to-pin.
+    func screenLookHoverPopover<Content: View>(
+        id: String,
+        group: ScreenLookHoverPopoverGroup,
+        arrowEdge: PopoverArrowEdge = .top,
+        isClickPinned: Binding<Bool>? = nil,
+        enabled: Bool = true,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        modifier(
+            ScreenLookHoverPopoverModifier(
+                id: id,
+                group: group,
+                arrowEdge: arrowEdge,
+                isClickPinned: isClickPinned,
+                enabled: enabled,
+                popoverContent: content
+            )
+        )
+    }
+}
+#endif

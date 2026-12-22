@@ -1390,11 +1390,273 @@ fn find_app_bundle(bundle_names: &[String], apps_dirs: &[PathBuf]) -> Option<Pat
     None
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BundlePlistInfo {
+    pub bundle_id: Option<String>,
+    pub url_schemes: Vec<String>,
+}
+
+/// Probe `Contents/Info.plist` for `CFBundleIdentifier` and `CFBundleURLSchemes`.
+/// Supports XML plists directly and falls back to `plutil -convert json -o -` for binary plists.
+pub fn probe_bundle_info_plist(app_path: &Path) -> BundlePlistInfo {
+    let plist_path = app_path.join("Contents").join("Info.plist");
+    if !plist_path.is_file() {
+        return BundlePlistInfo::default();
+    }
+    let bytes = match fs::read(&plist_path) {
+        Ok(b) => b,
+        Err(_) => return BundlePlistInfo::default(),
+    };
+    // Binary plist starts with "bplist00"
+    if bytes.starts_with(b"bplist") {
+        if let Ok(out) = Command::new("plutil")
+            .args(["-convert", "json", "-o", "-"])
+            .arg(&plist_path)
+            .output()
+        {
+            if out.status.success() {
+                if let Ok(val) = serde_json::from_slice::<Value>(&out.stdout) {
+                    return extract_plist_json_info(&val);
+                }
+            }
+        }
+        return BundlePlistInfo::default();
+    }
+    // Lightweight XML plist parser (handles CFBundleIdentifier + CFBundleURLSchemes without subprocess)
+    let text = String::from_utf8_lossy(&bytes);
+    let mut info = BundlePlistInfo::default();
+    if let Some(pos) = text.find("<key>CFBundleIdentifier</key>") {
+        let rest = &text[pos + "<key>CFBundleIdentifier</key>".len()..];
+        if let Some(s_start) = rest.find("<string>") {
+            let after = &rest[s_start + "<string>".len()..];
+            if let Some(s_end) = after.find("</string>") {
+                let bid = after[..s_end].trim();
+                if !bid.is_empty() {
+                    info.bundle_id = Some(bid.to_string());
+                }
+            }
+        }
+    }
+    let mut cursor = text.as_ref();
+    while let Some(pos) = cursor.find("<key>CFBundleURLSchemes</key>") {
+        let rest = &cursor[pos + "<key>CFBundleURLSchemes</key>".len()..];
+        if let Some(a_start) = rest.find("<array>") {
+            let inside = &rest[a_start + "<array>".len()..];
+            if let Some(a_end) = inside.find("</array>") {
+                let mut chunk = &inside[..a_end];
+                while let Some(s0) = chunk.find("<string>") {
+                    let after = &chunk[s0 + "<string>".len()..];
+                    if let Some(s1) = after.find("</string>") {
+                        let scheme = after[..s1].trim().to_ascii_lowercase();
+                        if !scheme.is_empty() && !info.url_schemes.contains(&scheme) {
+                            info.url_schemes.push(scheme);
+                        }
+                        chunk = &after[s1 + "</string>".len()..];
+                    } else {
+                        break;
+                    }
+                }
+                cursor = &inside[a_end + "</array>".len()..];
+                continue;
+            }
+        }
+        break;
+    }
+    info
+}
+
+fn extract_plist_json_info(val: &Value) -> BundlePlistInfo {
+    let mut info = BundlePlistInfo::default();
+    info.bundle_id = val
+        .get("CFBundleIdentifier")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(url_types) = val.get("CFBundleURLTypes").and_then(|v| v.as_array()) {
+        for ut in url_types {
+            if let Some(schemes) = ut.get("CFBundleURLSchemes").and_then(|v| v.as_array()) {
+                for s in schemes {
+                    if let Some(raw) = s.as_str() {
+                        let clean = raw.trim().to_ascii_lowercase();
+                        if !clean.is_empty() && !info.url_schemes.contains(&clean) {
+                            info.url_schemes.push(clean);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    info
+}
+
+fn deep_merge_json(base: &mut Value, overlay: &Value) {
+    match (base, overlay) {
+        (Value::Object(b_map), Value::Object(o_map)) => {
+            for (k, v) in o_map {
+                if let Some(existing) = b_map.get_mut(k) {
+                    deep_merge_json(existing, v);
+                } else {
+                    b_map.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        (b, o) => {
+            *b = o.clone();
+        }
+    }
+}
+
+/// Load optional `~/.xdive/harness-overrides.json` (or legacy `harnesses.override.json`)
+/// and deep-merge by `id` over bundled `agent-harnesses.json`.
+pub fn load_user_harness_overrides(home: &Path) -> Option<Value> {
+    for rel in [".xdive/harness-overrides.json", ".xdive/harnesses.override.json"] {
+        let p = home.join(rel);
+        if p.is_file() {
+            if let Ok(raw) = fs::read_to_string(&p) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn merge_items_by_id(mut base: Vec<Value>, overlay: &[Value]) -> Vec<Value> {
+    for ov in overlay {
+        let Some(ov_id) = ov.get("id").and_then(|v| v.as_str()).map(|s| s.trim().to_ascii_lowercase()) else {
+            continue;
+        };
+        if ov_id.is_empty() {
+            continue;
+        }
+        if let Some(existing) = base.iter_mut().find(|it| {
+            it.get("id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase() == ov_id)
+                .unwrap_or(false)
+        }) {
+            deep_merge_json(existing, ov);
+        } else {
+            base.push(ov.clone());
+        }
+    }
+    base
+}
+
+fn load_merged_catalog_and_terminals(
+    home: &Path,
+    catalog_path: Option<&Path>,
+    extra_roots: &[PathBuf],
+) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut harnesses = load_harness_catalog_data(catalog_path, extra_roots)?;
+    let mut terminals = load_terminal_apps_data(catalog_path, extra_roots)?;
+    if let Some(ov) = load_user_harness_overrides(home) {
+        if let Some(ov_h) = ov.get("harnesses").and_then(|v| v.as_array()) {
+            harnesses = merge_items_by_id(harnesses, ov_h);
+        }
+        if let Some(ov_t) = ov.get("terminal_apps").and_then(|v| v.as_array()) {
+            terminals = merge_items_by_id(terminals, ov_t);
+        }
+    }
+    Ok((harnesses, terminals))
+}
+
+pub fn load_open_prefs(home: &Path) -> Value {
+    let p = home.join(".xdive").join("harness-open-prefs.json");
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if val.is_object() {
+                return val;
+            }
+        }
+    }
+    json!({
+        "schema_version": 1,
+        "favorites": [],
+        "order": [],
+        "preferred_terminal": Value::Null,
+    })
+}
+
+pub fn save_open_prefs(home: &Path, prefs: &Value) -> Result<Value, String> {
+    let mut doc = load_open_prefs(home);
+    if let (Some(dst), Some(src)) = (doc.as_object_mut(), prefs.as_object()) {
+        dst.insert("schema_version".to_string(), json!(1));
+        for k in ["favorites", "order", "preferred_terminal", "default_open_behavior", "per_actor_overrides"] {
+            if let Some(v) = src.get(k) {
+                dst.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+    let p = home.join(".xdive").join("harness-open-prefs.json");
+    let serialized = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
+    atomic_write_text(&p, &serialized, 0o600)?;
+    Ok(doc)
+}
+
+fn find_app_bundle_with_info(
+    bundle_ids: &[String],
+    bundle_names: &[String],
+    apps_dirs: &[PathBuf],
+) -> Option<(PathBuf, BundlePlistInfo)> {
+    // 1. Match by CFBundleIdentifier FIRST across installed .app bundles
+    if !bundle_ids.is_empty() {
+        let wanted_ids: Vec<String> = bundle_ids
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for directory in apps_dirs {
+            let Ok(rd) = fs::read_dir(directory) else {
+                continue;
+            };
+            let mut entries: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|s| s.to_ascii_lowercase().ends_with(".app"))
+                        .unwrap_or(false)
+                })
+                .collect();
+            entries.sort();
+            for entry in entries {
+                let info = probe_bundle_info_plist(&entry);
+                if let Some(ref bid) = info.bundle_id {
+                    if wanted_ids.contains(&bid.to_ascii_lowercase()) {
+                        return Some((entry, info));
+                    }
+                }
+            }
+        }
+    }
+    // 2. Fallback to exact/prefix bundle filename
+    let path = find_app_bundle(bundle_names, apps_dirs)?;
+    let info = probe_bundle_info_plist(&path);
+    Some((path, info))
+}
+
 fn find_installed_terminal(
     apps_dirs: &[PathBuf],
     terminal_specs: &[Value],
-) -> Option<(String, PathBuf)> {
-    for spec in terminal_specs {
+    preferred_id: Option<&str>,
+) -> Option<(String, PathBuf, Value)> {
+    let mut ordered: Vec<&Value> = Vec::with_capacity(terminal_specs.len());
+    if let Some(pref) = preferred_id.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()) {
+        for s in terminal_specs {
+            if s.get("id").and_then(|v| v.as_str()).map(|x| x.eq_ignore_ascii_case(&pref)).unwrap_or(false) {
+                ordered.push(s);
+            }
+        }
+    }
+    for s in terminal_specs {
+        if !ordered.iter().any(|o| std::ptr::eq(*o, s)) {
+            ordered.push(s);
+        }
+    }
+    for spec in ordered {
         let term_id = spec
             .get("id")
             .and_then(|v| v.as_str())
@@ -1404,6 +1666,11 @@ fn find_installed_terminal(
         if term_id.is_empty() {
             continue;
         }
+        let bundle_ids: Vec<String> = spec
+            .get("bundle_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
         let bundles: Vec<String> = spec
             .get("app_bundles")
             .and_then(|v| v.as_array())
@@ -1413,8 +1680,8 @@ fn find_installed_terminal(
                     .collect()
             })
             .unwrap_or_default();
-        if let Some(found) = find_app_bundle(&bundles, apps_dirs) {
-            return Some((term_id, found));
+        if let Some((found, _info)) = find_app_bundle_with_info(&bundle_ids, &bundles, apps_dirs) {
+            return Some((term_id, found, spec.clone()));
         }
     }
     None
@@ -1484,9 +1751,20 @@ pub fn list_installed_harnesses(
         .map(|d| d.to_vec())
         .unwrap_or_else(|| default_apps_dirs(&root));
     let search_path = default_path_env(&root, path_env);
-    let catalog = load_harness_catalog_data(catalog_path, extra_roots)?;
-    let terminal_specs = load_terminal_apps_data(catalog_path, extra_roots)?;
-    let terminal = find_installed_terminal(&dirs, &terminal_specs);
+    let (catalog, terminal_specs) = load_merged_catalog_and_terminals(&root, catalog_path, extra_roots)?;
+    let prefs = load_open_prefs(&root);
+    let preferred_term = prefs.get("preferred_terminal").and_then(|v| v.as_str());
+    let fav_list: Vec<String> = prefs
+        .get("favorites")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase())).collect())
+        .unwrap_or_default();
+    let order_list: Vec<String> = prefs
+        .get("order")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase())).collect())
+        .unwrap_or_default();
+    let terminal = find_installed_terminal(&dirs, &terminal_specs, preferred_term);
 
     let mut installed: Vec<Value> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
@@ -1527,6 +1805,18 @@ pub fn list_installed_harnesses(
             })
             .unwrap_or_default();
 
+        let bundle_ids: Vec<String> = item
+            .get("bundle_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let mut all_bundles: Vec<String> = item
             .get("app_bundles")
             .and_then(|v| v.as_array())
@@ -1548,11 +1838,14 @@ pub fn list_installed_harnesses(
             }
         }
 
-        let app_path = if all_bundles.is_empty() {
+        let app_found = if all_bundles.is_empty() && bundle_ids.is_empty() {
             None
         } else {
-            find_app_bundle(&all_bundles, &dirs)
+            find_app_bundle_with_info(&bundle_ids, &all_bundles, &dirs)
         };
+        let app_path = app_found.as_ref().map(|(p, _)| p.clone());
+        let plist_info = app_found.as_ref().map(|(_, i)| i.clone()).unwrap_or_default();
+
         let mut binary_path: Option<String> = None;
         for bin in &binaries {
             if let Some(found) = which_in_path(bin, &search_path) {
@@ -1592,10 +1885,52 @@ pub fn list_installed_harnesses(
             .unwrap_or(false);
 
         let term_val = if launch_kind == "terminal" {
-            terminal.as_ref().map(|(tid, _)| Value::String(tid.clone())).unwrap_or(Value::Null)
+            terminal.as_ref().map(|(tid, _, _)| Value::String(tid.clone())).unwrap_or(Value::Null)
         } else {
             Value::Null
         };
+
+        let mut url_schemes: Vec<String> = plist_info.url_schemes.clone();
+        if let Some(decl_schemes) = item.get("url_schemes").and_then(|v| v.as_array()) {
+            for s in decl_schemes {
+                if let Some(raw) = s.as_str() {
+                    let clean = raw.trim().to_ascii_lowercase();
+                    if !clean.is_empty() && !url_schemes.contains(&clean) {
+                        url_schemes.push(clean);
+                    }
+                }
+            }
+        }
+        let resolved_bundle_id = plist_info
+            .bundle_id
+            .clone()
+            .or_else(|| bundle_ids.first().cloned());
+        let window_match_hints: Vec<String> = item
+            .get("window_match_hints")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let is_favorite = fav_list.contains(&hid);
+        let open_precision = item
+            .get("open_session")
+            .and_then(|o| o.get("steps"))
+            .and_then(|v| v.as_array())
+            .and_then(|steps| {
+                steps.iter().find_map(|st| {
+                    let req_same = st.get("require_same_host").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if req_same && !is_host {
+                        return None;
+                    }
+                    st.get("precision").and_then(|v| v.as_str()).map(String::from)
+                })
+            })
+            .unwrap_or_else(|| {
+                if launch_kind == "app" {
+                    "workspace_app".to_string()
+                } else {
+                    "terminal_resume".to_string()
+                }
+            });
 
         seen_ids.insert(hid.clone());
         installed.push(json!({
@@ -1604,10 +1939,16 @@ pub fn list_installed_harnesses(
             "provider": provider,
             "category": category,
             "app_path": app_path.map(|p| p.to_string_lossy().into_owned()),
+            "bundle_id": resolved_bundle_id,
+            "url_schemes": url_schemes,
+            "registered_url_schemes": plist_info.url_schemes,
+            "window_match_hints": window_match_hints,
             "binary_path": binary_path,
             "launch_kind": launch_kind,
             "terminal": term_val,
             "is_host": is_host,
+            "is_favorite": is_favorite,
+            "open_precision": open_precision,
             "cli_resume_flag": cli_resume_flag,
             "accepts_workspace_arg": accepts_workspace_arg,
         }));
@@ -1623,6 +1964,11 @@ pub fn list_installed_harnesses(
         if term_id.is_empty() || seen_ids.contains(&term_id) {
             continue;
         }
+        let bundle_ids: Vec<String> = spec
+            .get("bundle_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
         let bundles: Vec<String> = spec
             .get("app_bundles")
             .and_then(|v| v.as_array())
@@ -1632,7 +1978,7 @@ pub fn list_installed_harnesses(
                     .collect()
             })
             .unwrap_or_default();
-        let Some(term_app) = find_app_bundle(&bundles, &dirs) else {
+        let Some((term_app, plist_info)) = find_app_bundle_with_info(&bundle_ids, &bundles, &dirs) else {
             continue;
         };
         let name = spec
@@ -1641,6 +1987,7 @@ pub fn list_installed_harnesses(
             .filter(|s| !s.is_empty())
             .unwrap_or(&term_id)
             .to_string();
+        let is_favorite = fav_list.contains(&term_id);
         seen_ids.insert(term_id.clone());
         installed.push(json!({
             "id": term_id,
@@ -1648,20 +1995,31 @@ pub fn list_installed_harnesses(
             "provider": "local",
             "category": "terminal",
             "app_path": term_app.to_string_lossy().into_owned(),
+            "bundle_id": plist_info.bundle_id.or_else(|| bundle_ids.first().cloned()),
+            "url_schemes": plist_info.url_schemes,
             "binary_path": Value::Null,
             "launch_kind": "terminal",
             "terminal": term_id,
             "is_host": actor_matches_harness(actor, &term_id, "local"),
+            "is_favorite": is_favorite,
+            "open_precision": "terminal_resume",
         }));
     }
 
     installed.sort_by(|a, b| {
         let key = |h: &Value| {
+            let hid = h.get("id").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
             let is_host = if h.get("is_host").and_then(|v| v.as_bool()).unwrap_or(false) {
                 0u8
             } else {
                 1u8
             };
+            let is_fav = if fav_list.contains(&hid) { 0u8 } else { 1u8 };
+            let order_pos = order_list
+                .iter()
+                .position(|x| x == &hid)
+                .or_else(|| fav_list.iter().position(|x| x == &hid))
+                .unwrap_or(usize::MAX);
             let is_term = if h.get("category").and_then(|v| v.as_str()) == Some("terminal") {
                 1u8
             } else {
@@ -1682,7 +2040,7 @@ pub fn list_installed_harnesses(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            (is_host, is_term, has_app, name)
+            (is_host, is_fav, order_pos, is_term, has_app, name)
         };
         key(a).cmp(&key(b))
     });
@@ -1692,7 +2050,8 @@ pub fn list_installed_harnesses(
         "ok": true,
         "harnesses": installed,
         "count": count,
-        "terminal": terminal.map(|(tid, _)| tid),
+        "terminal": terminal.map(|(tid, _, _)| tid),
+        "prefs": prefs,
     }))
 }
 
@@ -1776,101 +2135,324 @@ fn write_launch_command(shell_command: &str) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn terminal_argv(
-    term_id: &str,
+fn uri_percent_encode(raw: &str, preserve_path: bool) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for &b in raw.as_bytes() {
+        let ok = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'~')
+            || (preserve_path && matches!(b, b'/' | b':' | b'@' | b'+'));
+        if ok {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// RFC 6570 Level-3 subset URI template expansion (`{var}` percent-encoded, `{+var}` reserved-safe).
+fn expand_uri_template(tmpl: &str, ctx: &HashMap<String, String>) -> Option<String> {
+    let mut out = String::with_capacity(tmpl.len() + 32);
+    let mut rest = tmpl;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let close = after.find('}')?;
+        let expr = after[..close].trim();
+        let (preserve_path, var_name) = if let Some(v) = expr.strip_prefix('+') {
+            (true, v.trim())
+        } else {
+            (false, expr)
+        };
+        let val = ctx.get(var_name).map(|s| s.as_str()).unwrap_or("");
+        if val.is_empty() {
+            return None;
+        }
+        if var_name.ends_with("_uri") {
+            out.push_str(val);
+        } else {
+            out.push_str(&uri_percent_encode(val, preserve_path));
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Exact `{var}` template expansion for argv strings (zero shell interpolation!).
+fn expand_argv_template(tmpl: &str, ctx: &HashMap<String, String>) -> Option<String> {
+    let mut out = String::with_capacity(tmpl.len() + 16);
+    let mut rest = tmpl;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let close = after.find('}')?;
+        let var_name = after[..close].trim();
+        let val = ctx.get(var_name).map(|s| s.as_str()).unwrap_or("");
+        if val.is_empty() {
+            return None;
+        }
+        out.push_str(val);
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// DATA-driven terminal launcher (ZERO hardcoded `match term_id`!).
+/// Reads `launch_mode`, `run_cmd_argv`, and `open_dir_argv` from `terminal_apps[]`.
+fn build_terminal_argv_from_spec(
+    term_spec: Option<&Value>,
     app_path: &str,
     shell_command: Option<&str>,
     valid_cwd: &str,
 ) -> Result<Vec<String>, String> {
-    let pick_app = |fallback: &str| -> String {
-        if app_path.is_empty() {
-            fallback.to_string()
-        } else {
-            app_path.to_string()
-        }
+    let fallback_name = term_spec
+        .and_then(|s| s.get("name").and_then(|v| v.as_str()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Terminal");
+    let effective_app = if app_path.is_empty() {
+        fallback_name.to_string()
+    } else {
+        app_path.to_string()
     };
-    match term_id {
-        "iterm" => {
-            if let Some(cmd) = shell_command {
-                Ok(vec!["open".into(), "-a".into(), pick_app("iTerm"), write_launch_command(cmd)?])
-            } else {
-                Ok(vec!["open".into(), "-a".into(), pick_app("iTerm")])
+
+    let launch_mode = term_spec
+        .and_then(|s| s.get("launch_mode").and_then(|v| v.as_str()))
+        .unwrap_or("command_file");
+
+    let mut ctx: HashMap<String, String> = HashMap::new();
+    ctx.insert("app_path".to_string(), effective_app.clone());
+    if !valid_cwd.is_empty() {
+        ctx.insert("cwd".to_string(), valid_cwd.to_string());
+        ctx.insert("cwd_uri".to_string(), uri_percent_encode(valid_cwd, false));
+    }
+    if let Some(cmd) = shell_command {
+        ctx.insert("shell_command".to_string(), cmd.to_string());
+        ctx.insert("shell_command_uri".to_string(), uri_percent_encode(cmd, false));
+        if launch_mode == "command_file" {
+            let script = write_launch_command(cmd)?;
+            ctx.insert("launch_script_path".to_string(), script);
+        }
+    }
+
+    let template_key = if shell_command.is_some() {
+        "run_cmd_argv"
+    } else {
+        "open_dir_argv"
+    };
+
+    if let Some(arr) = term_spec
+        .and_then(|s| s.get(template_key))
+        .and_then(|v| v.as_array())
+    {
+        let mut argv = Vec::with_capacity(arr.len());
+        let mut all_ok = true;
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if let Some(expanded) = expand_argv_template(s, &ctx) {
+                    argv.push(expanded);
+                } else {
+                    all_ok = false;
+                    break;
+                }
             }
         }
-        "ghostty" => {
-            if let Some(cmd) = shell_command {
-                Ok(vec![
-                    "open".into(),
-                    "-a".into(),
-                    pick_app("Ghostty"),
-                    "--args".into(),
-                    "-e".into(),
-                    "/bin/zsh".into(),
-                    "-lc".into(),
-                    cmd.to_string(),
-                ])
-            } else {
-                Ok(vec!["open".into(), "-a".into(), pick_app("Ghostty")])
-            }
+        if all_ok && !argv.is_empty() {
+            return Ok(argv);
         }
-        "warp" => {
-            let mut argv = vec!["open".into(), "-a".into(), pick_app("Warp")];
+    }
+
+    // Generic fallback when custom terminal spec omits `run_cmd_argv` / `open_dir_argv`
+    if let Some(cmd) = shell_command {
+        if launch_mode == "dir_only" {
+            let mut argv = vec!["open".into(), "-a".into(), effective_app];
             if !valid_cwd.is_empty() {
                 argv.push(valid_cwd.to_string());
             }
-            Ok(argv)
+            return Ok(argv);
         }
-        "wezterm" => {
-            if let Some(cmd) = shell_command {
-                let mut argv = vec![
-                    "open".into(),
-                    "-a".into(),
-                    pick_app("WezTerm"),
-                    "--args".into(),
-                    "start".into(),
-                ];
-                if !valid_cwd.is_empty() {
-                    argv.push("--cwd".into());
-                    argv.push(valid_cwd.to_string());
-                }
-                argv.extend(["--".into(), "/bin/zsh".into(), "-lc".into(), cmd.to_string()]);
-                Ok(argv)
-            } else {
-                let mut argv = vec!["open".into(), "-a".into(), pick_app("WezTerm")];
-                if !valid_cwd.is_empty() {
-                    argv.push(valid_cwd.to_string());
-                }
-                Ok(argv)
-            }
+        let script = ctx
+            .get("launch_script_path")
+            .cloned()
+            .unwrap_or_else(|| write_launch_command(cmd).unwrap_or_default());
+        if !script.is_empty() {
+            return Ok(vec!["open".into(), "-a".into(), effective_app, script]);
         }
-        "kitty" => {
-            if let Some(cmd) = shell_command {
-                Ok(vec![
-                    "open".into(),
-                    "-a".into(),
-                    pick_app("kitty"),
-                    "--args".into(),
-                    "/bin/zsh".into(),
-                    "-lc".into(),
-                    cmd.to_string(),
-                ])
-            } else {
-                Ok(vec!["open".into(), "-a".into(), pick_app("kitty")])
-            }
-        }
-        _ => {
-            if let Some(cmd) = shell_command {
-                Ok(vec![
-                    "open".into(),
-                    "-a".into(),
-                    pick_app("Terminal"),
-                    write_launch_command(cmd)?,
-                ])
-            } else {
-                Ok(vec!["open".into(), "-a".into(), pick_app("Terminal")])
+    }
+    let mut argv = vec!["open".into(), "-a".into(), effective_app];
+    if !valid_cwd.is_empty() {
+        argv.push(valid_cwd.to_string());
+    }
+    Ok(argv)
+}
+
+/// Resolve normalized `OpenContext` variables + declarative `context_probes` (e.g. T3 `environment-id`).
+pub fn resolve_open_context(
+    actor: &Map<String, Value>,
+    harness_installed: &Map<String, Value>,
+    catalog_entry: Option<&Value>,
+    home: &Path,
+) -> HashMap<String, String> {
+    let mut ctx: HashMap<String, String> = HashMap::new();
+    ctx.insert("home".to_string(), home.to_string_lossy().into_owned());
+
+    if let Some(where_obj) = actor.get("where").and_then(|v| v.as_object()) {
+        for (k, v) in where_obj {
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                ctx.insert(k.clone(), s.to_string());
             }
         }
     }
+
+    let mut session_id = actor
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if session_id.is_none() {
+        if let Some(keys) = catalog_entry
+            .and_then(|e| e.get("session_env_keys"))
+            .and_then(|v| v.as_array())
+        {
+            for k in keys {
+                if let Some(kn) = k.as_str() {
+                    if let Some(val) = ctx.get(kn) {
+                        session_id = Some(val.clone());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ref sid) = session_id {
+        ctx.insert("session_id".to_string(), sid.clone());
+    }
+
+    let thread_id = actor
+        .get("thread_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| ctx.get("T3CODE_THREAD_ID").cloned())
+        .or_else(|| session_id.clone());
+    if let Some(tid) = thread_id {
+        ctx.insert("thread_id".to_string(), tid);
+    }
+
+    let cwd_raw = actor
+        .get("cwd")
+        .or_else(|| actor.get("workdir"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| ctx.get("cwd").cloned())
+        .unwrap_or_default();
+    if !cwd_raw.is_empty() && Path::new(&cwd_raw).is_dir() {
+        ctx.insert("cwd".to_string(), cwd_raw.clone());
+        ctx.insert("cwd_uri".to_string(), uri_percent_encode(&cwd_raw, false));
+        if let Some(bn) = Path::new(&cwd_raw).file_name().and_then(|n| n.to_str()) {
+            ctx.insert("cwd_basename".to_string(), bn.to_string());
+        }
+    }
+
+    if let Some(name) = actor.get("name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        ctx.insert("actor_name".to_string(), name.to_string());
+    }
+    if let Some(wt) = actor
+        .get("window_title")
+        .or_else(|| actor.get("session_title"))
+        .or_else(|| actor.get("working_on"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        ctx.insert("window_title".to_string(), wt.to_string());
+    }
+    if let Some(ap) = harness_installed.get("app_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        ctx.insert("app_path".to_string(), ap.to_string());
+    }
+    if let Some(bid) = harness_installed.get("bundle_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        ctx.insert("bundle_id".to_string(), bid.to_string());
+    }
+    if let Some(bp) = harness_installed.get("binary_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        ctx.insert("binary_path".to_string(), bp.to_string());
+    }
+
+    // Evaluate declarative read-only `context_probes` (file_trim | json_path | env_var)
+    if let Some(probes) = catalog_entry
+        .and_then(|e| e.get("context_probes"))
+        .and_then(|v| v.as_array())
+    {
+        for probe in probes {
+            let Some(var) = probe.get("var").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if ctx.contains_key(var) {
+                continue;
+            }
+            let kind = probe.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            match kind {
+                "file_trim" => {
+                    if let Some(raw_path) = probe.get("path").and_then(|v| v.as_str()) {
+                        let expanded = raw_path.replace("{home}", &home.to_string_lossy());
+                        let max_bytes = probe.get("max_bytes").and_then(|v| v.as_u64()).unwrap_or(256) as usize;
+                        if let Ok(mut body) = fs::read_to_string(&expanded) {
+                            if body.len() > max_bytes {
+                                body.truncate(max_bytes);
+                            }
+                            let trimmed = body.trim().to_string();
+                            if !trimmed.is_empty() {
+                                ctx.insert(var.to_string(), trimmed);
+                            }
+                        }
+                    }
+                }
+                "json_path" => {
+                    if let (Some(raw_path), Some(jpath)) = (
+                        probe.get("path").and_then(|v| v.as_str()),
+                        probe.get("json_path").and_then(|v| v.as_str()),
+                    ) {
+                        let expanded = raw_path.replace("{home}", &home.to_string_lossy());
+                        if let Ok(raw) = fs::read_to_string(&expanded) {
+                            if let Ok(mut cur) = serde_json::from_str::<Value>(&raw) {
+                                let mut ok = true;
+                                for seg in jpath.split('.') {
+                                    if let Some(next) = cur.get(seg) {
+                                        cur = next.clone();
+                                    } else {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if ok {
+                                    if let Some(s) = cur.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                        ctx.insert(var.to_string(), s.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "env_var" => {
+                    if let Some(en) = probe.get("env").and_then(|v| v.as_str()) {
+                        if let Ok(v) = env::var(en) {
+                            let trimmed = v.trim().to_string();
+                            if !trimmed.is_empty() {
+                                ctx.insert(var.to_string(), trimmed);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    ctx
 }
 
 pub fn open_actor_in_harness(
@@ -1894,8 +2476,9 @@ pub fn open_actor_in_harness(
     let dirs = apps_dirs
         .map(|d| d.to_vec())
         .unwrap_or_else(|| default_apps_dirs(&root));
-    let catalog = load_harness_catalog_data(catalog_path, extra_roots)?;
-    let terminal_specs = load_terminal_apps_data(catalog_path, extra_roots)?;
+    let (catalog, terminal_specs) = load_merged_catalog_and_terminals(&root, catalog_path, extra_roots)?;
+    let prefs = load_open_prefs(&root);
+    let preferred_term = prefs.get("preferred_terminal").and_then(|v| v.as_str());
 
     let terminal_ids: HashSet<String> = terminal_specs
         .iter()
@@ -1959,28 +2542,358 @@ pub fn open_actor_in_harness(
 
     let hid = harness.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let hname = harness.get("name").and_then(|v| v.as_str()).unwrap_or(hid);
+    let provider = harness.get("provider").and_then(|v| v.as_str()).unwrap_or(hid);
     let app_path_str = harness.get("app_path").and_then(|v| v.as_str()).unwrap_or("");
     let launch_kind = harness
         .get("launch_kind")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(if !app_path_str.is_empty() { "app" } else { "terminal" });
+    let is_host = harness
+        .get("is_host")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| actor_matches_harness(Some(actor), &hid.to_ascii_lowercase(), provider));
 
-    let mut shell_command: Option<String> = None;
-    let cwd = actor
-        .get("cwd")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    let valid_cwd = if !cwd.is_empty() && Path::new(cwd).is_dir() {
-        cwd
-    } else {
-        ""
-    };
+    let catalog_entry = catalog.iter().find(|c| {
+        c.get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.eq_ignore_ascii_case(hid))
+            .unwrap_or(false)
+    });
+
+    let ctx = resolve_open_context(actor, harness, catalog_entry, &root);
+    let valid_cwd = ctx.get("cwd").map(|s| s.as_str()).unwrap_or("");
 
     let is_terminal = harness.get("category").and_then(|v| v.as_str()) == Some("terminal")
         || terminal_ids.contains(&hid.to_ascii_lowercase());
 
+    // Build optional clipboard fallback descriptor from open_session DATA
+    let clipboard_fallback_val = catalog_entry
+        .and_then(|c| c.get("open_session"))
+        .and_then(|o| o.get("clipboard_fallback"))
+        .and_then(|cf| {
+            let var = cf.get("var").and_then(|v| v.as_str())?;
+            let label = cf.get("label").and_then(|v| v.as_str()).unwrap_or(var);
+            let value = ctx.get(var)?;
+            Some(json!({ "label": label, "value": value }))
+        });
+
+    // If the harness declares `open_session.steps`, run the generic 5-primitive evaluator!
+    if !is_terminal {
+        if let Some(steps) = catalog_entry
+            .and_then(|c| c.get("open_session"))
+            .and_then(|o| o.get("steps"))
+            .and_then(|v| v.as_array())
+        {
+            let installed_schemes: HashSet<String> = harness
+                .get("url_schemes")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase()))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            for step in steps {
+                let kind = step.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                let precision = step
+                    .get("precision")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(kind);
+                let require_same_host = step
+                    .get("require_same_host")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if require_same_host && !is_host {
+                    continue;
+                }
+                if let Some(reqs) = step.get("requires").and_then(|v| v.as_array()) {
+                    let ok = reqs.iter().all(|r| {
+                        r.as_str()
+                            .map(|k| ctx.get(k).map(|v| !v.is_empty()).unwrap_or(false))
+                            .unwrap_or(false)
+                    });
+                    if !ok {
+                        continue;
+                    }
+                }
+
+                match kind {
+                    "url_open" => {
+                        if let Some(scheme) = step.get("scheme").and_then(|v| v.as_str()) {
+                            let sc = scheme.trim().to_ascii_lowercase();
+                            if !sc.is_empty()
+                                && !installed_schemes.is_empty()
+                                && !installed_schemes.contains(&sc)
+                            {
+                                continue;
+                            }
+                        }
+                        let Some(tmpl) = step.get("url_template").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let Some(url) = expand_uri_template(tmpl, &ctx) else {
+                            continue;
+                        };
+                        let argv = vec!["open".to_string(), url.clone()];
+                        if !dry_run && launch {
+                            let _ = Command::new(&argv[0])
+                                .args(&argv[1..])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn();
+                        }
+                        return Ok(json!({
+                            "ok": true,
+                            "executed": !dry_run && launch,
+                            "actor_id": actor.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                            "actor_name": actor.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                            "harness_id": hid,
+                            "harness_name": hname,
+                            "launch_kind": launch_kind,
+                            "step_kind": "url_open",
+                            "precision": precision,
+                            "resolved_url": url,
+                            "argv": argv,
+                            "shell_command": Value::Null,
+                            "window_focus_hint": Value::Null,
+                            "clipboard_fallback": Value::Null,
+                            "toast": format!("Opened {hname}"),
+                            "dry_run": dry_run,
+                        }));
+                    }
+                    "cli_exec" => {
+                        let Some(raw_argv) = step.get("argv").and_then(|v| v.as_array()) else {
+                            continue;
+                        };
+                        let mut argv = Vec::with_capacity(raw_argv.len());
+                        let mut expanded_ok = true;
+                        for tok in raw_argv {
+                            let Some(s) = tok.as_str() else {
+                                expanded_ok = false;
+                                break;
+                            };
+                            if let Some(exp) = expand_argv_template(s, &ctx) {
+                                argv.push(exp);
+                            } else {
+                                expanded_ok = false;
+                                break;
+                            }
+                        }
+                        if !expanded_ok || argv.is_empty() {
+                            continue;
+                        }
+                        if !dry_run && launch {
+                            let mut cmd = Command::new(&argv[0]);
+                            cmd.args(&argv[1..])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null());
+                            if !valid_cwd.is_empty() {
+                                cmd.current_dir(valid_cwd);
+                            }
+                            if let Ok(mut child) = cmd.spawn() {
+                                // Brief check for immediate non-zero exit so we fall through cleanly
+                                std::thread::sleep(std::time::Duration::from_millis(80));
+                                if let Ok(Some(st)) = child.try_wait() {
+                                    if !st.success() {
+                                        continue;
+                                    }
+                                }
+                            } else {
+                                continue;
+                            }
+                        }
+                        return Ok(json!({
+                            "ok": true,
+                            "executed": !dry_run && launch,
+                            "actor_id": actor.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                            "actor_name": actor.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                            "harness_id": hid,
+                            "harness_name": hname,
+                            "launch_kind": launch_kind,
+                            "step_kind": "cli_exec",
+                            "precision": precision,
+                            "resolved_url": Value::Null,
+                            "argv": argv,
+                            "shell_command": Value::Null,
+                            "window_focus_hint": Value::Null,
+                            "clipboard_fallback": Value::Null,
+                            "toast": format!("Opened {hname}"),
+                            "dry_run": dry_run,
+                        }));
+                    }
+                    "terminal_exec" => {
+                        let Some(raw_argv) = step.get("argv").and_then(|v| v.as_array()) else {
+                            continue;
+                        };
+                        let mut cmd_parts = Vec::with_capacity(raw_argv.len());
+                        let mut expanded_ok = true;
+                        for tok in raw_argv {
+                            let Some(s) = tok.as_str() else {
+                                expanded_ok = false;
+                                break;
+                            };
+                            if let Some(exp) = expand_argv_template(s, &ctx) {
+                                cmd_parts.push(shlex_quote(&exp));
+                            } else {
+                                expanded_ok = false;
+                                break;
+                            }
+                        }
+                        if !expanded_ok || cmd_parts.is_empty() {
+                            continue;
+                        }
+                        let mut shell_cmd = cmd_parts.join(" ");
+                        if !valid_cwd.is_empty() {
+                            shell_cmd = format!("cd {} && {shell_cmd}", shlex_quote(valid_cwd));
+                        }
+                        let terminal = find_installed_terminal(&dirs, &terminal_specs, preferred_term);
+                        let (term_app, term_spec) = match terminal {
+                            Some((_, tpath, tspec)) => (tpath.to_string_lossy().into_owned(), Some(tspec)),
+                            None => (String::new(), None),
+                        };
+                        let argv = build_terminal_argv_from_spec(
+                            term_spec.as_ref(),
+                            &term_app,
+                            Some(&shell_cmd),
+                            valid_cwd,
+                        )?;
+                        if !dry_run && launch && !argv.is_empty() {
+                            let _ = Command::new(&argv[0])
+                                .args(&argv[1..])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn();
+                        }
+                        return Ok(json!({
+                            "ok": true,
+                            "executed": !dry_run && launch,
+                            "actor_id": actor.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                            "actor_name": actor.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                            "harness_id": hid,
+                            "harness_name": hname,
+                            "launch_kind": "terminal",
+                            "step_kind": "terminal_exec",
+                            "precision": precision,
+                            "resolved_url": Value::Null,
+                            "argv": argv,
+                            "shell_command": shell_cmd,
+                            "window_focus_hint": Value::Null,
+                            "clipboard_fallback": Value::Null,
+                            "toast": format!("Resumed {hname} in terminal"),
+                            "dry_run": dry_run,
+                        }));
+                    }
+                    "window_focus" => {
+                        let bundle_ids: Vec<String> = step
+                            .get("bundle_ids")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                            .unwrap_or_default();
+                        let titles: Vec<String> = step
+                            .get("title_contains_any")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str())
+                                    .filter_map(|t| expand_argv_template(t, &ctx))
+                                    .filter(|s| !s.trim().is_empty())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if bundle_ids.is_empty() || titles.is_empty() {
+                            continue;
+                        }
+                        let mut argv = Vec::new();
+                        if let Some(first_bid) = bundle_ids.first() {
+                            argv = vec!["open".into(), "-b".into(), first_bid.clone()];
+                        } else if !app_path_str.is_empty() {
+                            argv = vec!["open".into(), "-a".into(), app_path_str.to_string()];
+                        }
+                        return Ok(json!({
+                            "ok": true,
+                            "executed": false,
+                            "actor_id": actor.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                            "actor_name": actor.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                            "harness_id": hid,
+                            "harness_name": hname,
+                            "launch_kind": launch_kind,
+                            "step_kind": "window_focus",
+                            "precision": precision,
+                            "resolved_url": Value::Null,
+                            "argv": argv,
+                            "shell_command": Value::Null,
+                            "window_focus_hint": {
+                                "bundle_ids": bundle_ids,
+                                "title_contains_any": titles,
+                            },
+                            "clipboard_fallback": clipboard_fallback_val,
+                            "toast": format!("Focused {hname}"),
+                            "dry_run": dry_run,
+                        }));
+                    }
+                    "app_activate" => {
+                        let copy_fb = step.get("copy_fallback").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let bid = step
+                            .get("bundle_ids")
+                            .and_then(|v| v.as_array())
+                            .and_then(|arr| arr.first())
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| ctx.get("bundle_id").map(|s| s.as_str()));
+                        let argv = if let Some(b) = bid {
+                            vec!["open".into(), "-b".into(), b.to_string()]
+                        } else if !app_path_str.is_empty() {
+                            vec!["open".into(), "-a".into(), app_path_str.to_string()]
+                        } else {
+                            continue;
+                        };
+                        if !dry_run && launch {
+                            let _ = Command::new(&argv[0])
+                                .args(&argv[1..])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn();
+                        }
+                        let fb = if copy_fb { clipboard_fallback_val.clone() } else { None };
+                        let toast = if let Some(ref f) = fb {
+                            let lbl = f.get("label").and_then(|v| v.as_str()).unwrap_or("ID");
+                            format!("Opened {hname} · Copied {lbl}")
+                        } else {
+                            format!("Opened {hname}")
+                        };
+                        return Ok(json!({
+                            "ok": true,
+                            "executed": !dry_run && launch,
+                            "actor_id": actor.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                            "actor_name": actor.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                            "harness_id": hid,
+                            "harness_name": hname,
+                            "launch_kind": launch_kind,
+                            "step_kind": "app_activate",
+                            "precision": precision,
+                            "resolved_url": Value::Null,
+                            "argv": argv,
+                            "shell_command": Value::Null,
+                            "window_focus_hint": Value::Null,
+                            "clipboard_fallback": fb,
+                            "toast": toast,
+                            "dry_run": dry_run,
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Auto-default fallback when harness omits `open_session` or is a terminal app
+    let mut shell_command: Option<String> = None;
     let argv: Vec<String> = if is_terminal {
         let host_cli = harnesses_slice.iter().filter_map(|v| v.as_object()).find(|h| {
             h.get("category").and_then(|v| v.as_str()) != Some("terminal")
@@ -1999,12 +2912,13 @@ pub fn open_actor_in_harness(
         } else if !valid_cwd.is_empty() {
             shell_command = Some(format!("cd {}", shlex_quote(valid_cwd)));
         }
-        terminal_argv(
-            &hid.to_ascii_lowercase(),
-            app_path_str,
-            shell_command.as_deref(),
-            valid_cwd,
-        )?
+        let tspec = terminal_specs.iter().find(|s| {
+            s.get("id")
+                .and_then(|v| v.as_str())
+                .map(|x| x.eq_ignore_ascii_case(hid))
+                .unwrap_or(false)
+        });
+        build_terminal_argv_from_spec(tspec, app_path_str, shell_command.as_deref(), valid_cwd)?
     } else if launch_kind == "app" && !app_path_str.is_empty() {
         let mut a = vec!["open".into(), "-a".into(), app_path_str.to_string()];
         let accepts_ws = harness
@@ -2018,12 +2932,12 @@ pub fn open_actor_in_harness(
         a
     } else {
         shell_command = Some(build_cli_resume_command(harness, actor, &resume_flags_by_id));
-        let terminal = find_installed_terminal(&dirs, &terminal_specs);
-        let (term_id, term_app) = match terminal {
-            Some((tid, tpath)) => (tid, tpath.to_string_lossy().into_owned()),
-            None => ("terminal".to_string(), String::new()),
+        let terminal = find_installed_terminal(&dirs, &terminal_specs, preferred_term);
+        let (term_app, term_spec) = match terminal {
+            Some((_, tpath, tspec)) => (tpath.to_string_lossy().into_owned(), Some(tspec)),
+            None => (String::new(), None),
         };
-        terminal_argv(&term_id, &term_app, shell_command.as_deref(), valid_cwd)?
+        build_terminal_argv_from_spec(term_spec.as_ref(), &term_app, shell_command.as_deref(), valid_cwd)?
     };
 
     if !dry_run && launch && !argv.is_empty() {
@@ -2035,15 +2949,33 @@ pub fn open_actor_in_harness(
             .spawn();
     }
 
+    let step_kind = if is_terminal || launch_kind == "terminal" {
+        "terminal_exec"
+    } else {
+        "app_activate"
+    };
+    let precision = if is_terminal || launch_kind == "terminal" {
+        "terminal_resume"
+    } else {
+        "workspace_app"
+    };
+
     Ok(json!({
         "ok": true,
+        "executed": !dry_run && launch,
         "actor_id": actor.get("id").and_then(|v| v.as_str()).unwrap_or(""),
         "actor_name": actor.get("name").and_then(|v| v.as_str()).unwrap_or(""),
         "harness_id": hid,
         "harness_name": hname,
         "launch_kind": launch_kind,
+        "step_kind": step_kind,
+        "precision": precision,
+        "resolved_url": Value::Null,
         "argv": argv,
         "shell_command": shell_command,
+        "window_focus_hint": Value::Null,
+        "clipboard_fallback": clipboard_fallback_val,
+        "toast": format!("Opened {hname}"),
         "dry_run": dry_run,
     }))
 }
@@ -2247,6 +3179,28 @@ pub fn dispatch_harness_op(op: &str, req: &Value) -> Option<Value> {
                 &extra_roots,
             ) {
                 Ok(v) => Some(v),
+                Err(e) => Some(json!({ "ok": false, "error": e })),
+            }
+        }
+        "harness_open_prefs_get" => {
+            let home = req
+                .get("home")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(default_home_dir);
+            Some(json!({ "ok": true, "prefs": load_open_prefs(&home) }))
+        }
+        "harness_open_prefs_set" => {
+            let home = req
+                .get("home")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(default_home_dir);
+            let prefs_in = req.get("prefs").unwrap_or(req);
+            match save_open_prefs(&home, prefs_in) {
+                Ok(saved) => Some(json!({ "ok": true, "prefs": saved })),
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
         }
@@ -2468,6 +3422,193 @@ mod tests {
         assert_eq!(
             opened["argv"],
             json!(["open", "-a", tmp.join("Applications/Cursor.app").to_string_lossy(), tmp.to_string_lossy()])
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn open_session_evaluates_require_same_host_context_probes_overrides_and_open_prefs() {
+        let tmp = make_temp_dir("open-session-v3");
+        let apps = tmp.join("Applications");
+        let home = tmp.join("home");
+        let workdir = tmp.join("repo");
+        fs::create_dir_all(&workdir).unwrap();
+        fs::create_dir_all(home.join(".t3/userdata")).unwrap();
+        fs::write(home.join(".t3/userdata/environment-id"), "env_local_42\n").unwrap();
+
+        // Install fake T3 Code (Nightly).app with Info.plist CFBundleIdentifier + CFBundleURLSchemes
+        let t3_plist = apps.join("T3 Code (Nightly).app/Contents/Info.plist");
+        fs::create_dir_all(t3_plist.parent().unwrap()).unwrap();
+        fs::write(
+            &t3_plist,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.t3tools.t3code</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLSchemes</key><array><string>t3code</string></array>
+  </dict></array>
+</dict></plist>"#,
+        )
+        .unwrap();
+
+        // Install fake ChatGPT.app carrying Codex bundle_id + scheme
+        let codex_plist = apps.join("ChatGPT.app/Contents/Info.plist");
+        fs::create_dir_all(codex_plist.parent().unwrap()).unwrap();
+        fs::write(
+            &codex_plist,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.openai.codex</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLSchemes</key><array><string>codex</string></array>
+  </dict></array>
+</dict></plist>"#,
+        )
+        .unwrap();
+
+        let bin_dir = tmp.join("bin");
+        make_exec(&bin_dir.join("codex"));
+        make_exec(&bin_dir.join("custom-v9"));
+
+        // Drop a brand-new unseen harness via ~/.xdive/harness-overrides.json (ZERO recompile!)
+        fs::create_dir_all(home.join(".xdive")).unwrap();
+        fs::write(
+            home.join(".xdive/harness-overrides.json"),
+            serde_json::to_string_pretty(&json!({
+                "harnesses": [{
+                    "id": "custom-future-v9",
+                    "name": "Custom Future V9",
+                    "provider": "future",
+                    "category": "cli",
+                    "binaries": ["custom-v9"],
+                    "open_session": {
+                        "steps": [{
+                            "kind": "cli_exec",
+                            "precision": "workspace_app",
+                            "requires": ["binary_path", "cwd"],
+                            "argv": ["{binary_path}", "--open", "{cwd}"]
+                        }]
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Save favorites & order prefs
+        save_open_prefs(
+            &home,
+            &json!({ "favorites": ["t3-code"], "order": ["t3-code", "codex"] }),
+        )
+        .unwrap();
+
+        let real_catalog = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("tools/route-model-calls/read-data/agent-harnesses.json");
+
+        // 1. Codex peer -> Codex (same host!) -> url_open codex://threads/{id}
+        let codex_actor = json!({
+            "id": "codex:thr-123",
+            "name": "Leo",
+            "provider": "openai",
+            "harness_id": "codex",
+            "session_id": "thr-123",
+            "cwd": workdir.to_string_lossy(),
+        });
+        let opened_same = open_actor_in_harness(
+            codex_actor.as_object().unwrap(),
+            "codex",
+            None,
+            Some(&[apps.clone()]),
+            Some(&bin_dir.to_string_lossy()),
+            Some(&home),
+            Some(&real_catalog),
+            true,
+            false,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(opened_same["step_kind"], "url_open");
+        assert_eq!(opened_same["precision"], "exact_thread");
+        assert_eq!(opened_same["resolved_url"], "codex://threads/thr-123");
+
+        // 2. Claude peer -> Codex (cross-host!) -> skips require_same_host step 1, runs cli_exec `codex app {cwd}`!
+        let claude_actor = json!({
+            "id": "claude:sess-999",
+            "name": "Emma",
+            "provider": "claude",
+            "harness_id": "claude-code",
+            "session_id": "sess-999",
+            "cwd": workdir.to_string_lossy(),
+        });
+        let opened_cross = open_actor_in_harness(
+            claude_actor.as_object().unwrap(),
+            "codex",
+            None,
+            Some(&[apps.clone()]),
+            Some(&bin_dir.to_string_lossy()),
+            Some(&home),
+            Some(&real_catalog),
+            true,
+            false,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(opened_cross["step_kind"], "cli_exec");
+        assert_eq!(opened_cross["precision"], "workspace_app");
+        assert_eq!(
+            opened_cross["argv"],
+            json!([bin_dir.join("codex").to_string_lossy(), "app", workdir.to_string_lossy()])
+        );
+
+        // 3. T3 peer -> T3 Code reads ~/.t3/userdata/environment-id via context_probes!
+        let t3_actor = json!({
+            "id": "t3:5bab9ceb",
+            "name": "Robbie",
+            "provider": "t3-code",
+            "harness_id": "t3-code",
+            "thread_id": "5bab9ceb",
+            "cwd": workdir.to_string_lossy(),
+        });
+        let opened_t3 = open_actor_in_harness(
+            t3_actor.as_object().unwrap(),
+            "t3-code",
+            None,
+            Some(&[apps.clone()]),
+            Some(&bin_dir.to_string_lossy()),
+            Some(&home),
+            Some(&real_catalog),
+            true,
+            false,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(opened_t3["step_kind"], "url_open");
+        assert_eq!(opened_t3["precision"], "exact_thread");
+        assert_eq!(opened_t3["resolved_url"], "t3code://app/threads/env_local_42/5bab9ceb");
+
+        // 4. Custom override harness works end-to-end with zero recompile!
+        let opened_custom = open_actor_in_harness(
+            claude_actor.as_object().unwrap(),
+            "custom-future-v9",
+            None,
+            Some(&[apps]),
+            Some(&bin_dir.to_string_lossy()),
+            Some(&home),
+            Some(&real_catalog),
+            true,
+            false,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(opened_custom["step_kind"], "cli_exec");
+        assert_eq!(
+            opened_custom["argv"],
+            json!([bin_dir.join("custom-v9").to_string_lossy(), "--open", workdir.to_string_lossy()])
         );
 
         let _ = fs::remove_dir_all(&tmp);

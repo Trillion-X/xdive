@@ -1,6 +1,7 @@
 {
-  "_what": "Single canonical DATA catalog of local and protocol-based agent harnesses, native 34-tool pure-Rust xdive-daemon MCP config paths/formats/targets, macOS terminal apps, context pointer slots, account checks, and unified wake/spawn/steer/busy-probe contracts shared by Rust (bootstrap-workspace, harness_attach.rs), Swift (HarnessMCPInstaller.swift, AgentAccounts.swift), and Node (harnesses-and-byo.mjs). Add a harness here once — zero hardcoded harness registries in code.",
-  "schema_version": 2,
+  "_what": "Single canonical DATA catalog of local and protocol-based agent harnesses, native 34-tool pure-Rust xdive-daemon MCP config paths/formats/targets, macOS terminal apps, open_session deep-link recipes, title_sources, setup methods, context pointer slots, account checks, and unified wake/spawn/steer/busy-probe contracts shared by Rust, Swift, and Node. Add a harness here once — zero hardcoded harness registries in code.",
+  "schema_version": 3,
+  "harness_kind": "turn",
   "mcp_default": {
     "server_name": "xdive",
     "transport": "stdio",
@@ -13,14 +14,118 @@
     "tool_count_min": 34
   },
   "categories": ["cli", "ide", "orchestrator", "protocol"],
-  "protocols": ["mcp", "acp", "unix-socket", "openai-compat"],
+  "protocols": ["mcp", "mcp-2026-07-28", "acp", "uhp", "a2a", "unix-socket", "openai-compat"],
+  "catalog_sources": [
+    {
+      "id": "xdive-community-pack",
+      "url": "https://goxdive.com/catalogs/harnesses-v3.json",
+      "trust": "verified_data_only",
+      "auto_refresh": false
+    }
+  ],
   "terminal_apps": [
-    { "id": "ghostty", "name": "Ghostty", "app_bundles": ["Ghostty.app"] },
-    { "id": "iterm", "name": "iTerm", "app_bundles": ["iTerm.app"] },
-    { "id": "warp", "name": "Warp", "app_bundles": ["Warp.app"] },
-    { "id": "wezterm", "name": "WezTerm", "app_bundles": ["WezTerm.app"] },
-    { "id": "kitty", "name": "Kitty", "app_bundles": ["kitty.app", "Kitty.app"] },
-    { "id": "terminal", "name": "Terminal", "app_bundles": ["Terminal.app"] }
+    {
+      "id": "ghostty",
+      "name": "Ghostty",
+      "bundle_ids": ["com.mitchellh.ghostty"],
+      "app_bundles": ["Ghostty.app"],
+      "open_dir_argv": ["open", "-a", "{app_path}", "{cwd}"],
+      "run_cmd_argv": ["open", "-a", "{app_path}", "--args", "-e", "/bin/zsh", "-lc", "{shell_command}"],
+      "launch_mode": "argv"
+    },
+    {
+      "id": "cmux",
+      "name": "cmux",
+      "bundle_ids": ["com.cmuxterm.app"],
+      "app_bundles": ["cmux.app"],
+      "open_dir_argv": ["open", "-a", "{app_path}", "{cwd}"],
+      "run_cmd_argv": ["open", "-a", "{app_path}", "{launch_script_path}"],
+      "launch_mode": "command_file"
+    },
+    {
+      "id": "iterm",
+      "name": "iTerm",
+      "bundle_ids": ["com.googlecode.iterm2"],
+      "app_bundles": ["iTerm.app"],
+      "url_run_template": "iterm2:/command?c={shell_command_uri}&d={cwd_uri}",
+      "open_dir_argv": ["open", "-a", "{app_path}", "{cwd}"],
+      "run_cmd_argv": ["open", "-a", "{app_path}", "{launch_script_path}"],
+      "launch_mode": "command_file"
+    },
+    {
+      "id": "warp",
+      "name": "Warp",
+      "bundle_ids": ["dev.warp.Warp-Stable", "dev.warp.Warp"],
+      "app_bundles": ["Warp.app"],
+      "open_dir_argv": ["open", "-a", "{app_path}", "{cwd}"],
+      "run_cmd_argv": ["open", "-a", "{app_path}", "{cwd}"],
+      "launch_mode": "dir_only"
+    },
+    {
+      "id": "wezterm",
+      "name": "WezTerm",
+      "bundle_ids": ["com.github.wez.wezterm"],
+      "app_bundles": ["WezTerm.app"],
+      "open_dir_argv": ["open", "-a", "{app_path}", "{cwd}"],
+      "run_cmd_argv": ["open", "-a", "{app_path}", "--args", "start", "--cwd", "{cwd}", "--", "/bin/zsh", "-lc", "{shell_command}"],
+      "launch_mode": "argv"
+    },
+    {
+      "id": "kitty",
+      "name": "Kitty",
+      "bundle_ids": ["net.kovidgoyal.kitty"],
+      "app_bundles": ["kitty.app", "Kitty.app"],
+      "open_dir_argv": ["open", "-a", "{app_path}"],
+      "run_cmd_argv": ["open", "-a", "{app_path}", "--args", "/bin/zsh", "-lc", "{shell_command}"],
+      "launch_mode": "argv"
+    },
+    {
+      "id": "terminal",
+      "name": "Terminal",
+      "bundle_ids": ["com.apple.Terminal"],
+      "app_bundles": ["Terminal.app"],
+      "open_dir_argv": ["open", "-a", "{app_path}", "{cwd}"],
+      "run_cmd_argv": ["open", "-a", "{app_path}", "{launch_script_path}"],
+      "launch_mode": "command_file"
+    }
+  ],
+  "title_sources": [
+    {
+      "id": "t3-statev2-sqlite",
+      "kind": "sqlite_ro",
+      "db_path": "{home}/.t3/userdata/statev2.sqlite",
+      "priority": 100,
+      "query": "SELECT pt.provider_thread_id, pt.thread_id, t.title, t.updated_at, pt.status FROM orchestration_v2_projection_provider_threads pt JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id WHERE t.deleted_at IS NULL AND t.archived_at IS NULL ORDER BY t.updated_at DESC LIMIT 200"
+    },
+    {
+      "id": "antigravity-summaries-sqlite",
+      "kind": "sqlite_ro",
+      "db_glob": "{home}/.t3/userdata/providers/antigravity/*/antigravity-acp/conversation_summaries.db",
+      "fallback_glob": "{home}/.gemini/antigravity/conversation_summaries.db",
+      "priority": 80,
+      "query": "SELECT conversation_id, title, status, not_fully_idle, killed, parent_conversation_id, last_modified_time FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 200"
+    },
+    {
+      "id": "claude-jsonl-tail",
+      "kind": "jsonl_tail",
+      "glob": "{home}/.claude/projects/*/*.jsonl",
+      "tail_bytes": 65536,
+      "priority": 85,
+      "title_fields_in_order": [
+        { "type": "custom-title", "key": "customTitle" },
+        { "type": "ai-title", "key": "aiTitle" },
+        { "type": "summary", "key": "summary" }
+      ]
+    },
+    {
+      "id": "codex-state-sqlite",
+      "kind": "sqlite_ro",
+      "db_path": "{home}/.codex/state_5.sqlite",
+      "locks_dir": "{home}/.codex/thread-writer-locks",
+      "priority": 80,
+      "sanitize_first_line_max_chars": 48,
+      "query": "SELECT id, title, cwd, updated_at FROM threads ORDER BY updated_at DESC LIMIT 200"
+    }
   ],
   "harnesses": [
     {
@@ -28,10 +133,17 @@
       "aliases": ["cli:claude", "claude", "claude-session"],
       "name": "Claude Code",
       "provider": "claude",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["claude"],
       "app_bundles": [],
       "companion_app_bundles": ["Claude.app"],
+      "bundle_ids": ["com.anthropic.claudefordesktop", "com.anthropic.claude-code-url-handler"],
+      "url_schemes": ["claude", "claude-cli"],
+      "window_match_hints": ["claude", "claude code"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["auth", "status"],
       "cli_resume_flag": ["--resume"],
@@ -64,6 +176,64 @@
         "{home}/.claude/skills",
         "{workspace}/CLAUDE.md"
       ],
+      "context_delivery": {
+        "strategy": "mcp_resource_or_pointer_line",
+        "supports_zero_context": true
+      },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "claude", "install_cmd": "npm install -g @anthropic-ai/claude-code" },
+          { "kind": "mcp_attach", "mcp_harness_id": "claude-code", "config_path": "~/.claude.json" },
+          { "kind": "api_key", "env_var": "ANTHROPIC_API_KEY", "provider": "anthropic", "label": "Anthropic API Key (optional)" }
+        ]
+      },
+      "context_probes": [],
+      "open_session": {
+        "clipboard_fallback": { "var": "session_id", "label": "session ID" },
+        "steps": [
+          {
+            "kind": "cli_exec",
+            "precision": "exact_thread",
+            "require_same_host": true,
+            "requires": ["binary_path", "session_id", "app_path"],
+            "argv": ["{binary_path}", "--desktop", "--resume", "{session_id}"]
+          },
+          {
+            "kind": "url_open",
+            "precision": "workspace_app",
+            "requires": ["cwd"],
+            "scheme": "claude-cli",
+            "url_template": "claude-cli://open?cwd={cwd_uri}"
+          },
+          {
+            "kind": "terminal_exec",
+            "precision": "terminal_resume",
+            "require_same_host": true,
+            "requires": ["binary_path", "session_id"],
+            "argv": ["{binary_path}", "--resume", "{session_id}"],
+            "cwd_var": "cwd"
+          },
+          {
+            "kind": "terminal_exec",
+            "precision": "workspace_app",
+            "requires": ["binary_path"],
+            "argv": ["{binary_path}"],
+            "cwd_var": "cwd"
+          },
+          {
+            "kind": "window_focus",
+            "precision": "workspace_window",
+            "bundle_ids": ["com.anthropic.claudefordesktop"],
+            "title_contains_any": ["{window_title}", "{cwd_basename}", "{actor_name}"]
+          },
+          {
+            "kind": "app_activate",
+            "precision": "app_clipboard_fallback",
+            "bundle_ids": ["com.anthropic.claudefordesktop"],
+            "copy_fallback": true
+          }
+        ]
+      },
       "mcp_config": {
         "config_path": ".claude.json",
         "detect_dirs": [".claude"],
@@ -83,10 +253,17 @@
       "aliases": ["cli:codex", "codex-session"],
       "name": "Codex",
       "provider": "openai",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["codex"],
       "app_bundles": [],
       "companion_app_bundles": ["Codex.app", "ChatGPT.app"],
+      "bundle_ids": ["com.openai.codex"],
+      "url_schemes": ["codex"],
+      "window_match_hints": ["codex", "chatgpt"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["login", "status"],
       "cli_resume_flag": ["resume"],
@@ -120,6 +297,57 @@
         "{home}/.agents/skills",
         "{workspace}/AGENTS.md"
       ],
+      "context_delivery": {
+        "strategy": "mcp_resource_or_pointer_line",
+        "supports_zero_context": true
+      },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "codex", "install_cmd": "npm install -g @openai/codex" },
+          { "kind": "mcp_attach", "mcp_harness_id": "codex", "config_path": "~/.codex/config.toml" },
+          { "kind": "api_key", "env_var": "OPENAI_API_KEY", "provider": "openai", "label": "OpenAI API Key (optional)" }
+        ]
+      },
+      "context_probes": [],
+      "open_session": {
+        "clipboard_fallback": { "var": "session_id", "label": "thread ID" },
+        "steps": [
+          {
+            "kind": "url_open",
+            "precision": "exact_thread",
+            "require_same_host": true,
+            "requires": ["session_id"],
+            "scheme": "codex",
+            "url_template": "codex://threads/{session_id}"
+          },
+          {
+            "kind": "cli_exec",
+            "precision": "workspace_app",
+            "requires": ["binary_path", "cwd"],
+            "argv": ["{binary_path}", "app", "{cwd}"]
+          },
+          {
+            "kind": "terminal_exec",
+            "precision": "terminal_resume",
+            "require_same_host": true,
+            "requires": ["binary_path", "session_id"],
+            "argv": ["{binary_path}", "resume", "{session_id}"],
+            "cwd_var": "cwd"
+          },
+          {
+            "kind": "window_focus",
+            "precision": "workspace_window",
+            "bundle_ids": ["com.openai.codex"],
+            "title_contains_any": ["{window_title}", "{cwd_basename}", "{actor_name}"]
+          },
+          {
+            "kind": "app_activate",
+            "precision": "app_clipboard_fallback",
+            "bundle_ids": ["com.openai.codex"],
+            "copy_fallback": true
+          }
+        ]
+      },
       "mcp_config": {
         "config_path": ".codex/config.toml",
         "detect_dirs": [".codex"],
@@ -138,9 +366,16 @@
       "aliases": ["cli:antigravity", "agy", "agy-conversation"],
       "name": "Antigravity",
       "provider": "antigravity",
+      "harness_kind": "turn",
       "category": "ide",
       "binaries": ["agy", "antigravity"],
       "app_bundles": ["Antigravity.app"],
+      "bundle_ids": ["com.google.antigravity"],
+      "url_schemes": ["antigravity"],
+      "window_match_hints": ["antigravity", "t3 code"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "ide"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["login", "--status"],
       "cli_resume_flag": ["--conversation"],
@@ -172,6 +407,48 @@
         "{workspace}/AGENTS.md",
         "{workspace}/.agents/skills"
       ],
+      "context_delivery": {
+        "strategy": "mcp_resource_or_pointer_line",
+        "supports_zero_context": true
+      },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "agy", "label": "Antigravity CLI" },
+          { "kind": "mcp_attach", "mcp_harness_id": "antigravity", "config_path": "~/.gemini/config/mcp_config.json" }
+        ]
+      },
+      "context_probes": [],
+      "open_session": {
+        "clipboard_fallback": { "var": "session_id", "label": "conversation ID" },
+        "steps": [
+          {
+            "kind": "window_focus",
+            "precision": "workspace_window",
+            "bundle_ids": ["com.google.antigravity"],
+            "title_contains_any": ["{window_title}", "{cwd_basename}", "{actor_name}"]
+          },
+          {
+            "kind": "cli_exec",
+            "precision": "workspace_app",
+            "requires": ["binary_path", "cwd"],
+            "argv": ["{binary_path}", "--add-dir", "{cwd}"]
+          },
+          {
+            "kind": "terminal_exec",
+            "precision": "terminal_resume",
+            "require_same_host": true,
+            "requires": ["binary_path", "session_id"],
+            "argv": ["{binary_path}", "--conversation", "{session_id}"],
+            "cwd_var": "cwd"
+          },
+          {
+            "kind": "app_activate",
+            "precision": "app_clipboard_fallback",
+            "bundle_ids": ["com.google.antigravity"],
+            "copy_fallback": true
+          }
+        ]
+      },
       "mcp_config": {
         "config_path": ".gemini/config/mcp_config.json",
         "targets": [
@@ -194,9 +471,16 @@
       "aliases": ["t3", "t3-thread"],
       "name": "T3 Code",
       "provider": "t3-code",
+      "harness_kind": "turn",
       "category": "ide",
       "binaries": ["t3-code", "t3"],
-      "app_bundles": ["T3 Code.app"],
+      "app_bundles": ["T3 Code (Nightly).app", "T3 Code.app"],
+      "bundle_ids": ["com.t3tools.t3code"],
+      "url_schemes": ["t3code", "t3code-dev"],
+      "window_match_hints": ["t3 code", "t3"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "ide"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp"],
       "status_args": ["--version"],
       "cli_resume_flag": ["--thread"],
@@ -219,6 +503,66 @@
         "status_paths": ["status", "state", "thread.status", "thread.state", "activeTurn.status", "latestTurn.status"],
         "timeout_s": 2.0
       },
+      "context_slots": [
+        "{workspace}/AGENTS.md"
+      ],
+      "context_delivery": {
+        "strategy": "mcp_resource_or_pointer_line",
+        "supports_zero_context": true
+      },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "t3", "label": "T3 Code CLI / App" },
+          { "kind": "mcp_attach", "mcp_harness_id": "t3-code", "config_path": "~/.t3/userdata/settings.json" }
+        ]
+      },
+      "context_probes": [
+        {
+          "var": "environment_id",
+          "kind": "file_trim",
+          "path": "{home}/.t3/userdata/environment-id",
+          "max_bytes": 128
+        }
+      ],
+      "open_session": {
+        "clipboard_fallback": { "var": "thread_id", "label": "thread ID" },
+        "steps": [
+          {
+            "kind": "url_open",
+            "precision": "exact_thread",
+            "require_same_host": true,
+            "requires": ["environment_id", "thread_id"],
+            "scheme": "t3code",
+            "url_template": "t3code://app/threads/{environment_id}/{thread_id}"
+          },
+          {
+            "kind": "cli_exec",
+            "precision": "workspace_app",
+            "requires": ["binary_path", "cwd"],
+            "argv": ["{binary_path}", "app", "{cwd}"]
+          },
+          {
+            "kind": "terminal_exec",
+            "precision": "terminal_resume",
+            "require_same_host": true,
+            "requires": ["binary_path", "thread_id"],
+            "argv": ["{binary_path}", "thread", "show", "{thread_id}"],
+            "cwd_var": "cwd"
+          },
+          {
+            "kind": "window_focus",
+            "precision": "workspace_window",
+            "bundle_ids": ["com.t3tools.t3code"],
+            "title_contains_any": ["{window_title}", "{cwd_basename}", "{actor_name}"]
+          },
+          {
+            "kind": "app_activate",
+            "precision": "app_clipboard_fallback",
+            "bundle_ids": ["com.t3tools.t3code"],
+            "copy_fallback": true
+          }
+        ]
+      },
       "mcp_config": {
         "config_path": ".t3/userdata/settings.json",
         "detect_dirs": [".t3"],
@@ -232,9 +576,16 @@
       "id": "opencode",
       "name": "OpenCode",
       "provider": "opencode",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["opencode"],
       "app_bundles": ["OpenCode.app"],
+      "bundle_ids": ["ai.opencode.desktop"],
+      "url_schemes": [],
+      "window_match_hints": ["opencode"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp", "openai-compat"],
       "status_args": ["--version"],
       "cli_resume_flag": ["--session"],
@@ -251,6 +602,49 @@
         "kind": "mailbox_and_process",
         "binary": "opencode",
         "session_arg": "{OPENCODE_SESSION_ID}"
+      },
+      "context_slots": ["{workspace}/AGENTS.md"],
+      "context_delivery": {
+        "strategy": "mcp_resource_or_pointer_line",
+        "supports_zero_context": true
+      },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "opencode", "install_cmd": "brew install sst/tap/opencode" },
+          { "kind": "mcp_attach", "mcp_harness_id": "opencode", "config_path": "~/.config/opencode/opencode.json" }
+        ]
+      },
+      "open_session": {
+        "clipboard_fallback": { "var": "session_id", "label": "session ID" },
+        "steps": [
+          {
+            "kind": "terminal_exec",
+            "precision": "terminal_resume",
+            "require_same_host": true,
+            "requires": ["binary_path", "session_id"],
+            "argv": ["{binary_path}", "--session", "{session_id}"],
+            "cwd_var": "cwd"
+          },
+          {
+            "kind": "terminal_exec",
+            "precision": "workspace_app",
+            "requires": ["binary_path", "cwd"],
+            "argv": ["{binary_path}", "{cwd}"],
+            "cwd_var": "cwd"
+          },
+          {
+            "kind": "window_focus",
+            "precision": "workspace_window",
+            "bundle_ids": ["ai.opencode.desktop"],
+            "title_contains_any": ["{cwd_basename}", "{actor_name}"]
+          },
+          {
+            "kind": "app_activate",
+            "precision": "app_clipboard_fallback",
+            "bundle_ids": ["ai.opencode.desktop"],
+            "copy_fallback": true
+          }
+        ]
       },
       "mcp_config": {
         "config_path": ".config/opencode/opencode.json",
@@ -271,9 +665,16 @@
       "id": "pi",
       "name": "Pi",
       "provider": "pi",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["pi"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["pi"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["--version"],
       "cli_resume_flag": ["--session"],
@@ -291,6 +692,14 @@
         "binary": "pi",
         "session_arg": "{PI_SESSION_ID}"
       },
+      "context_slots": ["{workspace}/AGENTS.md"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "pi", "label": "Pi CLI" },
+          { "kind": "mcp_attach", "mcp_harness_id": "pi", "config_path": "~/.pi/agent/mcp.json" }
+        ]
+      },
       "mcp_config": {
         "config_path": ".pi/agent/mcp.json",
         "detect_dirs": [".pi"],
@@ -304,9 +713,16 @@
       "id": "hermes",
       "name": "Hermes",
       "provider": "hermes",
+      "harness_kind": "turn",
       "category": "orchestrator",
       "binaries": ["hermes"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["hermes"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["--version"],
       "cli_resume_flag": ["--session"],
@@ -329,6 +745,13 @@
         "{home}/.hermes/USER.md",
         "{home}/.hermes/skills"
       ],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "hermes", "label": "Hermes CLI" },
+          { "kind": "mcp_attach", "mcp_harness_id": "hermes", "config_path": "~/.hermes/config.yaml" }
+        ]
+      },
       "mcp_config": {
         "config_path": ".hermes/config.yaml",
         "detect_dirs": [".hermes"],
@@ -346,9 +769,16 @@
       "id": "cursor",
       "name": "Cursor",
       "provider": "cursor",
+      "harness_kind": "turn",
       "category": "ide",
       "binaries": ["cursor", "cursor-agent"],
       "app_bundles": ["Cursor.app"],
+      "bundle_ids": ["com.todesktop.230313mzl4w4u92"],
+      "url_schemes": ["cursor"],
+      "window_match_hints": ["cursor"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "ide"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp"],
       "status_args": ["--version"],
       "cli_resume_flag": ["--resume"],
@@ -371,6 +801,43 @@
         "{workspace}/.cursor/rules",
         "{workspace}/AGENTS.md"
       ],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "cursor", "label": "Cursor IDE" },
+          { "kind": "mcp_attach", "mcp_harness_id": "cursor", "config_path": "~/.cursor/mcp.json" }
+        ]
+      },
+      "open_session": {
+        "clipboard_fallback": { "var": "cwd", "label": "workspace path" },
+        "steps": [
+          {
+            "kind": "url_open",
+            "precision": "workspace_app",
+            "requires": ["cwd"],
+            "scheme": "cursor",
+            "url_template": "cursor://file{+cwd}"
+          },
+          {
+            "kind": "cli_exec",
+            "precision": "workspace_app",
+            "requires": ["binary_path", "cwd"],
+            "argv": ["{binary_path}", "-r", "{cwd}"]
+          },
+          {
+            "kind": "window_focus",
+            "precision": "workspace_window",
+            "bundle_ids": ["com.todesktop.230313mzl4w4u92"],
+            "title_contains_any": ["{cwd_basename}", "{actor_name}"]
+          },
+          {
+            "kind": "app_activate",
+            "precision": "app_clipboard_fallback",
+            "bundle_ids": ["com.todesktop.230313mzl4w4u92"],
+            "copy_fallback": true
+          }
+        ]
+      },
       "mcp_config": {
         "config_path": ".cursor/mcp.json",
         "detect_dirs": [".cursor"],
@@ -385,12 +852,90 @@
       }
     },
     {
+      "id": "vscode",
+      "name": "VS Code",
+      "provider": "vscode",
+      "harness_kind": "turn",
+      "category": "ide",
+      "binaries": ["code"],
+      "app_bundles": ["Visual Studio Code.app", "Visual Studio Code - Insiders.app"],
+      "bundle_ids": ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"],
+      "url_schemes": ["vscode", "vscode-insiders"],
+      "window_match_hints": ["visual studio code", "code"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "ide"],
+      "capabilities": ["mailbox", "mcp_attach"],
+      "protocols": ["mcp"],
+      "status_args": ["--version"],
+      "accepts_workspace_arg": true,
+      "connect_hint": "Open workspaces directly in VS Code or connect via MCP.",
+      "default_socket_env": "VSCODE_SOCKET",
+      "session_env_keys": ["VSCODE_SESSION_ID"],
+      "send_cmd": null,
+      "spawn_cmd": ["code", "{project}"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": false,
+      "busy_probe": {
+        "kind": "socket",
+        "env": "VSCODE_SOCKET"
+      },
+      "context_slots": [
+        "{workspace}/.github/copilot-instructions.md",
+        "{workspace}/AGENTS.md"
+      ],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "code", "label": "VS Code" }
+        ]
+      },
+      "open_session": {
+        "clipboard_fallback": { "var": "cwd", "label": "workspace path" },
+        "steps": [
+          {
+            "kind": "url_open",
+            "precision": "workspace_app",
+            "requires": ["cwd"],
+            "scheme": "vscode",
+            "url_template": "vscode://file{+cwd}"
+          },
+          {
+            "kind": "cli_exec",
+            "precision": "workspace_app",
+            "requires": ["cwd"],
+            "argv": ["open", "-b", "com.microsoft.VSCode", "{cwd}"]
+          },
+          {
+            "kind": "window_focus",
+            "precision": "workspace_window",
+            "bundle_ids": ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"],
+            "title_contains_any": ["{cwd_basename}", "{actor_name}"]
+          },
+          {
+            "kind": "app_activate",
+            "precision": "app_clipboard_fallback",
+            "bundle_ids": ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"],
+            "copy_fallback": true
+          }
+        ]
+      }
+    },
+    {
       "id": "windsurf",
       "name": "Windsurf",
       "provider": "windsurf",
+      "harness_kind": "turn",
       "category": "ide",
       "binaries": ["windsurf"],
       "app_bundles": ["Windsurf.app"],
+      "bundle_ids": ["com.exafunction.windsurf"],
+      "url_schemes": ["windsurf"],
+      "window_match_hints": ["windsurf"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "ide"],
+      "capabilities": ["mailbox", "mcp_attach"],
       "protocols": ["mcp"],
       "status_args": ["--version"],
       "accepts_workspace_arg": true,
@@ -407,6 +952,13 @@
         "kind": "socket",
         "env": "WINDSURF_SOCKET"
       },
+      "context_slots": ["{workspace}/.windsurfrules", "{workspace}/AGENTS.md"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true },
+      "setup": {
+        "methods": [
+          { "kind": "mcp_attach", "mcp_harness_id": "windsurf", "config_path": "~/.codeium/windsurf/mcp_config.json" }
+        ]
+      },
       "mcp_config": {
         "config_path": ".codeium/windsurf/mcp_config.json",
         "detect_dirs": [".codeium/windsurf"],
@@ -420,9 +972,16 @@
       "id": "claude-desktop",
       "name": "Claude Desktop",
       "provider": "claude",
+      "harness_kind": "turn",
       "category": "ide",
       "binaries": [],
       "app_bundles": ["Claude.app"],
+      "bundle_ids": ["com.anthropic.claudefordesktop"],
+      "url_schemes": ["claude"],
+      "window_match_hints": ["claude"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["desktop", "room"],
+      "capabilities": ["mailbox", "mcp_attach"],
       "protocols": ["mcp"],
       "status_args": [],
       "connect_hint": "Register your MCP server in Claude Desktop MCP config.",
@@ -437,6 +996,45 @@
       "busy_probe": {
         "kind": "socket",
         "env": "CLAUDE_DESKTOP_SOCKET"
+      },
+      "context_slots": ["{home}/.claude/CLAUDE.md"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true },
+      "setup": {
+        "methods": [
+          { "kind": "mcp_attach", "mcp_harness_id": "claude-desktop", "config_path": "~/Library/Application Support/Claude/claude_desktop_config.json" }
+        ]
+      },
+      "open_session": {
+        "clipboard_fallback": { "var": "session_id", "label": "session ID" },
+        "steps": [
+          {
+            "kind": "url_open",
+            "precision": "exact_thread",
+            "require_same_host": true,
+            "requires": ["session_id"],
+            "scheme": "claude",
+            "url_template": "claude://code/{session_id}"
+          },
+          {
+            "kind": "url_open",
+            "precision": "workspace_app",
+            "requires": [],
+            "scheme": "claude",
+            "url_template": "claude://code/continue?session=last"
+          },
+          {
+            "kind": "window_focus",
+            "precision": "workspace_window",
+            "bundle_ids": ["com.anthropic.claudefordesktop"],
+            "title_contains_any": ["{window_title}", "{cwd_basename}", "{actor_name}"]
+          },
+          {
+            "kind": "app_activate",
+            "precision": "app_clipboard_fallback",
+            "bundle_ids": ["com.anthropic.claudefordesktop"],
+            "copy_fallback": true
+          }
+        ]
       },
       "mcp_config": {
         "config_path": "Library/Application Support/Claude/claude_desktop_config.json",
@@ -454,9 +1052,16 @@
     {
       "id": "cline",
       "name": "Cline",
+      "harness_kind": "turn",
       "category": "ide",
       "binaries": ["cline"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["cline"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "ide"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp"],
       "status_args": ["--version"],
       "connect_hint": "Register your MCP server inside Cline MCP servers.",
@@ -472,14 +1077,23 @@
         "kind": "mailbox_and_process",
         "binary": "cline",
         "session_arg": "{CLINE_SESSION_ID}"
-      }
+      },
+      "context_slots": ["{workspace}/.clinerules"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true }
     },
     {
       "id": "roo-code",
       "name": "Roo Code",
+      "harness_kind": "turn",
       "category": "ide",
       "binaries": ["roo", "roo-code"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["roo"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "ide"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp"],
       "status_args": ["--version"],
       "connect_hint": "Register your MCP server inside Roo Code MCP settings.",
@@ -495,15 +1109,24 @@
         "kind": "mailbox_and_process",
         "binary": "roo",
         "session_arg": "{ROO_CODE_SESSION_ID}"
-      }
+      },
+      "context_slots": ["{workspace}/.roorules"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true }
     },
     {
       "id": "aider",
       "name": "Aider",
       "provider": "aider",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["aider"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["aider"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "cli_exec"],
       "protocols": ["openai-compat", "unix-socket"],
       "status_args": ["--version"],
       "connect_hint": "Point Aider at a local OpenAI-compatible route or socket.",
@@ -518,15 +1141,24 @@
       "busy_probe": {
         "kind": "mailbox_and_process",
         "binary": "aider"
-      }
+      },
+      "context_slots": ["{workspace}/CONVENTIONS.md"],
+      "context_delivery": { "strategy": "pointer_line", "supports_zero_context": true }
     },
     {
       "id": "goose",
       "name": "Goose",
       "provider": "goose",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["goose"],
       "app_bundles": ["Goose.app"],
+      "bundle_ids": ["com.electron.goose"],
+      "url_schemes": [],
+      "window_match_hints": ["goose"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp"],
       "status_args": ["--version"],
       "cli_resume_flag": ["session", "--name"],
@@ -543,15 +1175,24 @@
         "kind": "mailbox_and_process",
         "binary": "goose",
         "session_arg": "{GOOSE_SESSION_ID}"
-      }
+      },
+      "context_slots": ["{workspace}/.goosehints"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true }
     },
     {
       "id": "zed-acp",
       "name": "Zed (ACP)",
       "provider": "zed",
+      "harness_kind": "turn",
       "category": "ide",
       "binaries": ["zed"],
       "app_bundles": ["Zed.app"],
+      "bundle_ids": ["dev.zed.Zed"],
+      "url_schemes": ["zed"],
+      "window_match_hints": ["zed"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "ide"],
+      "capabilities": ["mailbox", "mcp_attach"],
       "protocols": ["acp", "mcp"],
       "status_args": ["--version"],
       "accepts_workspace_arg": true,
@@ -567,14 +1208,53 @@
       "busy_probe": {
         "kind": "socket",
         "env": "ZED_ACP_SOCKET"
+      },
+      "context_slots": ["{workspace}/AGENTS.md"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true },
+      "open_session": {
+        "clipboard_fallback": { "var": "cwd", "label": "workspace path" },
+        "steps": [
+          {
+            "kind": "url_open",
+            "precision": "workspace_app",
+            "requires": ["cwd"],
+            "scheme": "zed",
+            "url_template": "zed://file{+cwd}"
+          },
+          {
+            "kind": "cli_exec",
+            "precision": "workspace_app",
+            "requires": ["binary_path", "cwd"],
+            "argv": ["{binary_path}", "{cwd}"]
+          },
+          {
+            "kind": "window_focus",
+            "precision": "workspace_window",
+            "bundle_ids": ["dev.zed.Zed"],
+            "title_contains_any": ["{cwd_basename}", "{actor_name}"]
+          },
+          {
+            "kind": "app_activate",
+            "precision": "app_clipboard_fallback",
+            "bundle_ids": ["dev.zed.Zed"],
+            "copy_fallback": true
+          }
+        ]
       }
     },
     {
       "id": "mastra",
       "name": "Mastra",
+      "harness_kind": "turn",
       "category": "orchestrator",
       "binaries": ["mastra"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["mastra"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "service"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "openai-compat"],
       "status_args": ["--version"],
       "connect_hint": "Wire Mastra workflows via MCP or OpenAI-compatible API.",
@@ -590,16 +1270,25 @@
         "kind": "mailbox_and_process",
         "binary": "mastra",
         "session_arg": "{MASTRA_SESSION_ID}"
-      }
+      },
+      "context_slots": [],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true }
     },
     {
       "id": "gemini-cli",
       "aliases": ["cli:gemini", "gemini"],
       "name": "Gemini CLI",
       "provider": "gemini",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["gemini"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["gemini"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "acp", "unix-socket"],
       "status_args": ["--version"],
       "cli_resume_flag": ["--resume"],
@@ -621,6 +1310,13 @@
         "{home}/.gemini/GEMINI.md",
         "{workspace}/GEMINI.md"
       ],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true },
+      "setup": {
+        "methods": [
+          { "kind": "local_cli", "binary": "gemini", "install_cmd": "npm install -g @google/gemini-cli" },
+          { "kind": "mcp_attach", "mcp_harness_id": "gemini-cli", "config_path": "~/.gemini/settings.json" }
+        ]
+      },
       "mcp_config": {
         "config_path": ".gemini/settings.json",
         "detect_dirs": [".gemini"],
@@ -638,9 +1334,16 @@
       "id": "amp",
       "name": "Amp",
       "provider": "amp",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["amp"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["amp"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "unix-socket"],
       "status_args": ["--version"],
       "connect_hint": "Register your MCP server inside Amp MCP configuration.",
@@ -656,15 +1359,24 @@
         "kind": "mailbox_and_process",
         "binary": "amp",
         "session_arg": "{AMP_SESSION_ID}"
-      }
+      },
+      "context_slots": ["{workspace}/AGENTS.md"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true }
     },
     {
       "id": "qwen-code",
       "name": "Qwen Code",
       "provider": "qwen",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["qwen"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["qwen"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "openai-compat", "unix-socket"],
       "status_args": ["--version"],
       "connect_hint": "Connect Qwen Code via MCP or OpenAI-compatible route.",
@@ -680,15 +1392,24 @@
         "kind": "mailbox_and_process",
         "binary": "qwen",
         "session_arg": "{QWEN_SESSION_ID}"
-      }
+      },
+      "context_slots": ["{workspace}/QWEN.md"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true }
     },
     {
       "id": "github-copilot-cli",
       "name": "GitHub Copilot CLI",
       "provider": "github",
+      "harness_kind": "turn",
       "category": "cli",
       "binaries": ["copilot", "github-copilot-cli"],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["copilot"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "mcp_attach", "cli_exec"],
       "protocols": ["mcp", "unix-socket"],
       "status_args": ["--version"],
       "connect_hint": "Register your MCP server in GitHub Copilot CLI MCP settings.",
@@ -704,15 +1425,156 @@
         "kind": "mailbox_and_process",
         "binary": "copilot",
         "session_arg": "{GITHUB_COPILOT_SESSION_ID}"
+      },
+      "context_slots": ["{workspace}/.github/copilot-instructions.md"],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true }
+    },
+    {
+      "id": "openrouter-ori",
+      "name": "OpenRouter (ori)",
+      "provider": "openrouter",
+      "harness_kind": "turn",
+      "category": "cli",
+      "binaries": ["ori"],
+      "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["ori", "openrouter"],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "terminal"],
+      "capabilities": ["mailbox", "cli_exec"],
+      "protocols": ["openai-compat", "mcp"],
+      "status_args": ["--version"],
+      "connect_hint": "Route OpenRouter models into local CLIs via ori.",
+      "default_socket_env": "OPENROUTER_ORI_SOCKET",
+      "session_env_keys": ["ORI_SESSION_ID"],
+      "send_cmd": ["ori", "--print"],
+      "spawn_cmd": ["ori", "--print"],
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": true,
+      "busy_probe": {
+        "kind": "mailbox_and_process",
+        "binary": "ori"
+      },
+      "context_slots": ["{workspace}/AGENTS.md"],
+      "context_delivery": { "strategy": "pointer_line", "supports_zero_context": true },
+      "setup": {
+        "methods": [
+          { "kind": "api_key", "env_var": "OPENROUTER_API_KEY", "provider": "openrouter", "label": "OpenRouter API Key", "key_url": "https://openrouter.ai/keys" },
+          { "kind": "local_cli", "binary": "ori", "install_cmd": "npm install -g @openrouter/ori" }
+        ]
+      }
+    },
+    {
+      "id": "harnessrouter-uhp",
+      "name": "HarnessRouter (UHP)",
+      "provider": "harnessrouter",
+      "harness_kind": "turn",
+      "category": "orchestrator",
+      "binaries": ["harnessrouter"],
+      "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": ["harnessrouter"],
+      "protocols": ["uhp", "openai-compat"],
+      "protocol_version": "2026-10-19",
+      "default_endpoint": "http://127.0.0.1:3000",
+      "endpoint_env": "HARNESSROUTER_URL",
+      "api_key_env": "HARNESSROUTER_API_KEY",
+      "detect": {
+        "binaries": ["harnessrouter"],
+        "http_health_get": ["http://127.0.0.1:3000/v1/uhp"]
+      },
+      "uhp_contract": {
+        "discover_path": "/v1/uhp",
+        "tasks_path": "/v1/tasks",
+        "sessions_path": "/v1/sessions",
+        "version_header": "UHP-Version",
+        "default_version": "2026-10-19"
+      },
+      "status_args": [],
+      "connect_hint": "Connect any local or remote UHP 2026-10-19 HarnessRouter server.",
+      "default_socket_env": "HARNESSROUTER_SOCKET",
+      "session_env_keys": ["UHP_SESSION_ID"],
+      "send_cmd": null,
+      "spawn_cmd": null,
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": false,
+      "modalities": ["text", "files"],
+      "operated_targets": ["sandbox", "repo"],
+      "capabilities": ["mailbox", "protocol:uhp", "async_tasks", "session_files"],
+      "context_slots": [],
+      "context_delivery": {
+        "strategy": "task_metadata_pointer",
+        "supports_zero_context": true
+      },
+      "setup": {
+        "methods": [
+          { "kind": "endpoint_url", "env_var": "HARNESSROUTER_URL", "default_endpoint": "http://127.0.0.1:3000", "health_path": "/v1/uhp", "label": "HarnessRouter URL" },
+          { "kind": "api_key", "env_var": "HARNESSROUTER_API_KEY", "provider": "harnessrouter", "label": "HarnessRouter API Key (optional)" }
+        ]
+      }
+    },
+    {
+      "id": "custom-a2a",
+      "name": "Custom A2A Peer",
+      "provider": "a2a",
+      "harness_kind": "remote_agent",
+      "category": "protocol",
+      "binaries": [],
+      "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": [],
+      "protocols": ["a2a"],
+      "protocol_version": "1.0",
+      "a2a_contract": {
+        "agent_card_path": "/.well-known/agent.json",
+        "transports": ["jsonrpc", "http", "grpc"],
+        "streaming": "sse"
+      },
+      "status_args": [],
+      "connect_hint": "Connect any Agent-to-Agent (A2A v1.0) remote peer via /.well-known/agent.json.",
+      "default_socket_env": "CUSTOM_A2A_SOCKET",
+      "session_env_keys": ["A2A_TASK_ID"],
+      "send_cmd": null,
+      "spawn_cmd": null,
+      "steer_cmd": null,
+      "supports_wait_flag": false,
+      "wait_args": [],
+      "blocks_until_turn_complete": false,
+      "modalities": ["text", "files"],
+      "operated_targets": ["remote_service"],
+      "capabilities": ["mailbox", "protocol:a2a", "async_tasks"],
+      "context_slots": [],
+      "context_delivery": {
+        "strategy": "a2a_message_part_uri",
+        "supports_zero_context": true
+      },
+      "setup": {
+        "methods": [
+          { "kind": "endpoint_url", "env_var": "A2A_AGENT_URL", "health_path": "/.well-known/agent.json", "label": "A2A Agent Base URL" }
+        ]
       }
     },
     {
       "id": "custom-mcp",
       "name": "Custom MCP",
+      "harness_kind": "turn",
       "category": "protocol",
       "binaries": [],
       "app_bundles": [],
-      "protocols": ["mcp", "unix-socket"],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": [],
+      "modalities": ["text"],
+      "operated_targets": ["room"],
+      "capabilities": ["mailbox", "mcp_attach"],
+      "protocols": ["mcp", "mcp-2026-07-28", "unix-socket"],
       "status_args": [],
       "connect_hint": "Connect any MCP client over stdio, HTTP, or Unix socket.",
       "default_socket_env": "CUSTOM_MCP_SOCKET",
@@ -726,14 +1588,23 @@
       "busy_probe": {
         "kind": "socket",
         "env": "CUSTOM_MCP_SOCKET"
-      }
+      },
+      "context_slots": [],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true }
     },
     {
       "id": "custom-acp",
       "name": "Custom ACP",
+      "harness_kind": "turn",
       "category": "protocol",
       "binaries": [],
       "app_bundles": [],
+      "bundle_ids": [],
+      "url_schemes": [],
+      "window_match_hints": [],
+      "modalities": ["text", "code"],
+      "operated_targets": ["repo", "room"],
+      "capabilities": ["mailbox", "mcp_attach"],
       "protocols": ["acp", "unix-socket"],
       "status_args": [],
       "connect_hint": "Connect any Agent Client Protocol (ACP) harness.",
@@ -748,7 +1619,9 @@
       "busy_probe": {
         "kind": "socket",
         "env": "CUSTOM_ACP_SOCKET"
-      }
+      },
+      "context_slots": [],
+      "context_delivery": { "strategy": "mcp_resource_or_pointer_line", "supports_zero_context": true }
     }
   ]
 }

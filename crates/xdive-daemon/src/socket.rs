@@ -556,6 +556,30 @@ pub fn dispatch_op(
                 ))
             }
         }
+        "harness_open_prefs_get" | "harness_open_prefs_set" => {
+            let val = Value::Object(req.clone());
+            let resp = crate::harness_attach::dispatch_harness_op(op, &val)
+                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok(resp)
+            } else {
+                Err(DaemonError::BadRequest(
+                    resp.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("harness_open_prefs failed")
+                        .to_string(),
+                ))
+            }
+        }
+        "actor_rename" => {
+            let peer_id = req
+                .get("actor_id")
+                .or_else(|| req.get("id"))
+                .or_else(|| req.get("key"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            state.rename_peer_identity(peer_id, req)
+        }
         "app_status" => {
             let val = Value::Object(req.clone());
             Ok(crate::app_status::dispatch_app_status_op("app_status_check", &val)

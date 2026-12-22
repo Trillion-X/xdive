@@ -71,13 +71,22 @@ struct PartyPresencePill: View {
         .fixedSize(horizontal: true, vertical: false)
         .onHover { hovered = $0 }
         .popover(isPresented: $pickerPresented, arrowEdge: .bottom) {
-            partyPickerPopover
+            PartyPresenceHoverContent(controller: controller) {
+                pickerPresented = false
+            }
         }
         .xdiveTooltip("Screen access: \(descriptor.plainLabel) — \(descriptor.summary)", visibleTriggerLabel: compactIconOnly ? nil : descriptor.plainLabel)
         .accessibilityLabel("Screen access: \(descriptor.plainLabel)")
     }
+}
 
-    private var partyPickerPopover: some View {
+/// Reusable Screen Access mode selector body shared by `PartyPresencePill` and
+/// `PopoverView`'s `.screenLookHoverPopover(id: "hand", ...)` hover trigger.
+struct PartyPresenceHoverContent: View {
+    @ObservedObject var controller: PartyPresenceController
+    var onSelectMode: (() -> Void)? = nil
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Screen access")
                 .font(.system(size: 11, weight: .semibold))
@@ -88,7 +97,7 @@ struct PartyPresencePill: View {
             ForEach(controller.availableModes) { item in
                 let selected = controller.mode == item.id
                 Button {
-                    pickerPresented = false
+                    onSelectMode?()
                     Task { await controller.setMode(item.id) }
                 } label: {
                     HStack(alignment: .top, spacing: 8) {
@@ -127,7 +136,7 @@ struct PartyPresencePill: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(8)
+        .padding(4)
         .frame(width: 248)
     }
 }

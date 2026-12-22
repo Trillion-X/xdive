@@ -501,7 +501,7 @@ struct ScreenLookSliderRow: View {
 
 /// Compact inline/popover Screen Look Audio Controls panel separating AI Voice playback
 /// from Sound Effects (both with tactile mute buttons and `ScreenLookTactileSlider` 0–100%),
-/// plus an optional subtle `"Skip reply"` pill when Coordinator is speaking mid-sentence.
+/// optional per-peer mute toggles, plus an optional subtle `"Skip reply"` pill when an agent is speaking.
 struct ScreenLookAudioMixerPanel: View {
     @Binding var voiceMuted: Bool
     @Binding var voiceVolume: Double
@@ -509,9 +509,17 @@ struct ScreenLookAudioMixerPanel: View {
     @Binding var sfxVolume: Double
     var isSpeakingNow: Bool = false
     var onSkipCurrentReply: (() -> Void)? = nil
+    var peers: [ActorSeen] = []
+    var mutedActorIDs: Set<String> = []
+    var onTogglePeerMute: ((String) -> Void)? = nil
+    var onInteractingChanged: ((Bool) -> Void)? = nil
 
     private var voiceEffectivelyMuted: Bool { voiceMuted || voiceVolume <= 0.001 }
     private var sfxEffectivelyMuted: Bool { sfxMuted || sfxVolume <= 0.001 }
+
+    private func isPeerMuted(_ peer: ActorSeen) -> Bool {
+        mutedActorIDs.contains(peer.id) || mutedActorIDs.contains(peer.name.lowercased())
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
@@ -588,6 +596,11 @@ struct ScreenLookAudioMixerPanel: View {
                     muted: voiceEffectivelyMuted,
                     accessibilityLabel: "AI Voice volume"
                 )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in onInteractingChanged?(true) }
+                        .onEnded { _ in onInteractingChanged?(false) }
+                )
 
                 Text(voiceEffectivelyMuted ? "Off" : "\(Int((voiceVolume * 100).rounded()))%")
                     .font(T.mono.monospacedDigit())
@@ -628,12 +641,65 @@ struct ScreenLookAudioMixerPanel: View {
                     muted: sfxEffectivelyMuted,
                     accessibilityLabel: "Sound Effects volume"
                 )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in onInteractingChanged?(true) }
+                        .onEnded { _ in onInteractingChanged?(false) }
+                )
 
                 Text(sfxEffectivelyMuted ? "Off" : "\(Int((sfxVolume * 100).rounded()))%")
                     .font(T.mono.monospacedDigit())
                     .foregroundStyle(sfxEffectivelyMuted ? P.ink3 : P.ink2)
                     .frame(width: 34, alignment: .trailing)
                     .lineLimit(1)
+            }
+
+            if !peers.isEmpty, let onTogglePeerMute {
+                Rectangle()
+                    .fill(P.hairline)
+                    .frame(height: 0.5)
+                    .padding(.vertical, 2)
+
+                Text("Peers")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(P.ink3)
+
+                let peerRows = VStack(alignment: .leading, spacing: 4) {
+                    ForEach(peers, id: \.id) { peer in
+                        let muted = isPeerMuted(peer)
+                        let short = ActiveActors.shortName(for: peer.name)
+                        let displayName = short.isEmpty ? peer.name : short
+                        HStack(spacing: 8) {
+                            Text(displayName)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(muted ? P.ink3 : P.ink)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button {
+                                onTogglePeerMute(peer.id)
+                            } label: {
+                                Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(muted ? P.cutaway : P.ink2)
+                                    .frame(width: 24, height: 22)
+                                    .buttonFace(primary: false, pressed: muted, cornerRadius: Theme.Radius.chip)
+                            }
+                            .buttonStyle(TactilePressStyle(isIcon: true))
+                            .accessibilityLabel(muted ? "Unmute \(displayName)" : "Mute \(displayName)")
+                        }
+                    }
+                }
+
+                if peers.count > 4 {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        peerRows
+                    }
+                    .frame(maxHeight: 112)
+                } else {
+                    peerRows
+                }
             }
         }
         .padding(.horizontal, 10)

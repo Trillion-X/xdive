@@ -298,6 +298,10 @@ pub struct AudioCapturePipeline {
     start_ms: u64,
     hangover_ms: u64,
     max_utterance_s: f64,
+    capture_mode: String,
+    auto_endpoint: bool,
+    early_pause_enabled: bool,
+    dictation_pcm: Vec<i16>,
     noise_db: f64,
     frozen_noise_db: f64,
     voiced_samples: usize,
@@ -341,6 +345,10 @@ impl AudioCapturePipeline {
             start_ms: 90,
             hangover_ms: hangover_ms.clamp(160, 4500),
             max_utterance_s: 20.0,
+            capture_mode: "live_duplex".to_string(),
+            auto_endpoint: true,
+            early_pause_enabled: true,
+            dictation_pcm: Vec::new(),
             noise_db: -60.0,
             frozen_noise_db: -60.0,
             voiced_samples: 0,
@@ -374,6 +382,62 @@ impl AudioCapturePipeline {
         if !ticks.is_empty() {
             self.early_pause_ticks_ms = ticks;
         }
+    }
+
+    pub fn capture_mode(&self) -> &str {
+        &self.capture_mode
+    }
+
+    pub fn is_turn_dictate(&self) -> bool {
+        self.capture_mode == "turn_dictate"
+    }
+
+    /// Switch capture mode (`"live_duplex"` vs `"turn_dictate"`).
+    /// - `turn_dictate`: disables VAD auto-endpointing & early-pause speculation, sets `max_utterance_s = 300.0`,
+    ///   and accumulates lossless 16kHz PCM across arbitrary thinking pauses until explicit `flush()` or `cancel()`.
+    /// - `live_duplex`: restores continuous duplex VAD auto-endpointing & early-pause speculation (`max_utterance_s = 20.0`).
+    pub fn set_capture_mode(&mut self, mode: &str) {
+        let normalized = mode.trim().to_ascii_lowercase();
+        if normalized == "turn_dictate" {
+            self.capture_mode = "turn_dictate".to_string();
+            self.auto_endpoint = false;
+            self.early_pause_enabled = false;
+            self.max_utterance_s = 300.0;
+            self.pending_early_pause_ticks.clear();
+            self.emitted_ticks_mask = 0;
+        } else {
+            self.capture_mode = "live_duplex".to_string();
+            self.auto_endpoint = true;
+            self.early_pause_enabled = true;
+            self.max_utterance_s = 20.0;
+            self.dictation_pcm.clear();
+        }
+    }
+
+    /// Discard any in-progress utterance without emitting `VadEvent::End`.
+    pub fn cancel(&mut self) {
+        let write_pos = self.ring.write_cursor();
+        self.active = false;
+        self.voiced_samples = 0;
+        self.silent_samples = 0;
+        self.utterance_overlapped_tts = false;
+        self.emitted_ticks_mask = 0;
+        self.pending_early_pause_ticks.clear();
+        self.dictation_pcm.clear();
+        self.utterance_start_sample = write_pos;
+    }
+
+    /// Non-destructive snapshot of the currently buffered utterance PCM (for `dictation.preview`).
+    pub fn snapshot_utterance_pcm(&self) -> Vec<i16> {
+        if self.capture_mode == "turn_dictate" {
+            return self.dictation_pcm.clone();
+        }
+        if !self.active {
+            return Vec::new();
+        }
+        let write_pos = self.ring.write_cursor();
+        self.ring
+            .copy_range_vec(self.utterance_start_sample, write_pos)
     }
 
     pub fn ring_buffer(&self) -> &AudioRingBuffer {
@@ -671,6 +735,11 @@ impl AudioCapturePipeline {
                 self.frozen_noise_db = self.noise_db;
                 // O(1) 300 ms pre-roll rewind in AudioRingBuffer (ZERO `Vec::drain(..drop_n)`!).
                 self.utterance_start_sample = self.ring.rewind_preroll_300ms(write_pos);
+                if self.capture_mode == "turn_dictate" {
+                    self.dictation_pcm = self
+                        .ring
+                        .copy_range_vec(self.utterance_start_sample, write_pos);
+                }
                 self.ring
                     .set_cursor(RingCursorKind::PrimaryStt, self.utterance_start_sample);
                 self.ring
@@ -685,6 +754,15 @@ impl AudioCapturePipeline {
             return events;
         }
 
+        if self.capture_mode == "turn_dictate" {
+            const MAX_DICTATION_SAMPLES: usize = (SILERO_RATE as usize) * 300;
+            if self.dictation_pcm.len() < MAX_DICTATION_SAMPLES {
+                let remaining = MAX_DICTATION_SAMPLES - self.dictation_pcm.len();
+                let take = n.min(remaining);
+                self.dictation_pcm.extend_from_slice(&samples_16k[..take]);
+            }
+        }
+
         if tts_active {
             self.utterance_overlapped_tts = true;
         }
@@ -696,11 +774,15 @@ impl AudioCapturePipeline {
         }
 
         let silent_ms = (self.silent_samples as u64) * 1000 / (SILERO_RATE as u64);
-        let utt_samples = write_pos.saturating_sub(self.utterance_start_sample);
+        let utt_samples = if self.capture_mode == "turn_dictate" {
+            self.dictation_pcm.len() as u64
+        } else {
+            write_pos.saturating_sub(self.utterance_start_sample)
+        };
         let dur_s = (utt_samples as f64) / (SILERO_RATE as f64);
 
-        // Emit each EarlyPauseTick threshold once per pause window (e.g. 200, 350, 500, 700 ms).
-        if !voiced && silent_ms < self.hangover_ms {
+        // Emit each EarlyPauseTick threshold once per pause window (disabled in turn_dictate).
+        if self.early_pause_enabled && !voiced && silent_ms < self.hangover_ms {
             let speech_samples = utt_samples.saturating_sub(self.silent_samples as u64);
             let speech_ms = speech_samples * 1000 / (SILERO_RATE as u64);
             for (idx, &tick_ms) in self.early_pause_ticks_ms.iter().enumerate() {
@@ -727,10 +809,15 @@ impl AudioCapturePipeline {
             }
         }
 
-        if silent_ms >= self.hangover_ms || dur_s >= self.max_utterance_s {
-            let pcm = self
-                .ring
-                .copy_range_vec(self.utterance_start_sample, write_pos);
+        let should_commit = (self.auto_endpoint && silent_ms >= self.hangover_ms)
+            || dur_s >= self.max_utterance_s;
+        if should_commit {
+            let pcm = if self.capture_mode == "turn_dictate" {
+                std::mem::take(&mut self.dictation_pcm)
+            } else {
+                self.ring
+                    .copy_range_vec(self.utterance_start_sample, write_pos)
+            };
             let duration_ms = ((pcm.len() as u64) * 1000) / (SILERO_RATE as u64);
             let clip_rms = rms_linear_i16(&pcm);
             let captured_during_tts = self.utterance_overlapped_tts || tts_active;
@@ -759,14 +846,18 @@ impl AudioCapturePipeline {
     /// Force-flush the currently open utterance (e.g. on client `input.audio.end` push-to-talk release).
     pub fn flush(&mut self) -> Option<VadEvent> {
         let write_pos = self.ring.write_cursor();
-        let start = if self.active {
-            self.utterance_start_sample
-        } else if self.voiced_samples > 0 {
-            write_pos.saturating_sub(PRE_ROLL_300MS_SAMPLES as u64)
+        let pcm = if self.capture_mode == "turn_dictate" && !self.dictation_pcm.is_empty() {
+            std::mem::take(&mut self.dictation_pcm)
         } else {
-            return None;
+            let start = if self.active {
+                self.utterance_start_sample
+            } else if self.voiced_samples > 0 {
+                write_pos.saturating_sub(PRE_ROLL_300MS_SAMPLES as u64)
+            } else {
+                return None;
+            };
+            self.ring.copy_range_vec(start, write_pos)
         };
-        let pcm = self.ring.copy_range_vec(start, write_pos);
         if pcm.is_empty() {
             return None;
         }
@@ -1027,5 +1118,49 @@ mod tests {
         assert!(seen_ticks.iter().all(|t| (t.frozen_noise_db - (-55.0)).abs() < 1e-6));
         assert!(seen_ticks.iter().all(|t| t.after_db < -80.0));
         assert!(seen_ticks.iter().all(|t| t.speech_ms >= 180));
+    }
+
+    #[test]
+    fn turn_dictate_holds_across_3s_silence_flushes_once_and_cancel_discards() {
+        let tts_playing = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut cap = AudioCapturePipeline::new(16_000, 950, None, tts_playing, cancel);
+        cap.noise_db = -55.0;
+        cap.set_capture_mode("turn_dictate");
+        assert!(cap.is_turn_dictate());
+
+        // 320 ms speech starts utterance
+        let speech: Vec<i16> = (0..5120)
+            .map(|i| ((2.0 * std::f64::consts::PI * 220.0 * (i as f64) / 16000.0).sin() * 5000.0) as i16)
+            .collect();
+        for chunk in speech.chunks(512) {
+            let (evs, ticks) = cap.feed_16k_samples_with_ticks(chunk);
+            assert!(ticks.is_empty(), "turn_dictate must emit 0 EarlyPauseTicks");
+            assert!(!evs.iter().any(|e| matches!(e, VadEvent::End { .. })));
+        }
+
+        // Feed 3 full seconds of silence (94 x 32ms chunks) -> MUST NOT auto-endpoint!
+        let quiet = vec![0_i16; 512];
+        for _ in 0..94 {
+            let (evs, ticks) = cap.feed_16k_samples_with_ticks(&quiet);
+            assert!(ticks.is_empty(), "turn_dictate must emit 0 EarlyPauseTicks during 3s pause");
+            assert!(
+                !evs.iter().any(|e| matches!(e, VadEvent::End { .. })),
+                "turn_dictate must NOT auto-commit during 3s thinking pause"
+            );
+        }
+
+        // Explicit flush commits ONE complete buffer
+        let flushed = cap.flush();
+        assert!(matches!(flushed, Some(VadEvent::End { ref pcm_16k, .. }) if pcm_16k.len() > 40_000));
+
+        // Second utterance cancelled cleanly -> flush returns None
+        for chunk in speech.chunks(512) {
+            let _ = cap.feed_16k_samples(chunk);
+        }
+        assert!(cap.is_active());
+        cap.cancel();
+        assert!(!cap.is_active());
+        assert!(cap.flush().is_none());
     }
 }

@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "about": "Open DATA modality routing and voice capture policy. Evaluates live-stream vs turn-based compatibility purely via capabilities, modalities, and open harness_kind strings — zero closed vendor enums.",
+  "live_stream_capability_predicates": {
+    "capabilities_any": [
+      "realtime_stream",
+      "duplex_audio",
+      "live_audio_stream",
+      "telemetry_stream",
+      "full_duplex"
+    ],
+    "modalities_any": [
+      "duplex_audio",
+      "realtime_voice",
+      "live_stream"
+    ],
+    "harness_kinds_any": [
+      "stream",
+      "realtime",
+      "duplex"
+    ]
+  },
+  "turn_input_capability_predicates": {
+    "capabilities_any": [
+      "mailbox",
+      "mcp_attach",
+      "turn_prompt",
+      "cli_exec",
+      "realtime_stream"
+    ],
+    "default_true_when_empty": true
+  },
+  "capture_modes": {
+    "live_duplex": {
+      "vad_auto_endpoint": true,
+      "early_pause_speculation": true,
+      "client_silence_watchdog": true,
+      "max_utterance_s": 20.0,
+      "route_only_to_live_stream_capable": true,
+      "allow_turn_only_peers": false,
+      "min_committed_words_without_intent": 2,
+      "incomplete_hold_ms": 2200,
+      "filler_only_drop_list": [
+        "so",
+        "um",
+        "uh",
+        "hmm",
+        "hm",
+        "okay",
+        "ok",
+        "like",
+        "and",
+        "well",
+        "actually",
+        "yeah",
+        "uh-huh"
+      ]
+    },
+    "turn_dictate": {
+      "vad_auto_endpoint": false,
+      "early_pause_speculation": false,
+      "client_silence_watchdog": false,
+      "max_utterance_s": 300.0,
+      "accumulate_into_composer_draft": true,
+      "route_only_to_live_stream_capable": false,
+      "allow_turn_only_peers": true
+    }
+  },
+  "room_message_coalescing": {
+    "same_speaker_merge_window_s": 45.0,
+    "streaming_session_collapse_threshold": 4,
+    "strip_internal_ack_prefixes": [
+      "Sent to ",
+      "Heard · "
+    ]
+  }
+}

@@ -710,7 +710,40 @@ impl FastReplyClient {
         tts_playing: &Arc<AtomicBool>,
         cancel_flag: &Arc<AtomicBool>,
         synthesize_only_tts: bool,
-        mut on_clause: F,
+        on_clause: F,
+    ) -> FastReplyOutcome
+    where
+        F: FnMut(&str),
+    {
+        self.execute_turn_with_context(
+            state,
+            session_id,
+            speaker_similarity,
+            decision,
+            voice_override,
+            tts_playing,
+            cancel_flag,
+            synthesize_only_tts,
+            None,
+            "live_duplex",
+            on_clause,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_turn_with_context<F>(
+        &self,
+        state: &Arc<DaemonState>,
+        session_id: &str,
+        speaker_similarity: Option<f64>,
+        decision: &TurnDecision,
+        voice_override: Option<&str>,
+        tts_playing: &Arc<AtomicBool>,
+        cancel_flag: &Arc<AtomicBool>,
+        synthesize_only_tts: bool,
+        turn_event_id: Option<&str>,
+        capture_mode: &str,
+        _on_clause: F,
     ) -> FastReplyOutcome
     where
         F: FnMut(&str),
@@ -720,48 +753,27 @@ impl FastReplyClient {
         cancel_flag.store(false, Ordering::Release);
         let _ = (session_id, speaker_similarity, voice_override, tts_playing, synthesize_only_tts);
 
-        // Route EVERY committed STT utterance deterministically straight to targeted peers
-        // (or all active listen peers when none explicitly targeted). Zero embedded LLM middleman,
-        // zero local LLM middleman, zero silent fake `"Got it."` drops.
+        // Route committed STT utterance deterministically straight to compatible peers.
+        // Never emit fake `"Sent to N peers"` into `say` / `live.transcript` (delivery receipts
+        // travel strictly on `room:message_delivered`!).
         let actors_woken = if !decision.text.trim().is_empty() {
-            dispatch_to_actors_parallel(state, decision)
+            dispatch_to_actors_parallel_with_context(state, decision, turn_event_id, capture_mode)
         } else {
             Vec::new()
         };
 
         let cancelled = cancel_flag.load(Ordering::Acquire);
-        if decision.fast_spoke && !actors_woken.is_empty() && !cancelled {
-            let ack = if actors_woken.len() == 1 {
-                "Sent to 1 peer".to_string()
-            } else {
-                format!("Sent to {} peers", actors_woken.len())
-            };
-            on_clause(&ack);
-            FastReplyOutcome {
-                reply_text: ack.clone(),
-                first_clause: ack,
-                fast_spoke: true,
-                llm_ttft_ms: 0.0,
-                llm_total_ms: 0.0,
-                tts_first_ms: 0.0,
-                tts_bytes: 0,
-                cancelled,
-                actors_woken,
-                model_used: "direct:peer_steer".to_string(),
-            }
-        } else {
-            FastReplyOutcome {
-                reply_text: String::new(),
-                first_clause: String::new(),
-                fast_spoke: false,
-                llm_ttft_ms: 0.0,
-                llm_total_ms: 0.0,
-                tts_first_ms: 0.0,
-                tts_bytes: 0,
-                cancelled,
-                actors_woken,
-                model_used: "direct:peer_steer".to_string(),
-            }
+        FastReplyOutcome {
+            reply_text: String::new(),
+            first_clause: String::new(),
+            fast_spoke: false,
+            llm_ttft_ms: 0.0,
+            llm_total_ms: 0.0,
+            tts_first_ms: 0.0,
+            tts_bytes: 0,
+            cancelled,
+            actors_woken,
+            model_used: "direct:peer_steer".to_string(),
         }
     }
 }
@@ -780,6 +792,18 @@ fn is_clause_ready(buf: &str) -> bool {
 
 /// Dispatch a work turn to connected AI actors & Coordinator Desk asynchronously so fast TTS never waits.
 pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDecision) -> Vec<String> {
+    dispatch_to_actors_parallel_with_context(state, decision, None, "turn_dictate")
+}
+
+/// Dispatch with explicit canonical `turn_event_id` and modality-safe `capture_mode` gate.
+/// In `"live_duplex"`, strictly filters targets through `state.peer_supports_live_stream()` so
+/// streaming audio chunks NEVER wake turn-based CLI/MCP peers!
+pub fn dispatch_to_actors_parallel_with_context(
+    state: &Arc<DaemonState>,
+    decision: &TurnDecision,
+    turn_event_id: Option<&str>,
+    capture_mode: &str,
+) -> Vec<String> {
     let mut targets = decision.target_actors.clone();
     let mut is_broadcast = false;
     if targets.is_empty() {
@@ -792,14 +816,25 @@ pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDeci
         }
     }
 
+    if capture_mode.eq_ignore_ascii_case("live_duplex") {
+        targets.retain(|t| state.peer_supports_live_stream(t));
+    }
+
     let state_bg = Arc::clone(state);
     let text = decision.text.clone();
     let targets_bg = targets.clone();
+    let event_id_owned = turn_event_id.map(|s| s.to_string());
+    let capture_mode_owned = capture_mode.to_string();
     let _ = thread::Builder::new()
         .name("xdive-voice-wake".to_string())
         .spawn(move || {
             let mut desk_ev = Map::new();
-            desk_ev.insert("actor_id".to_string(), Value::String("actor:person".to_string()));
+            if let Some(ref eid) = event_id_owned {
+                if !eid.trim().is_empty() {
+                    desk_ev.insert("id".to_string(), Value::String(eid.clone()));
+                }
+            }
+            desk_ev.insert("actor_id".to_string(), Value::String("user".to_string()));
             desk_ev.insert("actor_name".to_string(), Value::String("You".to_string()));
             desk_ev.insert("mine".to_string(), Value::Bool(true));
             desk_ev.insert("modality".to_string(), Value::String("voice".to_string()));
@@ -809,7 +844,7 @@ pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDeci
 
             let mut focus = Map::new();
             focus.insert("utterance".to_string(), Value::String(text.clone()));
-            focus.insert("actor".to_string(), Value::String("actor:person".to_string()));
+            focus.insert("actor".to_string(), Value::String("user".to_string()));
             let _ = state_bg.update_speech_focus(&focus);
 
             if !targets_bg.is_empty() {
@@ -825,11 +860,13 @@ pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDeci
                 "text": text,
                 "targets": targets_bg,
                 "target_count": targets_bg.len(),
+                "capture_mode": capture_mode_owned,
             }));
             state_bg.broadcast_ws(&json!({
                 "type": "room:message_delivered",
                 "text": text,
                 "modality": "voice",
+                "capture_mode": capture_mode_owned,
                 "broadcast": is_broadcast,
                 "delivered": !targets_bg.is_empty(),
                 "targets": targets_bg,

@@ -77,10 +77,20 @@ fn session_uuid_prefix_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"^session:([0-9a-fA-F]{8})-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            r"^(?:session|agy|t3|claude|codex):([0-9a-fA-F]{8})-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
         )
         .unwrap()
     })
+}
+
+fn has_canonical_prefix(s: &str) -> bool {
+    s.starts_with("session:")
+        || s.starts_with("chat:")
+        || s.starts_with("agy:")
+        || s.starts_with("t3:")
+        || s.starts_with("claude:")
+        || s.starts_with("codex:")
+        || s.starts_with("peer:")
 }
 
 fn client_suffix_hex8_re() -> &'static Regex {
@@ -219,10 +229,21 @@ pub fn resolve_key(seats: &IndexMap<String, Map<String, Value>>, key: &str) -> O
         if seats.contains_key(bare) {
             return Some(bare.to_string());
         }
-    } else if !base.is_empty() && !base.starts_with("session:") && !base.starts_with("chat:") {
+    } else if !base.is_empty() && !has_canonical_prefix(base) {
         let prefixed = format!("client:{base}");
         if seats.contains_key(&prefixed) {
             return Some(prefixed);
+        }
+    }
+    // Cross-prefix exact UUID match between session:/agy:/t3:/claude:/codex:
+    if let Some((_, suffix)) = base.split_once(':') {
+        if uuid_re().is_match(suffix) {
+            for pfx in ["session", "agy", "t3", "claude", "codex"] {
+                let candidate = format!("{pfx}:{suffix}");
+                if seats.contains_key(&candidate) {
+                    return Some(candidate);
+                }
+            }
         }
     }
     if let Some(tag) = extract_session_tag(base) {
@@ -233,7 +254,7 @@ pub fn resolve_key(seats: &IndexMap<String, Map<String, Value>>, key: &str) -> O
                 if first_match.is_none() {
                     first_match = Some(existing_key.clone());
                 }
-                if existing_key.starts_with("session:") {
+                if has_canonical_prefix(existing_key) {
                     session_match = Some(existing_key.clone());
                     break;
                 }
@@ -467,7 +488,7 @@ pub struct NamingStylesConfig {
 impl Default for NamingStylesConfig {
     fn default() -> Self {
         Self {
-            default_style: "role_first".to_string(),
+            default_style: "human_names".to_string(),
             styles: HashMap::new(),
             human_names: Vec::new(),
             custom_aliases: HashMap::new(),
@@ -757,7 +778,7 @@ fn resolve_style_rule<'a>(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             if cfg.default_style.trim().is_empty() {
-                "role_first"
+                "human_names"
             } else {
                 cfg.default_style.trim()
             }
@@ -876,9 +897,14 @@ fn get_nonempty_str(row: &Map<String, Value>, k: &str) -> Option<String> {
 }
 
 fn is_explicit_or_renamed(row: &Map<String, Value>) -> bool {
+    if row.get("name_locked").and_then(|v| v.as_bool()).unwrap_or(false)
+        || row.get("name_locked").and_then(|v| v.as_i64()).unwrap_or(0) != 0
+    {
+        return true;
+    }
     matches!(
         row.get("name_source").and_then(|v| v.as_str()),
-        Some("explicit") | Some("renamed")
+        Some("explicit") | Some("renamed") | Some("user_renamed") | Some("agent_claimed")
     )
 }
 
@@ -1008,7 +1034,7 @@ pub fn pick_voice(
         };
         let tc = *total_counts.get(&voice.id).unwrap_or(&0);
         let tie = (idx + n - start_offset) % n;
-        let rank = (lc, sex_mismatch, tc, tie);
+        let rank = (sex_mismatch, lc, tc, tie);
         if best_rank.map(|br| rank < br).unwrap_or(true) {
             best_rank = Some(rank);
             best_idx = idx;
@@ -1065,6 +1091,10 @@ pub struct AssignRequest {
     pub avatar_seed: String,
     #[serde(default)]
     pub store_path: Option<String>,
+    #[serde(default)]
+    pub now_ms: Option<i64>,
+    #[serde(default)]
+    pub recent_window_days: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1133,10 +1163,38 @@ pub fn assign_seat(mut req: AssignRequest) -> AssignResponse {
     }
 
     let store_key = req.key.trim().split('#').next().unwrap_or("").to_string();
+    let live_resolved: HashSet<String> = req
+        .live
+        .iter()
+        .filter_map(|k| resolve_key(&req.seats, k))
+        .collect();
+    let now_ms = req.now_ms.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    });
+    let recent_window_ms = (req.recent_window_days.unwrap_or(14) as i64) * 86_400_000;
+    let cutoff_ms = now_ms.saturating_sub(recent_window_ms);
+
     let taken_folded: HashSet<String> = req
         .seats
-        .values()
-        .filter_map(|s| get_nonempty_str(s, "name"))
+        .iter()
+        .filter(|(k, s)| {
+            if live_resolved.contains(*k) {
+                return true;
+            }
+            if is_explicit_or_renamed(s)
+                || s.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false)
+            {
+                return true;
+            }
+            if let Some(last_seen) = s.get("last_seen_at_ms").and_then(|v| v.as_i64()) {
+                return last_seen >= cutoff_ms;
+            }
+            true
+        })
+        .filter_map(|(_, s)| get_nonempty_str(s, "name"))
         .map(|n| n.to_lowercase())
         .collect();
 
@@ -1580,12 +1638,13 @@ mod tests {
         let voices = sample_voices();
         let mut seats: IndexMap<String, Map<String, Value>> = IndexMap::new();
 
-        // 1. Crisp 1-word topics from role / working_on / workspace_name
+        // 1. Crisp 1-word topics from role / working_on / workspace_name when role_first is requested
         let r_voice = assign_seat(AssignRequest {
             key: "session:v-1".into(),
             seats: seats.clone(),
             voices: voices.clone(),
             role: "Voice".into(),
+            naming_style: Some("role_first".into()),
             ..AssignRequest::default()
         });
         assert_eq!(r_voice.seat["name"], "Voice");
@@ -1596,6 +1655,7 @@ mod tests {
             seats: seats.clone(),
             voices: voices.clone(),
             working_on: "Fix git".into(),
+            naming_style: Some("role_first".into()),
             ..AssignRequest::default()
         });
         assert_eq!(r_git.seat["name"], "Git");
@@ -1606,6 +1666,7 @@ mod tests {
             seats: seats.clone(),
             voices: voices.clone(),
             workspace_name: "surfaces".into(),
+            naming_style: Some("role_first".into()),
             ..AssignRequest::default()
         });
         assert_eq!(r_surf.seat["name"], "Surfaces");
@@ -1616,6 +1677,7 @@ mod tests {
             seats: seats.clone(),
             voices: voices.clone(),
             working_on: "Build rust".into(),
+            naming_style: Some("role_first".into()),
             ..AssignRequest::default()
         });
         assert_eq!(r_rust.seat["name"], "Rust");
@@ -1627,6 +1689,7 @@ mod tests {
             seats: seats.clone(),
             voices: voices.clone(),
             role: "Voice Gate Fixer".into(),
+            naming_style: Some("role_first".into()),
             ..AssignRequest::default()
         });
         assert_eq!(r_vg.seat["name"], "Voice Gate");
@@ -1677,5 +1740,98 @@ mod tests {
         });
         assert_eq!(r_alias.seat["name"], "Captain");
         assert_eq!(r_alias.seat["name_source"], "custom_alias");
+    }
+
+    #[test]
+    fn default_style_is_human_names_and_sex_mismatch_ranks_first() {
+        assert_eq!(default_naming_styles().default_style, "human_names");
+        let voices = sample_voices();
+        let mut seats: IndexMap<String, Map<String, Value>> = IndexMap::new();
+        for (i, v) in [
+            "record:voice:kokoro-af_alloy",
+            "record:voice:kokoro-af_aoede",
+            "record:voice:kokoro-af_bella",
+        ]
+        .iter()
+        .enumerate()
+        {
+            seats.insert(
+                format!("agy:0000000{i}-1111-2222-3333-444444444444"),
+                serde_json::json!({"name": format!("User{i}"), "voice": v})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+        }
+        let live: Vec<String> = seats.keys().cloned().collect();
+        let picked = pick_voice(&seats, &voices, &live, Some("female"), "agy:emma");
+        let picked_spec = voices.iter().find(|v| v.id == picked).unwrap();
+        assert_eq!(
+            picked_spec.sex.as_deref(),
+            Some("female"),
+            "female name MUST get female voice even when male voices have lc=0, got {picked}"
+        );
+
+        let r = assign_seat(AssignRequest {
+            key: "agy:790f292d-1111-2222-3333-444444444444".into(),
+            seats: IndexMap::new(),
+            names: vec![NameFavorite { name: "Emma".into(), sex: Some("female".into()) }],
+            voices: voices.clone(),
+            working_on: "What raw hands".into(),
+            ..AssignRequest::default()
+        });
+        assert_eq!(r.seat["name"], "Emma");
+    }
+
+    #[test]
+    fn active_scoped_taken_folded_unblocks_favorites_from_stale_seats_and_resolves_harness_prefixes() {
+        let now_ms: i64 = 1_766_400_000_000;
+        let stale_ms: i64 = now_ms - 30 * 86_400_000;
+        let mut seats: IndexMap<String, Map<String, Value>> = IndexMap::new();
+        seats.insert(
+            "session:aaaaaaaa-1111-2222-3333-444444444444".into(),
+            serde_json::json!({
+                "name": "Lisa",
+                "voice": "record:voice:kokoro-af_alloy",
+                "last_seen_at_ms": stale_ms
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        seats.insert(
+            "t3:bbbbbbbb-1111-2222-3333-444444444444".into(),
+            serde_json::json!({
+                "name": "Cassandra",
+                "voice": "record:voice:kokoro-af_aoede",
+                "name_locked": true,
+                "last_seen_at_ms": stale_ms
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+
+        let res = assign_seat(AssignRequest {
+            key: "claude:cccccccc-1111-2222-3333-444444444444".into(),
+            seats: seats.clone(),
+            names: vec![
+                NameFavorite { name: "Cassandra".into(), sex: Some("female".into()) },
+                NameFavorite { name: "Lisa".into(), sex: Some("female".into()) },
+            ],
+            voices: sample_voices(),
+            now_ms: Some(now_ms),
+            ..AssignRequest::default()
+        });
+        assert_eq!(res.seat["name"], "Lisa");
+
+        assert_eq!(
+            resolve_key(&seats, "agy:aaaaaaaa-1111-2222-3333-444444444444").as_deref(),
+            Some("session:aaaaaaaa-1111-2222-3333-444444444444")
+        );
+        assert_eq!(
+            resolve_key(&seats, "codex:bbbbbbbb-1111-2222-3333-444444444444").as_deref(),
+            Some("t3:bbbbbbbb-1111-2222-3333-444444444444")
+        );
     }
 }

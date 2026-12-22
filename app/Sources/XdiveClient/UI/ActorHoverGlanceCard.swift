@@ -518,33 +518,182 @@ public enum ActorSurfaceWindowMatcher {
         return "Workspace"
     }
 
-    /// Derives app-name search hints for matching an actor to its host window.
+    /// Open-DATA harness hint index lazily loaded from `agent-harnesses.json` (zero hardcoded harness switches).
+    private struct HarnessCatalogHintIndex: Sendable {
+        let hintsByKey: [String: [String]]
+
+        static let shared = HarnessCatalogHintIndex.load()
+
+        private struct CatalogDoc: Decodable {
+            struct TerminalRow: Decodable {
+                let id: String?
+                let name: String?
+                let app_bundles: [String]?
+            }
+            struct HarnessRow: Decodable {
+                let id: String
+                let aliases: [String]?
+                let name: String?
+                let provider: String?
+                let category: String?
+                let app_bundles: [String]?
+                let companion_app_bundles: [String]?
+                let window_match_hints: [String]?
+            }
+            let terminal_apps: [TerminalRow]?
+            let harnesses: [HarnessRow]?
+        }
+
+        private static func bundleHint(_ raw: String) -> String {
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if s.hasSuffix(".app") { s = String(s.dropLast(4)) }
+            if let paren = s.range(of: " (") {
+                s = String(s[..<paren.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return s
+        }
+
+        private static func discoverCatalogURL() -> URL? {
+            let relPath = "tools/route-model-calls/read-data/agent-harnesses.json"
+            let fm = FileManager.default
+            var roots: [URL] = []
+            if let resURL = Bundle.main.resourceURL {
+                roots.append(resURL.appendingPathComponent("brain"))
+                roots.append(resURL)
+            }
+            #if DEBUG
+            roots.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+            #endif
+            roots.append(contentsOf: [
+                URL(fileURLWithPath: fm.currentDirectoryPath),
+                Bundle.main.bundleURL,
+            ])
+            for start in roots {
+                var dir = start
+                for _ in 0..<10 {
+                    let candidate = dir.appendingPathComponent(relPath)
+                    if fm.fileExists(atPath: candidate.path) {
+                        return candidate
+                    }
+                    let parent = dir.deletingLastPathComponent()
+                    if parent.path == dir.path { break }
+                    dir = parent
+                }
+            }
+            return nil
+        }
+
+        private static func load() -> HarnessCatalogHintIndex {
+            guard let url = discoverCatalogURL(),
+                  let data = try? Data(contentsOf: url),
+                  let doc = try? JSONDecoder().decode(CatalogDoc.self, from: data) else {
+                return HarnessCatalogHintIndex(hintsByKey: [:])
+            }
+            let terminalHints: [String] = (doc.terminal_apps ?? []).flatMap { term -> [String] in
+                var out: [String] = []
+                if let name = term.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !name.isEmpty {
+                    out.append(name)
+                }
+                for bundle in term.app_bundles ?? [] {
+                    let h = bundleHint(bundle)
+                    if !h.isEmpty { out.append(h) }
+                }
+                return out
+            }
+            var map: [String: [String]] = [:]
+            for row in doc.harnesses ?? [] {
+                var rowHints: [String] = []
+                for h in row.window_match_hints ?? [] {
+                    let clean = h.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !clean.isEmpty { rowHints.append(clean) }
+                }
+                for bundle in (row.app_bundles ?? []) + (row.companion_app_bundles ?? []) {
+                    let h = bundleHint(bundle)
+                    if !h.isEmpty { rowHints.append(h) }
+                }
+                if let name = row.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !name.isEmpty {
+                    rowHints.append(name)
+                }
+                if row.category?.lowercased() == "cli" {
+                    rowHints.append(contentsOf: terminalHints)
+                }
+                var deduped: [String] = []
+                for h in rowHints where !deduped.contains(h) {
+                    deduped.append(h)
+                }
+                guard !deduped.isEmpty else { continue }
+                var keys = [row.id.lowercased()]
+                if let provider = row.provider?.lowercased(), !provider.isEmpty {
+                    keys.append(provider)
+                }
+                for alias in row.aliases ?? [] {
+                    let clean = alias.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !clean.isEmpty { keys.append(clean) }
+                }
+                for key in keys {
+                    var existing = map[key] ?? []
+                    for h in deduped where !existing.contains(h) {
+                        existing.append(h)
+                    }
+                    map[key] = existing
+                }
+            }
+            return HarnessCatalogHintIndex(hintsByKey: map)
+        }
+    }
+
+    private static func appendUnique(_ value: String, into hints: inout [String]) {
+        let clean = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard clean.count >= 2, !hints.contains(clean) else { return }
+        hints.append(clean)
+    }
+
+    /// Derives app-name and window-title search hints from actor DATA (`windowTitle`, `harnessId`,
+    /// `cwd`, `agent-harnesses.json`, and generic `working_on` context) with zero hardcoded harness switches.
     public static func appHints(for actor: ActorSeen) -> [String] {
         var hints: [String] = []
-        let slug = ActiveActors.provider(for: actor)?.lowercased() ?? ""
-        switch slug {
-        case "antigravity":
-            hints.append(contentsOf: ["antigravity"])
-        case "t3-code", "t3code":
-            hints.append(contentsOf: ["t3 code"])
-        case "cursor":
-            hints.append(contentsOf: ["cursor"])
-        case "windsurf":
-            hints.append(contentsOf: ["windsurf"])
-        case "zed":
-            hints.append(contentsOf: ["zed"])
-        case "anthropic", "claude":
-            hints.append(contentsOf: ["claude", "ghostty", "iterm", "warp", "terminal"])
-        case "openai":
-            hints.append(contentsOf: ["codex", "chatgpt", "ghostty", "iterm", "warp", "terminal"])
-        default:
-            break
-        }
-        if let work = actor.working_on?.lowercased() {
-            for browser in ["dia", "arc", "safari", "chrome", "firefox"] where work.contains(browser) {
-                hints.insert(browser, at: 0)
+
+        if let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines), !work.isEmpty {
+            if let range = work.range(of: " in ", options: [.caseInsensitive, .backwards]) {
+                let target = String(work[range.upperBound...])
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+                if !target.isEmpty, target.count <= 40 {
+                    appendUnique(target, into: &hints)
+                }
             }
         }
+
+        if let windowTitle = actor.windowTitle {
+            appendUnique(windowTitle, into: &hints)
+        }
+        if let sessionTitle = actor.sessionTitle {
+            appendUnique(sessionTitle, into: &hints)
+        }
+        if let cwd = actor.cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty {
+            let folder = (cwd as NSString).lastPathComponent
+            if !folder.isEmpty, folder != "/" {
+                appendUnique(folder, into: &hints)
+            }
+        }
+
+        let catalog = HarnessCatalogHintIndex.shared.hintsByKey
+        let lookupKeys = [
+            actor.harnessId,
+            actor.provider,
+            ActiveActors.provider(for: actor),
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty && $0 != "custom" }
+
+        for key in lookupKeys {
+            if let catalogHints = catalog[key] {
+                for h in catalogHints {
+                    appendUnique(h, into: &hints)
+                }
+            } else {
+                appendUnique(key.replacingOccurrences(of: "-", with: " "), into: &hints)
+            }
+        }
+
         return hints
     }
 

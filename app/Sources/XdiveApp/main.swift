@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import Combine
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
@@ -18,20 +19,23 @@ import SwiftUI
 //                                     every onboarding screen to PNG (ImageRenderer, light
 //                                     and dark); needs no visible screen
 
-/// Borderless, transparent, non-activating `NSPanel` for the menu-bar popover.
-/// SwiftUI renders the unified `PopoverBubbleShape` (including the seamless
-/// gradient top arrow caret, crisp hairline border, and ambient drop shadow)
-/// so AppKit never paints a flat gray `NSPopover` triangle seam.
-final class PopoverPanel: NSPanel {
+/// Borderless, transparent, non-activating `ScreenLookTopPinnedPanel` for the menu-bar popover.
+/// Inherits all five AppKit frame overrides from `ScreenLookTopPinnedPanel` so macOS Auto Layout,
+/// Space switches, and SwiftUI layout passes NEVER drift `maxY` upward or bounce from bottom-left.
+final class PopoverPanel: ScreenLookTopPinnedPanel {
+    var dockedFrameAdjuster: ((NSRect) -> NSRect)? {
+        get { topPinnedFrameAdjuster }
+        set { topPinnedFrameAdjuster = newValue }
+    }
     var onDismiss: (() -> Void)?
     var onUserDragMoved: (() -> Void)?
     var onUserDragEnded: (() -> Void)?
-    /// Returns the anchored frame when docked under the menu bar so any AppKit/SwiftUI
-    /// resize keeps `frame.maxY` pinned flush below the status item instead of dropping down.
-    var dockedFrameAdjuster: ((CGRect) -> CGRect)?
-    private var isApplyingFrameAdjustment = false
-    private(set) var isUserDragging = false
-    private(set) var isUserResizing = false
+    private(set) var isUserDragging = false {
+        didSet { isUserDraggingWindow = isUserDragging || isUserResizing }
+    }
+    private(set) var isUserResizing = false {
+        didSet { isUserDraggingWindow = isUserDragging || isUserResizing }
+    }
     private var movedDuringCurrentDrag = false
 
     func beginUserResize() {
@@ -41,46 +45,6 @@ final class PopoverPanel: NSPanel {
     func endUserResize() {
         isUserResizing = false
     }
-
-    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
-        if !isApplyingFrameAdjustment && !isUserDragging && !isFloatingPanel,
-           let adjuster = dockedFrameAdjuster {
-            let adjusted = adjuster(frameRect)
-            isApplyingFrameAdjustment = true
-            defer { isApplyingFrameAdjustment = false }
-            super.setFrame(adjusted, display: flag)
-            return
-        }
-        super.setFrame(frameRect, display: flag)
-    }
-
-    override func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool) {
-        if !isApplyingFrameAdjustment && !isUserDragging && !isFloatingPanel,
-           let adjuster = dockedFrameAdjuster {
-            let adjusted = adjuster(frameRect)
-            isApplyingFrameAdjustment = true
-            defer { isApplyingFrameAdjustment = false }
-            super.setFrame(adjusted, display: displayFlag, animate: animateFlag)
-            return
-        }
-        super.setFrame(frameRect, display: displayFlag, animate: animateFlag)
-    }
-
-    override func setContentSize(_ size: NSSize) {
-        if !isApplyingFrameAdjustment && !isUserDragging && !isFloatingPanel,
-           let adjuster = dockedFrameAdjuster {
-            let proposed = CGRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
-            let adjusted = adjuster(proposed)
-            isApplyingFrameAdjustment = true
-            defer { isApplyingFrameAdjustment = false }
-            super.setFrame(adjusted, display: true)
-            return
-        }
-        super.setContentSize(size)
-    }
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
 
     /// Synchronizes AppKit window-drag and floating-panel properties whenever
     /// the popover switches between docked (`menu_bar`) and undocked (`floating`) mode.
@@ -164,6 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var surfaceViewerController: SurfaceViewerWindowController?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     var windows: [String: NSWindow] = [:]
+    lazy var settingsNavigation: SettingsNavigationState = MainActor.assumeIsolated {
+        SettingsNavigationState()
+    }
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
@@ -418,26 +385,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let screenMaxHeight = CommandBox.maxHeight(visibleFrame: screen.visibleFrame)
         let savedWidth = state.popoverCustomWidth ?? PopoverView.fixedWidth
         let initialWidth = PopoverView.clampedWidth(savedWidth)
+        let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
+        let maxCeiling = PopoverView.maxHeightCeiling(
+            screenMaxHeight: screenMaxHeight,
+            expandedSectionOpen: expandedSectionOpen,
+            customHeight: state.popoverCustomHeight
+        )
+
+        let hostView = PopoverPanelHostView(
+            anchor: popoverAnchor,
+            buildContent: { [weak self] arrowX, floating, nearRedock, customWidth, customHeight in
+                guard let self else { return PopoverView(state: AppState.shared) }
+                let expanded = self.state.coordinatorChatExpanded || self.state.addPeerLauncherOpen
+                return self.commandView(
+                    on: screen,
+                    showArrow: !floating,
+                    arrowOffsetX: floating ? nil : arrowX,
+                    isFloating: floating,
+                    isNearRedockZone: nearRedock,
+                    preferredWidth: customWidth,
+                    preferredHeight: expanded ? customHeight : nil
+                )
+            },
+            onSizeChange: { [weak self] newSize in
+                self?.repositionPopover(bubbleSize: newSize)
+            }
+        )
+        let host = NSHostingController(rootView: hostView)
+        // Single-writer sizing: unconditionally disable AppKit's `.preferredContentSize` constraint writer.
+        host.sizingOptions = []
+        host.view.wantsLayer = true
+        host.view.layer?.backgroundColor = NSColor.clear.cgColor
+        popoverHostController = host
+
         let initialHeight: CGFloat
-        let applyCustomHeight = state.coordinatorChatExpanded && state.popoverCustomHeight != nil
-        if applyCustomHeight, let savedHeight = state.popoverCustomHeight {
+        if expandedSectionOpen, let savedHeight = state.popoverCustomHeight {
             initialHeight = PopoverView.clampedHeight(savedHeight, screenLimit: screenMaxHeight)
         } else {
-            let maxHeight = min(screenMaxHeight, PopoverView.maxCompactHeight)
-            let measured = commandView(
-                on: screen,
-                showArrow: !startFloating,
-                arrowOffsetX: nil,
-                isFloating: startFloating,
-                preferredWidth: state.popoverCustomWidth,
-                preferredHeight: nil
-            ).makeController().preferredContentSize
-            initialHeight = min(max(measured.height, 120), maxHeight)
+            let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: maxCeiling))
+            initialHeight = min(max(ceil(fitted.height), 120), maxCeiling)
         }
-        let initialBubbleSize = CGSize(
-            width: initialWidth,
-            height: initialHeight
-        )
+        let initialBubbleSize = CGSize(width: initialWidth, height: initialHeight)
         popoverLastBubbleSize = initialBubbleSize
 
         let initialFrame: CGRect
@@ -450,45 +438,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 displays: displays,
                 primaryDisplayID: primaryID
             )
-            popoverAnchor.arrowOffsetX = nil
-            initialFrame = resolved.frame
-        } else if let buttonFrame {
-            let placement = PopoverPlacement.compute(
-                bubbleSize: initialBubbleSize,
-                buttonFrame: buttonFrame,
-                visibleFrame: screen.visibleFrame
+            let pinned = ScreenLookDockMath.topPinnedFrame(
+                currentFrame: resolved.frame,
+                targetBubbleSize: initialBubbleSize,
+                buttonFrame: nil,
+                visibleFrame: screen.visibleFrame,
+                isFloating: true,
+                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                maxWidth: PopoverView.maxWidth
             )
-            popoverAnchor.arrowOffsetX = placement.arrowOffsetX
-            initialFrame = placement.panelFrame
+            popoverAnchor.arrowOffsetX = nil
+            initialFrame = pinned.frame
+        } else if let buttonFrame {
+            let pinned = ScreenLookDockMath.topPinnedFrame(
+                currentFrame: .zero,
+                targetBubbleSize: initialBubbleSize,
+                buttonFrame: buttonFrame,
+                visibleFrame: screen.visibleFrame,
+                isFloating: false,
+                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                maxWidth: PopoverView.maxWidth
+            )
+            popoverAnchor.arrowOffsetX = pinned.arrowOffsetX.map {
+                PopoverBubbleShape.clampedArrowOffsetX($0, in: pinned.frame.width)
+            }
+            initialFrame = pinned.frame
         } else {
             showCommandPanel()
             return
         }
-
-        let hostView = PopoverPanelHostView(
-            anchor: popoverAnchor,
-            buildContent: { [weak self] arrowX, floating, nearRedock, customWidth, customHeight in
-                guard let self else { return PopoverView(state: AppState.shared) }
-                return self.commandView(
-                    on: screen,
-                    showArrow: !floating,
-                    arrowOffsetX: floating ? nil : arrowX,
-                    isFloating: floating,
-                    isNearRedockZone: nearRedock,
-                    preferredWidth: customWidth,
-                    preferredHeight: self.state.coordinatorChatExpanded ? customHeight : nil
-                )
-            },
-            onSizeChange: { [weak self] newSize in
-                self?.repositionPopover(bubbleSize: newSize)
-            }
-        )
-        let host = NSHostingController(rootView: hostView)
-        let hasCustomSize = state.popoverCustomWidth != nil || (state.coordinatorChatExpanded && state.popoverCustomHeight != nil)
-        host.sizingOptions = hasCustomSize ? [] : [.preferredContentSize]
-        host.view.wantsLayer = true
-        host.view.layer?.backgroundColor = NSColor.clear.cgColor
-        popoverHostController = host
 
         let panel = PopoverPanel(
             contentRect: initialFrame,
@@ -496,6 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             backing: .buffered,
             defer: false
         )
+        panel.reDispatchesFirstClickWhenInactive = false
         panel.minSize = NSSize(width: PopoverView.minWidth, height: 120)
         panel.maxSize = NSSize(width: PopoverView.maxWidth, height: max(PopoverView.minHeight, screenMaxHeight))
         panel.isOpaque = false
@@ -509,17 +488,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onDismiss = { [weak self] in self?.closePopover() }
         panel.onUserDragMoved = { [weak self] in self?.handleFloatingPanelDragMoved() }
         panel.onUserDragEnded = { [weak self] in self?.handleFloatingPanelDragEnded() }
-        panel.dockedFrameAdjuster = { [weak self] proposed in
-            guard let self, !self.popoverAnchor.isFloating,
-                  let screen = self.statusItem?.button?.window?.screen ?? self.popoverScreen,
-                  let buttonFrame = self.statusItemButtonScreenFrame() else {
-                return proposed
-            }
-            return PopoverPlacement.compute(
-                bubbleSize: proposed.size,
-                buttonFrame: buttonFrame,
-                visibleFrame: screen.visibleFrame
-            ).panelFrame
+        panel.topPinnedFrameAdjuster = { [weak self, weak panel] proposed in
+            guard let self else { return proposed }
+            let activeScreen = (!self.popoverAnchor.isFloating ? self.statusItem?.button?.window?.screen : nil)
+                ?? self.popoverScreen ?? panel?.screen ?? NSScreen.main
+            guard let visible = activeScreen?.visibleFrame else { return proposed }
+            let btnFrame = self.popoverAnchor.isFloating ? nil : self.statusItemButtonScreenFrame()
+            let current = panel?.frame ?? proposed
+            return ScreenLookDockMath.topPinnedFrame(
+                currentFrame: current,
+                targetBubbleSize: proposed.size,
+                buttonFrame: btnFrame,
+                visibleFrame: visible,
+                isFloating: self.popoverAnchor.isFloating,
+                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                maxWidth: PopoverView.maxWidth
+            ).frame
         }
         panel.contentViewController = host
         panel.setFrame(initialFrame, display: true)
@@ -549,6 +533,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) -> PopoverView {
         PopoverView(state: state,
                     openSettings: { [weak self] in self?.show("settings") },
+                    openHarnessesSettings: { [weak self] kind in
+                        self?.showSettings(pane: .harnesses, harnessKindFilter: kind)
+                    },
                     openGuide: { [weak self] in self?.openInteractiveGuide() },
                     maximumHeight: CommandBox.maxHeight(visibleFrame: screen.visibleFrame),
                     preferredWidth: preferredWidth,
@@ -756,7 +743,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func resetPopoverSize() {
         popoverAnchor.customWidth = nil
         popoverAnchor.customHeight = nil
-        popoverHostController?.sizingOptions = [.preferredContentSize]
+        popoverHostController?.sizingOptions = []
         state.resetPopoverCustomSize()
         keepPopoverOnScreen()
     }
@@ -874,7 +861,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self] _ in
             guard let self else { return }
             if self.popoverAnchor.isFloating { return }
-            if let btn = self.statusItemButtonScreenFrame(), btn.contains(NSEvent.mouseLocation) {
+            let clickLoc = NSEvent.mouseLocation
+            if let btn = self.statusItemButtonScreenFrame(), btn.contains(clickLoc) {
+                return
+            }
+            if NSApp.windows.contains(where: { $0 is ScreenLookHoverPopoverPanel && $0.isVisible && $0.frame.contains(clickLoc) }) {
                 return
             }
             self.closePopover()
@@ -897,6 +888,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let w = event.window,
                panel.childWindows?.contains(w) == true
                    || w is OpenInPopoverPanel
+                   || w is ScreenLookHoverPopoverPanel
                    || w.className.contains("ActorHoverGlancePanel")
                    || w.className.contains("Menu") {
                 return event
@@ -969,69 +961,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Re-anchors the open `PopoverPanel` whenever SwiftUI content grows or shrinks
-    /// (e.g., expanding steps or dismissing an answer) so the arrow tip stays pinned
-    /// beneath the menu-bar `X` icon and never drifts off-screen.
+    /// so `frame.maxY` stays pinned beneath the menu-bar icon (or floating top edge)
+    /// and NEVER drops Frame-1 geometry callbacks before `isVisible` settles.
     func repositionPopover(bubbleSize: CGSize) {
-        guard isPopoverShown else { return }
-        if popoverPanel?.isUserResizing == true { return }
+        guard let panel = popoverPanel else { return }
+        if panel.isUserResizing || panel.isUserDragging { return }
+        let screen = (!popoverAnchor.isFloating ? statusItem?.button?.window?.screen : nil)
+            ?? popoverScreen ?? panel.screen ?? NSScreen.main
+        let screenMaxHeight = screen.map { CommandBox.maxHeight(visibleFrame: $0.visibleFrame) } ?? PopoverView.maxHeight
+        let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
+        let maxCeiling = PopoverView.maxHeightCeiling(
+            screenMaxHeight: screenMaxHeight,
+            expandedSectionOpen: expandedSectionOpen,
+            customHeight: state.popoverCustomHeight
+        )
         let clamped = CGSize(
             width: PopoverView.clampedWidth(bubbleSize.width),
-            height: min(max(bubbleSize.height, 120), PopoverView.maxHeight)
+            height: min(max(ceil(bubbleSize.height), 120), maxCeiling)
         )
         let sizeChanged = abs(clamped.width - popoverLastBubbleSize.width) > 0.5
             || abs(clamped.height - popoverLastBubbleSize.height) > 0.5
         let topDrifted: Bool = {
             guard !popoverAnchor.isFloating,
-                  let panel = popoverPanel,
-                  let screen = statusItem?.button?.window?.screen ?? popoverScreen ?? panel.screen,
+                  let screen,
                   let buttonFrame = statusItemButtonScreenFrame() else {
                 return false
             }
-            let expectedTopY = min(buttonFrame.minY, screen.visibleFrame.maxY).rounded()
+            let expectedTopY = min(buttonFrame.minY, screen.visibleFrame.maxY).rounded(.down)
             return abs(panel.frame.maxY - expectedTopY) > 0.5
         }()
         guard sizeChanged || topDrifted else {
             return
         }
         popoverLastBubbleSize = clamped
-        if popoverAnchor.isFloating, let panel = popoverPanel {
-            if panel.isUserDragging { return }
-            let oldTop = panel.frame.maxY
-            var nextFrame = CGRect(x: panel.frame.minX, y: oldTop - clamped.height, width: clamped.width, height: clamped.height)
-            if let screen = panel.screen ?? NSScreen.main {
-                nextFrame = CommandBox.clamped(nextFrame, to: screen.visibleFrame)
-            }
-            panel.setFrame(nextFrame, display: true)
+        if popoverAnchor.isFloating {
+            guard let visible = screen?.visibleFrame else { return }
+            let pinned = ScreenLookDockMath.topPinnedFrame(
+                currentFrame: panel.frame,
+                targetBubbleSize: clamped,
+                buttonFrame: nil,
+                visibleFrame: visible,
+                isFloating: true,
+                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                maxWidth: PopoverView.maxWidth
+            )
+            panel.setFrame(pinned.frame, display: true)
             panel.invalidateShadow()
             return
         }
         keepPopoverOnScreen()
     }
 
-    /// Clamps the popover horizontally to the active screen's `visibleFrame` and
-    /// passes the exact clamped `arrowOffsetX` into `PopoverView` so the triangle
-    /// caret always points straight at the menu-bar `X` icon (even near display edges).
-    /// Falls back to the floating command panel only if the bubble cannot fit on screen.
+    /// Clamps the popover to the active screen's `visibleFrame` via `ScreenLookDockMath.topPinnedFrame`
+    /// so `frame.maxY` stays glued below the menu-bar icon with exact clamped `arrowOffsetX`.
     func keepPopoverOnScreen() {
-        guard let panel = popoverPanel, panel.isVisible,
+        guard let panel = popoverPanel,
               let screen = statusItem?.button?.window?.screen ?? popoverScreen ?? panel.screen,
               let buttonFrame = statusItemButtonScreenFrame() else { return }
-        let placement = PopoverPlacement.compute(
-            bubbleSize: popoverLastBubbleSize,
+        let pinned = ScreenLookDockMath.topPinnedFrame(
+            currentFrame: panel.frame,
+            targetBubbleSize: popoverLastBubbleSize,
             buttonFrame: buttonFrame,
-            visibleFrame: screen.visibleFrame
+            visibleFrame: screen.visibleFrame,
+            isFloating: false,
+            minSize: CGSize(width: PopoverView.minWidth, height: 120),
+            maxWidth: PopoverView.maxWidth
         )
-        if abs((popoverAnchor.arrowOffsetX ?? -1) - placement.arrowOffsetX) > 0.25 {
-            popoverAnchor.arrowOffsetX = placement.arrowOffsetX
+        if let rawArrow = pinned.arrowOffsetX {
+            let clampedArrow = PopoverBubbleShape.clampedArrowOffsetX(rawArrow, in: pinned.frame.width)
+            if abs((popoverAnchor.arrowOffsetX ?? -1) - clampedArrow) > 0.25 {
+                popoverAnchor.arrowOffsetX = clampedArrow
+            }
         }
-        if abs(panel.frame.minX - placement.panelFrame.minX) > 0.5
-            || abs(panel.frame.minY - placement.panelFrame.minY) > 0.5
-            || abs(panel.frame.width - placement.panelFrame.width) > 0.5
-            || abs(panel.frame.height - placement.panelFrame.height) > 0.5 {
-            panel.setFrame(placement.panelFrame, display: true)
+        if abs(panel.frame.minX - pinned.frame.minX) > 0.5
+            || abs(panel.frame.minY - pinned.frame.minY) > 0.5
+            || abs(panel.frame.width - pinned.frame.width) > 0.5
+            || abs(panel.frame.height - pinned.frame.height) > 0.5 {
+            panel.setFrame(pinned.frame, display: true)
             panel.invalidateShadow()
         }
-        if CommandBox.fits(placement.bubbleFrame, in: screen.visibleFrame, tolerance: 16) { return }
+        if CommandBox.fits(pinned.frame, in: screen.visibleFrame, tolerance: 16) { return }
         closePopover()
         showCommandPanel(on: screen)
     }
@@ -1305,13 +1314,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func showSettings(pane: SettingsView.Pane) {
+    func showSettings(pane: SettingsView.Pane, harnessKindFilter: String? = nil) {
         closePopover()
-        if let existing = windows["settings"] {
-            existing.close()
-            windows["settings"] = nil
+        MainActor.assumeIsolated {
+            settingsNavigation.navigate(to: pane, harnessKindFilter: harnessKindFilter)
         }
-        let w = AppWindows.make("settings", state: state, initialSettingsPane: pane)
+        if let existing = windows["settings"] {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let w = AppWindows.make(
+            "settings",
+            state: state,
+            initialSettingsPane: pane,
+            settingsNavigation: settingsNavigation
+        )
         w.isReleasedWhenClosed = false
         w.center()
         windows["settings"] = w
@@ -1475,6 +1493,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func show(_ name: String) {
         closePopover()
+        if name == "settings" {
+            if let existing = windows["settings"] {
+                existing.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                return
+            }
+            let w = AppWindows.make("settings", state: state, settingsNavigation: settingsNavigation)
+            w.isReleasedWhenClosed = false
+            w.center()
+            windows["settings"] = w
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
         if let w = windows[name] {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -1497,6 +1529,7 @@ enum AppWindows {
         _ name: String,
         state: AppState,
         initialSettingsPane: SettingsView.Pane = .general,
+        settingsNavigation: SettingsNavigationState? = nil,
         onboardingDone: @escaping () -> Void = {}
     ) -> NSWindow {
         let view: AnyView
@@ -1512,7 +1545,7 @@ enum AppWindows {
             view = AnyView(OnboardingView(state: state, flow: flow, finish: onboardingDone))
             style.insert(.fullSizeContentView)
         case "settings":
-            view = AnyView(SettingsView(state: state, initialPane: initialSettingsPane))
+            view = AnyView(SettingsView(state: state, initialPane: initialSettingsPane, navigation: settingsNavigation))
             title = ""
             style = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         case "history":

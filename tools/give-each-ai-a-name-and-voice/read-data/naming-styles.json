@@ -1,6 +1,6 @@
 {
-  "about": "Open DATA-driven naming styles for actor seat labels. Default style is role_first (crisp 1-2 word role/topic from role, working_on, or workspace_name, falling back to clean real human names). Zero closed enums: callers or profiles may define arbitrary styles and custom aliases in DATA.",
-  "default_style": "role_first",
+  "about": "Open DATA-driven naming styles for actor seat labels. Default style is human_names (crisp, natural 1-word human call-names while real task titles live in session_title and working_on). Zero closed enums: callers or profiles may define arbitrary styles and custom aliases in DATA.",
+  "default_style": "human_names",
   "styles": {
     "role_first": {
       "about": "Derive a crisp 1-2 word readable role/topic from role, working_on, or workspace_name (e.g. Voice, Git, Surfaces, Rust), falling back to clean real human names.",

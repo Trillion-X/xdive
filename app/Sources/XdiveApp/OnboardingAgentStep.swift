@@ -2,6 +2,7 @@ import AppKit
 import XdiveClient
 import XdiveCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Where a pasted key is: not checked yet, being checked, or the answer.
 enum KeyCheckPhase: Equatable {
@@ -146,6 +147,13 @@ extension OnboardingView {
                 }
                 .accessibilityElement(children: .ignore)
                 .obLabel("Scanning for AI apps on this computer")
+            }
+            if !checkingAccounts {
+                OnboardingHarnessMultiSelectSection(
+                    state: state,
+                    turnApps: connectableApps,
+                    isStatic: isStatic
+                )
             }
             optionalManualDisclosure
         }
@@ -649,5 +657,256 @@ extension OnboardingView {
         defer { session.finishTasksAndInvalidate() }
         guard let (_, response) = try? await session.data(for: request) else { return nil }
         return (response as? HTTPURLResponse)?.statusCode
+    }
+}
+
+// MARK: - Onboarding Multi-Select (Turn-Based Harnesses + Streaming Engines + Catalog Pack Import)
+
+private struct OnboardingSelectablePeer: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let logoKey: String
+    let kind: String
+    let isStreaming: Bool
+    let installed: Bool
+}
+
+struct OnboardingHarnessMultiSelectSection: View {
+    @ObservedObject var state: AppState
+    let turnApps: [OnboardingView.ConnectableApp]
+    let isStatic: Bool
+
+    @State private var selectedIDs: Set<String> = []
+    @State private var didHydrateSelection: Bool = false
+    @State private var importedPacks: [String] = []
+    @State private var statusNote: String? = nil
+    @State private var statusIsError: Bool = false
+
+    private var selectableItems: [OnboardingSelectablePeer] {
+        var rows: [OnboardingSelectablePeer] = []
+        var seen = Set<String>()
+
+        if let catalog = state.peerCatalog, !catalog.groups.isEmpty {
+            for group in catalog.groups {
+                for item in group.items where !seen.contains(item.id) {
+                    let kindLower = item.harnessKind.lowercased()
+                    let isStream = kindLower == "stream"
+                        || kindLower.contains("stream")
+                        || kindLower.contains("duplex")
+                        || kindLower.contains("realtime")
+                    // Surface installed turn-based apps and all available streaming engines
+                    if item.installed || isStream {
+                        seen.insert(item.id)
+                        rows.append(OnboardingSelectablePeer(
+                            id: item.id,
+                            name: item.name,
+                            logoKey: item.provider ?? item.id,
+                            kind: item.harnessKind.isEmpty ? group.kind : item.harnessKind,
+                            isStreaming: isStream,
+                            installed: item.installed
+                        ))
+                    }
+                }
+            }
+        }
+
+        for app in turnApps where !seen.contains(app.harnessID) {
+            seen.insert(app.harnessID)
+            rows.append(OnboardingSelectablePeer(
+                id: app.harnessID,
+                name: app.name,
+                logoKey: app.logoKey,
+                kind: "turn",
+                isStreaming: false,
+                installed: true
+            ))
+        }
+
+        return rows
+    }
+
+    private var turnRows: [OnboardingSelectablePeer] {
+        selectableItems.filter { !$0.isStreaming }
+    }
+
+    private var streamingRows: [OnboardingSelectablePeer] {
+        selectableItems.filter(\.isStreaming)
+    }
+
+    var body: some View {
+        UnifiedActionCard(spacing: 6, showBorder: true) {
+            HStack(spacing: Theme.Space.s12) {
+                SettingsSidebarIconTile(
+                    symbol: "square.stack.3d.up",
+                    selected: !selectedIDs.isEmpty,
+                    size: 34
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Quick-picker harnesses & streaming engines")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(P.ink)
+                        .lineLimit(1)
+                    Text(statusNote ?? "Choose which turn-based harnesses and streaming engines appear in your room picker")
+                        .font(T.callout)
+                        .foregroundStyle(statusIsError ? P.cutaway : P.ink2)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: Theme.Space.s8)
+
+                Button {
+                    importCatalogPackFromDisk()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Import catalog pack")
+                    }
+                }
+                .buttonStyle(OBSecondaryButton())
+                .fixedSize()
+                .obControl(
+                    "Import catalog pack",
+                    hint: "Import a declarative JSON harness catalog pack to add custom or community harnesses."
+                )
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+
+            if !turnRows.isEmpty {
+                multiSelectGroupHeader("Turn-based harnesses")
+                ForEach(turnRows) { row in
+                    multiSelectRow(row)
+                }
+            }
+
+            if !streamingRows.isEmpty {
+                multiSelectGroupHeader("Streaming engines")
+                ForEach(streamingRows) { row in
+                    multiSelectRow(row)
+                }
+            }
+        }
+        .onAppear {
+            if !isStatic {
+                hydrateSelection()
+            } else if !didHydrateSelection {
+                selectedIDs = Set(selectableItems.filter(\.installed).map(\.id))
+                didHydrateSelection = true
+            }
+        }
+        .onChange(of: state.peerCatalog) { _, _ in
+            if !didHydrateSelection && !isStatic {
+                hydrateSelection()
+            }
+        }
+    }
+
+    private func multiSelectGroupHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(P.ink3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+    }
+
+    private func multiSelectRow(_ row: OnboardingSelectablePeer) -> some View {
+        let isSelected = selectedIDs.contains(row.id)
+        return UnifiedActionRow(
+            title: row.name,
+            status: row.installed ? "Ready" : "Available",
+            statusActive: row.installed,
+            selected: isSelected,
+            verticalPadding: 4
+        ) {
+            ProviderLogoView(provider: row.logoKey, size: 18, foreground: nil)
+        } trailing: {
+            Button {
+                toggleSelection(for: row)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isSelected ? P.canopy : P.ink3)
+                    Text(isSelected ? "Selected" : "Select")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isSelected ? P.ink : P.ink2)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .glassControlFace(elevated: isSelected, cornerRadius: Theme.Radius.button)
+            }
+            .buttonStyle(.plain)
+            .obControl(
+                "\(isSelected ? "Deselect" : "Select") \(row.name)",
+                hint: "Includes or removes \(row.name) from your quick-picker in ~/.xdive/selected-harnesses.json."
+            )
+        }
+    }
+
+    private func hydrateSelection() {
+        Task { @MainActor in
+            if state.peerCatalog == nil {
+                await state.refreshPeerCatalog()
+            }
+            let saved = await state.fetchSelectedHarnesses()
+            importedPacks = saved.importedCatalogPacks
+            let savedSet = saved.allSelectedIDs
+            if !savedSet.isEmpty {
+                selectedIDs = savedSet
+            } else {
+                selectedIDs = Set(selectableItems.filter(\.installed).map(\.id))
+            }
+            didHydrateSelection = true
+        }
+    }
+
+    private func toggleSelection(for row: OnboardingSelectablePeer) {
+        if selectedIDs.contains(row.id) {
+            selectedIDs.remove(row.id)
+        } else {
+            selectedIDs.insert(row.id)
+        }
+        guard !isStatic else { return }
+        let turnSelected = turnRows.filter { selectedIDs.contains($0.id) }.map(\.id).sorted()
+        let streamSelected = streamingRows.filter { selectedIDs.contains($0.id) }.map(\.id).sorted()
+        let hidden = selectableItems.map(\.id).filter { !selectedIDs.contains($0) }
+        let payload = SelectedHarnessesPayload(
+            schemaVersion: 1,
+            completedOnboardingMultiselect: true,
+            selectedTurnIDs: turnSelected,
+            selectedStreamIDs: streamSelected,
+            selectedIDs: Array(selectedIDs).sorted(),
+            hiddenIDs: hidden,
+            importedCatalogPacks: importedPacks
+        )
+        Task { @MainActor in
+            let ok = await state.saveSelectedHarnesses(payload)
+            statusIsError = !ok
+            statusNote = ok
+                ? "Saved \(selectedIDs.count) selected to ~/.xdive/selected-harnesses.json"
+                : "Could not save harness selection."
+        }
+    }
+
+    private func importCatalogPackFromDisk() {
+        guard !isStatic else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url,
+              let jsonText = try? String(contentsOf: url, encoding: .utf8) else { return }
+        Task { @MainActor in
+            let result = await state.importCatalogPack(jsonText: jsonText, url: nil)
+            statusIsError = !result.ok
+            statusNote = result.message
+            if result.ok && !importedPacks.contains(url.path) {
+                importedPacks.append(url.path)
+            }
+        }
     }
 }

@@ -1,0 +1,1589 @@
+//! Durable canonical peer identity store (`~/.xdive/identities.sqlite`, WAL-mode).
+//!
+//! Single source of truth for peer call-names, cross-harness alias graphs
+//! (`t3:<tid>` <-> `agy:<cid>` <-> `claude:<sid>` <-> `codex:<tid>` <-> `session:<uuid>`),
+//! voice-sex parity, immutable user renames (`name_locked = 1`), and persisted spawned peers.
+//! Uses zero extra Cargo dependencies by linking directly against system `libsqlite3`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, CString};
+use std::fs;
+use std::os::raw::{c_char, c_int, c_void};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_IDENTITIES_DB_FILENAME: &str = "identities.sqlite";
+const ACTIVE_UNIQUENESS_WINDOW_MS: i64 = 14 * 86_400_000;
+
+// ---------------------------------------------------------------------------
+// Minimal safe C-ABI bindings to system libsqlite3
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+struct Sqlite3 {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct Sqlite3Stmt {
+    _private: [u8; 0],
+}
+
+const SQLITE_OK: c_int = 0;
+const SQLITE_ROW: c_int = 100;
+const SQLITE_DONE: c_int = 101;
+const SQLITE_NULL: c_int = 5;
+const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
+const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
+const SQLITE_OPEN_FULLMUTEX: c_int = 0x0001_0000;
+
+type SqliteDestructor = Option<unsafe extern "C" fn(*mut c_void)>;
+
+fn sqlite_transient() -> SqliteDestructor {
+    unsafe { std::mem::transmute::<isize, SqliteDestructor>(-1) }
+}
+
+#[link(name = "sqlite3")]
+extern "C" {
+    fn sqlite3_open_v2(
+        filename: *const c_char,
+        pp_db: *mut *mut Sqlite3,
+        flags: c_int,
+        z_vfs: *const c_char,
+    ) -> c_int;
+    fn sqlite3_close(db: *mut Sqlite3) -> c_int;
+    fn sqlite3_busy_timeout(db: *mut Sqlite3, ms: c_int) -> c_int;
+    fn sqlite3_errmsg(db: *mut Sqlite3) -> *const c_char;
+    fn sqlite3_free(ptr: *mut c_void);
+    fn sqlite3_exec(
+        db: *mut Sqlite3,
+        sql: *const c_char,
+        callback: Option<
+            unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int,
+        >,
+        arg: *mut c_void,
+        errmsg: *mut *mut c_char,
+    ) -> c_int;
+    fn sqlite3_prepare_v2(
+        db: *mut Sqlite3,
+        z_sql: *const c_char,
+        n_byte: c_int,
+        pp_stmt: *mut *mut Sqlite3Stmt,
+        pz_tail: *mut *const c_char,
+    ) -> c_int;
+    fn sqlite3_finalize(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_step(stmt: *mut Sqlite3Stmt) -> c_int;
+    fn sqlite3_bind_text(
+        stmt: *mut Sqlite3Stmt,
+        idx: c_int,
+        val: *const c_char,
+        n: c_int,
+        destructor: SqliteDestructor,
+    ) -> c_int;
+    fn sqlite3_bind_int64(stmt: *mut Sqlite3Stmt, idx: c_int, val: i64) -> c_int;
+    fn sqlite3_bind_null(stmt: *mut Sqlite3Stmt, idx: c_int) -> c_int;
+    fn sqlite3_column_int64(stmt: *mut Sqlite3Stmt, col: c_int) -> i64;
+    fn sqlite3_column_text(stmt: *mut Sqlite3Stmt, col: c_int) -> *const u8;
+    fn sqlite3_column_bytes(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
+    fn sqlite3_column_type(stmt: *mut Sqlite3Stmt, col: c_int) -> c_int;
+}
+
+unsafe fn c_errmsg(db: *mut Sqlite3) -> String {
+    let p = sqlite3_errmsg(db);
+    if p.is_null() {
+        "unknown sqlite error".to_string()
+    } else {
+        CStr::from_ptr(p).to_string_lossy().into_owned()
+    }
+}
+
+struct SqliteConn {
+    raw: *mut Sqlite3,
+}
+
+unsafe impl Send for SqliteConn {}
+
+impl Drop for SqliteConn {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe {
+                let _ = sqlite3_close(self.raw);
+            }
+            self.raw = ptr::null_mut();
+        }
+    }
+}
+
+impl SqliteConn {
+    fn open(path: Option<&Path>) -> Result<Self, String> {
+        let target = match path {
+            Some(p) => {
+                if let Some(parent) = p.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                p.to_string_lossy().into_owned()
+            }
+            None => ":memory:".to_string(),
+        };
+        let c_target = CString::new(target.as_bytes())
+            .map_err(|e| format!("invalid sqlite path: {e}"))?;
+        let mut raw: *mut Sqlite3 = ptr::null_mut();
+        let rc = unsafe {
+            sqlite3_open_v2(
+                c_target.as_ptr(),
+                &mut raw,
+                SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+                ptr::null(),
+            )
+        };
+        if rc != SQLITE_OK {
+            let msg = if raw.is_null() {
+                format!("sqlite3_open_v2 failed ({rc})")
+            } else {
+                let s = unsafe { c_errmsg(raw) };
+                unsafe {
+                    let _ = sqlite3_close(raw);
+                }
+                s
+            };
+            return Err(format!("open identities db '{target}': {msg}"));
+        }
+        unsafe {
+            let _ = sqlite3_busy_timeout(raw, 5_000);
+        }
+        Ok(Self { raw })
+    }
+
+    fn exec_batch(&self, sql: &str) -> Result<(), String> {
+        let c_sql = CString::new(sql.as_bytes()).map_err(|e| format!("nul in sql: {e}"))?;
+        let mut err_ptr: *mut c_char = ptr::null_mut();
+        let rc = unsafe {
+            sqlite3_exec(
+                self.raw,
+                c_sql.as_ptr(),
+                None,
+                ptr::null_mut(),
+                &mut err_ptr,
+            )
+        };
+        if rc != SQLITE_OK {
+            let msg = if !err_ptr.is_null() {
+                let s = unsafe { CStr::from_ptr(err_ptr).to_string_lossy().into_owned() };
+                unsafe { sqlite3_free(err_ptr as *mut c_void) };
+                s
+            } else {
+                unsafe { c_errmsg(self.raw) }
+            };
+            return Err(format!("sqlite exec failed ({rc}): {msg}"));
+        }
+        Ok(())
+    }
+
+    fn prepare(&self, sql: &str) -> Result<SqliteStmt<'_>, String> {
+        let bytes = sql.as_bytes();
+        let mut raw: *mut Sqlite3Stmt = ptr::null_mut();
+        let rc = unsafe {
+            sqlite3_prepare_v2(
+                self.raw,
+                bytes.as_ptr() as *const c_char,
+                bytes.len() as c_int,
+                &mut raw,
+                ptr::null_mut(),
+            )
+        };
+        if rc != SQLITE_OK || raw.is_null() {
+            return Err(format!(
+                "sqlite prepare failed ({rc}): {}",
+                unsafe { c_errmsg(self.raw) }
+            ));
+        }
+        Ok(SqliteStmt { raw, conn: self })
+    }
+
+    fn query_i64(&self, sql: &str) -> Result<i64, String> {
+        let stmt = self.prepare(sql)?;
+        match stmt.step()? {
+            true => Ok(stmt.col_i64(0)),
+            false => Ok(0),
+        }
+    }
+}
+
+struct SqliteStmt<'a> {
+    raw: *mut Sqlite3Stmt,
+    conn: &'a SqliteConn,
+}
+
+impl Drop for SqliteStmt<'_> {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe {
+                let _ = sqlite3_finalize(self.raw);
+            }
+            self.raw = ptr::null_mut();
+        }
+    }
+}
+
+impl SqliteStmt<'_> {
+    fn bind_text(&self, idx: c_int, val: &str) -> Result<(), String> {
+        let bytes = val.as_bytes();
+        let rc = unsafe {
+            sqlite3_bind_text(
+                self.raw,
+                idx,
+                bytes.as_ptr() as *const c_char,
+                bytes.len() as c_int,
+                sqlite_transient(),
+            )
+        };
+        if rc != SQLITE_OK {
+            return Err(format!(
+                "bind_text({idx}) failed ({rc}): {}",
+                unsafe { c_errmsg(self.conn.raw) }
+            ));
+        }
+        Ok(())
+    }
+
+    fn bind_opt_text(&self, idx: c_int, val: Option<&str>) -> Result<(), String> {
+        match val {
+            Some(s) if !s.trim().is_empty() => self.bind_text(idx, s.trim()),
+            _ => {
+                let rc = unsafe { sqlite3_bind_null(self.raw, idx) };
+                if rc != SQLITE_OK {
+                    return Err(format!("bind_null({idx}) failed ({rc})"));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn bind_i64(&self, idx: c_int, val: i64) -> Result<(), String> {
+        let rc = unsafe { sqlite3_bind_int64(self.raw, idx, val) };
+        if rc != SQLITE_OK {
+            return Err(format!("bind_i64({idx}) failed ({rc})"));
+        }
+        Ok(())
+    }
+
+    fn step(&self) -> Result<bool, String> {
+        let rc = unsafe { sqlite3_step(self.raw) };
+        match rc {
+            SQLITE_ROW => Ok(true),
+            SQLITE_DONE => Ok(false),
+            _ => Err(format!(
+                "sqlite step failed ({rc}): {}",
+                unsafe { c_errmsg(self.conn.raw) }
+            )),
+        }
+    }
+
+    fn col_i64(&self, col: c_int) -> i64 {
+        unsafe { sqlite3_column_int64(self.raw, col) }
+    }
+
+    fn col_text(&self, col: c_int) -> String {
+        let ptr = unsafe { sqlite3_column_text(self.raw, col) };
+        if ptr.is_null() {
+            return String::new();
+        }
+        let len = unsafe { sqlite3_column_bytes(self.raw, col) }.max(0) as usize;
+        let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+        String::from_utf8_lossy(slice).into_owned()
+    }
+
+    fn col_opt_text(&self, col: c_int) -> Option<String> {
+        if unsafe { sqlite3_column_type(self.raw, col) } == SQLITE_NULL {
+            return None;
+        }
+        let s = self.col_text(col);
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Data Models & Embedded Human-Names / Voice Parity Helpers
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerIdentity {
+    pub canonical_key: String,
+    pub call_name: String,
+    pub name_source: String,
+    pub name_locked: bool,
+    pub sex: Option<String>,
+    pub voice_id: String,
+    pub voice_locked: bool,
+    pub avatar_seed: String,
+    pub provider: Option<String>,
+    pub last_session_title: Option<String>,
+    pub ephemeral_role: Option<String>,
+    pub room_id: String,
+    pub pinned: bool,
+    pub created_at_ms: i64,
+    pub last_seen_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VoiceChoice {
+    pub id: String,
+    #[serde(default)]
+    pub sex: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct FavoriteName {
+    pub name: String,
+    #[serde(default)]
+    pub sex: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ResolveIdentityReq {
+    pub canonical_key: String,
+    pub aliases: Vec<String>,
+    pub provider: Option<String>,
+    pub explicit_name: Option<String>,
+    pub session_title: Option<String>,
+    pub favorites: Vec<FavoriteName>,
+    pub voices: Vec<VoiceChoice>,
+    pub live_keys: Vec<String>,
+    pub now_ms: Option<i64>,
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn fnv1a_64(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+pub fn avatar_seed_for(key: &str) -> String {
+    let clean = key.trim();
+    let effective = if clean.is_empty() { "xdive" } else { clean };
+    let msg = format!("seat-avatar:{effective}");
+    format!("{:016x}", fnv1a_64(msg.as_bytes()))
+}
+
+fn embedded_human_names() -> &'static Vec<FavoriteName> {
+    static POOL: OnceLock<Vec<FavoriteName>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let raw = include_str!("../../../tools/give-each-ai-a-name-and-voice/read-data/naming-styles.json");
+        let parsed: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+        parsed
+            .get("human_names")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        if let Some(s) = item.as_str() {
+                            Some(FavoriteName {
+                                name: s.to_string(),
+                                sex: None,
+                            })
+                        } else {
+                            let name = item.get("name")?.as_str()?.trim().to_string();
+                            if name.is_empty() {
+                                return None;
+                            }
+                            let sex = item
+                                .get("sex")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim().to_ascii_lowercase())
+                                .filter(|s| !s.is_empty());
+                            Some(FavoriteName { name, sex })
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+pub fn infer_sex_from_name(name: &str, favorites: &[FavoriteName]) -> Option<String> {
+    let target = name.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    for f in favorites {
+        if f.name.trim().to_ascii_lowercase() == target {
+            if let Some(ref s) = f.sex {
+                return Some(s.to_ascii_lowercase());
+            }
+        }
+    }
+    for h in embedded_human_names() {
+        if h.name.trim().to_ascii_lowercase() == target {
+            if let Some(ref s) = h.sex {
+                return Some(s.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+fn is_uuid_like(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 36 {
+        return false;
+    }
+    for (i, &ch) in b.iter().enumerate() {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            if ch != b'-' {
+                return false;
+            }
+        } else if !ch.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn extract_uuid_suffix(key: &str) -> Option<String> {
+    let base = key.trim().split('#').next().unwrap_or("");
+    if is_uuid_like(base) {
+        return Some(base.to_ascii_lowercase());
+    }
+    if let Some((_, rhs)) = base.split_once(':') {
+        if is_uuid_like(rhs) {
+            return Some(rhs.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn synthesize_phonetic_name(key: &str, taken_folded: &HashSet<String>) -> String {
+    const ONSETS: &[&str] = &[
+        "b", "d", "f", "g", "h", "k", "l", "m", "n", "p", "r", "s", "t", "v", "w", "z", "br", "cr",
+        "dr", "fl", "gr", "pr", "tr",
+    ];
+    const VOWELS: &[&str] = &["a", "e", "i", "o", "u"];
+    const MEDIALS: &[&str] = &[
+        "b", "d", "f", "g", "k", "l", "m", "n", "p", "r", "s", "t", "v", "z", "ld", "nd", "nt",
+        "rd", "st",
+    ];
+    const CODAS: &[&str] = &["", "n", "l", "r", "s", "m"];
+
+    for probe in 0..4096usize {
+        let h = fnv1a_64(format!("{key}\0{probe}").as_bytes());
+        let o1 = ONSETS[(h as usize) % ONSETS.len()];
+        let v1 = VOWELS[((h >> 8) as usize) % VOWELS.len()];
+        let m1 = MEDIALS[((h >> 16) as usize) % MEDIALS.len()];
+        let v2 = VOWELS[((h >> 24) as usize) % VOWELS.len()];
+        let c1 = CODAS[((h >> 32) as usize) % CODAS.len()];
+        let raw = format!("{o1}{v1}{m1}{v2}{c1}");
+        let mut chars = raw.chars();
+        let cand = match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => continue,
+        };
+        if !taken_folded.contains(&cand.to_ascii_lowercase()) {
+            return cand;
+        }
+    }
+    format!("Peer{}", fnv1a_64(key.as_bytes()) % 10_000)
+}
+
+pub fn pick_voice_sex_first(
+    voices: &[VoiceChoice],
+    live_counts: &HashMap<String, usize>,
+    total_counts: &HashMap<String, usize>,
+    preferred_sex: Option<&str>,
+    key: &str,
+) -> String {
+    if voices.is_empty() {
+        return String::new();
+    }
+    let n = voices.len();
+    let start_offset = (fnv1a_64(key.as_bytes()) as usize) % n;
+    let pref = preferred_sex.map(|s| s.trim().to_ascii_lowercase());
+
+    let mut best_idx = 0usize;
+    let mut best_rank: Option<(usize, usize, usize, usize)> = None;
+    for (idx, voice) in voices.iter().enumerate() {
+        let sex_mismatch = match (pref.as_deref(), voice.sex.as_deref()) {
+            (Some(ps), Some(vs)) if !ps.is_empty() && ps.eq_ignore_ascii_case(vs) => 0usize,
+            (Some(ps), _) if !ps.is_empty() => 1usize,
+            _ => 0usize,
+        };
+        let lc = *live_counts.get(&voice.id).unwrap_or(&0);
+        let tc = *total_counts.get(&voice.id).unwrap_or(&0);
+        let tie = (idx + n - start_offset) % n;
+        let rank = (sex_mismatch, lc, tc, tie);
+        if best_rank.map(|br| rank < br).unwrap_or(true) {
+            best_rank = Some(rank);
+            best_idx = idx;
+        }
+    }
+    voices[best_idx].id.clone()
+}
+
+// ---------------------------------------------------------------------------
+// IdentityStore (Single Canonical WAL-mode SQLite Store)
+// ---------------------------------------------------------------------------
+
+pub struct IdentityStore {
+    conn: Mutex<SqliteConn>,
+    db_path: Option<PathBuf>,
+}
+
+const SCHEMA_SQL: &str = r#"
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+PRAGMA foreign_keys=ON;
+
+CREATE TABLE IF NOT EXISTS peer_identities (
+    canonical_key      TEXT PRIMARY KEY,
+    call_name          TEXT NOT NULL,
+    name_source        TEXT NOT NULL,
+    name_locked        INTEGER NOT NULL DEFAULT 0,
+    sex                TEXT,
+    voice_id           TEXT NOT NULL,
+    voice_locked       INTEGER NOT NULL DEFAULT 0,
+    avatar_seed        TEXT NOT NULL,
+    provider           TEXT,
+    last_session_title TEXT,
+    ephemeral_role     TEXT,
+    room_id            TEXT NOT NULL DEFAULT 'main',
+    pinned             INTEGER NOT NULL DEFAULT 0,
+    created_at_ms      INTEGER NOT NULL,
+    last_seen_at_ms    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS peer_identity_aliases (
+    alias_key          TEXT PRIMARY KEY,
+    canonical_key      TEXT NOT NULL REFERENCES peer_identities(canonical_key) ON DELETE CASCADE,
+    alias_kind         TEXT NOT NULL,
+    created_at_ms      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spawned_peers_store (
+    peer_id            TEXT PRIMARY KEY,
+    payload_json       TEXT NOT NULL,
+    updated_at_ms      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_peer_identities_active_name
+    ON peer_identities(LOWER(call_name), last_seen_at_ms);
+CREATE INDEX IF NOT EXISTS idx_peer_aliases_canonical
+    ON peer_identity_aliases(canonical_key);
+"#;
+
+impl IdentityStore {
+    pub fn open(data_dir: &Path) -> Result<Self, String> {
+        let _ = fs::create_dir_all(data_dir);
+        let db_path = data_dir.join(DEFAULT_IDENTITIES_DB_FILENAME);
+        let conn = SqliteConn::open(Some(&db_path))?;
+        conn.exec_batch(SCHEMA_SQL)?;
+        let store = Self {
+            conn: Mutex::new(conn),
+            db_path: Some(db_path),
+        };
+        let legacy_seats = data_dir.join("seats.json");
+        if legacy_seats.is_file() {
+            let _ = store.migrate_legacy_seats_if_empty(&legacy_seats);
+        }
+        Ok(store)
+    }
+
+    pub fn open_in_memory() -> Result<Self, String> {
+        let conn = SqliteConn::open(None)?;
+        conn.exec_batch(SCHEMA_SQL)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            db_path: None,
+        })
+    }
+
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
+    }
+
+    fn migrate_legacy_seats_if_empty(&self, legacy_path: &Path) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let existing = conn.query_i64("SELECT COUNT(*) FROM peer_identities")?;
+        if existing > 0 {
+            return Ok(0);
+        }
+        let raw = fs::read_to_string(legacy_path)
+            .map_err(|e| format!("read legacy seats.json: {e}"))?;
+        let parsed: Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("parse legacy seats.json: {e}"))?;
+        let Some(obj) = parsed.as_object() else {
+            return Ok(0);
+        };
+        let now = now_epoch_ms();
+        // Stamp migrated historical seats slightly older than the 14d window unless locked,
+        // so 500+ dead legacy seats do not block user favorites while still preserving their
+        // exact mapping if any old session is resumed!
+        let legacy_seen_ms = now - ACTIVE_UNIQUENESS_WINDOW_MS - 86_400_000;
+        let mut count = 0usize;
+        let _ = conn.exec_batch("BEGIN IMMEDIATE;");
+        for (k, v) in obj {
+            let Some(m) = v.as_object() else {
+                continue;
+            };
+            let canonical_key = k.trim();
+            if canonical_key.is_empty() {
+                continue;
+            }
+            let call_name = m
+                .get("name")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Peer");
+            let voice_id = m
+                .get("voice")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim())
+                .unwrap_or("");
+            let provider = m
+                .get("provider")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            let avatar_seed = m
+                .get("avatar_seed")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| avatar_seed_for(canonical_key));
+            let name_source = m
+                .get("name_source")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("legacy_migrated");
+            let name_locked = matches!(
+                name_source,
+                "user_renamed" | "renamed" | "explicit" | "agent_claimed"
+            ) || m.get("name_locked").and_then(|x| x.as_bool()).unwrap_or(false);
+            let pinned = m.get("pinned").and_then(|x| x.as_bool()).unwrap_or(false);
+            let sex = infer_sex_from_name(call_name, &[]);
+
+            let stmt = conn.prepare(
+                "INSERT OR IGNORE INTO peer_identities \
+                 (canonical_key, call_name, name_source, name_locked, sex, voice_id, voice_locked, \
+                  avatar_seed, provider, last_session_title, ephemeral_role, room_id, pinned, \
+                  created_at_ms, last_seen_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, NULL, NULL, 'main', ?9, ?10, ?11)",
+            )?;
+            stmt.bind_text(1, canonical_key)?;
+            stmt.bind_text(2, call_name)?;
+            stmt.bind_text(3, name_source)?;
+            stmt.bind_i64(4, if name_locked { 1 } else { 0 })?;
+            stmt.bind_opt_text(5, sex.as_deref())?;
+            stmt.bind_text(6, voice_id)?;
+            stmt.bind_text(7, &avatar_seed)?;
+            stmt.bind_opt_text(8, provider)?;
+            stmt.bind_i64(9, if pinned { 1 } else { 0 })?;
+            stmt.bind_i64(10, legacy_seen_ms)?;
+            stmt.bind_i64(11, if name_locked || pinned { now } else { legacy_seen_ms })?;
+            let _ = stmt.step()?;
+
+            if let Some(uuid) = extract_uuid_suffix(canonical_key) {
+                for pfx in ["session", "agy", "t3", "claude", "codex"] {
+                    let alias = format!("{pfx}:{uuid}");
+                    if alias != canonical_key {
+                        let astmt = conn.prepare(
+                            "INSERT OR IGNORE INTO peer_identity_aliases \
+                             (alias_key, canonical_key, alias_kind, created_at_ms) \
+                             VALUES (?1, ?2, 'legacy_seat', ?3)",
+                        )?;
+                        astmt.bind_text(1, &alias)?;
+                        astmt.bind_text(2, canonical_key)?;
+                        astmt.bind_i64(3, now)?;
+                        let _ = astmt.step();
+                    }
+                }
+            }
+            count += 1;
+        }
+        let _ = conn.exec_batch("COMMIT;");
+        Ok(count)
+    }
+
+    fn read_identity_locked(conn: &SqliteConn, canonical_key: &str) -> Result<Option<PeerIdentity>, String> {
+        let stmt = conn.prepare(
+            "SELECT canonical_key, call_name, name_source, name_locked, sex, voice_id, \
+                    voice_locked, avatar_seed, provider, last_session_title, ephemeral_role, \
+                    room_id, pinned, created_at_ms, last_seen_at_ms \
+             FROM peer_identities WHERE canonical_key = ?1",
+        )?;
+        stmt.bind_text(1, canonical_key)?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        Ok(Some(PeerIdentity {
+            canonical_key: stmt.col_text(0),
+            call_name: stmt.col_text(1),
+            name_source: stmt.col_text(2),
+            name_locked: stmt.col_i64(3) != 0,
+            sex: stmt.col_opt_text(4),
+            voice_id: stmt.col_text(5),
+            voice_locked: stmt.col_i64(6) != 0,
+            avatar_seed: stmt.col_text(7),
+            provider: stmt.col_opt_text(8),
+            last_session_title: stmt.col_opt_text(9),
+            ephemeral_role: stmt.col_opt_text(10),
+            room_id: stmt.col_text(11),
+            pinned: stmt.col_i64(12) != 0,
+            created_at_ms: stmt.col_i64(13),
+            last_seen_at_ms: stmt.col_i64(14),
+        }))
+    }
+
+    fn resolve_key_locked(conn: &SqliteConn, raw_key: &str) -> Result<Option<String>, String> {
+        let base = raw_key.trim().split('#').next().unwrap_or("").trim();
+        if base.is_empty() {
+            return Ok(None);
+        }
+        // 1. Direct primary key
+        {
+            let stmt = conn.prepare("SELECT canonical_key FROM peer_identities WHERE canonical_key = ?1")?;
+            stmt.bind_text(1, base)?;
+            if stmt.step()? {
+                return Ok(Some(stmt.col_text(0)));
+            }
+        }
+        // 2. Direct alias lookup
+        {
+            let stmt = conn.prepare("SELECT canonical_key FROM peer_identity_aliases WHERE alias_key = ?1")?;
+            stmt.bind_text(1, base)?;
+            if stmt.step()? {
+                return Ok(Some(stmt.col_text(0)));
+            }
+        }
+        // 3. Cross-prefix UUID lookup
+        if let Some(uuid) = extract_uuid_suffix(base) {
+            for pfx in ["t3", "agy", "session", "claude", "codex"] {
+                let candidate = format!("{pfx}:{uuid}");
+                let stmt = conn.prepare("SELECT canonical_key FROM peer_identities WHERE canonical_key = ?1")?;
+                stmt.bind_text(1, &candidate)?;
+                if stmt.step()? {
+                    return Ok(Some(stmt.col_text(0)));
+                }
+                let astmt = conn.prepare("SELECT canonical_key FROM peer_identity_aliases WHERE alias_key = ?1")?;
+                astmt.bind_text(1, &candidate)?;
+                if astmt.step()? {
+                    return Ok(Some(astmt.col_text(0)));
+                }
+            }
+        }
+        // 4. Bare / client: normalization
+        if let Some(bare) = base.strip_prefix("client:") {
+            let stmt = conn.prepare("SELECT canonical_key FROM peer_identities WHERE canonical_key = ?1")?;
+            stmt.bind_text(1, bare)?;
+            if stmt.step()? {
+                return Ok(Some(stmt.col_text(0)));
+            }
+        } else {
+            let prefixed = format!("client:{base}");
+            let stmt = conn.prepare("SELECT canonical_key FROM peer_identities WHERE canonical_key = ?1")?;
+            stmt.bind_text(1, &prefixed)?;
+            if stmt.step()? {
+                return Ok(Some(stmt.col_text(0)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn resolve_alias(&self, key: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        Self::resolve_key_locked(&conn, key).ok().flatten()
+    }
+
+    pub fn get_identity(&self, id_or_alias: &str) -> Option<PeerIdentity> {
+        let conn = self.conn.lock().ok()?;
+        let ck = Self::resolve_key_locked(&conn, id_or_alias).ok()??;
+        Self::read_identity_locked(&conn, &ck).ok().flatten()
+    }
+
+    /// Link `alias_key` to `canonical_key`. If BOTH already exist as separate identity rows,
+    /// deterministically merges them into ONE identity (keeping any `name_locked=1` row).
+    pub fn register_alias(
+        &self,
+        canonical_key: &str,
+        alias_key: &str,
+        alias_kind: &str,
+    ) -> Result<String, String> {
+        let ck_raw = canonical_key.trim();
+        let ak_raw = alias_key.trim();
+        if ck_raw.is_empty() || ak_raw.is_empty() || ck_raw == ak_raw {
+            return Ok(ck_raw.to_string());
+        }
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let now = now_epoch_ms();
+        let resolved_a = Self::resolve_key_locked(&conn, ck_raw)?;
+        let resolved_b = Self::resolve_key_locked(&conn, ak_raw)?;
+
+        match (resolved_a, resolved_b) {
+            (Some(ka), Some(kb)) if ka == kb => Ok(ka),
+            (Some(ka), Some(kb)) => {
+                // Both exist as separate rows -> merge loser into winner!
+                let id_a = Self::read_identity_locked(&conn, &ka)?;
+                let id_b = Self::read_identity_locked(&conn, &kb)?;
+                let (winner, loser) = match (id_a, id_b) {
+                    (Some(a), Some(b)) => {
+                        if b.name_locked && !a.name_locked {
+                            (b, a)
+                        } else if a.name_locked && !b.name_locked {
+                            (a, b)
+                        } else if a.created_at_ms <= b.created_at_ms {
+                            (a, b)
+                        } else {
+                            (b, a)
+                        }
+                    }
+                    _ => return Ok(ka),
+                };
+                let _ = conn.exec_batch("BEGIN IMMEDIATE;");
+                // Re-point all aliases of loser to winner
+                {
+                    let stmt = conn.prepare(
+                        "UPDATE peer_identity_aliases SET canonical_key = ?1 WHERE canonical_key = ?2",
+                    )?;
+                    stmt.bind_text(1, &winner.canonical_key)?;
+                    stmt.bind_text(2, &loser.canonical_key)?;
+                    let _ = stmt.step()?;
+                }
+                // Preserve non-empty title/pinned/voice if winner lacked them
+                {
+                    let merged_title = winner
+                        .last_session_title
+                        .as_deref()
+                        .or(loser.last_session_title.as_deref());
+                    let merged_pinned = winner.pinned || loser.pinned;
+                    let merged_seen = winner.last_seen_at_ms.max(loser.last_seen_at_ms);
+                    let stmt = conn.prepare(
+                        "UPDATE peer_identities SET last_session_title = ?1, pinned = ?2, last_seen_at_ms = ?3 \
+                         WHERE canonical_key = ?4",
+                    )?;
+                    stmt.bind_opt_text(1, merged_title)?;
+                    stmt.bind_i64(2, if merged_pinned { 1 } else { 0 })?;
+                    stmt.bind_i64(3, merged_seen)?;
+                    stmt.bind_text(4, &winner.canonical_key)?;
+                    let _ = stmt.step()?;
+                }
+                // Delete loser row and register loser's key as alias of winner
+                {
+                    let stmt = conn.prepare("DELETE FROM peer_identities WHERE canonical_key = ?1")?;
+                    stmt.bind_text(1, &loser.canonical_key)?;
+                    let _ = stmt.step()?;
+                }
+                for key_to_alias in [loser.canonical_key.as_str(), ck_raw, ak_raw] {
+                    if key_to_alias != winner.canonical_key {
+                        let stmt = conn.prepare(
+                            "INSERT OR REPLACE INTO peer_identity_aliases \
+                             (alias_key, canonical_key, alias_kind, created_at_ms) \
+                             VALUES (?1, ?2, ?3, ?4)",
+                        )?;
+                        stmt.bind_text(1, key_to_alias)?;
+                        stmt.bind_text(2, &winner.canonical_key)?;
+                        stmt.bind_text(3, alias_kind)?;
+                        stmt.bind_i64(4, now)?;
+                        let _ = stmt.step()?;
+                    }
+                }
+                let _ = conn.exec_batch("COMMIT;");
+                Ok(winner.canonical_key)
+            }
+            (Some(ka), None) => {
+                let stmt = conn.prepare(
+                    "INSERT OR REPLACE INTO peer_identity_aliases \
+                     (alias_key, canonical_key, alias_kind, created_at_ms) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                stmt.bind_text(1, ak_raw)?;
+                stmt.bind_text(2, &ka)?;
+                stmt.bind_text(3, alias_kind)?;
+                stmt.bind_i64(4, now)?;
+                let _ = stmt.step()?;
+                Ok(ka)
+            }
+            (None, Some(kb)) => {
+                let stmt = conn.prepare(
+                    "INSERT OR REPLACE INTO peer_identity_aliases \
+                     (alias_key, canonical_key, alias_kind, created_at_ms) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                stmt.bind_text(1, ck_raw)?;
+                stmt.bind_text(2, &kb)?;
+                stmt.bind_text(3, alias_kind)?;
+                stmt.bind_i64(4, now)?;
+                let _ = stmt.step()?;
+                Ok(kb)
+            }
+            (None, None) => Ok(ck_raw.to_string()),
+        }
+    }
+
+    fn voice_usage_counts_locked(
+        conn: &SqliteConn,
+        live_keys: &[String],
+    ) -> Result<(HashMap<String, usize>, HashMap<String, usize>), String> {
+        let mut live_canonical: HashSet<String> = HashSet::new();
+        for lk in live_keys {
+            if let Some(ck) = Self::resolve_key_locked(conn, lk)? {
+                live_canonical.insert(ck);
+            }
+        }
+        let mut live_counts: HashMap<String, usize> = HashMap::new();
+        let mut total_counts: HashMap<String, usize> = HashMap::new();
+        let stmt = conn.prepare("SELECT canonical_key, voice_id FROM peer_identities")?;
+        while stmt.step()? {
+            let ck = stmt.col_text(0);
+            let vid = stmt.col_text(1);
+            if vid.is_empty() {
+                continue;
+            }
+            *total_counts.entry(vid.clone()).or_insert(0) += 1;
+            if live_canonical.contains(&ck) {
+                *live_counts.entry(vid).or_insert(0) += 1;
+            }
+        }
+        Ok((live_counts, total_counts))
+    }
+
+    pub fn resolve_or_assign(&self, req: ResolveIdentityReq) -> Result<PeerIdentity, String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let now = req.now_ms.unwrap_or_else(now_epoch_ms);
+        let primary_raw = req.canonical_key.trim().split('#').next().unwrap_or("").trim();
+        let mut search_keys: Vec<String> = Vec::new();
+        if !primary_raw.is_empty() {
+            search_keys.push(primary_raw.to_string());
+        }
+        for a in &req.aliases {
+            let clean = a.trim().split('#').next().unwrap_or("").trim();
+            if !clean.is_empty() && !search_keys.iter().any(|x| x == clean) {
+                search_keys.push(clean.to_string());
+            }
+        }
+        let canonical_target = search_keys
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("peer:{}", now));
+
+        let mut existing_key: Option<String> = None;
+        for k in &search_keys {
+            if let Some(found) = Self::resolve_key_locked(&conn, k)? {
+                existing_key = Some(found);
+                break;
+            }
+        }
+
+        if let Some(ck) = existing_key {
+            let mut ident = Self::read_identity_locked(&conn, &ck)?
+                .ok_or_else(|| format!("resolved identity missing for {ck}"))?;
+            // Register any newly discovered aliases pointing to `ck`
+            for alias in &search_keys {
+                if alias != &ck {
+                    let astmt = conn.prepare(
+                        "INSERT OR IGNORE INTO peer_identity_aliases \
+                         (alias_key, canonical_key, alias_kind, created_at_ms) \
+                         VALUES (?1, ?2, 'discovered', ?3)",
+                    )?;
+                    astmt.bind_text(1, alias)?;
+                    astmt.bind_text(2, &ck)?;
+                    astmt.bind_i64(3, now)?;
+                    let _ = astmt.step();
+                }
+            }
+            let mut changed = false;
+            if ident.last_seen_at_ms < now {
+                ident.last_seen_at_ms = now;
+                changed = true;
+            }
+            if ident.provider.is_none() {
+                if let Some(ref p) = req.provider {
+                    if !p.trim().is_empty() {
+                        ident.provider = Some(p.trim().to_string());
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(ref title) = req.session_title {
+                let t = title.trim();
+                if !t.is_empty() && ident.last_session_title.as_deref() != Some(t) {
+                    ident.last_session_title = Some(t.to_string());
+                    changed = true;
+                }
+            }
+            if !ident.name_locked {
+                if let Some(ref exp) = req.explicit_name {
+                    let e = exp.trim();
+                    if !e.is_empty() && ident.call_name != e {
+                        ident.call_name = e.to_string();
+                        ident.name_source = "agent_claimed".to_string();
+                        ident.name_locked = true;
+                        ident.sex = infer_sex_from_name(e, &req.favorites);
+                        changed = true;
+                    }
+                }
+            }
+            // Repair voice if missing or mismatched with locked sex while voice isn't user-locked
+            if !ident.voice_locked && !req.voices.is_empty() {
+                let needs_voice = ident.voice_id.trim().is_empty()
+                    || ident.sex.as_deref().map(|sex| {
+                        req.voices
+                            .iter()
+                            .find(|v| v.id == ident.voice_id)
+                            .and_then(|v| v.sex.as_deref())
+                            .map(|vs| !vs.eq_ignore_ascii_case(sex))
+                            .unwrap_or(false)
+                    }).unwrap_or(false);
+                if needs_voice {
+                    let (lc, tc) = Self::voice_usage_counts_locked(&conn, &req.live_keys)?;
+                    let picked = pick_voice_sex_first(
+                        &req.voices,
+                        &lc,
+                        &tc,
+                        ident.sex.as_deref(),
+                        &ident.canonical_key,
+                    );
+                    if !picked.is_empty() && picked != ident.voice_id {
+                        ident.voice_id = picked;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let stmt = conn.prepare(
+                    "UPDATE peer_identities \
+                     SET call_name = ?1, name_source = ?2, name_locked = ?3, sex = ?4, \
+                         voice_id = ?5, provider = ?6, last_session_title = ?7, last_seen_at_ms = ?8 \
+                     WHERE canonical_key = ?9",
+                )?;
+                stmt.bind_text(1, &ident.call_name)?;
+                stmt.bind_text(2, &ident.name_source)?;
+                stmt.bind_i64(3, if ident.name_locked { 1 } else { 0 })?;
+                stmt.bind_opt_text(4, ident.sex.as_deref())?;
+                stmt.bind_text(5, &ident.voice_id)?;
+                stmt.bind_opt_text(6, ident.provider.as_deref())?;
+                stmt.bind_opt_text(7, ident.last_session_title.as_deref())?;
+                stmt.bind_i64(8, ident.last_seen_at_ms)?;
+                stmt.bind_text(9, &ident.canonical_key)?;
+                let _ = stmt.step()?;
+            }
+            return Ok(ident);
+        }
+
+        // Brand-new identity: compute active-scoped `taken_folded` (14d active OR name_locked OR pinned)
+        let cutoff_ms = now.saturating_sub(ACTIVE_UNIQUENESS_WINDOW_MS);
+        let mut taken_folded: HashSet<String> = HashSet::new();
+        {
+            let stmt = conn.prepare(
+                "SELECT LOWER(call_name) FROM peer_identities \
+                 WHERE last_seen_at_ms >= ?1 OR name_locked = 1 OR pinned = 1",
+            )?;
+            stmt.bind_i64(1, cutoff_ms)?;
+            while stmt.step()? {
+                let nm = stmt.col_text(0);
+                if !nm.is_empty() {
+                    taken_folded.insert(nm);
+                }
+            }
+        }
+
+        // Pick call_name using human_names order: explicit -> favorites -> human_names -> phonetic
+        let (call_name, sex, name_source, name_locked) = if let Some(exp) = req
+            .explicit_name
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            (
+                exp.to_string(),
+                infer_sex_from_name(exp, &req.favorites),
+                "agent_claimed".to_string(),
+                true,
+            )
+        } else if let Some(fav) = req.favorites.iter().find(|f| {
+            let n = f.name.trim();
+            !n.is_empty() && !taken_folded.contains(&n.to_ascii_lowercase())
+        }) {
+            (
+                fav.name.trim().to_string(),
+                fav.sex
+                    .clone()
+                    .or_else(|| infer_sex_from_name(&fav.name, &req.favorites)),
+                "favorite".to_string(),
+                false,
+            )
+        } else {
+            let pool = embedded_human_names();
+            let start = if pool.is_empty() {
+                0
+            } else {
+                (fnv1a_64(format!("human-name:{canonical_target}").as_bytes()) as usize) % pool.len()
+            };
+            let mut picked_human: Option<(String, Option<String>)> = None;
+            for offset in 0..pool.len() {
+                let h = &pool[(start + offset) % pool.len()];
+                if !taken_folded.contains(&h.name.to_ascii_lowercase()) {
+                    picked_human = Some((h.name.clone(), h.sex.clone()));
+                    break;
+                }
+            }
+            if let Some((nm, sx)) = picked_human {
+                (nm, sx, "human_pool".to_string(), false)
+            } else {
+                (
+                    synthesize_phonetic_name(&canonical_target, &taken_folded),
+                    None,
+                    "phonetic".to_string(),
+                    false,
+                )
+            }
+        };
+
+        let (lc, tc) = Self::voice_usage_counts_locked(&conn, &req.live_keys)?;
+        let voice_id = pick_voice_sex_first(
+            &req.voices,
+            &lc,
+            &tc,
+            sex.as_deref(),
+            &canonical_target,
+        );
+        let avatar_seed = avatar_seed_for(&canonical_target);
+
+        let stmt = conn.prepare(
+            "INSERT INTO peer_identities \
+             (canonical_key, call_name, name_source, name_locked, sex, voice_id, voice_locked, \
+              avatar_seed, provider, last_session_title, ephemeral_role, room_id, pinned, \
+              created_at_ms, last_seen_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, NULL, 'main', 0, ?10, ?11)",
+        )?;
+        stmt.bind_text(1, &canonical_target)?;
+        stmt.bind_text(2, &call_name)?;
+        stmt.bind_text(3, &name_source)?;
+        stmt.bind_i64(4, if name_locked { 1 } else { 0 })?;
+        stmt.bind_opt_text(5, sex.as_deref())?;
+        stmt.bind_text(6, &voice_id)?;
+        stmt.bind_text(7, &avatar_seed)?;
+        stmt.bind_opt_text(8, req.provider.as_deref())?;
+        stmt.bind_opt_text(9, req.session_title.as_deref())?;
+        stmt.bind_i64(10, now)?;
+        stmt.bind_i64(11, now)?;
+        let _ = stmt.step()?;
+
+        for alias in search_keys.iter().skip(1) {
+            if alias != &canonical_target {
+                let astmt = conn.prepare(
+                    "INSERT OR IGNORE INTO peer_identity_aliases \
+                     (alias_key, canonical_key, alias_kind, created_at_ms) \
+                     VALUES (?1, ?2, 'initial', ?3)",
+                )?;
+                astmt.bind_text(1, alias)?;
+                astmt.bind_text(2, &canonical_target)?;
+                astmt.bind_i64(3, now)?;
+                let _ = astmt.step();
+            }
+        }
+
+        Ok(PeerIdentity {
+            canonical_key: canonical_target,
+            call_name,
+            name_source,
+            name_locked,
+            sex,
+            voice_id,
+            voice_locked: false,
+            avatar_seed,
+            provider: req.provider.filter(|s| !s.trim().is_empty()),
+            last_session_title: req.session_title.filter(|s| !s.trim().is_empty()),
+            ephemeral_role: None,
+            room_id: "main".to_string(),
+            pinned: false,
+            created_at_ms: now,
+            last_seen_at_ms: now,
+        })
+    }
+
+    pub fn rename_identity(
+        &self,
+        id_or_alias: &str,
+        new_name: Option<&str>,
+        new_voice: Option<&str>,
+        pinned: Option<bool>,
+        provider: Option<&str>,
+        lock_as_user: bool,
+    ) -> Result<PeerIdentity, String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let now = now_epoch_ms();
+        let clean_key = id_or_alias.trim().split('#').next().unwrap_or("").trim();
+        if clean_key.is_empty() {
+            return Err("rename_identity requires non-empty id".to_string());
+        }
+        let resolved = Self::resolve_key_locked(&conn, clean_key)?;
+        if let Some(ck) = resolved {
+            let mut ident = Self::read_identity_locked(&conn, &ck)?
+                .ok_or_else(|| format!("identity not found: {ck}"))?;
+            if let Some(nm) = new_name.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                if lock_as_user || !ident.name_locked {
+                    ident.call_name = nm.to_string();
+                    ident.name_source = if lock_as_user {
+                        "user_renamed".to_string()
+                    } else {
+                        "agent_claimed".to_string()
+                    };
+                    ident.name_locked = true;
+                    ident.sex = infer_sex_from_name(nm, &[]);
+                }
+            }
+            if let Some(v) = new_voice.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                ident.voice_id = v.to_string();
+                ident.voice_locked = true;
+            }
+            if let Some(p) = pinned {
+                ident.pinned = p;
+            }
+            if let Some(prov) = provider.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                ident.provider = Some(prov.to_string());
+            }
+            ident.last_seen_at_ms = now;
+            let stmt = conn.prepare(
+                "UPDATE peer_identities \
+                 SET call_name = ?1, name_source = ?2, name_locked = ?3, sex = ?4, \
+                     voice_id = ?5, voice_locked = ?6, pinned = ?7, provider = ?8, \
+                     last_seen_at_ms = ?9 \
+                 WHERE canonical_key = ?10",
+            )?;
+            stmt.bind_text(1, &ident.call_name)?;
+            stmt.bind_text(2, &ident.name_source)?;
+            stmt.bind_i64(3, if ident.name_locked { 1 } else { 0 })?;
+            stmt.bind_opt_text(4, ident.sex.as_deref())?;
+            stmt.bind_text(5, &ident.voice_id)?;
+            stmt.bind_i64(6, if ident.voice_locked { 1 } else { 0 })?;
+            stmt.bind_i64(7, if ident.pinned { 1 } else { 0 })?;
+            stmt.bind_opt_text(8, ident.provider.as_deref())?;
+            stmt.bind_i64(9, ident.last_seen_at_ms)?;
+            stmt.bind_text(10, &ident.canonical_key)?;
+            let _ = stmt.step()?;
+            return Ok(ident);
+        }
+
+        // Insert brand-new locked identity
+        let call_name = new_name
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Peer")
+            .to_string();
+        let voice_id = new_voice.map(|s| s.trim()).unwrap_or("").to_string();
+        let voice_locked = !voice_id.is_empty();
+        let name_source = if lock_as_user {
+            "user_renamed"
+        } else {
+            "agent_claimed"
+        };
+        let sex = infer_sex_from_name(&call_name, &[]);
+        let avatar_seed = avatar_seed_for(clean_key);
+        let is_pinned = pinned.unwrap_or(false);
+        let stmt = conn.prepare(
+            "INSERT INTO peer_identities \
+             (canonical_key, call_name, name_source, name_locked, sex, voice_id, voice_locked, \
+              avatar_seed, provider, last_session_title, ephemeral_role, room_id, pinned, \
+              created_at_ms, last_seen_at_ms) \
+             VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, NULL, NULL, 'main', ?9, ?10, ?11)",
+        )?;
+        stmt.bind_text(1, clean_key)?;
+        stmt.bind_text(2, &call_name)?;
+        stmt.bind_text(3, name_source)?;
+        stmt.bind_opt_text(4, sex.as_deref())?;
+        stmt.bind_text(5, &voice_id)?;
+        stmt.bind_i64(6, if voice_locked { 1 } else { 0 })?;
+        stmt.bind_text(7, &avatar_seed)?;
+        stmt.bind_opt_text(8, provider)?;
+        stmt.bind_i64(9, if is_pinned { 1 } else { 0 })?;
+        stmt.bind_i64(10, now)?;
+        stmt.bind_i64(11, now)?;
+        let _ = stmt.step()?;
+
+        Ok(PeerIdentity {
+            canonical_key: clean_key.to_string(),
+            call_name,
+            name_source: name_source.to_string(),
+            name_locked: true,
+            sex,
+            voice_id,
+            voice_locked,
+            avatar_seed,
+            provider: provider.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            last_session_title: None,
+            ephemeral_role: None,
+            room_id: "main".to_string(),
+            pinned: is_pinned,
+            created_at_ms: now,
+            last_seen_at_ms: now,
+        })
+    }
+
+    pub fn list_all(&self) -> Vec<PeerIdentity> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(stmt) = conn.prepare(
+            "SELECT canonical_key, call_name, name_source, name_locked, sex, voice_id, \
+                    voice_locked, avatar_seed, provider, last_session_title, ephemeral_role, \
+                    room_id, pinned, created_at_ms, last_seen_at_ms \
+             FROM peer_identities ORDER BY last_seen_at_ms DESC",
+        ) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        while let Ok(true) = stmt.step() {
+            out.push(PeerIdentity {
+                canonical_key: stmt.col_text(0),
+                call_name: stmt.col_text(1),
+                name_source: stmt.col_text(2),
+                name_locked: stmt.col_i64(3) != 0,
+                sex: stmt.col_opt_text(4),
+                voice_id: stmt.col_text(5),
+                voice_locked: stmt.col_i64(6) != 0,
+                avatar_seed: stmt.col_text(7),
+                provider: stmt.col_opt_text(8),
+                last_session_title: stmt.col_opt_text(9),
+                ephemeral_role: stmt.col_opt_text(10),
+                room_id: stmt.col_text(11),
+                pinned: stmt.col_i64(12) != 0,
+                created_at_ms: stmt.col_i64(13),
+                last_seen_at_ms: stmt.col_i64(14),
+            });
+        }
+        out
+    }
+
+    pub fn seats_map_json(&self) -> Value {
+        let mut map = serde_json::Map::new();
+        for ident in self.list_all() {
+            map.insert(
+                ident.canonical_key.clone(),
+                json!({
+                    "name": ident.call_name,
+                    "voice": ident.voice_id,
+                    "avatar_seed": ident.avatar_seed,
+                    "provider": ident.provider,
+                    "name_source": ident.name_source,
+                    "name_locked": ident.name_locked,
+                    "voice_locked": ident.voice_locked,
+                    "sex": ident.sex,
+                    "pinned": ident.pinned,
+                    "last_session_title": ident.last_session_title,
+                    "last_seen_at_ms": ident.last_seen_at_ms,
+                }),
+            );
+        }
+        Value::Object(map)
+    }
+
+    pub fn save_spawned_peer(&self, peer_id: &str, payload: &Value) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let raw = serde_json::to_string(payload).map_err(|e| format!("serialize peer: {e}"))?;
+        let stmt = conn.prepare(
+            "INSERT OR REPLACE INTO spawned_peers_store (peer_id, payload_json, updated_at_ms) \
+             VALUES (?1, ?2, ?3)",
+        )?;
+        stmt.bind_text(1, peer_id)?;
+        stmt.bind_text(2, &raw)?;
+        stmt.bind_i64(3, now_epoch_ms())?;
+        let _ = stmt.step()?;
+        Ok(())
+    }
+
+    pub fn delete_spawned_peer(&self, peer_id: &str) {
+        if let Ok(conn) = self.conn.lock() {
+            if let Ok(stmt) = conn.prepare("DELETE FROM spawned_peers_store WHERE peer_id = ?1") {
+                let _ = stmt.bind_text(1, peer_id);
+                let _ = stmt.step();
+            }
+        }
+    }
+
+    pub fn load_spawned_peers(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(stmt) = conn.prepare(
+            "SELECT payload_json FROM spawned_peers_store ORDER BY updated_at_ms ASC",
+        ) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        while let Ok(true) = stmt.step() {
+            if let Ok(v) = serde_json::from_str::<Value>(&stmt.col_text(0)) {
+                out.push(v);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_voices() -> Vec<VoiceChoice> {
+        vec![
+            VoiceChoice { id: "record:voice:kokoro-af_alloy".into(), sex: Some("female".into()) },
+            VoiceChoice { id: "record:voice:kokoro-af_bella".into(), sex: Some("female".into()) },
+            VoiceChoice { id: "record:voice:kokoro-am_liam".into(), sex: Some("male".into()) },
+        ]
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-identities-test-{tag}-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn t3_and_antigravity_aliases_merge_to_one_canonical_identity() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let agy_key = "agy:7540c7ed-33d6-49d5-afe5-806169cb5839";
+        let t3_key = "t3:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d";
+
+        let id1 = store
+            .resolve_or_assign(ResolveIdentityReq {
+                canonical_key: agy_key.into(),
+                provider: Some("antigravity".into()),
+                favorites: vec![FavoriteName { name: "Robbie".into(), sex: Some("male".into()) }],
+                voices: sample_voices(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(id1.call_name, "Robbie");
+
+        // Link T3 thread <-> Antigravity conversation
+        let winner = store.register_alias(t3_key, agy_key, "t3_agy_pair").unwrap();
+        assert_eq!(winner, agy_key);
+
+        let id2 = store
+            .resolve_or_assign(ResolveIdentityReq {
+                canonical_key: t3_key.into(),
+                provider: Some("t3-code".into()),
+                session_title: Some("neon lead for lots of stuff".into()),
+                voices: sample_voices(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(id2.canonical_key, id1.canonical_key);
+        assert_eq!(id2.call_name, "Robbie");
+        assert_eq!(id2.avatar_seed, id1.avatar_seed);
+        assert_eq!(id2.voice_id, id1.voice_id);
+        assert_eq!(id2.last_session_title.as_deref(), Some("neon lead for lots of stuff"));
+    }
+
+    #[test]
+    fn rename_locks_identity_and_survives_three_restarts_preserving_seed_and_voice() {
+        let dir = temp_dir("restart");
+        let key = "agy:cbdb54c2-1111-2222-3333-444444444444";
+        let initial = {
+            let store = IdentityStore::open(&dir).unwrap();
+            let assigned = store
+                .resolve_or_assign(ResolveIdentityReq {
+                    canonical_key: key.into(),
+                    provider: Some("antigravity".into()),
+                    favorites: vec![FavoriteName { name: "Emma".into(), sex: Some("female".into()) }],
+                    voices: sample_voices(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let renamed = store
+                .rename_identity(key, Some("Elena"), None, Some(true), None, true)
+                .unwrap();
+            assert_eq!(renamed.call_name, "Elena");
+            assert!(renamed.name_locked);
+            assert_eq!(renamed.name_source, "user_renamed");
+            assert_eq!(renamed.avatar_seed, assigned.avatar_seed);
+            assert_eq!(renamed.voice_id, assigned.voice_id);
+            renamed
+        };
+
+        for _ in 0..3 {
+            let reopened = IdentityStore::open(&dir).unwrap();
+            let got = reopened
+                .resolve_or_assign(ResolveIdentityReq {
+                    canonical_key: key.into(),
+                    explicit_name: Some("AttemptedOverwrite".into()),
+                    voices: sample_voices(),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(got.call_name, "Elena");
+            assert!(got.name_locked);
+            assert_eq!(got.avatar_seed, initial.avatar_seed);
+            assert_eq!(got.voice_id, initial.voice_id);
+            assert!(got.pinned);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn female_call_name_gets_female_voice_and_migrates_legacy_seats_without_blocking_favorites() {
+        let dir = temp_dir("migrate");
+        let seats_path = dir.join("seats.json");
+        let mut legacy = serde_json::Map::new();
+        // Occupy "Emma" in legacy seats (unlocked historical seat)
+        legacy.insert(
+            "session:00000001-1111-2222-3333-444444444444".into(),
+            json!({"name": "Emma", "voice": "record:voice:kokoro-am_liam", "provider": "antigravity"}),
+        );
+        // Occupy both female voices on other live seats
+        legacy.insert(
+            "session:00000002-1111-2222-3333-444444444444".into(),
+            json!({"name": "Lisa", "voice": "record:voice:kokoro-af_alloy"}),
+        );
+        legacy.insert(
+            "session:00000003-1111-2222-3333-444444444444".into(),
+            json!({"name": "Nora", "voice": "record:voice:kokoro-af_bella"}),
+        );
+        fs::write(&seats_path, Value::Object(legacy).to_string()).unwrap();
+
+        let store = IdentityStore::open(&dir).unwrap();
+        let live = vec![
+            "session:00000002-1111-2222-3333-444444444444".to_string(),
+            "session:00000003-1111-2222-3333-444444444444".to_string(),
+        ];
+        let assigned = store
+            .resolve_or_assign(ResolveIdentityReq {
+                canonical_key: "agy:99999999-1111-2222-3333-444444444444".into(),
+                favorites: vec![FavoriteName { name: "Emma".into(), sex: Some("female".into()) }],
+                voices: sample_voices(),
+                live_keys: live,
+                ..Default::default()
+            })
+            .unwrap();
+        // Unblocked favorite "Emma" reclaimed from stale legacy seat
+        assert_eq!(assigned.call_name, "Emma");
+        // Sex-first voice parity: MUST get a female voice, never kokoro-am_liam!
+        assert!(
+            assigned.voice_id.contains("af_"),
+            "female name Emma must get female voice, got {}",
+            assigned.voice_id
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

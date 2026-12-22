@@ -174,18 +174,48 @@ public enum ActiveActors {
         public let visible: [ActorSeen]
         public let overflowCount: Int
         public let idleZombies: [ActorSeen]
+        public let dormantDrawer: [ActorSeen]
 
-        public init(visible: [ActorSeen], overflowCount: Int, idleZombies: [ActorSeen] = []) {
+        public init(
+            visible: [ActorSeen],
+            overflowCount: Int,
+            idleZombies: [ActorSeen] = [],
+            dormantDrawer: [ActorSeen] = []
+        ) {
             self.visible = visible
             self.overflowCount = overflowCount
             self.idleZombies = idleZombies
+            self.dormantDrawer = dormantDrawer
         }
     }
 
+    private static func normalizedLifecycle(_ actor: ActorSeen) -> String? {
+        guard let raw = actor.lifecycle?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    /// True when an actor is in the recent-dormant tier (`lifecycle == "dormant"`),
+    /// folded cleanly into `Strip.dormantDrawer` instead of cluttering the live room or vanishing.
+    public static func isDormant(_ actor: ActorSeen, connectedNames: Set<String> = []) -> Bool {
+        if actor.speaking { return false }
+        return normalizedLifecycle(actor) == "dormant"
+    }
+
+    /// True when an actor is archived (`lifecycle == "archived"`).
+    public static func isArchived(_ actor: ActorSeen) -> Bool {
+        if actor.speaking { return false }
+        return normalizedLifecycle(actor) == "archived"
+    }
+
     /// True when an actor is marked as an idle background zombie terminal/process
-    /// and is neither speaking nor actively connected on the live call.
+    /// and is neither speaking, actively connected, nor explicitly classified `active` / `idle_ready` / `dormant`.
     public static func isIdleZombie(_ actor: ActorSeen, connectedNames: Set<String> = []) -> Bool {
         if actor.speaking { return false }
+        if let lifecycle = normalizedLifecycle(actor),
+           lifecycle == "active" || lifecycle == "idle_ready" || lifecycle == "dormant" {
+            return false
+        }
         if isOnCall(actor, connectedNames: connectedNames) { return false }
         return actor.is_idle_zombie == true
     }
@@ -206,6 +236,10 @@ public enum ActiveActors {
     /// (not speaking, not on the call, no voice seat, not currently connected to the brain).
     public static func isHistoricalTranscript(_ actor: ActorSeen, connectedNames: Set<String>) -> Bool {
         if actor.speaking { return false }
+        if let lifecycle = normalizedLifecycle(actor),
+           lifecycle == "active" || lifecycle == "idle_ready" || lifecycle == "dormant" {
+            return false
+        }
         if actor.on_call == true { return false }
         if let voice = actor.voice, !voice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
         if connectedNames.contains(actor.name) { return false }
@@ -382,9 +416,10 @@ public enum ActiveActors {
         return nil
     }
 
-    /// Returns live active actors: speaking first, then agents ON the call,
-    /// then active disk work, deduplicated ONLY by `actor.id` (never by bare provider name)
-    /// so every spawned subagent and distinct live session stays visible in the horizontal scroll strip.
+    /// Returns live active & `idle_ready` actors: speaking first, then active/on-call agents,
+    /// then `idle_ready` / active disk work, deduplicated ONLY by `actor.id` (never by bare provider name)
+    /// so every spawned subagent and distinct live session stays visible. Peers with `lifecycle == "dormant"`
+    /// are folded into `Strip.dormantDrawer` instead of disappearing or cluttering the live room.
     public static func strip(
         from actors: [ActorSeen],
         connectedNames: Set<String> = [],
@@ -392,16 +427,32 @@ public enum ActiveActors {
         includeIdleZombies: Bool = false
     ) -> Strip {
         let nonHistorical = actors.filter {
-            !isHistoricalTranscript($0, connectedNames: connectedNames)
+            !isArchived($0)
+                && !isHistoricalTranscript($0, connectedNames: connectedNames)
                 && !isUnnamedInternalTransportActor($0, connectedNames: connectedNames)
         }
-        let zombies = nonHistorical.filter { isIdleZombie($0, connectedNames: connectedNames) }
+        var dormantSeen = Set<String>()
+        var dormant: [ActorSeen] = []
+        var nonDormant: [ActorSeen] = []
+        for actor in nonHistorical {
+            if isDormant(actor, connectedNames: connectedNames) {
+                if dormantSeen.insert(actor.id).inserted {
+                    dormant.append(actor)
+                }
+            } else {
+                nonDormant.append(actor)
+            }
+        }
+
+        let zombies = nonDormant.filter { isIdleZombie($0, connectedNames: connectedNames) }
         let live = includeIdleZombies
-            ? nonHistorical
-            : nonHistorical.filter { !isIdleZombie($0, connectedNames: connectedNames) }
-        guard !live.isEmpty else { return Strip(visible: [], overflowCount: 0, idleZombies: zombies) }
+            ? nonDormant
+            : nonDormant.filter { !isIdleZombie($0, connectedNames: connectedNames) }
+        guard !live.isEmpty else {
+            return Strip(visible: [], overflowCount: 0, idleZombies: zombies, dormantDrawer: dormant)
+        }
         if let limit, limit <= 0 {
-            return Strip(visible: [], overflowCount: 0, idleZombies: zombies)
+            return Strip(visible: [], overflowCount: 0, idleZombies: zombies, dormantDrawer: dormant)
         }
 
         let ranked = live.enumerated().sorted { lhs, rhs in
@@ -416,16 +467,25 @@ public enum ActiveActors {
             guard seenIDs.insert(actor.id).inserted else { continue }
             unique.append(actor)
         }
+        let filteredDormant = dormant.filter { !seenIDs.contains($0.id) }
 
         if let limit {
             let capped = Array(unique.prefix(limit))
-            return Strip(visible: capped, overflowCount: max(0, unique.count - capped.count), idleZombies: zombies)
+            return Strip(
+                visible: capped,
+                overflowCount: max(0, unique.count - capped.count),
+                idleZombies: zombies,
+                dormantDrawer: filteredDormant
+            )
         }
-        return Strip(visible: unique, overflowCount: 0, idleZombies: zombies)
+        return Strip(visible: unique, overflowCount: 0, idleZombies: zombies, dormantDrawer: filteredDormant)
     }
 
     private static func priority(_ actor: ActorSeen, connectedNames: Set<String>) -> Int {
         if actor.speaking { return 0 }
+        let lifecycle = normalizedLifecycle(actor)
+        if lifecycle == "active" { return 1 }
+        if lifecycle == "idle_ready" { return 2 }
         if isOnCall(actor, connectedNames: connectedNames) { return 1 }
         if let work = actor.working_on, !work.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return 2 }
         return 3
@@ -454,10 +514,14 @@ public struct AgentOpenInPopover: View {
     public var showArrow: Bool
     public var arrowEdge: Edge
     public var arrowOffsetX: CGFloat?
+    public var onToggleFavorite: ((String) -> Void)?
+    public var onReorder: (([String]) -> Void)?
+    public var onChatHere: (() -> Void)?
     public let onSelect: (InstalledHarnessItem) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
+    @ViewState private var chatHereHovered: Bool = false
 
     public init(
         actorName: String,
@@ -467,6 +531,9 @@ public struct AgentOpenInPopover: View {
         showArrow: Bool = false,
         arrowEdge: Edge = .top,
         arrowOffsetX: CGFloat? = nil,
+        onToggleFavorite: ((String) -> Void)? = nil,
+        onReorder: (([String]) -> Void)? = nil,
+        onChatHere: (() -> Void)? = nil,
         onSelect: @escaping (InstalledHarnessItem) -> Void
     ) {
         self.actorName = actorName
@@ -476,7 +543,60 @@ public struct AgentOpenInPopover: View {
         self.showArrow = showArrow
         self.arrowEdge = arrowEdge
         self.arrowOffsetX = arrowOffsetX
+        self.onToggleFavorite = onToggleFavorite
+        self.onReorder = onReorder
+        self.onChatHere = onChatHere
         self.onSelect = onSelect
+    }
+
+    /// Clean single-word precision badge derived from DATA `openPrecision` (with fallback to host/CLI).
+    public static func precisionBadge(for item: InstalledHarnessItem) -> (label: String, highlighted: Bool)? {
+        if let raw = item.openPrecision?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !raw.isEmpty {
+            switch raw {
+            case "exact_thread", "thread":
+                return ("Thread", item.is_host)
+            case "workspace_window", "workspace_app", "workspace", "folder":
+                return ("Folder", item.is_host)
+            case "terminal_resume", "terminal", "cli":
+                return ("CLI", item.is_host)
+            case "app_clipboard_fallback", "app":
+                return ("App", item.is_host)
+            default:
+                return (raw.capitalized, item.is_host)
+            }
+        }
+        if item.is_host {
+            return ("Live", true)
+        }
+        if item.launch_kind == "terminal" {
+            return ("CLI", false)
+        }
+        return nil
+    }
+
+    /// Pure reorder helper moving `movingID` to `destinationID`'s slot inside `currentIDs`.
+    public static func reorderedIDs(from currentIDs: [String], movingID: String, to destinationID: String) -> [String]? {
+        guard movingID != destinationID,
+              let fromIndex = currentIDs.firstIndex(of: movingID),
+              let toIndex = currentIDs.firstIndex(of: destinationID) else {
+            return nil
+        }
+        var next = currentIDs
+        let moved = next.remove(at: fromIndex)
+        next.insert(moved, at: toIndex)
+        return next
+    }
+
+    /// Pure step-reorder helper shifting `id` by `delta` (`-1` up, `+1` down).
+    public static func movedIDs(from currentIDs: [String], id: String, delta: Int) -> [String]? {
+        guard let idx = currentIDs.firstIndex(of: id) else { return nil }
+        let target = idx + delta
+        guard currentIDs.indices.contains(target), target != idx else { return nil }
+        var next = currentIDs
+        let moved = next.remove(at: idx)
+        next.insert(moved, at: target)
+        return next
     }
 
     /// Unified seamless fill shared by both the rounded-tip triangle nub and popover body.
@@ -486,10 +606,43 @@ public struct AgentOpenInPopover: View {
 
     @ViewBuilder
     private var harnessList: some View {
+        let currentIDs = harnesses.map(\.id)
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(harnesses) { item in
-                HarnessPickerRow(item: item) {
-                    onSelect(item)
+            ForEach(Array(harnesses.enumerated()), id: \.element.id) { index, item in
+                let row = HarnessPickerRow(
+                    item: item,
+                    canMoveUp: onReorder != nil && index > 0,
+                    canMoveDown: onReorder != nil && index + 1 < harnesses.count,
+                    onToggleFavorite: onToggleFavorite.map { cb in { cb(item.id) } },
+                    onMoveUp: onReorder.map { cb in
+                        {
+                            if let next = Self.movedIDs(from: currentIDs, id: item.id, delta: -1) {
+                                cb(next)
+                            }
+                        }
+                    },
+                    onMoveDown: onReorder.map { cb in
+                        {
+                            if let next = Self.movedIDs(from: currentIDs, id: item.id, delta: 1) {
+                                cb(next)
+                            }
+                        }
+                    },
+                    action: { onSelect(item) }
+                )
+                if let onReorder, !(staticRender || avatarStatic) {
+                    row
+                        .draggable(item.id)
+                        .dropDestination(for: String.self) { dropped, _ in
+                            guard let draggedID = dropped.first,
+                                  let next = Self.reorderedIDs(from: currentIDs, movingID: draggedID, to: item.id) else {
+                                return false
+                            }
+                            onReorder(next)
+                            return true
+                        }
+                } else {
+                    row
                 }
             }
         }
@@ -508,11 +661,35 @@ public struct AgentOpenInPopover: View {
         )
 
         VStack(alignment: .leading, spacing: 6) {
-            Text("Open \(ActiveActors.shortName(for: actorName)) in")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.Palette.ink2)
-                .padding(.horizontal, 8)
-                .padding(.top, 2)
+            HStack(spacing: 6) {
+                Text("Open \(ActiveActors.shortName(for: actorName)) in")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.ink2)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let onChatHere {
+                    Button(action: onChatHere) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "bubble.left")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("Chat here")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundStyle(Theme.Palette.ink2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(chatHereHovered ? Theme.Palette.glassHover : Theme.Palette.glassWell)
+                        )
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .onHover { chatHereHovered = $0 }
+                    .accessibilityLabel("Chat here with \(ActiveActors.shortName(for: actorName))")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 2)
 
             if loading && harnesses.isEmpty {
                 HStack(spacing: 6) {
@@ -1076,47 +1253,98 @@ private extension View {
 
 private struct HarnessPickerRow: View {
     let item: InstalledHarnessItem
+    var canMoveUp: Bool = false
+    var canMoveDown: Bool = false
+    var onToggleFavorite: (() -> Void)? = nil
+    var onMoveUp: (() -> Void)? = nil
+    var onMoveDown: (() -> Void)? = nil
     let action: () -> Void
     @ViewState private var hovered = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                ProviderLogoView(provider: item.provider, size: 15)
-                    .frame(width: 16, height: 16)
-                Text(item.name)
-                    .font(.system(size: 12, weight: item.is_host ? .semibold : .medium))
-                    .foregroundStyle(Theme.Palette.ink)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                if item.is_host {
-                    Text("Live")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Theme.Palette.landed)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Theme.Palette.landedSoft)
-                        )
-                } else if item.launch_kind == "terminal" {
-                    Text("CLI")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(Theme.Palette.ink3)
+        let badge = AgentOpenInPopover.precisionBadge(for: item)
+        HStack(spacing: 4) {
+            Button(action: action) {
+                HStack(spacing: 8) {
+                    ProviderLogoView(provider: item.provider, size: 15)
+                        .frame(width: 16, height: 16)
+                    Text(item.name)
+                        .font(.system(size: 12, weight: item.is_host ? .semibold : .medium))
+                        .foregroundStyle(Theme.Palette.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let badge {
+                        if badge.highlighted {
+                            Text(badge.label)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Theme.Palette.landed)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Theme.Palette.landedSoft)
+                                )
+                        } else {
+                            Text(badge.label)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(Theme.Palette.ink3)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(TactilePressStyle())
+            .accessibilityLabel("Open in \(item.name)")
+
+            if hovered && (canMoveUp || canMoveDown) {
+                HStack(spacing: 1) {
+                    if canMoveUp, let onMoveUp {
+                        Button(action: onMoveUp) {
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(Theme.Palette.ink3)
+                                .frame(width: 15, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .accessibilityLabel("Move \(item.name) up")
+                    }
+                    if canMoveDown, let onMoveDown {
+                        Button(action: onMoveDown) {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(Theme.Palette.ink3)
+                                .frame(width: 15, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .accessibilityLabel("Move \(item.name) down")
+                    }
                 }
             }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                    .fill(hovered ? Theme.Palette.glassHover : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+
+            if let onToggleFavorite, item.isFavorite || hovered {
+                Button(action: onToggleFavorite) {
+                    Image(systemName: item.isFavorite ? "star.fill" : "star")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(item.isFavorite ? Theme.Palette.hold : Theme.Palette.ink3)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(TactilePressStyle(isIcon: true))
+                .accessibilityLabel(item.isFavorite ? "Unfavorite \(item.name)" : "Favorite \(item.name)")
+            }
         }
-        .buttonStyle(TactilePressStyle())
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                .fill(hovered ? Theme.Palette.glassHover : Color.clear)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
         .onHover { hovered = $0 }
-        .accessibilityLabel("Open in \(item.name)")
     }
 }
 

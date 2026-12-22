@@ -7,8 +7,22 @@ public enum ScreenLookResizeEdge: Equatable, Sendable {
     public var affectsHeight: Bool { self == .bottom || self == .bottomLeft || self == .bottomRight }
 }
 
+/// Pure result returned by `ScreenLookDockMath.topPinnedFrame(...)`.
+/// Guarantees `frame.maxY <= visibleFrame.maxY` and `frame.minY >= visibleFrame.minY + edgeMargin`.
+public struct TopPinnedFrameResult: Equatable, Sendable {
+    public let frame: CGRect
+    public let arrowOffsetX: CGFloat?
+    public let clampedHeight: CGFloat
+
+    public init(frame: CGRect, arrowOffsetX: CGFloat?, clampedHeight: CGFloat) {
+        self.frame = frame
+        self.arrowOffsetX = arrowOffsetX
+        self.clampedHeight = clampedHeight
+    }
+}
+
 /// Pure, unit-tested geometry math for menu-bar popover docking, tear-off undock (`22pt`),
-/// snap-to-redock (`42pt` radius / top band), and screen clamping.
+/// snap-to-redock (`42pt` radius / top band), top-pinned resizing, and screen clamping.
 public enum ScreenLookDockMath {
     public static let tearOffThreshold: CGFloat = 22
     public static let redockSnapRadius: CGFloat = 42
@@ -48,6 +62,56 @@ public enum ScreenLookDockMath {
         )
     }
 
+    /// Single mathematical source of truth for BOTH docked and floating popover frames.
+    /// Invariants:
+    /// - `frame.maxY <= visibleFrame.maxY` ALWAYS
+    /// - When docked (`!isFloating`, `buttonFrame != nil`), `frame.maxY == min(buttonFrame.minY, visibleFrame.maxY).rounded(.down)`
+    /// - `frame.minY >= visibleFrame.minY + edgeMargin` ALWAYS (assuming `visibleFrame.height >= edgeMargin + 1`)
+    public static func topPinnedFrame(
+        currentFrame: CGRect,
+        targetBubbleSize: CGSize,
+        buttonFrame: CGRect?,
+        visibleFrame: CGRect,
+        isFloating: Bool,
+        minSize: CGSize = CGSize(width: 316, height: 260),
+        maxWidth: CGFloat = 640,
+        edgeMargin: CGFloat = 8
+    ) -> TopPinnedFrameResult {
+        let maxW = min(maxWidth, max(minSize.width, (visibleFrame.width - edgeMargin * 2).rounded(.down)))
+        let w = min(max(minSize.width, ceil(targetBubbleSize.width)), maxW).rounded(.down)
+
+        let minAllowedY = (visibleFrame.minY + edgeMargin).rounded(.up)
+        let maxAllowedTopY = visibleFrame.maxY.rounded(.down)
+
+        var anchorTopY: CGFloat = {
+            if !isFloating, let btn = buttonFrame {
+                return min(btn.minY, visibleFrame.maxY).rounded(.down)
+            }
+            return min(currentFrame.maxY, visibleFrame.maxY).rounded(.down)
+        }()
+
+        let effectiveMinH = ceil(minSize.height)
+        if isFloating && (anchorTopY - effectiveMinH) < minAllowedY {
+            anchorTopY = min(maxAllowedTopY, minAllowedY + effectiveMinH)
+        }
+
+        let availableHeight = max(1, (anchorTopY - minAllowedY).rounded(.down))
+        let clampedMinH = min(effectiveMinH, availableHeight)
+        let h = min(max(clampedMinH, ceil(targetBubbleSize.height)), availableHeight).rounded(.down)
+        let originY = anchorTopY - h
+
+        let minX = (visibleFrame.minX + edgeMargin).rounded(.up)
+        let maxX = max(minX, (visibleFrame.maxX - edgeMargin - w).rounded(.down))
+        let desiredX: CGFloat = (!isFloating && buttonFrame != nil)
+            ? (buttonFrame!.midX - w / 2).rounded()
+            : currentFrame.minX.rounded()
+        let originX = min(max(desiredX, minX), maxX).rounded()
+
+        let frame = CGRect(x: originX, y: originY, width: w, height: h)
+        let arrowX = (!isFloating && buttonFrame != nil) ? (buttonFrame!.midX - frame.minX) : nil
+        return TopPinnedFrameResult(frame: frame, arrowOffsetX: arrowX, clampedHeight: h)
+    }
+
     public static func computeDockedFrame(
         size: CGSize,
         buttonFrame: CGRect,
@@ -55,17 +119,96 @@ public enum ScreenLookDockMath {
         minSize: CGSize = CGSize(width: 316, height: 260),
         maxWidth: CGFloat = 640
     ) -> (frame: CGRect, arrowOffsetX: CGFloat) {
-        let w = min(max(minSize.width, size.width), min(maxWidth, visibleFrame.width - 16))
-        let h = min(max(minSize.height, size.height), visibleFrame.height - 16)
-        let desiredX = buttonFrame.midX - w / 2
-        let minX = visibleFrame.minX + 8
-        let maxX = max(minX, visibleFrame.maxX - 8 - w)
-        let clampedX = min(max(desiredX, minX), maxX).rounded()
-        let topY = min(buttonFrame.minY, visibleFrame.maxY)
-        let clampedY = max(visibleFrame.minY + 8, topY - h).rounded()
-        let frame = CGRect(x: clampedX, y: clampedY, width: w.rounded(), height: h.rounded())
-        let arrowX = buttonFrame.midX - frame.minX
-        return (frame, arrowX)
+        let result = topPinnedFrame(
+            currentFrame: .zero,
+            targetBubbleSize: size,
+            buttonFrame: buttonFrame,
+            visibleFrame: visibleFrame,
+            isFloating: false,
+            minSize: minSize,
+            maxWidth: maxWidth,
+            edgeMargin: 8
+        )
+        return (result.frame, result.arrowOffsetX ?? (buttonFrame.midX - result.frame.minX))
+    }
+}
+
+/// Top-pinned `KeyablePanel` subclass that overrides ALL FIVE AppKit frame entry points so macOS
+/// Auto Layout, Space switches, screen wakes, and SwiftUI layout passes can NEVER drift `maxY`
+/// upward or grow/shrink from the bottom-left origin.
+open class ScreenLookTopPinnedPanel: KeyablePanel {
+    /// Optional single-writer frame adjuster (e.g. delegating to `ScreenLookDockMath.topPinnedFrame`)
+    /// invoked on every AppKit frame mutation when `!isUserDraggingWindow`.
+    public var topPinnedFrameAdjuster: ((NSRect) -> NSRect)?
+
+    /// Set to `true` while the user is actively dragging the floating window so drag origin changes
+    /// are not snapped back by `topPinnedFrameAdjuster`.
+    public var isUserDraggingWindow: Bool = false
+
+    private var isApplyingTopPinnedAdjustment: Bool = false
+
+    open override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        if !isApplyingTopPinnedAdjustment, !isUserDraggingWindow,
+           let adjuster = topPinnedFrameAdjuster {
+            return adjuster(frameRect)
+        }
+        var constrained = super.constrainFrameRect(frameRect, to: screen)
+        if !isUserDraggingWindow,
+           let visible = (screen ?? self.screen ?? NSScreen.main)?.visibleFrame,
+           constrained.maxY > visible.maxY {
+            constrained.origin.y = (visible.maxY - constrained.height).rounded(.down)
+        }
+        return constrained
+    }
+
+    open override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        if !isApplyingTopPinnedAdjustment, !isUserDraggingWindow,
+           let adjuster = topPinnedFrameAdjuster {
+            let adjusted = adjuster(frameRect)
+            isApplyingTopPinnedAdjustment = true
+            defer { isApplyingTopPinnedAdjustment = false }
+            super.setFrame(adjusted, display: flag)
+            return
+        }
+        super.setFrame(frameRect, display: flag)
+    }
+
+    open override func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool) {
+        if !isApplyingTopPinnedAdjustment, !isUserDraggingWindow,
+           let adjuster = topPinnedFrameAdjuster {
+            let adjusted = adjuster(frameRect)
+            isApplyingTopPinnedAdjustment = true
+            defer { isApplyingTopPinnedAdjustment = false }
+            super.setFrame(adjusted, display: displayFlag, animate: animateFlag)
+            return
+        }
+        super.setFrame(frameRect, display: displayFlag, animate: animateFlag)
+    }
+
+    open override func setContentSize(_ size: NSSize) {
+        if !isApplyingTopPinnedAdjustment, !isUserDraggingWindow {
+            let newOriginY = frame.maxY - size.height
+            let proposed = NSRect(x: frame.minX, y: newOriginY, width: size.width, height: size.height)
+            let adjusted = topPinnedFrameAdjuster?(proposed) ?? proposed
+            isApplyingTopPinnedAdjustment = true
+            defer { isApplyingTopPinnedAdjustment = false }
+            super.setFrame(adjusted, display: true)
+            return
+        }
+        super.setContentSize(size)
+    }
+
+    open override func setFrameOrigin(_ point: NSPoint) {
+        if !isApplyingTopPinnedAdjustment, !isUserDraggingWindow,
+           let adjuster = topPinnedFrameAdjuster {
+            let proposed = NSRect(origin: point, size: frame.size)
+            let adjusted = adjuster(proposed)
+            isApplyingTopPinnedAdjustment = true
+            defer { isApplyingTopPinnedAdjustment = false }
+            super.setFrame(adjusted, display: true)
+            return
+        }
+        super.setFrameOrigin(point)
     }
 }
 

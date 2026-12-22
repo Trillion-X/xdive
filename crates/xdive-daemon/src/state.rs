@@ -23,9 +23,54 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const DAEMON_NAME: &str = "xdive-daemon";
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEFAULT_LISTENER_TTL_S: f64 = 30.0;
+pub const DEFAULT_LISTENER_TTL_S: f64 = 600.0;
 pub const DEFAULT_ACTIVE_LAYER: &str = "/workspace/default";
 pub const DESK_EVENTS_MAX: usize = 256;
+
+const FORBIDDEN_SECRET_KEYS: &[&str] = &[
+    "api_key",
+    "apikey",
+    "secret",
+    "secret_key",
+    "client_secret",
+    "access_token",
+    "refresh_token",
+    "password",
+    "private_key",
+    "bearer_token",
+    "__proto__",
+    "constructor",
+    "prototype",
+    "eval",
+    "exec",
+    "shell",
+];
+
+fn contains_forbidden_secret_key(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let kl = k.trim().to_ascii_lowercase();
+                if FORBIDDEN_SECRET_KEYS.contains(&kl.as_str()) {
+                    return Some(k.clone());
+                }
+                if let Some(bad) = contains_forbidden_secret_key(v) {
+                    return Some(bad);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(bad) = contains_forbidden_secret_key(item) {
+                    return Some(bad);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
 
 const MAX_NAME_CHARS: usize = 64;
 
@@ -1453,31 +1498,59 @@ impl Listener {
     fn to_actor_row(&self, held: bool, now_s: f64) -> Value {
         let on_call = self.present > 0 || held || self.waiting > 0;
         let idle_s = (now_s - self.active_s).max(0.0);
+        let session_id = self
+            .where_map
+            .get("CLAUDE_CODE_SESSION_ID")
+            .or_else(|| self.where_map.get("CODEX_SESSION_ID"))
+            .or_else(|| self.where_map.get("AGY_CONVERSATION_ID"))
+            .or_else(|| self.where_map.get("T3CODE_THREAD_ID"))
+            .cloned();
+        let cwd = self.where_map.get("cwd").cloned();
+        let provider = self
+            .provider
+            .as_deref()
+            .or(self.kind.as_deref())
+            .unwrap_or("mcp");
+        let lifecycle = if on_call && idle_s <= 180.0 {
+            "active"
+        } else if on_call || idle_s <= 1800.0 {
+            "idle_ready"
+        } else if idle_s <= 14400.0 {
+            "dormant"
+        } else {
+            "archived"
+        };
         json!({
             "id": self.client,
             "client": self.client,
+            "canonical_key": self.client,
             "name": self.effective_name(),
             "chosen": self.chosen,
             "given": self.given,
             "kind": self.kind,
-            "provider": self.provider.as_deref().or(self.kind.as_deref()).unwrap_or("mcp"),
+            "provider": provider,
+            "harness_id": self.kind.as_deref().unwrap_or(provider),
             "harness_kind": "turn",
             "adapter_id": Value::Null,
             "model": Value::Null,
             "room_id": "main",
             "ephemeral_role": Value::Null,
-            "modalities": [],
+            "modalities": ["text"],
             "operated_targets": [],
             "budget_cap": Value::Null,
-            "capabilities": [],
+            "capabilities": ["mailbox", "mcp_attach"],
             "ephemeral": self.ephemeral,
             "working_on": self.working_on,
             "speaking": false,
             "present": self.present,
             "held": held,
-            "on_call": on_call,
-            "status": if on_call { "connected" } else { "recent" },
+            "on_call": on_call || lifecycle == "idle_ready",
+            "has_stream_slot": false,
+            "status": if on_call { "connected" } else { "idle" },
+            "lifecycle": lifecycle,
             "idle_s": (idle_s * 1000.0).round() / 1000.0,
+            "session_id": session_id,
+            "cwd": cwd,
             "where": self.where_map,
         })
     }
@@ -1857,6 +1930,8 @@ pub struct DeskEvent {
     pub id: String,
     pub seq: u64,
     pub ts_iso: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
     pub actor_id: String,
     pub actor_name: String,
     pub mine: bool,
@@ -1907,6 +1982,10 @@ pub struct SpawnedPeer {
     pub budget_cap: Option<Value>,
     pub capabilities: Vec<String>,
     pub workdir: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub context_profile: Option<crate::context_pointer::ContextProfile>,
     pub status: String,
     pub created_at_ms: i64,
 }
@@ -1926,16 +2005,26 @@ impl SpawnedPeer {
             "operated_targets": self.operated_targets,
             "budget_cap": self.budget_cap,
             "capabilities": self.capabilities,
+            "workdir": self.workdir,
+            "cwd": self.workdir,
+            "session_id": self.session_id,
+            "context_profile": self.context_profile,
             "status": self.status,
         })
     }
 
     pub fn to_actor_row(&self, has_stream_slot: bool) -> Value {
+        let harness_id = self
+            .adapter_id
+            .as_deref()
+            .unwrap_or(self.provider.as_str());
         json!({
             "id": self.id,
             "client": self.id,
+            "canonical_key": self.id,
             "name": self.name,
             "provider": self.provider,
+            "harness_id": harness_id,
             "harness_kind": self.harness_kind,
             "adapter_id": self.adapter_id,
             "model": self.model,
@@ -1947,7 +2036,12 @@ impl SpawnedPeer {
             "operated_targets": self.operated_targets,
             "budget_cap": self.budget_cap,
             "capabilities": self.capabilities,
+            "cwd": self.workdir,
+            "workdir": self.workdir,
+            "session_id": self.session_id,
             "status": self.status,
+            "lifecycle": "active",
+            "idle_s": 0.0,
             "speaking": false,
             "on_call": true,
             "ephemeral": self.ephemeral_role.is_some(),
@@ -1997,6 +2091,8 @@ pub struct DaemonState {
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
     memory_store: Arc<crate::memory_store::MemoryStore>,
+    identities: Arc<crate::identities::IdentityStore>,
+    title_resolver: Arc<crate::title_resolver::TitleResolver>,
     computer_rpc: Arc<crate::computer_rpc::ComputerRpcHub>,
     surfaces_party: Arc<crate::surfaces_party::SurfacesPartyStore>,
     sound_gestures: Arc<crate::sound_gestures::SoundGestureManager>,
@@ -2101,6 +2197,23 @@ impl DaemonState {
                     .expect("in-memory sqlite fts5 must open")
             }),
         );
+        let identities = Arc::new(
+            crate::identities::IdentityStore::open(&resolved_data_dir).unwrap_or_else(|err| {
+                eprintln!("xdive-daemon: identities.sqlite open failed ({err}); falling back to in-memory");
+                crate::identities::IdentityStore::open_in_memory()
+                    .expect("in-memory identities sqlite must open")
+            }),
+        );
+        let home_dir_for_titles = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let title_resolver = Arc::new(crate::title_resolver::TitleResolver::new(home_dir_for_titles));
+        let mut init_spawned_peers: BTreeMap<String, SpawnedPeer> = BTreeMap::new();
+        for raw_peer in identities.load_spawned_peers() {
+            if let Ok(sp) = serde_json::from_value::<SpawnedPeer>(raw_peer) {
+                init_spawned_peers.insert(sp.id.clone(), sp);
+            }
+        }
         let state = Self {
             instance_id,
             started_at: Instant::now(),
@@ -2109,7 +2222,7 @@ impl DaemonState {
             engines,
             inner: RwLock::new(InnerState {
                 listeners: BTreeMap::new(),
-                spawned_peers: BTreeMap::new(),
+                spawned_peers: init_spawned_peers,
                 actor_roles: BTreeMap::new(),
                 kicked_actors: init_kicked_actors,
                 active_presents: Vec::new(),
@@ -2153,6 +2266,8 @@ impl DaemonState {
                 resolved_data_dir.join("voice-config.json"),
             )),
             memory_store,
+            identities,
+            title_resolver,
             computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
             surfaces_party,
             sound_gestures,
@@ -3107,27 +3222,22 @@ impl DaemonState {
                 }
             }
             providers.insert(prov);
-            let is_on_call = row.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false);
-            let is_speaking = row.get("speaking").and_then(|v| v.as_bool()).unwrap_or(false);
-            let is_idle_status = row
-                .get("status")
+            let lifecycle = row
+                .get("lifecycle")
                 .and_then(|v| v.as_str())
-                .map(|s| s.eq_ignore_ascii_case("idle"))
-                .unwrap_or(false);
+                .unwrap_or("idle_ready");
+            let is_on_call = row
+                .get("on_call")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(matches!(lifecycle, "active" | "idle_ready"));
             if is_on_call {
                 on_call_count += 1;
-            }
-            let mut row = row;
-            if !is_on_call && !is_speaking && is_idle_status {
-                if let Some(obj) = row.as_object_mut() {
-                    obj.insert("is_idle_zombie".to_string(), Value::Bool(true));
-                }
             }
             seen_ids.insert(id);
             actors.push(row);
         }
 
-        // Overlay open-DATA peer defaults & ephemeral roles onto every listener/discovered row.
+        // Overlay open-DATA peer defaults, real session titles & ephemeral roles onto every row.
         for actor in &mut actors {
             if let Some(obj) = actor.as_object_mut() {
                 let aid = obj
@@ -3135,6 +3245,51 @@ impl DaemonState {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let sid_opt = obj
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let where_map_opt: Option<std::collections::HashMap<String, String>> = obj
+                    .get("where")
+                    .and_then(|v| v.as_object())
+                    .map(|m| {
+                        m.iter()
+                            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                            .collect()
+                    });
+                if obj.get("session_title").and_then(|v| v.as_str()).map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    if let Some(rt) = self.title_resolver.lookup_title(
+                        sid_opt.as_deref(),
+                        Some(aid.as_str()),
+                        where_map_opt.as_ref(),
+                    ) {
+                        obj.insert("session_title".to_string(), Value::String(rt.title));
+                    } else {
+                        obj.entry("session_title".to_string()).or_insert(Value::Null);
+                    }
+                }
+                let default_ck = obj
+                    .get("seat_key")
+                    .cloned()
+                    .unwrap_or_else(|| Value::String(aid.clone()));
+                let default_lc = {
+                    let st = obj.get("status").and_then(|v| v.as_str()).unwrap_or("idle");
+                    if st.eq_ignore_ascii_case("working") || st.eq_ignore_ascii_case("connected") {
+                        Value::String("active".to_string())
+                    } else {
+                        Value::String("idle_ready".to_string())
+                    }
+                };
+                let default_hid = obj.get("provider").cloned().unwrap_or(Value::Null);
+                obj.entry("canonical_key".to_string()).or_insert(default_ck);
+                obj.entry("lifecycle".to_string()).or_insert(default_lc);
+                obj.entry("idle_s".to_string())
+                    .or_insert_with(|| Value::from(0.0));
+                obj.entry("cwd".to_string()).or_insert(Value::Null);
+                obj.entry("session_id".to_string()).or_insert(Value::Null);
+                obj.entry("harness_id".to_string()).or_insert(default_hid);
+                obj.entry("has_stream_slot".to_string())
+                    .or_insert(Value::Bool(false));
                 obj.entry("harness_kind".to_string())
                     .or_insert_with(|| Value::String("turn".to_string()));
                 obj.entry("room_id".to_string())
@@ -3293,14 +3448,665 @@ impl DaemonState {
     }
 
     fn custom_peer_adapter_paths(&self) -> Vec<PathBuf> {
-        let mut paths = vec![self.data_dir_resolved().join("peer-adapters.json")];
+        let mut paths = vec![
+            self.data_dir_resolved().join("peer-adapters.json"),
+            self.data_dir_resolved().join("custom-peer-adapters.json"),
+        ];
+        let mut pack_dirs = vec![
+            self.data_dir_resolved().join("catalog-packs"),
+            self.data_dir_resolved().join("harnesses.d"),
+        ];
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let home_path = home.join(".xdive/peer-adapters.json");
-            if !paths.contains(&home_path) {
-                paths.push(home_path);
+            for rel in [".xdive/peer-adapters.json", ".xdive/custom-peer-adapters.json"] {
+                let hp = home.join(rel);
+                if !paths.contains(&hp) {
+                    paths.push(hp);
+                }
+            }
+            for rel in [".xdive/catalog-packs", ".xdive/harnesses.d"] {
+                let hd = home.join(rel);
+                if !pack_dirs.contains(&hd) {
+                    pack_dirs.push(hd);
+                }
+            }
+        }
+        for dir in pack_dirs {
+            if let Ok(rd) = fs::read_dir(&dir) {
+                let mut files: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension()
+                                .and_then(|e| e.to_str())
+                                .map(|s| s.eq_ignore_ascii_case("json"))
+                                .unwrap_or(false)
+                    })
+                    .collect();
+                files.sort();
+                for f in files {
+                    if !paths.contains(&f) {
+                        paths.push(f);
+                    }
+                }
             }
         }
         paths
+    }
+
+    pub fn identities(&self) -> &Arc<crate::identities::IdentityStore> {
+        &self.identities
+    }
+
+    pub fn title_resolver(&self) -> &Arc<crate::title_resolver::TitleResolver> {
+        &self.title_resolver
+    }
+
+    pub fn modality_routing_policy(&self) -> Value {
+        self.load_data_file_from_roots(&[
+            "tools/talk-to-my-ais-by-voice/read-data/modality-routing-policy.json",
+            "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/modality-routing-policy.json",
+            "talk-to-my-ais-by-voice/read-data/modality-routing-policy.json",
+        ])
+        .or_else(|| {
+            serde_json::from_str::<Value>(include_str!(
+                "../../../tools/talk-to-my-ais-by-voice/read-data/modality-routing-policy.json"
+            ))
+            .ok()
+        })
+        .unwrap_or_else(|| json!({}))
+    }
+
+    /// Evaluate open-DATA live-stream capability predicates against a target peer ID.
+    /// Zero hardcoded vendor/harness checks: uses `modality-routing-policy.json` predicates.
+    pub fn peer_supports_live_stream(&self, target_id: &str) -> bool {
+        let trimmed = target_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let policy = self.modality_routing_policy();
+        let preds = policy.get("live_stream_capability_predicates");
+        let caps_any: Vec<String> = preds
+            .and_then(|p| extract_string_list(p.get("capabilities_any")))
+            .unwrap_or_else(|| {
+                vec![
+                    "realtime_stream".into(),
+                    "duplex_audio".into(),
+                    "live_audio_stream".into(),
+                    "telemetry_stream".into(),
+                    "full_duplex".into(),
+                ]
+            });
+        let mods_any: Vec<String> = preds
+            .and_then(|p| extract_string_list(p.get("modalities_any")))
+            .unwrap_or_else(|| {
+                vec![
+                    "duplex_audio".into(),
+                    "realtime_voice".into(),
+                    "live_stream".into(),
+                ]
+            });
+        let kinds_any: Vec<String> = preds
+            .and_then(|p| extract_string_list(p.get("harness_kinds_any")))
+            .unwrap_or_else(|| vec!["stream".into(), "realtime".into(), "duplex".into()]);
+
+        let matches_actor = |a: &Value| -> bool {
+            if a.get("has_stream_slot").and_then(|v| v.as_bool()) == Some(true) {
+                return true;
+            }
+            if let Some(hk) = a.get("harness_kind").and_then(|v| v.as_str()) {
+                if kinds_any.iter().any(|k| k.eq_ignore_ascii_case(hk)) {
+                    return true;
+                }
+            }
+            if let Some(caps) = a.get("capabilities").and_then(|v| v.as_array()) {
+                for c in caps.iter().filter_map(|v| v.as_str()) {
+                    if caps_any.iter().any(|want| want.eq_ignore_ascii_case(c)) {
+                        return true;
+                    }
+                }
+            }
+            if let Some(mods) = a.get("modalities").and_then(|v| v.as_array()) {
+                for m in mods.iter().filter_map(|v| v.as_str()) {
+                    if mods_any.iter().any(|want| want.eq_ignore_ascii_case(m)) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+
+        // Fast check against live peer_streams & spawned_peers first
+        if self.peer_stream_ids().iter().any(|s| s == trimmed) {
+            return true;
+        }
+        let spawned_opt = {
+            let g = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            g.spawned_peers
+                .values()
+                .find(|p| p.id == trimmed || p.name.eq_ignore_ascii_case(trimmed))
+                .cloned()
+        };
+        if let Some(sp) = spawned_opt {
+            return matches_actor(&sp.to_actor_row(false));
+        }
+        let actors = self.list_actors(None);
+        if let Some(arr) = actors.get("actors").and_then(|v| v.as_array()) {
+            if let Some(found) = arr.iter().find(|a| {
+                a.get("id").and_then(|v| v.as_str()) == Some(trimmed)
+                    || a.get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n.eq_ignore_ascii_case(trimmed))
+                        .unwrap_or(false)
+            }) {
+                return matches_actor(found);
+            }
+        }
+        false
+    }
+
+    /// Check whether `text` is a lone filler word configured in `modality-routing-policy.json`.
+    pub fn is_lone_filler_in_live_duplex(&self, text: &str) -> bool {
+        let cleaned: String = text
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '\'' || c == '-' || c.is_whitespace() {
+                    c.to_ascii_lowercase()
+                } else {
+                    ' '
+                }
+            })
+            .collect();
+        let words: Vec<&str> = cleaned.split_whitespace().collect();
+        if words.is_empty() || words.len() > 1 {
+            return false;
+        }
+        let w = words[0];
+        let policy = self.modality_routing_policy();
+        let fillers: Vec<String> = policy
+            .get("capture_modes")
+            .and_then(|c| c.get("live_duplex"))
+            .and_then(|l| extract_string_list(l.get("filler_only_drop_list")))
+            .unwrap_or_else(|| {
+                vec![
+                    "so".into(),
+                    "um".into(),
+                    "uh".into(),
+                    "hmm".into(),
+                    "okay".into(),
+                    "like".into(),
+                    "and".into(),
+                    "well".into(),
+                    "actually".into(),
+                ]
+            });
+        fillers.iter().any(|f| f.eq_ignore_ascii_case(w))
+    }
+
+    fn build_setup_payload(entry: &Value, installed: bool) -> Value {
+        let mut methods: Vec<Value> = entry
+            .get("setup")
+            .and_then(|s| s.get("methods"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if methods.is_empty() {
+            if let Some(env_var) = entry.get("api_key_env").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                methods.push(json!({
+                    "kind": "api_key",
+                    "env_var": env_var,
+                    "provider": entry.get("provider").cloned().unwrap_or(Value::Null),
+                }));
+            }
+            if let Some(bins) = entry.get("binaries").and_then(|v| v.as_array()) {
+                if let Some(first_bin) = bins.first().and_then(|v| v.as_str()) {
+                    methods.push(json!({
+                        "kind": "local_cli",
+                        "binary": first_bin,
+                    }));
+                }
+            }
+            if let Some(ep) = entry
+                .get("default_endpoint")
+                .or_else(|| entry.get("endpoint_url"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                methods.push(json!({
+                    "kind": "local_endpoint",
+                    "endpoint": ep,
+                }));
+            }
+        }
+        let ready_state = if installed {
+            "ready"
+        } else if methods.iter().any(|m| m.get("kind").and_then(|v| v.as_str()) == Some("api_key")) {
+            "needs_key"
+        } else if methods.iter().any(|m| m.get("kind").and_then(|v| v.as_str()) == Some("local_cli")) {
+            "needs_install"
+        } else {
+            "needs_setup"
+        };
+        json!({
+            "ready_state": ready_state,
+            "methods": methods,
+        })
+    }
+
+    pub fn rename_peer_identity(
+        &self,
+        peer_id: &str,
+        body: &Map<String, Value>,
+    ) -> Result<Value, DaemonError> {
+        let trimmed = peer_id.trim();
+        if trimmed.is_empty() {
+            return Err(DaemonError::BadRequest("peer id is required".to_string()));
+        }
+        let new_name = body
+            .get("name")
+            .or_else(|| body.get("call_name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let new_voice = body
+            .get("voice")
+            .or_else(|| body.get("voice_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let pinned = body.get("pinned").and_then(|v| v.as_bool());
+        let provider = body
+            .get("provider")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let lock_as_user = body
+            .get("lock_as_user")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        let ident = self
+            .identities
+            .rename_identity(trimmed, new_name, new_voice, pinned, provider, lock_as_user)
+            .map_err(DaemonError::BadRequest)?;
+
+        // Also update in-memory spawned_peers / listeners if matching
+        {
+            let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(sp) = g.spawned_peers.get_mut(trimmed) {
+                sp.name = ident.call_name.clone();
+                if let Ok(val) = serde_json::to_value(&*sp) {
+                    let _ = self.identities.save_spawned_peer(&sp.id, &val);
+                }
+            }
+            if let Some(l) = g.listeners.get_mut(trimmed) {
+                l.chosen = Some(ident.call_name.clone());
+            }
+        }
+        self.invalidate_discovered_actors_cache();
+        let actors_now = self.list_actors(None)["actors"].clone();
+        self.broadcast_ws(&json!({
+            "type": "actors:updated",
+            "actors": actors_now,
+        }));
+        Ok(json!({
+            "ok": true,
+            "identity": ident,
+            "canonical_key": ident.canonical_key,
+        }))
+    }
+
+    pub fn list_peer_presets(&self) -> Value {
+        let user_path = self.data_dir_resolved().join("peers.json");
+        let mut peers: Vec<Value> = fs::read_to_string(&user_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("peers").and_then(|a| a.as_array()).cloned())
+            .unwrap_or_default();
+        let mut seen: HashSet<String> = peers
+            .iter()
+            .filter_map(|p| p.get("id").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        if let Some(bundled) = self
+            .load_data_file_from_roots(&[
+                "tools/talk-to-my-ais-by-voice/read-data/peer-presets.json",
+                "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/peer-presets.json",
+            ])
+            .or_else(|| {
+                serde_json::from_str::<Value>(include_str!(
+                    "../../../tools/talk-to-my-ais-by-voice/read-data/peer-presets.json"
+                ))
+                .ok()
+            })
+        {
+            if let Some(arr) = bundled.get("peers").and_then(|v| v.as_array()) {
+                for p in arr {
+                    if let Some(id) = p.get("id").and_then(|v| v.as_str()) {
+                        if seen.insert(id.to_string()) {
+                            peers.push(p.clone());
+                        }
+                    }
+                }
+            }
+        }
+        json!({ "ok": true, "schema_version": 1, "peers": peers })
+    }
+
+    pub fn upsert_peer_preset(&self, body: &Value) -> Result<Value, DaemonError> {
+        if let Some(bad) = contains_forbidden_secret_key(body) {
+            return Err(DaemonError::BadRequest(format!(
+                "peer preset contains forbidden secret/unsafe key '{bad}'"
+            )));
+        }
+        let Some(obj) = body.as_object() else {
+            return Err(DaemonError::BadRequest("peer preset must be a JSON object".into()));
+        };
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("peer preset requires id".into()))?;
+        let user_path = self.data_dir_resolved().join("peers.json");
+        let mut peers: Vec<Value> = fs::read_to_string(&user_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("peers").and_then(|a| a.as_array()).cloned())
+            .unwrap_or_default();
+        if let Some(slot) = peers.iter_mut().find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id)) {
+            *slot = body.clone();
+        } else {
+            peers.push(body.clone());
+        }
+        let doc = json!({ "schema_version": 1, "peers": peers });
+        let serialized = serde_json::to_string_pretty(&doc).map_err(|e| DaemonError::Internal(e.to_string()))? + "\n";
+        crate::harness_attach::atomic_write_text(&user_path, &serialized, 0o600)
+            .map_err(DaemonError::Internal)?;
+        Ok(json!({ "ok": true, "peer": body, "peers": peers }))
+    }
+
+    pub fn delete_peer_preset(&self, id: &str) -> Result<Value, DaemonError> {
+        let user_path = self.data_dir_resolved().join("peers.json");
+        let mut peers: Vec<Value> = fs::read_to_string(&user_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("peers").and_then(|a| a.as_array()).cloned())
+            .unwrap_or_default();
+        let before = peers.len();
+        peers.retain(|p| p.get("id").and_then(|v| v.as_str()) != Some(id));
+        let doc = json!({ "schema_version": 1, "peers": peers });
+        let serialized = serde_json::to_string_pretty(&doc).map_err(|e| DaemonError::Internal(e.to_string()))? + "\n";
+        crate::harness_attach::atomic_write_text(&user_path, &serialized, 0o600)
+            .map_err(DaemonError::Internal)?;
+        Ok(json!({ "ok": true, "id": id, "removed": peers.len() < before }))
+    }
+
+    pub fn list_teams(&self) -> Value {
+        let path = self.data_dir_resolved().join("teams.json");
+        let teams: Vec<Value> = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("teams").and_then(|a| a.as_array()).cloned())
+            .unwrap_or_default();
+        json!({ "ok": true, "schema_version": 1, "teams": teams })
+    }
+
+    pub fn upsert_team(&self, body: &Value) -> Result<Value, DaemonError> {
+        if let Some(bad) = contains_forbidden_secret_key(body) {
+            return Err(DaemonError::BadRequest(format!(
+                "team contains forbidden secret/unsafe key '{bad}'"
+            )));
+        }
+        let Some(obj) = body.as_object() else {
+            return Err(DaemonError::BadRequest("team must be a JSON object".into()));
+        };
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("team requires id".into()))?;
+        let path = self.data_dir_resolved().join("teams.json");
+        let mut teams: Vec<Value> = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("teams").and_then(|a| a.as_array()).cloned())
+            .unwrap_or_default();
+        if let Some(slot) = teams.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id)) {
+            *slot = body.clone();
+        } else {
+            teams.push(body.clone());
+        }
+        let doc = json!({ "schema_version": 1, "teams": teams });
+        let serialized = serde_json::to_string_pretty(&doc).map_err(|e| DaemonError::Internal(e.to_string()))? + "\n";
+        crate::harness_attach::atomic_write_text(&path, &serialized, 0o600)
+            .map_err(DaemonError::Internal)?;
+        Ok(json!({ "ok": true, "team": body, "teams": teams }))
+    }
+
+    pub fn delete_team(&self, id: &str) -> Result<Value, DaemonError> {
+        let path = self.data_dir_resolved().join("teams.json");
+        let mut teams: Vec<Value> = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("teams").and_then(|a| a.as_array()).cloned())
+            .unwrap_or_default();
+        let before = teams.len();
+        teams.retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(id));
+        let doc = json!({ "schema_version": 1, "teams": teams });
+        let serialized = serde_json::to_string_pretty(&doc).map_err(|e| DaemonError::Internal(e.to_string()))? + "\n";
+        crate::harness_attach::atomic_write_text(&path, &serialized, 0o600)
+            .map_err(DaemonError::Internal)?;
+        Ok(json!({ "ok": true, "id": id, "removed": teams.len() < before }))
+    }
+
+    pub fn join_team(&self, team_id: &str, room_id_override: Option<&str>) -> Result<Value, DaemonError> {
+        let teams_doc = self.list_teams();
+        let team = teams_doc
+            .get("teams")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter().find(|t| {
+                    t.get("id").and_then(|v| v.as_str()) == Some(team_id)
+                        || t.get("slug").and_then(|v| v.as_str()) == Some(team_id)
+                })
+            })
+            .cloned()
+            .ok_or_else(|| DaemonError::NotFound(format!("team '{team_id}' not found")))?;
+
+        let presets_doc = self.list_peer_presets();
+        let presets = presets_doc
+            .get("peers")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let room_id = room_id_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| self.surfaces_party().active_room_id());
+
+        let mut spawned = Vec::new();
+        if let Some(members) = team.get("members").and_then(|v| v.as_array()) {
+            for mem in members {
+                if mem.get("auto_join").and_then(|v| v.as_bool()) == Some(false) {
+                    continue;
+                }
+                let pid = mem.get("peer_id").and_then(|v| v.as_str()).unwrap_or("");
+                let preset = presets
+                    .iter()
+                    .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(pid));
+                let mut spawn_req = Map::new();
+                if let Some(pr) = preset {
+                    spawn_req.insert(
+                        "harness_kind".into(),
+                        pr.get("harness_kind").cloned().unwrap_or_else(|| json!("turn")),
+                    );
+                    if let Some(eid) = pr.get("engine_id").or_else(|| pr.get("adapter_id")) {
+                        spawn_req.insert("adapter_id".into(), eid.clone());
+                    }
+                    if let Some(nm) = pr.get("name") {
+                        spawn_req.insert("name".into(), nm.clone());
+                    }
+                    if let Some(m) = pr.get("model") {
+                        spawn_req.insert("model".into(), m.clone());
+                    }
+                    if let Some(caps) = pr.get("capabilities") {
+                        spawn_req.insert("capabilities".into(), caps.clone());
+                    }
+                    if let Some(mods) = pr.get("modalities") {
+                        spawn_req.insert("modalities".into(), mods.clone());
+                    }
+                    if let Some(cp) = pr.get("context_profile") {
+                        spawn_req.insert("context_profile".into(), cp.clone());
+                    }
+                } else if let Some(inline) = mem.as_object() {
+                    spawn_req.insert(
+                        "harness_kind".into(),
+                        inline.get("harness_kind").cloned().unwrap_or_else(|| json!("turn")),
+                    );
+                    if let Some(aid) = inline.get("adapter_id") {
+                        spawn_req.insert("adapter_id".into(), aid.clone());
+                    }
+                    if let Some(nm) = inline.get("name") {
+                        spawn_req.insert("name".into(), nm.clone());
+                    }
+                }
+                if let Some(rl) = mem.get("role_label").and_then(|v| v.as_str()) {
+                    spawn_req.insert("ephemeral_role".into(), json!(rl));
+                }
+                spawn_req.insert("room_id".into(), json!(room_id));
+                if let Ok(res) = self.spawn_peer(&spawn_req) {
+                    if let Some(p) = res.get("peer") {
+                        spawned.push(p.clone());
+                    }
+                }
+            }
+        }
+        Ok(json!({
+            "ok": true,
+            "team_id": team_id,
+            "room_id": room_id,
+            "spawned": spawned,
+            "count": spawned.len(),
+        }))
+    }
+
+    pub fn get_selected_harnesses(&self) -> Value {
+        let path = self.data_dir_resolved().join("selected-harnesses.json");
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if val.is_object() {
+                    return val;
+                }
+            }
+        }
+        json!({
+            "schema_version": 1,
+            "completed_onboarding_multiselect": false,
+            "selected_turn_ids": [],
+            "selected_stream_ids": [],
+            "hidden_ids": [],
+            "imported_catalog_packs": [],
+        })
+    }
+
+    pub fn set_selected_harnesses(&self, body: &Value) -> Result<Value, DaemonError> {
+        if let Some(bad) = contains_forbidden_secret_key(body) {
+            return Err(DaemonError::BadRequest(format!(
+                "selected harnesses contains forbidden key '{bad}'"
+            )));
+        }
+        let mut doc = self.get_selected_harnesses();
+        if let (Some(dst), Some(src)) = (doc.as_object_mut(), body.as_object()) {
+            dst.insert("schema_version".into(), json!(1));
+            for k in [
+                "completed_onboarding_multiselect",
+                "selected_turn_ids",
+                "selected_stream_ids",
+                "hidden_ids",
+                "imported_catalog_packs",
+                "default_streaming_id",
+                "default_turn_id",
+            ] {
+                if let Some(v) = src.get(k) {
+                    dst.insert(k.to_string(), v.clone());
+                }
+            }
+        }
+        let path = self.data_dir_resolved().join("selected-harnesses.json");
+        let serialized = serde_json::to_string_pretty(&doc).map_err(|e| DaemonError::Internal(e.to_string()))? + "\n";
+        crate::harness_attach::atomic_write_text(&path, &serialized, 0o600)
+            .map_err(DaemonError::Internal)?;
+        Ok(json!({ "ok": true, "selected": doc }))
+    }
+
+    pub fn add_custom_adapter(&self, body: &Value) -> Result<Value, DaemonError> {
+        if let Some(bad) = contains_forbidden_secret_key(body) {
+            return Err(DaemonError::BadRequest(format!(
+                "custom adapter rejected: forbidden secret/unsafe key '{bad}' (store secrets in Keychain/env only)"
+            )));
+        }
+        let Some(obj) = body.as_object() else {
+            return Err(DaemonError::BadRequest("custom adapter must be an object".into()));
+        };
+        let id = obj
+            .get("id")
+            .or_else(|| obj.get("adapter_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DaemonError::BadRequest("custom adapter requires id".into()))?;
+        let path = self.data_dir_resolved().join("custom-peer-adapters.json");
+        let mut adapters: Vec<Value> = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("adapters").and_then(|a| a.as_array()).cloned())
+            .unwrap_or_default();
+        if let Some(slot) = adapters.iter_mut().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(id)) {
+            *slot = body.clone();
+        } else {
+            adapters.push(body.clone());
+        }
+        let doc = json!({ "schema_version": 1, "adapters": adapters });
+        let serialized = serde_json::to_string_pretty(&doc).map_err(|e| DaemonError::Internal(e.to_string()))? + "\n";
+        crate::harness_attach::atomic_write_text(&path, &serialized, 0o600)
+            .map_err(DaemonError::Internal)?;
+        Ok(json!({ "ok": true, "adapter": body, "catalog": self.peer_catalog_payload() }))
+    }
+
+    pub fn import_catalog_pack(&self, body: &Value) -> Result<Value, DaemonError> {
+        if let Some(bad) = contains_forbidden_secret_key(body) {
+            return Err(DaemonError::BadRequest(format!(
+                "catalog pack rejected: forbidden secret/unsafe key '{bad}' (pure declarative DATA only)"
+            )));
+        }
+        let Some(obj) = body.as_object() else {
+            return Err(DaemonError::BadRequest("catalog pack must be a JSON object".into()));
+        };
+        let raw_id = obj
+            .get("pack_id")
+            .or_else(|| obj.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("imported-pack");
+        let safe_id: String = raw_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .collect();
+        let packs_dir = self.data_dir_resolved().join("catalog-packs");
+        let pack_path = packs_dir.join(format!("{safe_id}.json"));
+        let serialized = serde_json::to_string_pretty(body).map_err(|e| DaemonError::Internal(e.to_string()))? + "\n";
+        crate::harness_attach::atomic_write_text(&pack_path, &serialized, 0o600)
+            .map_err(DaemonError::Internal)?;
+        Ok(json!({
+            "ok": true,
+            "pack_id": safe_id,
+            "path": pack_path.to_string_lossy(),
+            "catalog": self.peer_catalog_payload(),
+        }))
     }
 
     fn binary_on_path(bin: &str) -> bool {
@@ -3490,13 +4296,16 @@ impl DaemonState {
                         .and_then(|v| v.as_str())
                         .unwrap_or(id);
                     let clean_name = Self::clean_catalog_display_name(raw_name);
+                    let setup = Self::build_setup_payload(eng, installed);
+                    let context_slots = extract_string_list(eng.get("context_slots")).unwrap_or_default();
                     let item = json!({
                         "id": id,
                         "name": if clean_name.is_empty() { id.to_string() } else { clean_name },
                         "harness_kind": group_kind,
                         "category": eng.get("family").or_else(|| eng.get("duplex_mode")).and_then(|v| v.as_str()).unwrap_or("streaming"),
                         "provider": eng.get("provider").cloned().unwrap_or(Value::Null),
-                        "protocol_dialect": eng.get("protocol_dialect")
+                        "protocol_dialect": eng.get("wire_dialect")
+                            .or_else(|| eng.get("protocol_dialect"))
                             .or_else(|| eng.get("transport_adapter_id"))
                             .or_else(|| eng.get("duplex_mode"))
                             .and_then(|v| v.as_str())
@@ -3508,6 +4317,8 @@ impl DaemonState {
                         "capabilities": caps,
                         "modalities": modalities,
                         "operated_targets": operated_targets,
+                        "setup": setup,
+                        "context_slots": context_slots,
                     });
                     if let Some(bucket) = group_items.get_mut(group_kind) {
                         bucket.push(item);
@@ -3582,22 +4393,38 @@ impl DaemonState {
                         .unwrap_or_else(|| vec!["text".to_string()]);
                     let operated_targets = extract_string_list(h.get("operated_targets"))
                         .unwrap_or_else(|| vec!["computer".to_string()]);
+                    let setup = Self::build_setup_payload(h, installed);
+                    let context_slots = extract_string_list(h.get("context_slots")).unwrap_or_default();
+                    let item_kind = h
+                        .get("harness_kind")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(group_kind);
+                    ensure_group(
+                        &mut group_order,
+                        &mut group_labels,
+                        &mut group_items,
+                        item_kind,
+                        None,
+                    );
                     let item = json!({
                         "id": id,
                         "name": h.get("name").and_then(|v| v.as_str()).unwrap_or(id),
-                        "harness_kind": group_kind,
+                        "harness_kind": item_kind,
                         "category": h.get("category").and_then(|v| v.as_str()).unwrap_or("cli"),
                         "provider": h.get("provider").and_then(|v| v.as_str()).unwrap_or(id),
                         "protocol_dialect": dialect,
                         "default_model": h.get("default_model").cloned().unwrap_or(Value::Null),
-                        "endpoint_url": h.get("endpoint_url").cloned().unwrap_or(Value::Null),
+                        "endpoint_url": h.get("default_endpoint").or_else(|| h.get("endpoint_url")).cloned().unwrap_or(Value::Null),
                         "installed": installed,
                         "billing_tier": h.get("billing_tier").and_then(|v| v.as_str()).unwrap_or("local"),
                         "capabilities": caps,
                         "modalities": modalities,
                         "operated_targets": operated_targets,
+                        "setup": setup,
+                        "context_slots": context_slots,
                     });
-                    if let Some(bucket) = group_items.get_mut(group_kind) {
+                    if let Some(bucket) = group_items.get_mut(item_kind) {
                         bucket.push(item);
                     }
                 }
@@ -3612,9 +4439,14 @@ impl DaemonState {
             let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
                 continue;
             };
+            if contains_forbidden_secret_key(&parsed).is_some() {
+                continue;
+            }
             let entries: Vec<Value> = if let Some(arr) = parsed.as_array() {
                 arr.clone()
             } else if let Some(arr) = parsed.get("adapters").and_then(|v| v.as_array()) {
+                arr.clone()
+            } else if let Some(arr) = parsed.get("harnesses").and_then(|v| v.as_array()) {
                 arr.clone()
             } else if let Some(arr) = parsed.get("items").and_then(|v| v.as_array()) {
                 arr.clone()
@@ -3664,20 +4496,25 @@ impl DaemonState {
                 let modalities = extract_string_list(entry.get("modalities")).unwrap_or_default();
                 let operated_targets =
                     extract_string_list(entry.get("operated_targets")).unwrap_or_default();
+                let installed_val = entry.get("installed").and_then(|v| v.as_bool()).unwrap_or(true);
+                let setup = Self::build_setup_payload(&entry, installed_val);
+                let context_slots = extract_string_list(entry.get("context_slots")).unwrap_or_default();
                 let item = json!({
                     "id": id,
                     "name": entry.get("name").or_else(|| entry.get("display_name")).and_then(|v| v.as_str()).unwrap_or(id),
                     "harness_kind": kind,
                     "category": entry.get("category").and_then(|v| v.as_str()).unwrap_or("custom"),
                     "provider": entry.get("provider").cloned().unwrap_or(Value::Null),
-                    "protocol_dialect": entry.get("protocol_dialect").and_then(|v| v.as_str()).unwrap_or("custom"),
+                    "protocol_dialect": entry.get("protocol_dialect").or_else(|| entry.get("wire_dialect")).and_then(|v| v.as_str()).unwrap_or("custom"),
                     "default_model": entry.get("default_model").or_else(|| entry.get("model")).cloned().unwrap_or(Value::Null),
-                    "endpoint_url": entry.get("endpoint_url").cloned().unwrap_or(Value::Null),
-                    "installed": entry.get("installed").and_then(|v| v.as_bool()).unwrap_or(true),
+                    "endpoint_url": entry.get("endpoint_url").or_else(|| entry.get("default_endpoint")).cloned().unwrap_or(Value::Null),
+                    "installed": installed_val,
                     "billing_tier": entry.get("billing_tier").and_then(|v| v.as_str()).unwrap_or("custom"),
                     "capabilities": caps,
                     "modalities": modalities,
                     "operated_targets": operated_targets,
+                    "setup": setup,
+                    "context_slots": context_slots,
                 });
                 if let Some(bucket) = group_items.get_mut(kind) {
                     bucket.push(item);
@@ -3796,6 +4633,11 @@ impl DaemonState {
             cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
         }) || endpoint_url.is_some();
 
+        let session_id = opt_trimmed_string(req.get("session_id"));
+        let context_profile = req
+            .get("context_profile")
+            .and_then(|v| serde_json::from_value::<crate::context_pointer::ContextProfile>(v.clone()).ok());
+
         let peer = SpawnedPeer {
             id: peer_id.clone(),
             name,
@@ -3813,6 +4655,8 @@ impl DaemonState {
             budget_cap,
             capabilities,
             workdir,
+            session_id,
+            context_profile,
             status: "connected".to_string(),
             created_at_ms: now_epoch_ms(),
         };
@@ -3821,6 +4665,9 @@ impl DaemonState {
             crate::voice::session_ws::allocate_peer_stream(&self.peer_streams, &peer_id);
         }
 
+        if let Ok(val) = serde_json::to_value(&peer) {
+            let _ = self.identities.save_spawned_peer(&peer.id, &val);
+        }
         let summary = peer.to_summary_json();
         {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
@@ -3893,6 +4740,9 @@ impl DaemonState {
             let lr = guard.listeners.remove(trimmed_id).is_some();
             (sr, lr)
         };
+        if spawned_removed {
+            self.identities.delete_spawned_peer(trimmed_id);
+        }
         let (stream_removed, closed_transport) =
             crate::voice::session_ws::remove_peer_stream(&self.peer_streams, trimmed_id, "peer_stop");
         if let Some(t) = closed_transport {
@@ -3917,13 +4767,12 @@ impl DaemonState {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
             for a in arr {
-                let is_zombie = a
-                    .get("is_idle_zombie")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let is_live = a.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false)
+                let lifecycle = a.get("lifecycle").and_then(|v| v.as_str()).unwrap_or("");
+                let is_archived = lifecycle == "archived" || lifecycle == "dormant";
+                let is_live = matches!(lifecycle, "active" | "idle_ready")
+                    || a.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false)
                     || a.get("speaking").and_then(|v| v.as_bool()).unwrap_or(false);
-                if is_zombie || !is_live {
+                if is_archived || !is_live {
                     continue;
                 }
                 let rid = a
@@ -4436,6 +5285,11 @@ impl DaemonState {
             .unwrap_or(0.0);
         let mono_now = self.monotonic_s();
 
+        // Sync T3 <-> Antigravity alias pairs from read-only SQLite title resolver into identities.sqlite
+        for (t3_key, agy_key) in self.title_resolver.alias_pairs() {
+            let _ = self.identities.register_alias(&t3_key, &agy_key, "t3_agy_pair");
+        }
+
         // Collect raw discovered rows from BOTH Antigravity brain dirs AND live host CLI/IDE processes
         // (Claude Code, Codex, Cursor, OpenCode, Windsurf, T3 Code, Aider, Gemini) via State-2 libactor_discovery.dylib!
         let mut raw_rows: Vec<Value> = Vec::new();
@@ -4444,8 +5298,10 @@ impl DaemonState {
                 "roots": roots,
                 "wall_now": wall_now,
                 "mono_now": mono_now,
-                "active_window_s": 1800.0,
+                "active_window_s": 14400.0,
                 "working_window_s": 180.0,
+                "idle_inline_window_s": 1800.0,
+                "idle_drawer_window_s": 14400.0,
                 "parent_tail_bytes": 1_048_576,
             });
             if let Ok(resp) = ad.discover_antigravity(&req) {
@@ -4455,9 +5311,9 @@ impl DaemonState {
             }
         }
 
-        // State-2 B-37: Invoke libactor_discovery.dylib `filter_processes` across live `ps` output!
+        // State-2 B-37: Invoke libactor_discovery.dylib `filter_processes` across live `ps` output with etime & tty!
         if let Ok(ps_out) = std::process::Command::new("ps")
-            .args(["-axo", "pid=,stat=,pcpu=,command="])
+            .args(["-axo", "pid=,stat=,pcpu=,etime=,tty=,command="])
             .output()
         {
             if ps_out.status.success() {
@@ -4468,25 +5324,34 @@ impl DaemonState {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    let mut parts = trimmed.splitn(4, char::is_whitespace);
-                    let pid = parts.next().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0);
-                    let rest = trimmed.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
-                    let mut sp = rest.splitn(3, char::is_whitespace);
-                    let stat = sp.next().unwrap_or("").trim();
-                    let rest2 = rest.strip_prefix(stat).unwrap_or("").trim_start();
-                    let mut sp2 = rest2.splitn(2, char::is_whitespace);
-                    let pcpu = sp2.next().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0);
-                    let cmd = sp2.next().unwrap_or("").trim();
+                    let mut fields = trimmed.split_whitespace();
+                    let Some(pid_s) = fields.next() else { continue };
+                    let Some(stat) = fields.next() else { continue };
+                    let Some(pcpu_s) = fields.next() else { continue };
+                    let Some(etime_s) = fields.next() else { continue };
+                    let Some(tty) = fields.next() else { continue };
+                    let pid = pid_s.parse::<i64>().unwrap_or(0);
+                    let pcpu = pcpu_s.parse::<f64>().unwrap_or(0.0);
+                    // Locate command tail after the 5th whitespace-delimited token
+                    let mut rest = trimmed;
+                    for tok in [pid_s, stat, pcpu_s, etime_s, tty] {
+                        if let Some(idx) = rest.find(tok) {
+                            rest = rest[idx + tok.len()..].trim_start();
+                        }
+                    }
+                    let cmd = rest.trim();
                     if pid > 0 && !cmd.is_empty() {
                         procs.push(json!({
                             "pid": pid,
                             "stat": stat,
                             "cpu_pct": pcpu,
+                            "etime": etime_s,
+                            "tty": tty,
                             "command": cmd,
                         }));
                     }
                 }
-                // Load ALL harnesses dynamically from the open DATA registry (`harnesses.json` via `byo_list_harnesses`)
+                // Load ALL harnesses dynamically from the open DATA registry (`agent-harnesses.json`)
                 // — ZERO hardcoded closed harness lists!
                 let harness_catalog: Value = self
                     .harnesses_catalog_payload()
@@ -4515,14 +5380,14 @@ impl DaemonState {
                                     "name": h.get("name").and_then(|v| v.as_str()).unwrap_or(id),
                                     "provider": h.get("provider").and_then(|v| v.as_str()).unwrap_or(id),
                                     "binaries": binaries,
-                                            "ephemeral_flags": h.get("ephemeral_flags").cloned().unwrap_or_else(|| json!([])),
-                                            "session_flags": h.get("session_flags").cloned().unwrap_or_else(|| json!([])),
-                                            "cwd_flags": h.get("cwd_flags").cloned().unwrap_or_else(|| json!([])),
-                                        }))
-                                    })
-                                    .collect();
-                                Value::Array(mapped)
+                                    "ephemeral_flags": h.get("ephemeral_flags").cloned().unwrap_or_else(|| json!([])),
+                                    "session_flags": h.get("session_flags").cloned().unwrap_or_else(|| json!([])),
+                                    "cwd_flags": h.get("cwd_flags").cloned().unwrap_or_else(|| json!([])),
+                                }))
                             })
+                            .collect();
+                        Value::Array(mapped)
+                    })
                     .unwrap_or_else(|| Value::Array(Vec::new()));
                 let proc_req = json!({
                     "processes": procs,
@@ -4530,6 +5395,8 @@ impl DaemonState {
                     "own_pid": std::process::id() as i64,
                     "mono_now": mono_now,
                     "working_window_s": 180.0,
+                    "idle_inline_window_s": 1800.0,
+                    "idle_drawer_window_s": 14400.0,
                 });
                 if let Ok(proc_resp) = ad.filter_processes(&proc_req) {
                     if let Some(arr) = proc_resp.get("actors").and_then(|v| v.as_array()) {
@@ -4539,23 +5406,36 @@ impl DaemonState {
             }
         }
 
-        // State-2 B-38: Assign permanent human names, BLAKE3 avatar_seeds & distinct voices
-        // using canonical `~/.xdive/seat-names.json` + `~/.xdive/seats.json` via `libseat_assigner.dylib`
-        // with live voices fetched dynamically from local voice server (ZERO hardcoded voice list)!
+        // Single canonical identity resolution via WAL `~/.xdive/identities.sqlite` (`identities.rs`)
+        // with user favorites from `~/.xdive/seat-names.json` and live Kokoro voices (sex-first parity).
         let data_dir = self.data_dir_resolved();
-        let seats_path = data_dir.join("seats.json");
         let names_path = data_dir.join("seat-names.json");
-        let mut seats_map: Map<String, Value> = fs::read_to_string(&seats_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        let seat_names_list: Vec<Value> = fs::read_to_string(&names_path)
+        let favorite_names: Vec<crate::identities::FavoriteName> = fs::read_to_string(&names_path)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .and_then(|v| v.get("names").and_then(|n| n.as_array()).cloned())
+            .map(|arr| {
+                arr.into_iter()
+                    .filter_map(|item| {
+                        if let Some(s) = item.as_str() {
+                            Some(crate::identities::FavoriteName {
+                                name: s.trim().to_string(),
+                                sex: None,
+                            })
+                        } else {
+                            let name = item.get("name")?.as_str()?.trim().to_string();
+                            let sex = item
+                                .get("sex")
+                                .and_then(|x| x.as_str())
+                                .map(|s| s.trim().to_ascii_lowercase())
+                                .filter(|s| !s.is_empty());
+                            Some(crate::identities::FavoriteName { name, sex })
+                        }
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
-        let voice_specs: Vec<Value> = self
+        let voice_choices: Vec<crate::identities::VoiceChoice> = self
             .voice_runtime()
             .fast_reply()
             .fetch_voices()
@@ -4564,13 +5444,16 @@ impl DaemonState {
                 let id = v.get("id").and_then(|x| x.as_str())?;
                 let lower = id.to_lowercase();
                 let sex = if lower.contains("af_") || lower.contains("bf_") || lower.contains("female") {
-                    "female"
+                    Some("female".to_string())
                 } else if lower.contains("am_") || lower.contains("bm_") || lower.contains("male") {
-                    "male"
+                    Some("male".to_string())
                 } else {
-                    ""
+                    None
                 };
-                Some(json!({ "id": id, "sex": sex }))
+                Some(crate::identities::VoiceChoice {
+                    id: id.to_string(),
+                    sex,
+                })
             })
             .collect();
 
@@ -4596,70 +5479,73 @@ impl DaemonState {
                 .get("session_id")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty());
-            let seat_key = session_id_str
-                .map(|sid| format!("session:{sid}"))
-                .unwrap_or_else(|| format!("client:{id}"));
             let provider = obj
                 .get("provider")
                 .and_then(|v| v.as_str())
                 .unwrap_or("antigravity")
                 .to_string();
-            let raw_name = obj
-                .get("name")
+            let harness_id = obj
+                .get("harness_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or(&provider)
                 .to_string();
-            let working_on_str = obj
-                .get("working_on")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let where_map_val = obj.get("where_map").cloned().unwrap_or_else(|| json!({}));
+            let where_hash: std::collections::HashMap<String, String> = where_map_val
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
 
-            let (seat_name, seat_voice, avatar_seed) = if let Some(ref sa) = self.engines.seat_assigner {
-                let sa_req = json!({
-                    "key": seat_key,
-                    "seats": Value::Object(seats_map.clone()),
-                    "names": seat_names_list,
-                    "voices": voice_specs,
-                    "live": live_keys,
-                    "provider": provider,
-                    "hint": raw_name,
-                    "working_on": working_on_str,
-                    "store_path": seats_path.display().to_string(),
-                });
-                match sa.assign(&sa_req) {
-                    Ok(resp) => {
-                        let ck = resp
-                            .get("canonical_key")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&seat_key)
-                            .to_string();
-                        if let Some(seat_obj) = resp.get("seat").and_then(|v| v.as_object()) {
-                            seats_map.insert(ck, Value::Object(seat_obj.clone()));
-                            let n = seat_obj
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or(&raw_name)
-                                .to_string();
-                            let v = seat_obj
-                                .get("voice")
-                                .and_then(|v| v.as_str())
-                                .filter(|s| !s.trim().is_empty())
-                                .map(String::from);
-                            let av = seat_obj
-                                .get("avatar_seed")
-                                .and_then(|v| v.as_str())
-                                .map(String::from);
-                            (n, v, av)
-                        } else {
-                            (raw_name.clone(), None, None)
-                        }
-                    }
-                    Err(_) => (raw_name.clone(), None, None),
+            let primary_key = if let Some(sid) = session_id_str {
+                if id.starts_with("agy:") || id.starts_with("t3:") || id.starts_with("claude:") || id.starts_with("codex:") {
+                    id.clone()
+                } else {
+                    format!("session:{sid}")
                 }
             } else {
-                (raw_name.clone(), None, None)
+                id.clone()
+            };
+            let mut aliases = vec![id.clone()];
+            if let Some(sid) = session_id_str {
+                aliases.push(format!("session:{sid}"));
+            }
+            let resolved_title = self
+                .title_resolver
+                .lookup_title(session_id_str, Some(id.as_str()), Some(&where_hash))
+                .map(|rt| rt.title);
+
+            let ident = self.identities.resolve_or_assign(
+                crate::identities::ResolveIdentityReq {
+                    canonical_key: primary_key.clone(),
+                    aliases,
+                    provider: Some(provider.clone()),
+                    explicit_name: None,
+                    session_title: resolved_title.clone(),
+                    favorites: favorite_names.clone(),
+                    voices: voice_choices.clone(),
+                    live_keys: live_keys.clone(),
+                    now_ms: None,
+                },
+            );
+
+            let (canonical_key, seat_name, seat_voice, avatar_seed, is_pinned) = match ident {
+                Ok(i) => (
+                    i.canonical_key,
+                    i.call_name,
+                    if i.voice_id.is_empty() { None } else { Some(i.voice_id) },
+                    Some(i.avatar_seed),
+                    i.pinned,
+                ),
+                Err(_) => (
+                    primary_key.clone(),
+                    obj.get("name").and_then(|v| v.as_str()).unwrap_or(&provider).to_string(),
+                    None,
+                    None,
+                    false,
+                ),
             };
 
             let status = obj
@@ -4667,39 +5553,78 @@ impl DaemonState {
                 .and_then(|v| v.as_str())
                 .unwrap_or("idle")
                 .to_string();
+            let idle_s = obj
+                .get("idle_s")
+                .or_else(|| obj.get("recent_activity_age_s"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let mut lifecycle = obj
+                .get("lifecycle")
+                .and_then(|v| v.as_str())
+                .unwrap_or_else(|| {
+                    if status == "working" {
+                        "active"
+                    } else if idle_s <= 1800.0 {
+                        "idle_ready"
+                    } else if idle_s <= 14400.0 {
+                        "dormant"
+                    } else {
+                        "archived"
+                    }
+                })
+                .to_string();
+            if lifecycle != "active"
+                && (is_pinned
+                    || self.title_resolver.is_open_in_host(&id)
+                    || session_id_str
+                        .map(|s| self.title_resolver.is_open_in_host(s))
+                        .unwrap_or(false))
+            {
+                lifecycle = "idle_ready".to_string();
+            }
+            if lifecycle == "archived" {
+                continue;
+            }
             let ephemeral = obj.get("ephemeral").and_then(|v| v.as_bool()).unwrap_or(false);
             let working_on = obj.get("working_on").cloned().unwrap_or(Value::Null);
-            let where_map = obj.get("where_map").cloned().unwrap_or_else(|| json!({}));
             let session_id = obj.get("session_id").cloned().unwrap_or(Value::Null);
+            let cwd = obj.get("cwd").cloned().unwrap_or(Value::Null);
             let source = obj
                 .get("source")
                 .and_then(|v| v.as_str())
                 .unwrap_or("antigravity")
                 .to_string();
-            let is_working = status == "working";
-            let on_call = obj
-                .get("on_call")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(is_working);
+            let is_working = status == "working" || lifecycle == "active";
+            let on_call = matches!(lifecycle.as_str(), "active" | "idle_ready");
             discovered.push(json!({
                 "id": id,
                 "client": id,
-                "seat_key": seat_key,
+                "seat_key": canonical_key,
+                "canonical_key": canonical_key,
                 "name": seat_name,
                 "chosen": seat_name,
                 "given": seat_name,
+                "session_title": resolved_title,
                 "voice": seat_voice,
                 "avatar_seed": avatar_seed,
                 "kind": provider,
                 "provider": provider,
+                "harness_id": harness_id,
+                "harness_kind": "turn",
+                "capabilities": ["mailbox", "mcp_attach"],
+                "has_stream_slot": false,
                 "status": status,
+                "lifecycle": lifecycle,
+                "idle_s": (idle_s * 100.0).round() / 100.0,
                 "ephemeral": ephemeral,
                 "on_call": on_call,
+                "pinned": is_pinned,
                 "speaking": false,
                 "present": if is_working { 1 } else { 0 },
                 "held": is_working,
                 "working_on": working_on,
-                "where": where_map,
+                "cwd": cwd,
+                "where": where_map_val,
                 "session_id": session_id,
                 "source": source,
             }));
@@ -5009,40 +5934,83 @@ impl DaemonState {
                         continue;
                     }
 
-                    // Turn-based spawned CLI peer: actually invoke the installed CLI binary
-                    // asynchronously, speak its reply via live Kokoro TTS, and emit desk:event + room:toast!
-                    let adapter_lc = peer
+                    // Turn-based spawned CLI peer: resolve executable & command template purely from
+                    // open DATA (`agent-harnesses.json` `spawn_cmd` / `send_cmd` / `binaries`),
+                    // zero hardcoded `claude`/`codex` branches!
+                    let adapter_key = peer
                         .adapter_id
                         .as_deref()
                         .unwrap_or(&peer.provider)
                         .to_ascii_lowercase();
-                    let cli_argv: Option<Vec<String>> = if (adapter_lc.contains("claude") || peer.name.to_ascii_lowercase().contains("claude"))
-                        && Self::binary_on_path("claude")
-                    {
-                        Some(vec![
-                            "claude".to_string(),
-                            "-p".to_string(),
-                            text.to_string(),
-                            "--output-format".to_string(),
-                            "text".to_string(),
-                        ])
-                    } else if (adapter_lc.contains("codex") || peer.name.to_ascii_lowercase().contains("codex"))
-                        && Self::binary_on_path("codex")
-                    {
-                        Some(vec![
-                            "codex".to_string(),
-                            "exec".to_string(),
-                            "--skip-git-repo-check".to_string(),
-                            text.to_string(),
-                        ])
-                    } else {
-                        None
-                    };
+                    let harnesses_doc = self.harnesses_catalog_payload();
+                    let matched_harness = harnesses_doc
+                        .get("harnesses")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter().find(|h| {
+                                let hid = h.get("id").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+                                let prov = h.get("provider").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+                                let alias_hit = h
+                                    .get("aliases")
+                                    .and_then(|v| v.as_array())
+                                    .map(|a| a.iter().filter_map(|x| x.as_str()).any(|s| s.eq_ignore_ascii_case(&adapter_key)))
+                                    .unwrap_or(false);
+                                hid == adapter_key || prov == adapter_key || alias_hit
+                            })
+                        });
 
-                    if let Some(argv) = cli_argv {
+                    let cli_plan: Option<(Vec<String>, bool)> = matched_harness.and_then(|h| {
+                        let workdir_str = peer
+                            .workdir
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(".");
+                        let template = if let Some(ref sid) = peer.session_id {
+                            if !sid.trim().is_empty() {
+                                h.get("send_cmd").and_then(|v| v.as_array()).or_else(|| h.get("spawn_cmd").and_then(|v| v.as_array()))
+                            } else {
+                                h.get("spawn_cmd").and_then(|v| v.as_array())
+                            }
+                        } else {
+                            h.get("spawn_cmd").and_then(|v| v.as_array())
+                        }?;
+                        let first_bin = template.first()?.as_str()?;
+                        if !Self::binary_on_path(first_bin) {
+                            return None;
+                        }
+                        let mut uses_stdin = false;
+                        let mut argv = Vec::with_capacity(template.len() + 2);
+                        for tok in template {
+                            let s = tok.as_str()?;
+                            if s == "-" {
+                                uses_stdin = true;
+                                argv.push("-".to_string());
+                            } else if s.contains("{project}") {
+                                argv.push(s.replace("{project}", workdir_str));
+                            } else if s.contains("{title}") {
+                                argv.push(s.replace("{title}", &peer.name));
+                            } else if s.starts_with('{') && s.ends_with('}') {
+                                if let Some(ref sid) = peer.session_id {
+                                    argv.push(sid.clone());
+                                } else {
+                                    return None;
+                                }
+                            } else {
+                                argv.push(s.to_string());
+                            }
+                        }
+                        if !uses_stdin {
+                            argv.push(text.to_string());
+                        }
+                        Some((argv, uses_stdin))
+                    });
+
+                    if let Some((argv, uses_stdin)) = cli_plan {
                         let peer_id_bg = peer.id.clone();
                         let peer_name_bg = peer.name.clone();
                         let provider_bg = peer.provider.clone();
+                        let workdir_bg = peer.workdir.clone();
+                        let prompt_bg = text.to_string();
                         let search_path_bg = sp.clone();
                         let voice_rt = self.voice_runtime().clone();
                         let http_port = *self.actual_http_port.read().unwrap_or_else(|e| e.into_inner());
@@ -5052,12 +6020,62 @@ impl DaemonState {
                                 let bin = &argv[0];
                                 let mut cmd = std::process::Command::new(bin);
                                 cmd.args(&argv[1..]);
+                                if let Some(ref wd) = workdir_bg {
+                                    if Path::new(wd).is_dir() {
+                                        cmd.current_dir(wd);
+                                    }
+                                }
                                 if !search_path_bg.is_empty() {
                                     cmd.env("PATH", &search_path_bg);
                                 }
-                                let reply_text = match cmd.output() {
+                                if uses_stdin {
+                                    cmd.stdin(std::process::Stdio::piped())
+                                        .stdout(std::process::Stdio::piped())
+                                        .stderr(std::process::Stdio::piped());
+                                }
+                                let output_res = if uses_stdin {
+                                    cmd.spawn().and_then(|mut child| {
+                                        if let Some(mut stdin) = child.stdin.take() {
+                                            use std::io::Write as _;
+                                            let _ = stdin.write_all(prompt_bg.as_bytes());
+                                        }
+                                        child.wait_with_output()
+                                    })
+                                } else {
+                                    cmd.output()
+                                };
+                                let reply_text = match output_res {
                                     Ok(out) if out.status.success() => {
-                                        String::from_utf8_lossy(&out.stdout).trim().to_string()
+                                        let raw_out = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                                        // Parse JSON output envelopes (e.g. `--output-format json` or JSONL `--json`) cleanly
+                                        if let Ok(v) = serde_json::from_str::<Value>(&raw_out) {
+                                            v.get("result")
+                                                .or_else(|| v.get("text"))
+                                                .or_else(|| v.get("message"))
+                                                .and_then(|x| x.as_str())
+                                                .map(|s| s.trim().to_string())
+                                                .filter(|s| !s.is_empty())
+                                                .unwrap_or(raw_out)
+                                        } else {
+                                            let mut last_msg: Option<String> = None;
+                                            for line in raw_out.lines().rev() {
+                                                if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                                                    if let Some(s) = v
+                                                        .get("item")
+                                                        .and_then(|i| i.get("text"))
+                                                        .or_else(|| v.get("result"))
+                                                        .or_else(|| v.get("text"))
+                                                        .and_then(|x| x.as_str())
+                                                        .map(str::trim)
+                                                        .filter(|s| !s.is_empty())
+                                                    {
+                                                        last_msg = Some(s.to_string());
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            last_msg.unwrap_or(raw_out)
+                                        }
                                     }
                                     Ok(out) => {
                                         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -7041,6 +8059,7 @@ impl DaemonState {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        let now_ms = now_epoch_ms();
         let (stored, updated) = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
 
@@ -7050,10 +8069,26 @@ impl DaemonState {
                 .and_then(|eid| guard.desk_events.iter().position(|ev| &ev.id == eid))
                 .or_else(|| {
                     // 2. For streaming voice without a stable ID, reuse the trailing partial bubble
-                    // from the same speaker + modality so live partials update in-place cleanly.
+                    // from the same speaker side (`ev.mine == mine`) + modality so live partials update cleanly.
                     if modality == "voice" {
                         guard.desk_events.iter().rposition(|ev| {
-                            ev.partial && ev.actor_id == actor_id && ev.modality == "voice"
+                            ev.partial && ev.mine == mine && ev.modality == "voice"
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    // 3. 6-second finalized same-speaker voice dedup guard (prevents dual-writer duplicates
+                    // even if actor_id differs between "user" and "actor:person"!).
+                    if !partial && modality == "voice" {
+                        let norm = text.trim();
+                        guard.desk_events.iter().rposition(|ev| {
+                            !ev.partial
+                                && ev.mine == mine
+                                && ev.modality == "voice"
+                                && ev.text.trim().eq_ignore_ascii_case(norm)
+                                && (now_ms - ev.created_at_ms).abs() <= 6_000
                         })
                     } else {
                         None
@@ -7063,6 +8098,7 @@ impl DaemonState {
             if let Some(idx) = matched_idx {
                 let ev = &mut guard.desk_events[idx];
                 ev.ts_iso = ts_iso;
+                ev.created_at_ms = now_ms;
                 ev.actor_id = actor_id;
                 ev.actor_name = actor_name;
                 ev.mine = mine;
@@ -7102,6 +8138,7 @@ impl DaemonState {
                     id,
                     seq,
                     ts_iso,
+                    created_at_ms: now_ms,
                     actor_id,
                     actor_name,
                     mine,

@@ -1550,6 +1550,152 @@ impl RealtimeTransport for LocalCascadeTransport {
 // Default Open Registry Builder
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 1b. OpenAI Live Sessions v1 Dialect (`openai_live_sessions_v1` — `gpt-live-1.2`)
+// ---------------------------------------------------------------------------
+
+pub struct OpenAiLiveSessionsDialect;
+
+impl DialectCodec for OpenAiLiveSessionsDialect {
+    fn setup_message(
+        &self,
+        desc: &TransportAdapterDescriptor,
+        system_prompt: &str,
+        tools: &[LiveToolSpec],
+        resume_handle: Option<&str>,
+    ) -> Value {
+        let ev_type = if desc.session_policy.setup_event_type.is_empty() {
+            "session.update"
+        } else {
+            desc.session_policy.setup_event_type.as_str()
+        };
+        let tool_defs: Vec<Value> = tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                })
+            })
+            .collect();
+        let mut session = json!({
+            "modalities": ["audio", "text"],
+            "input_audio_format": "pcm16",
+            "output_audio_format": "pcm16",
+            "speech_eagerness": "medium",
+            "delegation": {
+                "type": "client",
+            },
+            "tools": tool_defs,
+            "tool_choice": "auto",
+            "turn_detection": {
+                "type": "server_vad",
+                "silence_duration_ms": desc.session_policy.server_vad_silence_ms.unwrap_or(300),
+            }
+        });
+        if !system_prompt.trim().is_empty() {
+            session["instructions"] = json!(system_prompt);
+        }
+        if let Some(rh) = resume_handle.filter(|s| !s.trim().is_empty()) {
+            session["resume_session_id"] = json!(rh);
+        }
+        json!({
+            "type": ev_type,
+            "session": session,
+        })
+    }
+
+    fn encode_audio(&self, desc: &TransportAdapterDescriptor, chunk: &AudioChunk) -> Option<String> {
+        OpenAiRealtimeDialect.encode_audio(desc, chunk)
+    }
+
+    fn encode_video(&self, _desc: &TransportAdapterDescriptor, frame: &VideoFrame) -> Option<String> {
+        Some(
+            json!({
+                "type": "input_video_buffer.append",
+                "image": base64_encode(&frame.jpeg_bytes),
+                "mime_type": frame.mime_type,
+            })
+            .to_string(),
+        )
+    }
+
+    fn encode_text(&self, desc: &TransportAdapterDescriptor, text: &str) -> Option<String> {
+        OpenAiRealtimeDialect.encode_text(desc, text)
+    }
+
+    fn encode_tool_result(
+        &self,
+        _desc: &TransportAdapterDescriptor,
+        call_id: &str,
+        name: &str,
+        result: &Value,
+        is_error: bool,
+    ) -> Vec<String> {
+        let output = if is_error {
+            json!({ "ok": false, "error": result }).to_string()
+        } else {
+            result.to_string()
+        };
+        vec![json!({
+            "type": "delegation.client.result",
+            "call_id": call_id,
+            "name": name,
+            "output": output,
+            "is_error": is_error,
+        })
+        .to_string()]
+    }
+
+    fn encode_cancel(&self, desc: &TransportAdapterDescriptor, reason: &str) -> Option<String> {
+        OpenAiRealtimeDialect.encode_cancel(desc, reason)
+    }
+
+    fn build_keepalive(&self, desc: &TransportAdapterDescriptor) -> Option<String> {
+        OpenAiRealtimeDialect.build_keepalive(desc)
+    }
+
+    fn decode_text(
+        &self,
+        desc: &TransportAdapterDescriptor,
+        raw: &str,
+        state: &mut DialectDecodeState,
+    ) -> Vec<RealtimeEvent> {
+        if let Ok(v) = serde_json::from_str::<Value>(raw) {
+            let ev_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if ev_type == "delegation.client.request" || ev_type == "delegation.request" {
+                let call_id = v
+                    .get("call_id")
+                    .or_else(|| v.get("id"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let name = v
+                    .get("name")
+                    .or_else(|| v.get("tool"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("delegate")
+                    .to_string();
+                let args = match v.get("arguments").or_else(|| v.get("input")) {
+                    Some(Value::String(s)) => {
+                        serde_json::from_str(s).unwrap_or_else(|_| json!({ "raw": s }))
+                    }
+                    Some(other) => other.clone(),
+                    None => json!({}),
+                };
+                return vec![RealtimeEvent::ToolCall {
+                    call_id,
+                    name,
+                    args,
+                }];
+            }
+        }
+        OpenAiRealtimeDialect.decode_text(desc, raw, state)
+    }
+}
+
 pub fn default_transport_registry(catalog: TransportCatalog) -> TransportRegistry {
     let mut reg = TransportRegistry::new(catalog);
     reg.register_dialect(
@@ -1562,6 +1708,16 @@ pub fn default_transport_registry(catalog: TransportCatalog) -> TransportRegistr
             Arc::new(WsRealtimeTransport::new(
                 desc,
                 Arc::new(OpenAiRealtimeDialect),
+                cb,
+            ))
+        }),
+    );
+    reg.register_dialect(
+        "openai_live_sessions_v1",
+        Arc::new(|desc, cb| {
+            Arc::new(WsRealtimeTransport::new(
+                desc,
+                Arc::new(OpenAiLiveSessionsDialect),
                 cb,
             ))
         }),
@@ -1879,3 +2035,57 @@ impl ToolWorkerPool {
 // Keep unused imports suppressed cleanly when Duration/Instant are used only in certain paths.
 #[allow(dead_code)]
 fn _touch_instant(_: Instant) {}
+
+#[cfg(test)]
+mod live_sessions_tests {
+    use super::*;
+
+    #[test]
+    fn openai_live_sessions_v1_dialect_is_registered_and_handles_client_delegation() {
+        let raw_adapters = include_str!(
+            "../../../../tools/talk-to-my-ais-by-voice/read-data/transport-adapters.json"
+        );
+        let catalog = TransportCatalog::from_json_str(raw_adapters)
+            .expect("transport-adapters.json must parse");
+        let desc = catalog
+            .adapters
+            .get("openai_live_sessions")
+            .expect("openai_live_sessions adapter must exist in transport-adapters.json")
+            .clone();
+        assert_eq!(desc.wire_dialect.as_deref(), Some("openai_live_sessions_v1"));
+
+        let reg = default_transport_registry(catalog);
+        let built = reg.resolve(Some("openai_live_sessions"));
+        assert!(
+            built.is_ok(),
+            "default_transport_registry must resolve openai_live_sessions_v1: {:?}",
+            built.err()
+        );
+
+        let setup = OpenAiLiveSessionsDialect.setup_message(
+            &desc,
+            "You are Emma.",
+            &[],
+            Some("sess_prev"),
+        );
+        assert_eq!(setup["session"]["delegation"]["type"], "client");
+        assert_eq!(setup["session"]["speech_eagerness"], "medium");
+        assert_eq!(setup["session"]["resume_session_id"], "sess_prev");
+
+        let mut st = DialectDecodeState::default();
+        let events = OpenAiLiveSessionsDialect.decode_text(
+            &desc,
+            r#"{"type":"delegation.client.request","call_id":"c_99","name":"delegate_peer","arguments":"{\"peer\":\"codex\"}"}"#,
+            &mut st,
+        );
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            RealtimeEvent::ToolCall { call_id, name, args } => {
+                assert_eq!(call_id, "c_99");
+                assert_eq!(name, "delegate_peer");
+                assert_eq!(args["peer"], "codex");
+            }
+            other => panic!("expected ToolCall, got {other:?}"),
+        }
+    }
+}

@@ -668,15 +668,19 @@ pub struct DiscoverAgyRequest {
     pub active_window_s: f64,
     #[serde(default = "default_working_window")]
     pub working_window_s: f64,
+    #[serde(default)]
+    pub idle_inline_window_s: Option<f64>,
+    #[serde(default)]
+    pub idle_drawer_window_s: Option<f64>,
     #[serde(default = "default_parent_tail_bytes")]
     pub parent_tail_bytes: usize,
 }
 
 fn default_active_window() -> f64 {
-    180.0
+    14400.0
 }
 fn default_working_window() -> f64 {
-    90.0
+    180.0
 }
 fn default_parent_tail_bytes() -> usize {
     1_048_576
@@ -689,6 +693,8 @@ pub struct DiscoveredAgyActor {
     pub provider: String,
     pub ephemeral: bool,
     pub status: String,
+    pub lifecycle: String,
+    pub idle_s: f64,
     pub transport: String,
     pub working_on: Option<String>,
     pub source: String,
@@ -789,12 +795,31 @@ pub fn discover_antigravity_actors(req: &DiscoverAgyRequest) -> DiscoverAgyRespo
     // Newest first
     active_convs.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
 
+    let truth_cfg = default_activity_truth_config();
+    let idle_inline_window_s = req
+        .idle_inline_window_s
+        .unwrap_or(truth_cfg.idle_inline_window_s)
+        .max(0.0);
+    let idle_drawer_window_s = req
+        .idle_drawer_window_s
+        .unwrap_or(truth_cfg.idle_drawer_window_s)
+        .max(idle_inline_window_s);
+
     let mut actors = Vec::with_capacity(active_convs.len());
     for item in active_convs {
         let parent_info = subagent_roles.get(&item.conv_id);
         let (name_opt, ephemeral, working_on, explicit_name, subagent_role) =
             infer_agy_identity(&item.meta, &item.head, &item.tail, parent_info);
         let status = infer_agy_status(&item.meta, &item.tail, item.age_s, req.working_window_s);
+        let lifecycle = if status == "working" {
+            "active"
+        } else if item.age_s <= idle_inline_window_s {
+            "idle_ready"
+        } else if item.age_s <= idle_drawer_window_s {
+            "dormant"
+        } else {
+            "archived"
+        };
         let provider = normalize_provider(
             item.meta.get("provider").and_then(|v| v.as_str()),
             "antigravity",
@@ -822,6 +847,8 @@ pub fn discover_antigravity_actors(req: &DiscoverAgyRequest) -> DiscoverAgyRespo
             provider,
             ephemeral,
             status: status.to_string(),
+            lifecycle: lifecycle.to_string(),
+            idle_s: item.age_s,
             transport: "inbox".to_string(),
             working_on,
             source: "antigravity".to_string(),
@@ -849,18 +876,91 @@ pub fn discover_antigravity_actors(req: &DiscoverAgyRequest) -> DiscoverAgyRespo
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ActivityTruthConfig {
+    pub schema_version: u32,
     pub working_window_s: f64,
+    pub active_working_window_s: f64,
+    pub idle_inline_window_s: f64,
+    pub idle_drawer_window_s: f64,
+    pub listener_ttl_s: f64,
     pub cpu_active_pct_threshold: f64,
+    pub max_inline_idle_peers: usize,
+    pub archive_threshold_s: f64,
     pub exclude_idle_zombies_from_active_strip: bool,
 }
 
 impl Default for ActivityTruthConfig {
     fn default() -> Self {
         Self {
-            working_window_s: 300.0,
+            schema_version: 2,
+            working_window_s: 180.0,
+            active_working_window_s: 180.0,
+            idle_inline_window_s: 1800.0,
+            idle_drawer_window_s: 14400.0,
+            listener_ttl_s: 600.0,
             cpu_active_pct_threshold: 1.0,
+            max_inline_idle_peers: 6,
+            archive_threshold_s: 14400.0,
             exclude_idle_zombies_from_active_strip: true,
         }
+    }
+}
+
+/// Parse `ps` `etime` strings (`MM:SS`, `HH:MM:SS`, `D-HH:MM:SS`) into seconds.
+pub fn parse_ps_etime_s(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (days, rest) = if let Some((d, r)) = s.split_once('-') {
+        (d.trim().parse::<u64>().ok()?, r.trim())
+    } else {
+        (0u64, s)
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let secs = match parts.len() {
+        2 => {
+            let m = parts[0].parse::<u64>().ok()?;
+            let sec = parts[1].parse::<u64>().ok()?;
+            days * 86400 + m * 60 + sec
+        }
+        3 => {
+            let h = parts[0].parse::<u64>().ok()?;
+            let m = parts[1].parse::<u64>().ok()?;
+            let sec = parts[2].parse::<u64>().ok()?;
+            days * 86400 + h * 3600 + m * 60 + sec
+        }
+        _ => return None,
+    };
+    Some(secs as f64)
+}
+
+pub fn has_interactive_tty(tty: Option<&str>) -> bool {
+    tty.map(|t| {
+        let s = t.trim();
+        !s.is_empty() && s != "?" && s != "??" && s != "-"
+    })
+    .unwrap_or(false)
+}
+
+pub fn classify_lifecycle(
+    is_working: bool,
+    idle_s: Option<f64>,
+    has_tty: bool,
+    is_on_call: bool,
+    is_pinned: bool,
+    idle_inline_window_s: f64,
+    idle_drawer_window_s: f64,
+) -> &'static str {
+    if is_working {
+        return "active";
+    }
+    if is_on_call || is_pinned || has_tty {
+        return "idle_ready";
+    }
+    match idle_s {
+        Some(age) if age <= idle_inline_window_s => "idle_ready",
+        Some(age) if age <= idle_drawer_window_s => "dormant",
+        _ => "archived",
     }
 }
 
@@ -886,6 +986,8 @@ pub struct ProcessInput {
     pub cpu_pct: Option<f64>,
     #[serde(default)]
     pub etime_s: Option<f64>,
+    #[serde(default)]
+    pub etime: Option<String>,
     #[serde(default)]
     pub tty: Option<String>,
     #[serde(default)]
@@ -924,6 +1026,10 @@ pub struct FilterProcsRequest {
     #[serde(default)]
     pub working_window_s: Option<f64>,
     #[serde(default)]
+    pub idle_inline_window_s: Option<f64>,
+    #[serde(default)]
+    pub idle_drawer_window_s: Option<f64>,
+    #[serde(default)]
     pub cpu_active_pct_threshold: Option<f64>,
     #[serde(default)]
     pub activity_truth: Option<ActivityTruthConfig>,
@@ -942,6 +1048,9 @@ pub struct DiscoveredProcessActor {
     pub provider: String,
     pub ephemeral: bool,
     pub status: String,
+    pub lifecycle: String,
+    pub idle_s: Option<f64>,
+    pub has_tty: bool,
     pub transport: String,
     pub working_on: Option<String>,
     pub source: String,
@@ -1134,8 +1243,16 @@ pub fn filter_process_actors(req: &FilterProcsRequest) -> Vec<DiscoveredProcessA
         .unwrap_or_else(|| default_activity_truth_config());
     let working_window_s = req
         .working_window_s
-        .unwrap_or(truth_cfg.working_window_s)
+        .unwrap_or(truth_cfg.active_working_window_s.min(truth_cfg.working_window_s))
         .max(0.0);
+    let idle_inline_window_s = req
+        .idle_inline_window_s
+        .unwrap_or(truth_cfg.idle_inline_window_s)
+        .max(working_window_s);
+    let idle_drawer_window_s = req
+        .idle_drawer_window_s
+        .unwrap_or(truth_cfg.idle_drawer_window_s)
+        .max(idle_inline_window_s);
     let cpu_threshold = req
         .cpu_active_pct_threshold
         .unwrap_or(truth_cfg.cpu_active_pct_threshold)
@@ -1158,9 +1275,6 @@ pub fn filter_process_actors(req: &FilterProcsRequest) -> Vec<DiscoveredProcessA
         if proc.pid == own_pid || proc.stat.contains('Z') {
             continue;
         }
-        if proc.command.contains(".app/Contents/") {
-            continue;
-        }
         let tokens = split_argv_shlex(&proc.command);
         if tokens.is_empty() {
             continue;
@@ -1168,6 +1282,19 @@ pub fn filter_process_actors(req: &FilterProcsRequest) -> Vec<DiscoveredProcessA
         let first_base = base_name_lower(&tokens[0]);
         if ignored.contains(&first_base) {
             continue;
+        }
+        // Skip macOS GUI app helpers/renderers inside .app/Contents/, but DO NOT
+        // blanket-skip real embedded CLI binaries (e.g. ChatGPT.app/Contents/.../codex or claude)
+        // when the executable basename itself is registered in the harness catalog.
+        if proc.command.contains(".app/Contents/") {
+            let is_gui_helper = proc.command.contains("--type=renderer")
+                || proc.command.contains("--type=gpu-process")
+                || proc.command.contains("--type=utility")
+                || proc.command.contains("Helper (")
+                || proc.command.contains("Crashpad");
+            if is_gui_helper || !binary_map.contains_key(&first_base) {
+                continue;
+            }
         }
         let matched: Option<(&HarnessSpecInput, usize)> = if let Some(&spec) = binary_map.get(&first_base) {
             Some((spec, 0))
@@ -1293,23 +1420,39 @@ pub fn filter_process_actors(req: &FilterProcsRequest) -> Vec<DiscoveredProcessA
                 .map(|sid| pinned_set.contains(&sid.to_lowercase()))
                 .unwrap_or(false);
 
+        let parsed_etime = proc
+            .etime_s
+            .or_else(|| proc.etime.as_deref().and_then(parse_ps_etime_s))
+            .map(|e| e.max(0.0));
+        let has_tty = has_interactive_tty(proc.tty.as_deref());
         let effective_age: Option<f64> = if let Some(age) = proc.recent_activity_age_s {
             Some(age.max(0.0))
         } else if proc.cpu_pct.map(|c| c >= cpu_threshold).unwrap_or(false) {
             Some(0.0)
         } else {
-            proc.etime_s.map(|e| e.max(0.0))
+            parsed_etime
         };
 
-        let recent_ok = effective_age
+        let is_cpu_active = proc.cpu_pct.map(|c| c >= cpu_threshold).unwrap_or(false);
+        let is_recently_working = effective_age
             .map(|age| age <= working_window_s)
             .unwrap_or(false);
-        let active_strip = is_on_call || recent_ok || is_pinned;
-        let is_idle_zombie = !active_strip;
-        let status = if is_idle_zombie && !ephemeral {
-            "idle".to_string()
-        } else {
+        let is_working = is_cpu_active || is_recently_working || ephemeral;
+        let lifecycle = classify_lifecycle(
+            is_working,
+            effective_age,
+            has_tty,
+            is_on_call,
+            is_pinned,
+            idle_inline_window_s,
+            idle_drawer_window_s,
+        );
+        let active_strip = matches!(lifecycle, "active" | "idle_ready");
+        let is_idle_zombie = lifecycle == "archived";
+        let status = if is_working {
             "working".to_string()
+        } else {
+            "idle".to_string()
         };
 
         if req.active_strip_only && !active_strip {
@@ -1322,6 +1465,9 @@ pub fn filter_process_actors(req: &FilterProcsRequest) -> Vec<DiscoveredProcessA
             provider,
             ephemeral,
             status,
+            lifecycle: lifecycle.to_string(),
+            idle_s: effective_age,
+            has_tty,
             transport: "inbox".to_string(),
             working_on,
             source: "process".to_string(),
@@ -1332,7 +1478,7 @@ pub fn filter_process_actors(req: &FilterProcsRequest) -> Vec<DiscoveredProcessA
             harness_id,
             aliases,
             seen_at: now,
-            on_call: is_on_call,
+            on_call: is_on_call || active_strip,
             pinned: is_pinned,
             recent_activity_age_s: effective_age,
             is_idle_zombie,
@@ -1563,6 +1709,8 @@ mod tests {
             mono_now: Some(1000.0),
             active_window_s: 180.0,
             working_window_s: 90.0,
+            idle_inline_window_s: None,
+            idle_drawer_window_s: None,
             parent_tail_bytes: 1_048_576,
         });
 
@@ -1716,17 +1864,17 @@ mod tests {
         ];
 
         let procs = vec![
-            // 1. Old untouched terminal claude (age 900s > 300s, not on_call, not pinned) -> ZOMBIE!
+            // 1. Recently idle claude (age 900s <= 1800s) -> idle_ready (stays visible, NOT zombie!)
             ProcessInput {
                 pid: 3001,
                 ppid: 1,
                 stat: "S+".into(),
-                command: "claude --cwd /workspace/old".into(),
-                cwd: Some("/workspace/old".into()),
+                command: "claude --cwd /workspace/recent-idle".into(),
+                cwd: Some("/workspace/recent-idle".into()),
                 recent_activity_age_s: Some(900.0),
                 ..ProcessInput::default()
             },
-            // 2. Idle codex with NO activity evidence -> ZOMBIE!
+            // 2. Idle codex with NO activity evidence and NO tty -> archived (zombie)
             ProcessInput {
                 pid: 3002,
                 ppid: 1,
@@ -1735,7 +1883,7 @@ mod tests {
                 cwd: Some("/workspace/forgotten".into()),
                 ..ProcessInput::default()
             },
-            // 3. Recently active claude (age 120s <= 300s) -> ACTIVE STRIP!
+            // 3. Recently active claude (age 120s <= 180s) -> active!
             ProcessInput {
                 pid: 3003,
                 ppid: 1,
@@ -1745,26 +1893,47 @@ mod tests {
                 recent_activity_age_s: Some(120.0),
                 ..ProcessInput::default()
             },
-            // 4. Old claude that IS on_call -> ACTIVE STRIP!
+            // 4. Old claude that IS on_call -> idle_ready!
             ProcessInput {
                 pid: 3004,
                 ppid: 1,
                 stat: "S".into(),
                 command: "claude --cwd /workspace/call".into(),
                 cwd: Some("/workspace/call".into()),
-                recent_activity_age_s: Some(7200.0),
+                recent_activity_age_s: Some(20000.0),
                 on_call: true,
                 ..ProcessInput::default()
             },
-            // 5. Old claude that IS pinned -> ACTIVE STRIP!
+            // 5. Old claude that IS pinned -> idle_ready!
             ProcessInput {
                 pid: 3005,
                 ppid: 1,
                 stat: "S".into(),
                 command: "claude --cwd /workspace/pinned".into(),
                 cwd: Some("/workspace/pinned".into()),
-                recent_activity_age_s: Some(7200.0),
+                recent_activity_age_s: Some(20000.0),
                 pinned: true,
+                ..ProcessInput::default()
+            },
+            // 6. Dormant claude (age 3600s in 1800..14400s, no tty) -> dormant (drawer)
+            ProcessInput {
+                pid: 3006,
+                ppid: 1,
+                stat: "S".into(),
+                command: "claude --cwd /workspace/dormant".into(),
+                cwd: Some("/workspace/dormant".into()),
+                etime: Some("01:00:00".into()),
+                ..ProcessInput::default()
+            },
+            // 7. Embedded CLI under .app/Contents/ with interactive tty -> kept as idle_ready!
+            ProcessInput {
+                pid: 3007,
+                ppid: 1,
+                stat: "S".into(),
+                command: "/Applications/ChatGPT.app/Contents/Resources/codex --cd /workspace/embedded".into(),
+                cwd: Some("/workspace/embedded".into()),
+                etime: Some("02:00:00".into()),
+                tty: Some("ttys004".into()),
                 ..ProcessInput::default()
             },
         ];
@@ -1776,25 +1945,84 @@ mod tests {
             mono_now: Some(1000.0),
             ..FilterProcsRequest::default()
         });
-        assert_eq!(all.len(), 5);
-        assert!(all[0].is_idle_zombie && !all[0].active_strip && all[0].status == "idle");
+        assert_eq!(all.len(), 7);
+        assert_eq!(all[0].lifecycle, "idle_ready");
+        assert!(!all[0].is_idle_zombie && all[0].active_strip && all[0].status == "idle");
+        assert_eq!(all[1].lifecycle, "archived");
         assert!(all[1].is_idle_zombie && !all[1].active_strip && all[1].status == "idle");
+        assert_eq!(all[2].lifecycle, "active");
         assert!(!all[2].is_idle_zombie && all[2].active_strip && all[2].status == "working");
+        assert_eq!(all[3].lifecycle, "idle_ready");
         assert!(!all[3].is_idle_zombie && all[3].active_strip && all[3].on_call);
+        assert_eq!(all[4].lifecycle, "idle_ready");
         assert!(!all[4].is_idle_zombie && all[4].active_strip && all[4].pinned);
+        assert_eq!(all[5].lifecycle, "dormant");
+        assert!(!all[5].is_idle_zombie && !all[5].active_strip);
+        assert_eq!(all[6].lifecycle, "idle_ready");
+        assert!(all[6].has_tty && all[6].active_strip);
 
-        // Configurable DATA threshold (e.g. working_window_s = 60s excludes age 120s too!)
+        // Configurable DATA thresholds exclude age 900s when idle_inline_window_s = 60s
         let tight = filter_process_actors(&FilterProcsRequest {
             processes: procs,
             harness_catalog: catalog,
             own_pid: Some(99999),
             working_window_s: Some(60.0),
+            idle_inline_window_s: Some(60.0),
             active_strip_only: true,
             ..FilterProcsRequest::default()
         });
         assert_eq!(
             tight.iter().map(|a| a.pid).collect::<Vec<_>>(),
-            vec![3004, 3005]
+            vec![3004, 3005, 3007]
         );
+    }
+
+    #[test]
+    fn antigravity_done_turn_transitions_across_four_lifecycle_states() {
+        let dir = tempdir().unwrap();
+        let conv = "7540c7ed-33d6-49d5-afe5-806169cb5839";
+        let tr = write_conv(
+            dir.path(),
+            conv,
+            &[
+                serde_json::json!({"type": "USER_INPUT", "status": "DONE", "content": "Ship it"}),
+                serde_json::json!({"type": "PLANNER_RESPONSE", "status": "DONE", "content": "Done"}),
+            ],
+            None,
+        );
+        let mtime = file_mtime_secs(&tr).unwrap();
+
+        for (offset, expected_lc) in [
+            (0.0, "idle_ready"),
+            (181.0, "idle_ready"),
+            (1799.0, "idle_ready"),
+            (1801.0, "dormant"),
+        ] {
+            let res = discover_antigravity_actors(&DiscoverAgyRequest {
+                roots: vec![dir.path().to_string_lossy().to_string()],
+                wall_now: Some(mtime + offset),
+                mono_now: Some(1000.0),
+                active_window_s: 14400.0,
+                working_window_s: 180.0,
+                idle_inline_window_s: Some(1800.0),
+                idle_drawer_window_s: Some(14400.0),
+                parent_tail_bytes: 65536,
+            });
+            assert_eq!(res.actors.len(), 1, "offset={offset}");
+            assert_eq!(res.actors[0].lifecycle, expected_lc, "offset={offset}");
+        }
+
+        // > 14400s archived -> excluded by active_window_s = 14400
+        let archived = discover_antigravity_actors(&DiscoverAgyRequest {
+            roots: vec![dir.path().to_string_lossy().to_string()],
+            wall_now: Some(mtime + 14401.0),
+            mono_now: Some(1000.0),
+            active_window_s: 14400.0,
+            working_window_s: 180.0,
+            idle_inline_window_s: Some(1800.0),
+            idle_drawer_window_s: Some(14400.0),
+            parent_tail_bytes: 65536,
+        });
+        assert!(archived.actors.is_empty());
     }
 }

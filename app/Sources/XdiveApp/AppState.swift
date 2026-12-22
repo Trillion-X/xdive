@@ -387,6 +387,20 @@ enum AppAppearanceMode: String, CaseIterable, Hashable, Sendable {
     }
 }
 
+/// Strict 3-state voice capture modality separating continuous live duplex from lossless single-turn dictation.
+enum VoiceCaptureMode: Equatable, Sendable {
+    case idle
+    case liveDuplex
+    case turnDictate
+}
+
+/// Completed single-turn dictation event emitted when `dictation.final` arrives (or dictation finishes offline).
+struct DictationFinalEvent: Equatable, Sendable {
+    let id: UUID
+    let text: String
+    let autoSend: Bool
+}
+
 /// Deterministic client-side hands-free auto-endpoint tracker.
 /// Gives the daemon's Silero VAD (`800–950 ms`) first chance to endpoint via `input.audio.ended`,
 /// and guarantees automatic `input.audio.end` flush after `pauseBudget` (`1.15 s`) of silence
@@ -797,6 +811,22 @@ final class AppState: ObservableObject {
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
     var onPeerMessageToast: ((String, String, String?, String) -> Void)?
+
+    /// Strict 3-state modality separation: `.idle`, `.liveDuplex` (streaming peers only), `.turnDictate` (lossless single-turn dictation).
+    @Published var voiceCaptureMode: VoiceCaptureMode = .idle
+    /// Live streaming preview for `.turnDictate` written straight into the composer draft (zero popover height bounce).
+    @Published var dictationDraftText: String = ""
+    /// Emitted once when a `.turnDictate` utterance finalizes (`dictation.final`), carrying `autoSend` intent.
+    @Published var dictationFinalEvent: DictationFinalEvent? = nil
+    private var dictationAutoSendRequested: Bool = false
+    /// Daemon-minted `event_id` captured from the current `live.transcript` envelope before `s.events.liveTranscript` fires.
+    private var pendingLiveTranscriptEventID: String? = nil
+    /// Non-reflowing subtle overlay toast for `actor_open_in` clipboard/focus feedback.
+    @Published var openInToast: String? = nil
+    private var openInToastTask: Task<Void, Never>? = nil
+    /// 5-second TTL cache for `installed_harnesses` per actor so hovering peer rows feels instant.
+    private var harnessCache: [String: (fetchedAt: Date, items: [InstalledHarnessItem])] = [:]
+    static let harnessCacheTTL: TimeInterval = 5.0
 
     /// Per-turn user/assistant bubble state so streaming voice partials and `say` clauses
     /// update ONE room transcript bubble in-place and ALWAYS stay `[user, assistant]`.
@@ -1977,6 +2007,77 @@ final class AppState: ObservableObject {
         status = .connecting
         session = s
         s.start()
+        installEnvelopeTap(on: s)
+    }
+
+    /// Taps raw `/v1/session` envelopes without modifying `XdiveClient` so `AppState` can read
+    /// daemon `event_id` on `live.transcript` and handle `dictation.preview` / `dictation.final`.
+    private func installEnvelopeTap(on s: ClientSession) {
+        let existing = s.connection.onEvent
+        s.connection.onEvent = { [weak self, weak s] env in
+            guard let self, let s, self.session === s else {
+                existing?(env)
+                return
+            }
+            if self.handleRawSessionEnvelope(env) {
+                return
+            }
+            existing?(env)
+            self.pendingLiveTranscriptEventID = nil
+        }
+    }
+
+    /// Processes modality-specific session envelopes (`dictation.preview`, `dictation.final`) and
+    /// captures `event_id` from `live.transcript`. Returns `true` when fully consumed here.
+    @discardableResult
+    func handleRawSessionEnvelope(_ env: Envelope) -> Bool {
+        switch env.type {
+        case EventType.liveTranscript:
+            if case .object(let obj) = env.data,
+               let eid = obj["event_id"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !eid.isEmpty {
+                pendingLiveTranscriptEventID = eid
+            } else {
+                pendingLiveTranscriptEventID = nil
+            }
+            return false
+
+        case "dictation.preview":
+            if case .object(let obj) = env.data {
+                let text = (obj["text"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    dictationDraftText = text
+                    heardVoiceActive = true
+                    liveVoicePartialText = ""
+                }
+            }
+            return true
+
+        case "dictation.final":
+            if case .object(let obj) = env.data {
+                let text = (obj["text"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let serverAutoSend = obj["auto_send"]?.bool ?? false
+                let shouldAutoSend = serverAutoSend || dictationAutoSendRequested
+                dictationAutoSendRequested = false
+                if voiceCaptureMode == .turnDictate {
+                    voiceCaptureMode = .idle
+                }
+                if !text.isEmpty {
+                    dictationDraftText = text
+                    dictationFinalEvent = DictationFinalEvent(id: UUID(), text: text, autoSend: shouldAutoSend)
+                }
+            }
+            return true
+
+        default:
+            return false
+        }
+    }
+
+    /// Sends a typed or custom envelope directly over the live `ClientSession` WebSocket.
+    func sendSessionEnvelope(_ type: String, data: JSONValue) {
+        guard let session else { return }
+        session.connection.send(Envelope(type: type, session: session.sessionID, ts: session.clock.now(), data: data))
     }
 
     /// What the app does with a session's events. Separate from opening it,
@@ -2056,19 +2157,35 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             let partial = !(t.final ?? true)
             let isUser = t.role == "user"
+            let trimmed = t.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isUser && self.voiceCaptureMode == .turnDictate {
+                if !trimmed.isEmpty {
+                    self.dictationDraftText = trimmed
+                    self.heardVoiceActive = true
+                    self.liveVoicePartialText = ""
+                    if !partial {
+                        let autoSend = self.dictationAutoSendRequested
+                        self.dictationAutoSendRequested = false
+                        self.dictationFinalEvent = DictationFinalEvent(id: UUID(), text: trimmed, autoSend: autoSend)
+                    }
+                }
+                return
+            }
             if isUser {
                 // Close any stale assistant bubble BEFORE upserting a user voice turn so the next
                 // assistant reply ALWAYS appends strictly after this user bubble.
                 self.finalizeActiveVoiceAssistantTurn()
                 self.heardVoiceActive = true
-                let trimmedHeard = t.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmedHeard.isEmpty {
-                    self.lastHeardUtterance = trimmedHeard
+                if !trimmed.isEmpty {
+                    self.lastHeardUtterance = trimmed
                     if partial {
-                        self.liveVoicePartialText = trimmedHeard
+                        self.liveVoicePartialText = trimmed
                     }
                 }
-                let eventID = self.activeVoiceUserEventID ?? "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
+                let daemonEventID = self.pendingLiveTranscriptEventID
+                let eventID = daemonEventID
+                    ?? self.activeVoiceUserEventID
+                    ?? "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
                 if partial {
                     self.activeVoiceUserEventID = eventID
                 } else {
@@ -2084,27 +2201,22 @@ final class AppState: ObservableObject {
                     modality: "voice",
                     speakerId: self.activeSpeakerId,
                     speakerName: self.activeSpeakerName,
-                    speakerVerified: self.activeSpeakerVerified
-                )
-                self.postDeskEventToDaemon(
-                    role: "user",
-                    text: t.text,
-                    modality: "voice",
-                    partial: partial,
-                    dispatchCoordinator: false,
-                    eventID: eventID,
-                    speakerId: self.activeSpeakerId,
-                    speakerName: self.activeSpeakerName,
-                    speakerVerified: self.activeSpeakerVerified
+                    speakerVerified: self.activeSpeakerVerified,
+                    persistedEventID: daemonEventID
                 )
             } else {
+                // NEVER insert internal `"Sent to "` ack strings into room messages.
+                guard !trimmed.hasPrefix("Sent to ") else { return }
                 // Coalesce streaming `say` clauses and final `live.transcript` (`role: "agent"`)
                 // onto ONE deterministic event ID strictly AFTER the latest user message.
+                let daemonEventID = self.pendingLiveTranscriptEventID
                 let reusableID = self.activeVoiceAssistantEventID.flatMap {
                     CoordinatorMessageDeduplicator.canContinueAssistantBubble(eventID: $0, in: self.coordinatorMessages) ? $0 : nil
                 }
-                let eventID = reusableID ?? "desk:app:assistant:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
-                if reusableID == nil {
+                let eventID = daemonEventID
+                    ?? reusableID
+                    ?? "desk:app:assistant:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
+                if reusableID == nil && daemonEventID == nil {
                     self.activeVoiceAssistantText = ""
                 }
                 if partial {
@@ -2114,14 +2226,13 @@ final class AppState: ObservableObject {
                     self.activeVoiceAssistantText = ""
                     self.triggerCoordinatorReplySound(for: t.text)
                 }
-                self.recordCoordinatorMessage(id: eventID, role: "assistant", text: t.text, partial: partial, modality: "voice")
-                self.postDeskEventToDaemon(
+                self.recordCoordinatorMessage(
+                    id: eventID,
                     role: "assistant",
                     text: t.text,
-                    modality: "voice",
                     partial: partial,
-                    dispatchCoordinator: false,
-                    eventID: eventID
+                    modality: "voice",
+                    persistedEventID: daemonEventID
                 )
             }
         }
@@ -2130,7 +2241,7 @@ final class AppState: ObservableObject {
             self.demoSaid = text
             self.showAnswer(text)
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("Sent to ") else { return }
             let eventID: String
             if let existingID = self.activeVoiceAssistantEventID,
                CoordinatorMessageDeduplicator.canContinueAssistantBubble(eventID: existingID, in: self.coordinatorMessages) {
@@ -2148,14 +2259,6 @@ final class AppState: ObservableObject {
             let combined = self.activeVoiceAssistantText
             self.triggerCoordinatorReplySound(for: combined)
             self.recordCoordinatorMessage(id: eventID, role: "assistant", text: combined, partial: false, modality: "voice")
-            self.postDeskEventToDaemon(
-                role: "assistant",
-                text: combined,
-                modality: "voice",
-                partial: false,
-                dispatchCoordinator: false,
-                eventID: eventID
-            )
         }
         s.events.label = { [weak self] l in
             guard let self else { return }
@@ -2634,6 +2737,29 @@ final class AppState: ObservableObject {
             let ephemeralRole = (row["ephemeral_role"] as? String) ?? (row["ephemeralRole"] as? String)
             let model = row["model"] as? String
             let adapterID = (row["adapter_id"] as? String) ?? (row["adapterID"] as? String)
+            let sessionTitle = ((row["session_title"] as? String) ?? (row["sessionTitle"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let canonicalKey = ((row["canonical_key"] as? String) ?? (row["canonicalKey"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let lifecycle = (row["lifecycle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let idleSeconds: Double? = {
+                if let d = row["idle_s"] as? Double { return d }
+                if let i = row["idle_s"] as? Int { return Double(i) }
+                if let n = row["idle_s"] as? NSNumber { return n.doubleValue }
+                if let d = row["idleSeconds"] as? Double { return d }
+                return nil
+            }()
+            let sessionId = ((row["session_id"] as? String) ?? (row["sessionId"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = (row["cwd"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let harnessId = ((row["harness_id"] as? String) ?? (row["harnessId"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let windowTitle = ((row["window_title"] as? String) ?? (row["windowTitle"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let capabilities = (row["capabilities"] as? [String])?
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let hasStreamSlot = (row["has_stream_slot"] as? Bool) ?? (row["hasStreamSlot"] as? Bool)
             out.append(
                 ActorSeen(
                     id: id,
@@ -2650,7 +2776,17 @@ final class AppState: ObservableObject {
                     roomID: (roomID?.isEmpty == false) ? roomID : nil,
                     ephemeralRole: (ephemeralRole?.isEmpty == false) ? ephemeralRole : nil,
                     model: (model?.isEmpty == false) ? model : nil,
-                    adapterID: (adapterID?.isEmpty == false) ? adapterID : nil
+                    adapterID: (adapterID?.isEmpty == false) ? adapterID : nil,
+                    sessionTitle: (sessionTitle?.isEmpty == false) ? sessionTitle : nil,
+                    canonicalKey: (canonicalKey?.isEmpty == false) ? canonicalKey : nil,
+                    lifecycle: (lifecycle?.isEmpty == false) ? lifecycle : nil,
+                    idleSeconds: idleSeconds,
+                    sessionId: (sessionId?.isEmpty == false) ? sessionId : nil,
+                    cwd: (cwd?.isEmpty == false) ? cwd : nil,
+                    harnessId: (harnessId?.isEmpty == false) ? harnessId : nil,
+                    windowTitle: (windowTitle?.isEmpty == false) ? windowTitle : nil,
+                    capabilities: (capabilities?.isEmpty == false) ? capabilities : nil,
+                    hasStreamSlot: hasStreamSlot
                 )
             )
         }
@@ -2744,6 +2880,9 @@ final class AppState: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let isUser = role == "user"
+        if !isUser && trimmed.hasPrefix("Sent to ") {
+            return nil
+        }
         let resolvedID = (id?.isEmpty == false)
             ? id!
             : "desk:local:\(role):\(Int(timestamp.timeIntervalSince1970 * 1000))"
@@ -3520,8 +3659,10 @@ final class AppState: ObservableObject {
     }
 
     /// True when the active mic session should auto-endpoint utterances on pause without manual Send.
+    /// Explicitly disabled during `.turnDictate` so silence pauses NEVER chop dictation prematurely.
     var isHandsFreeAutoEndpointActive: Bool {
-        live || (listening && (handsFree || talkMode.end_on_silence_ms != nil))
+        guard voiceCaptureMode != .turnDictate else { return false }
+        return live || (listening && (handsFree || talkMode.end_on_silence_ms != nil))
     }
 
     func evaluateHandsFreeEndpoint(level: Double, at now: TimeInterval) {
@@ -3633,12 +3774,21 @@ final class AppState: ObservableObject {
             if live { endLive(notify: true) }
             if handsFree {
                 setHandsFree(false)
-            } else if listening {
+            } else if listening && voiceCaptureMode != .turnDictate {
                 stopListening()
+            }
+            if voiceCaptureMode == .liveDuplex {
+                voiceCaptureMode = .idle
             }
             return
         }
-        if live { return }
+        if voiceCaptureMode == .turnDictate {
+            cancelTurnDictation()
+        }
+        if live {
+            voiceCaptureMode = .liveDuplex
+            return
+        }
         // Decoupled transport: when local STT is active (e.g. parakeet:v3), Live runs local
         // `cascaded_duplex` (EarlybirdStream + hands-free silence_vad) without streaming mic audio to cloud.
         let localCascaded = voiceKeptLocal || voiceStaysLocal
@@ -3673,10 +3823,110 @@ final class AppState: ObservableObject {
         }
         session?.updateVqeBackend(mic.vqeBackend)
         live = true
+        voiceCaptureMode = .liveDuplex
         liveDetail = localCascaded ? "Cascaded Duplex" : "Starting"
         let provider: String? = localCascaded ? nil : LiveProviders.forApp(liveProvider)
-        if let session, status == .connected { session.startLive(provider: provider) } else if status != .connecting { connect() }
+        if let session, status == .connected {
+            sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live_duplex")]))
+            session.startLive(provider: provider)
+        } else if status != .connecting {
+            connect()
+        }
         overlay.model.set(state: .listening)
+    }
+
+    /// Starts lossless single-turn dictation (`VoiceCaptureMode.turnDictate`) from the composer Mic button.
+    /// Disables silence auto-endpointing so the user can pause freely and finishes only on explicit Done or Send.
+    func startTurnDictation() {
+        session?.stopSpeaking()
+        if live {
+            endLive(notify: true)
+        }
+        if listening && voiceCaptureMode != .turnDictate {
+            cancelListening()
+        }
+        if let problem = checkReadiness(for: .spoken) {
+            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            return
+        }
+        if session?.micPaused == true {
+            session?.setMicPaused(false)
+        }
+        session?.resumeInput()
+        handsFreeEndpointTracker.reset()
+        dictationAutoSendRequested = false
+        liveVoicePartialText = ""
+        voiceCaptureMode = .turnDictate
+        sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("turn_dictate")]))
+        mic.deviceID = chosenMicrophone
+        if status != .connected && session == nil {
+            connect()
+        }
+        recovery.begin()
+        beginAudioCapture(requiresLive: false)
+        do {
+            try mic.start()
+            session?.updateVqeBackend(mic.vqeBackend)
+            listening = true
+            overlay.model.set(state: .listening)
+        } catch {
+            endAudioCapture()
+            voiceCaptureMode = .idle
+            overlay.model.showError("Microphone unavailable")
+        }
+    }
+
+    /// Finishes `.turnDictate` cleanly: sends `input.audio.end { mode: "turn_dictate", auto_send }`,
+    /// closes the mic, and keeps the transcript in `inlineChatDraft` (`autoSend: false`) or sends it (`autoSend: true`).
+    func finishTurnDictation(autoSend: Bool) {
+        guard voiceCaptureMode == .turnDictate || listening else { return }
+        dictationAutoSendRequested = autoSend
+        mic.stop()
+        endAudioCapture()
+        listening = false
+        voiceCaptureMode = .idle
+        handsFreeEndpointTracker.reset()
+        overlay.model.setMicLevel(0)
+        overlay.model.setMicBands([])
+        overlay.model.set(state: autoSend ? .thinking : .idle)
+        if session != nil, status == .connected {
+            sendSessionEnvelope(
+                EventType.inputAudioEnd,
+                data: .object([
+                    "mode": .string("turn_dictate"),
+                    "auto_send": .bool(autoSend),
+                ])
+            )
+            recovery.finish()
+        } else {
+            recovery.finish()
+            let draft = dictationDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !draft.isEmpty {
+                dictationAutoSendRequested = false
+                dictationFinalEvent = DictationFinalEvent(id: UUID(), text: draft, autoSend: autoSend)
+            }
+        }
+    }
+
+    /// Aborts `.turnDictate` without dispatching any turn (`input.audio.cancel`).
+    func cancelTurnDictation() {
+        dictationAutoSendRequested = false
+        handsFreeEndpointTracker.reset()
+        liveVoicePartialText = ""
+        if listening {
+            mic.stop()
+            endAudioCapture()
+            listening = false
+        }
+        voiceCaptureMode = .idle
+        recovery.finish()
+        sendSessionEnvelope(
+            "input.audio.cancel",
+            data: .object(["mode": .string("turn_dictate")])
+        )
+        overlay.model.setMicLevel(0)
+        overlay.model.setMicBands([])
+        overlay.model.set(state: .idle)
     }
 
     /// Starts Live / Hands-Free voice directly from Coordinator Desk so speaking and pausing
@@ -3792,6 +4042,9 @@ final class AppState: ObservableObject {
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        if voiceCaptureMode == .liveDuplex {
+            voiceCaptureMode = .idle
+        }
         liveDetail = nil
         mic.stop()
         endAudioCapture()
@@ -4061,7 +4314,73 @@ final class AppState: ObservableObject {
         return decoded
     }
 
-    /// Opens `actor` inside a specific installed harness (`actor_open_in`), non-blocking.
+    /// Synchronously returns warm cached harnesses for `actor` if still within `harnessCacheTTL` (5s).
+    func peekCachedHarnesses(for actor: ActorSeen) -> [InstalledHarnessItem]? {
+        let key = harnessCacheKey(for: actor)
+        guard let entry = harnessCache[key],
+              Date().timeIntervalSince(entry.fetchedAt) <= Self.harnessCacheTTL else {
+            return nil
+        }
+        return entry.items
+    }
+
+    private func harnessCacheKey(for actor: ActorSeen) -> String {
+        "\(actor.id)|\(actor.harnessId ?? actor.provider ?? "")"
+    }
+
+    /// Cached 5-second TTL wrapper around `fetchInstalledHarnesses(for:)` so hover open-in is instantaneous.
+    func cachedHarnesses(for actor: ActorSeen, forceRefresh: Bool = false) async -> [InstalledHarnessItem] {
+        let key = harnessCacheKey(for: actor)
+        if !forceRefresh,
+           let entry = harnessCache[key],
+           Date().timeIntervalSince(entry.fetchedAt) <= Self.harnessCacheTTL {
+            return entry.items
+        }
+        let fresh = await fetchInstalledHarnesses(for: actor)
+        harnessCache[key] = (Date(), fresh)
+        return fresh
+    }
+
+    /// Persists open-in harness favorites and drag-reorder preferences via `harness_open_prefs_set`
+    /// and invalidates the 5s harness cache.
+    func saveHarnessOpenPrefs(favorites: [String], order: [String], preferredTerminal: String? = nil) {
+        harnessCache.removeAll()
+        let socketPath = controlSocketPath
+        let send = controlSocketSend
+        var payload: [String: Any] = [
+            "op": "harness_open_prefs_set",
+            "favorites": favorites,
+            "order": order,
+        ]
+        if let preferredTerminal, !preferredTerminal.isEmpty {
+            payload["preferred_terminal"] = preferredTerminal
+        }
+        Task {
+            _ = try? await send(socketPath, payload, 4.0)
+        }
+    }
+
+    /// Displays a subtle non-reflowing overlay toast (auto-clears after 3.5s).
+    func showOpenInToast(_ message: String?) {
+        openInToastTask?.cancel()
+        openInToastTask = nil
+        guard let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            openInToast = nil
+            return
+        }
+        let clean = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        openInToast = clean
+        openInToastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(3500))
+            guard let self, !Task.isCancelled else { return }
+            if self.openInToast == clean {
+                self.openInToast = nil
+            }
+        }
+    }
+
+    /// Opens `actor` inside a specific installed harness (`actor_open_in`), non-blocking,
+    /// executing client-side `WindowFocusRouter.focus(hint:)`, clipboard fallback, and subtle toast.
     func openActor(_ actor: ActorSeen, in harness: InstalledHarnessItem) {
         let socketPath = controlSocketPath
         let send = controlSocketSend
@@ -4071,11 +4390,36 @@ final class AppState: ObservableObject {
             "actor_name": actor.name,
             "harness_id": harness.id,
         ]
-        if let provider = actor.provider {
-            payload["provider"] = provider
-        }
-        Task {
-            _ = try? await send(socketPath, payload, 5.0)
+        if let provider = actor.provider { payload["provider"] = provider }
+        if let sid = actor.sessionId { payload["session_id"] = sid }
+        if let cwd = actor.cwd { payload["cwd"] = cwd }
+        if let hostID = actor.harnessId { payload["host_harness_id"] = hostID }
+        if let winTitle = actor.windowTitle { payload["window_title"] = winTitle }
+        if let ckey = actor.canonicalKey { payload["canonical_key"] = ckey }
+        Task { @MainActor [weak self] in
+            guard let self,
+                  let reply = try? await send(socketPath, payload, 5.0) else {
+                return
+            }
+            let resultObj = (reply["value"] as? [String: Any]) ?? reply
+            guard let data = try? JSONSerialization.data(withJSONObject: resultObj),
+                  let result = try? JSONDecoder().decode(ActorOpenInResult.self, from: data) else {
+                return
+            }
+            if let hint = result.windowFocusHint {
+                WindowFocusRouter.focus(hint: hint)
+            }
+            if let clip = result.clipboardFallback, !clip.value.isEmpty {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(clip.value, forType: .string)
+            }
+            if let toast = result.toast, !toast.isEmpty {
+                self.showOpenInToast(toast)
+            } else if let clip = result.clipboardFallback, !clip.value.isEmpty {
+                let label = clip.label ?? "session ID"
+                self.showOpenInToast("Opened \(harness.name) · copied \(label)")
+            }
         }
     }
 
@@ -4449,8 +4793,53 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Renames a peer seat (1 to 40 characters), syncing to the brain (`seats.set`)
-    /// and updating local `actors` immediately so the popover chip reflects the new name.
+    /// Persists a peer identity rename canonically through daemon `POST /api/peers/{canonicalKey}/identity`
+    /// (`name_locked: true`), falling back cleanly to `seats.set` if the HTTP endpoint is unavailable.
+    @MainActor
+    func persistPeerIdentityRename(canonicalKey: String, name: String, fallbackSeatKey: String? = nil) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 40 else { return }
+        let encodedKey = canonicalKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? canonicalKey
+        let url = ScreenLayerHostController.daemonURL()
+            .appendingPathComponent("api/peers/\(encodedKey)/identity")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 3.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "call_name": trimmed,
+            "name": trimmed,
+            "name_locked": true,
+        ])
+
+        var succeeded = false
+        if let customTransport = peerTransport {
+            if let (_, resp) = try? await customTransport(req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode) {
+                succeeded = true
+            }
+        } else {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 3.0
+            cfg.timeoutIntervalForResource = 4.0
+            cfg.connectionProxyDictionary = [:]
+            let urlSession = URLSession(configuration: cfg)
+            defer { urlSession.finishTasksAndInvalidate() }
+            if let (_, resp) = try? await urlSession.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode) {
+                succeeded = true
+            }
+        }
+
+        if !succeeded {
+            session?.setSeat(fallbackSeatKey ?? canonicalKey, name: trimmed)
+        }
+    }
+
+    /// Renames a peer seat (1 to 40 characters), routing through daemon `POST /api/peers/{canonicalKey}/identity`
+    /// (fallback `seats.set`) and updating local `actors` immediately so the popover row reflects the new name.
     @discardableResult
     func renameActor(_ actor: ActorSeen, to rawName: String) -> Bool {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4463,9 +4852,12 @@ final class AppState: ObservableObject {
             }
             return actor.id
         }()
-        session?.setSeat(seatKey, name: trimmed)
+        let canonical = actor.canonicalKey ?? actor.id
         if let idx = actors.firstIndex(where: { $0.id == actor.id }) {
             actors[idx].name = trimmed
+        }
+        Task { @MainActor [weak self] in
+            await self?.persistPeerIdentityRename(canonicalKey: canonical, name: trimmed, fallbackSeatKey: seatKey)
         }
         return true
     }

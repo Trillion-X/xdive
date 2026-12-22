@@ -323,6 +323,22 @@ struct SettingsPaneHistory: Equatable {
     }
 }
 
+@MainActor
+final class SettingsNavigationState: ObservableObject {
+    @Published var selectedPane: SettingsView.Pane
+    @Published var harnessKindFilter: String?
+
+    init(selectedPane: SettingsView.Pane = .general, harnessKindFilter: String? = nil) {
+        self.selectedPane = selectedPane
+        self.harnessKindFilter = harnessKindFilter
+    }
+
+    func navigate(to pane: SettingsView.Pane, harnessKindFilter: String? = nil) {
+        self.selectedPane = pane
+        self.harnessKindFilter = harnessKindFilter
+    }
+}
+
 /// Settings: Native macOS 26 Liquid Glass `NavigationSplitView` sidebar + unified
 /// `SettingsGroupCard` / `SettingsRow` panes with pixel-exact right-edge alignment.
 struct SettingsView: View {
@@ -333,6 +349,7 @@ struct SettingsView: View {
         case history = "History"
         case profiles = "Profiles"
         case voice = "Voice"
+        case harnesses = "Harnesses"
         case models = "Models"
         case safety = "Safety"
         case shortcuts = "Shortcuts"
@@ -349,6 +366,7 @@ struct SettingsView: View {
             case .history: return "clock.arrow.circlepath"
             case .profiles: return "person.crop.circle.fill"
             case .voice: return "mic.fill"
+            case .harnesses: return "square.stack.3d.up"
             case .models: return "cpu"
             case .safety: return "shield.fill"
             case .shortcuts: return "command"
@@ -365,6 +383,7 @@ struct SettingsView: View {
             case .history: return .teal
             case .profiles: return .cobalt
             case .voice: return .crimson
+            case .harnesses: return .indigo
             case .models: return .indigo
             case .safety: return .amber
             case .shortcuts: return .slate
@@ -382,6 +401,7 @@ struct SettingsView: View {
             case .history: return "Recent tasks, steps, and timings from this computer."
             case .profiles: return "Voiceprint, face, silent speech, and custom gestures."
             case .voice: return "Microphone, on-device speech, and spoken replies."
+            case .harnesses: return "Connected harnesses, streaming engines, custom adapters, and context pointers."
             case .models: return "Providers, custom models, harnesses, and agent names."
             case .safety: return "Confirmations, emergency stop, and direct control."
             case .shortcuts: return "Hotkeys for talking, typing, and stopping everything."
@@ -405,8 +425,10 @@ struct SettingsView: View {
                 return ["profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
                 return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
+            case .harnesses:
+                return ["harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
             case .models:
-                return ["models", "model", "provider", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "mlx", "byo", "harness", "harnesses", "api key", "keychain", "chatgpt", "brain"]
+                return ["models", "model", "provider", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "mlx", "byo", "api key", "keychain", "chatgpt", "brain"]
             case .safety:
                 return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "budget", "cap"]
             case .shortcuts:
@@ -431,6 +453,7 @@ struct SettingsView: View {
     }
 
     @ObservedObject var state: AppState
+    @ObservedObject private var navigationState: SettingsNavigationState
     @ViewState var pane: Pane?
     @ViewState var paneHistory: SettingsPaneHistory
     @ViewState private var showCompactToolbarTitle = false
@@ -455,10 +478,16 @@ struct SettingsView: View {
     @ViewState private var editingCustomModel = false
     @ViewState private var customModelDraft = ""
 
-    init(state: AppState, initialPane: Pane = .general) {
+    init(
+        state: AppState,
+        initialPane: Pane = .general,
+        navigation: SettingsNavigationState? = nil
+    ) {
         self.state = state
-        _pane = ViewState(initialValue: initialPane)
-        _paneHistory = ViewState(initialValue: SettingsPaneHistory(initial: initialPane))
+        let resolvedPane = navigation?.selectedPane ?? initialPane
+        self.navigationState = navigation ?? SettingsNavigationState(selectedPane: resolvedPane)
+        _pane = ViewState(initialValue: resolvedPane)
+        _paneHistory = ViewState(initialValue: SettingsPaneHistory(initial: resolvedPane))
         _sidebarProfileController = StateObject(wrappedValue: ProfileSetupController(appState: state))
     }
 
@@ -470,6 +499,9 @@ struct SettingsView: View {
             paneHistory.visit(next)
             showCompactToolbarTitle = false
         }
+        if navigationState.selectedPane != next {
+            navigationState.selectedPane = next
+        }
     }
 
     private func navigateBack() {
@@ -478,6 +510,9 @@ struct SettingsView: View {
             pane = previous
             showCompactToolbarTitle = false
         }
+        if navigationState.selectedPane != previous {
+            navigationState.selectedPane = previous
+        }
     }
 
     private func navigateForward() {
@@ -485,6 +520,9 @@ struct SettingsView: View {
         withAnimation(Theme.Motion.snappy) {
             pane = next
             showCompactToolbarTitle = false
+        }
+        if navigationState.selectedPane != next {
+            navigationState.selectedPane = next
         }
     }
 
@@ -701,6 +739,11 @@ struct SettingsView: View {
                 return try await state.controlSocketSend(state.controlSocketPath, payload, 4.0)
             }
         }
+        .onChange(of: navigationState.selectedPane) { _, next in
+            if next != activePane {
+                selectPane(next)
+            }
+        }
         .navigationSplitViewStyle(.balanced)
         .navigationTitle("")
         .toolbarBackground(.hidden, for: .windowToolbar)
@@ -756,6 +799,12 @@ struct SettingsView: View {
         case .history: SettingsHistoryPane(state: state, onCompactTitleChange: onCompactTitleChange)
         case .profiles: ProfileSetupView(state: state, onCompactTitleChange: onCompactTitleChange)
         case .voice: voice(onCompactTitleChange: onCompactTitleChange)
+        case .harnesses:
+            SettingsHarnessesPane(
+                state: state,
+                navigation: navigationState,
+                onCompactTitleChange: onCompactTitleChange
+            )
         case .models: models(onCompactTitleChange: onCompactTitleChange)
         case .safety: safety(onCompactTitleChange: onCompactTitleChange)
         case .shortcuts: shortcuts(onCompactTitleChange: onCompactTitleChange)
@@ -2418,12 +2467,9 @@ struct SettingsStepperControl: View {
     }
 }
 
-// MARK: - V80-7 Harnesses & Custom Models (Flat Top-Level SettingsSections, ZERO Card-in-Card)
+// MARK: - V80-7 Custom Models (Flat Top-Level SettingsSection, ZERO Card-in-Card)
 
 private struct HarnessesAndBYOModelsSection: View {
-    @ViewState private var harnesses: [HarnessStatus] = []
-    @ViewState private var showAllHarnesses = false
-
     @ViewState private var providerTemplates: [BYOProviderTemplate] = []
     @ViewState private var customModels: [BYOModelEntry] = []
     @ViewState private var showingAddForm = false
@@ -2441,14 +2487,6 @@ private struct HarnessesAndBYOModelsSection: View {
         "ollama", "lm-studio", "mlx-local", "muse-glimmer-local", "openrouter", "groq", "deepseek", "custom-openai-compatible",
     ]
 
-    private var installedCount: Int { harnesses.filter(\.installed).count }
-
-    private var visibleHarnesses: [HarnessStatus] {
-        if showAllHarnesses { return harnesses }
-        let highlighted = harnesses.filter { $0.installed || $0.definition.category == "protocol" }
-        return highlighted.isEmpty ? Array(harnesses.prefix(6)) : highlighted
-    }
-
     private var quickPresets: [BYOProviderTemplate] {
         let byId = Dictionary(uniqueKeysWithValues: providerTemplates.map { ($0.id, $0) })
         let ordered = featuredPresetIds.compactMap { byId[$0] }
@@ -2461,70 +2499,9 @@ private struct HarnessesAndBYOModelsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            harnessesSection
             customModelsSection
         }
         .onAppear(perform: reloadAll)
-    }
-
-    private var harnessesSection: some View {
-        SettingsSection(title: "Agent harnesses") {
-            SettingsRow(
-                title: "Local harnesses",
-                subtitle: installedCount == 1 ? "1 detected on this computer" : "\(installedCount) detected on this computer",
-                help: SettingsHelpCatalog.agentHarnesses
-            ) {
-                HStack(spacing: 8) {
-                    if harnesses.count > visibleHarnesses.count || showAllHarnesses {
-                        Button(showAllHarnesses ? "Detected only" : "Show all (\(harnesses.count))") {
-                            withAnimation(Theme.Motion.snappy) { showAllHarnesses.toggle() }
-                        }
-                        .buttonStyle(SecondaryButton())
-                    }
-                    Button("Rescan") { refreshHarnesses() }
-                        .buttonStyle(SecondaryButton())
-                }
-            }
-
-            if harnesses.isEmpty {
-                SettingsRow(title: "No harnesses cataloged yet") {
-                    Text("Automatic")
-                        .font(T.caption)
-                        .foregroundStyle(P.ink3)
-                }
-            } else {
-                ForEach(visibleHarnesses) { item in
-                    harnessRow(item)
-                }
-            }
-        }
-    }
-
-    private func harnessRow(_ item: HarnessStatus) -> some View {
-        let display = SettingsView.harnessDisplayStatus(for: item)
-        let dotColor: Color = display.isPositive ? P.landed : (item.definition.category == "protocol" ? P.ink3.opacity(0.55) : P.ink3.opacity(0.4))
-        let statusLabel = display.label
-
-        return HStack(spacing: Theme.Space.s12) {
-            ProviderLogoView(provider: item.id, size: 17)
-                .frame(width: 24, height: 24)
-            Text(item.definition.name)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(display.isPositive ? P.ink : P.ink2)
-            Spacer(minLength: Theme.Space.s12)
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 6, height: 6)
-                Text(statusLabel)
-                    .font(T.caption)
-                    .foregroundStyle(display.isPositive ? P.ink2 : P.ink3)
-            }
-        }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, 9)
-        .frame(minHeight: 40)
-        .help(item.definition.connectHint)
     }
 
     private var customModelsSection: some View {
@@ -2689,11 +2666,6 @@ private struct HarnessesAndBYOModelsSection: View {
     private func reloadAll() {
         providerTemplates = BYOProviderCatalog.loadOrDefault()
         customModels = store.load()
-        refreshHarnesses()
-    }
-
-    private func refreshHarnesses() {
-        harnesses = HarnessCatalog.probe()
     }
 
     private func applyPreset(_ presetId: String) {
@@ -3614,6 +3586,766 @@ private struct AvatarStyleOptionCard: View {
                     speaking: false,
                     lookOverride: CGPoint(x: -0.30, y: -0.05)
                 )
+            }
+        }
+    }
+}
+
+// MARK: - Dedicated Settings -> Harnesses Pane (Open-DATA Multi-Select, Inline Setup, Context Pointers, Custom & Import)
+
+struct SettingsHarnessesPane: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var navigation: SettingsNavigationState
+    var onCompactTitleChange: ((Bool) -> Void)? = nil
+
+    @State private var selectedIDs: Set<String> = []
+    @State private var selectedPayload: SelectedHarnessesPayload = SelectedHarnessesPayload()
+    @State private var isLoadingSelection: Bool = false
+    @State private var selectionStatusNote: String? = nil
+
+    @State private var activeKindFilter: String? = nil
+    @State private var searchQuery: String = ""
+    @State private var expandedItemID: String? = nil
+    @State private var locallyReadyItemIDs: Set<String> = []
+
+    // Optional Context Pointers per expanded item (~/.xdive/harness-overrides.json)
+    @State private var contextModeDraft: String = "none"
+    @State private var contextPointersDraft: [PeerContextPointer] = []
+    @State private var newPointerURIDraft: String = ""
+    @State private var contextSaveNote: String? = nil
+
+    // Section 3: Add Custom Harness / Engine
+    @State private var customName: String = ""
+    @State private var customKind: String = "turn"
+    @State private var customDialect: String = ""
+    @State private var customEndpointOrCommand: String = ""
+    @State private var customDefaultModel: String = ""
+    @State private var customAPIKeyEnv: String = ""
+    @State private var customAPIKeySecret: String = ""
+    @State private var customSubmitting: Bool = false
+    @State private var customStatusMessage: String? = nil
+    @State private var customStatusIsError: Bool = false
+
+    // Section 4: Import Catalog Pack
+    @State private var importURLDraft: String = ""
+    @State private var importJSONDraft: String = ""
+    @State private var importSubmitting: Bool = false
+    @State private var importStatusMessage: String? = nil
+    @State private var importStatusIsError: Bool = false
+
+    private var effectiveCatalog: PeerCatalogPayload {
+        if let live = state.peerCatalog, !live.groups.isEmpty {
+            return live
+        }
+        return AppState.fallbackPeerCatalogFromLocalFiles()
+    }
+
+    private var catalogGroups: [PeerCatalogGroup] {
+        effectiveCatalog.groups
+    }
+
+    private var allItems: [PeerCatalogItem] {
+        catalogGroups.flatMap(\.items)
+    }
+
+    private var detectedItems: [PeerCatalogItem] {
+        let ready = allItems.filter { isItemReady($0) }
+        return ready.isEmpty ? Array(allItems.prefix(8)) : ready
+    }
+
+    private var filteredItems: [PeerCatalogItem] {
+        let base: [PeerCatalogItem]
+        if let kind = activeKindFilter, !kind.isEmpty {
+            base = catalogGroups.first(where: { $0.kind == kind })?.items
+                ?? allItems.filter { $0.harnessKind == kind }
+        } else {
+            base = allItems
+        }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return base }
+        return base.filter { item in
+            let fields = [
+                item.name,
+                item.id,
+                item.harnessKind,
+                item.provider ?? "",
+                item.protocolDialect ?? "",
+                (item.modalities ?? []).joined(separator: " "),
+            ].joined(separator: " ").lowercased()
+            return fields.contains(q)
+        }
+    }
+
+    private func isItemReady(_ item: PeerCatalogItem) -> Bool {
+        item.installed || locallyReadyItemIDs.contains(item.id)
+    }
+
+    var body: some View {
+        SettingsPaneScroll(pane: .harnesses, onCompactTitleChange: onCompactTitleChange) {
+            selectedHarnessesSection
+            allHarnessesAndEnginesSection
+            addCustomHarnessSection
+            importCatalogPackSection
+        }
+        .onAppear {
+            syncFilterFromNavigation()
+            Task { @MainActor in
+                await reloadAll()
+            }
+        }
+        .onChange(of: navigation.harnessKindFilter) { _, _ in
+            syncFilterFromNavigation()
+        }
+    }
+
+    private func syncFilterFromNavigation() {
+        let navFilter = navigation.harnessKindFilter?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let navFilter, !navFilter.isEmpty {
+            activeKindFilter = navFilter
+        } else {
+            activeKindFilter = nil
+        }
+    }
+
+    @MainActor
+    private func reloadAll() async {
+        isLoadingSelection = true
+        await state.refreshPeerCatalog()
+        let saved = await state.fetchSelectedHarnesses()
+        selectedPayload = saved
+        let savedSet = saved.allSelectedIDs
+        if savedSet.isEmpty {
+            let catalogMarked = Set(allItems.filter { $0.selected == true }.map(\.id))
+            if !catalogMarked.isEmpty {
+                selectedIDs = catalogMarked
+            } else {
+                selectedIDs = Set(allItems.filter { isItemReady($0) }.map(\.id))
+            }
+        } else {
+            selectedIDs = savedSet
+        }
+        isLoadingSelection = false
+    }
+
+    // MARK: - Section 1: Selected Harnesses (Onboarding-parity multi-select)
+
+    private var selectedHarnessesSection: some View {
+        SettingsSection(title: "Selected harnesses") {
+            SettingsRow(
+                title: "Quick-picker harnesses",
+                subtitle: selectionStatusNote ?? "\(selectedIDs.count) selected across streaming and turn-based peers",
+                help: SettingsHelpCatalog.agentHarnesses
+            ) {
+                HStack(spacing: 8) {
+                    Button("Select all") {
+                        selectedIDs = Set(detectedItems.map(\.id))
+                        persistSelectedHarnesses()
+                    }
+                    .buttonStyle(SecondaryButton())
+                    .disabled(detectedItems.isEmpty)
+
+                    Button("Rescan") {
+                        Task { @MainActor in
+                            await reloadAll()
+                        }
+                    }
+                    .buttonStyle(SecondaryButton())
+                }
+            }
+
+            if detectedItems.isEmpty {
+                SettingsRow(title: "No harnesses detected yet") {
+                    Text("Use Rescan or Import below")
+                        .font(T.caption)
+                        .foregroundStyle(P.ink3)
+                }
+            } else {
+                ForEach(detectedItems) { item in
+                    let isOn = selectedIDs.contains(item.id)
+                    HStack(spacing: Theme.Space.s12) {
+                        ProviderLogoView(provider: item.provider ?? item.id, size: 17)
+                            .frame(width: 24, height: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(P.ink)
+                                .lineLimit(1)
+                            Text(item.harnessKind.isEmpty ? "harness" : item.harnessKind)
+                                .font(T.caption)
+                                .foregroundStyle(P.ink3)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: Theme.Space.s12)
+                        Button {
+                            if isOn {
+                                selectedIDs.remove(item.id)
+                            } else {
+                                selectedIDs.insert(item.id)
+                            }
+                            persistSelectedHarnesses()
+                        } label: {
+                            CanopySwitchTrack(isOn: isOn)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Include \(item.name) in quick-picker")
+                        .accessibilityValue(isOn ? "On" : "Off")
+                    }
+                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                    .padding(.vertical, 9)
+                    .frame(minHeight: SettingsMetrics.rowMinHeight)
+                }
+            }
+        }
+    }
+
+    private func persistSelectedHarnesses() {
+        var turnIDs: [String] = []
+        var streamIDs: [String] = []
+        var otherIDs: [String] = []
+        for item in allItems where selectedIDs.contains(item.id) {
+            let k = item.harnessKind.lowercased()
+            if k == "stream" || k.contains("stream") || k.contains("realtime") || k.contains("duplex") {
+                streamIDs.append(item.id)
+            } else if k == "turn" || k.isEmpty {
+                turnIDs.append(item.id)
+            } else {
+                otherIDs.append(item.id)
+            }
+        }
+        // Preserve any IDs not currently in catalog
+        let known = Set(allItems.map(\.id))
+        for id in selectedIDs where !known.contains(id) {
+            otherIDs.append(id)
+        }
+        let hidden = allItems.map(\.id).filter { !selectedIDs.contains($0) }
+        let payload = SelectedHarnessesPayload(
+            schemaVersion: 1,
+            completedOnboardingMultiselect: true,
+            selectedTurnIDs: turnIDs.sorted(),
+            selectedStreamIDs: streamIDs.sorted(),
+            selectedIDs: Array(selectedIDs).sorted(),
+            hiddenIDs: hidden,
+            importedCatalogPacks: selectedPayload.importedCatalogPacks
+        )
+        selectedPayload = payload
+        Task { @MainActor in
+            let ok = await state.saveSelectedHarnesses(payload)
+            selectionStatusNote = ok ? "Saved (\(selectedIDs.count) selected)" : "Could not save selection"
+        }
+    }
+
+    // MARK: - Section 2: All Harnesses & Engines (Open-DATA Kind Filter + Inline Setup + Context Pointers)
+
+    private var allHarnessesAndEnginesSection: some View {
+        SettingsSection(title: "All harnesses & engines") {
+            VStack(alignment: .leading, spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        kindFilterChip(kind: nil, label: "All (\(allItems.count))")
+                        ForEach(catalogGroups) { group in
+                            kindFilterChip(kind: group.kind, label: "\(group.label) (\(group.items.count))")
+                        }
+                    }
+                }
+
+                ScreenLookTextField(
+                    placeholder: "Filter harnesses by name, kind, or protocol",
+                    text: $searchQuery
+                )
+                .accessibilityLabel("Filter harnesses")
+            }
+            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+            .padding(.vertical, 10)
+
+            if filteredItems.isEmpty {
+                SettingsRow(title: "No matching harnesses") {
+                    if activeKindFilter != nil || !searchQuery.isEmpty {
+                        Button("Show all") {
+                            activeKindFilter = nil
+                            navigation.harnessKindFilter = nil
+                            searchQuery = ""
+                        }
+                        .buttonStyle(SecondaryButton())
+                    }
+                }
+            } else {
+                ForEach(filteredItems) { item in
+                    catalogItemExpandedRow(item)
+                }
+            }
+        }
+    }
+
+    private func kindFilterChip(kind: String?, label: String) -> some View {
+        let isSelected = activeKindFilter == kind
+        return Button {
+            withAnimation(Theme.Motion.snappy) {
+                activeKindFilter = kind
+                navigation.harnessKindFilter = kind
+            }
+        } label: {
+            Text(label)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? P.ink : P.ink2)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background {
+                    if isSelected {
+                        TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                    } else {
+                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
+                            .fill(P.glassWell)
+                    }
+                }
+        }
+        .buttonStyle(TactilePressStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func catalogItemExpandedRow(_ item: PeerCatalogItem) -> some View {
+        let ready = isItemReady(item)
+        let isExpanded = expandedItemID == item.id
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: Theme.Space.s12) {
+                ProviderLogoView(provider: item.provider ?? item.id, size: 17)
+                    .frame(width: 24, height: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ready ? P.ink : P.ink2)
+                        .lineLimit(1)
+                    let metaParts = [
+                        item.harnessKind,
+                        item.protocolDialect,
+                        item.defaultModel,
+                    ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    if !metaParts.isEmpty {
+                        Text(metaParts.joined(separator: " · "))
+                            .font(T.caption)
+                            .foregroundStyle(P.ink3)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: Theme.Space.s8)
+
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(ready ? P.landed : P.ink3.opacity(0.4))
+                        .frame(width: 6, height: 6)
+                    Text(ready ? "Ready" : (item.billingTier == "paid" ? "Key" : "Setup"))
+                        .font(T.caption)
+                        .foregroundStyle(ready ? P.ink2 : P.ink3)
+                }
+
+                Button {
+                    withAnimation(Theme.Motion.snappy) {
+                        if isExpanded {
+                            expandedItemID = nil
+                        } else {
+                            expandedItemID = item.id
+                            loadContextEditor(for: item)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(isExpanded ? "Done" : "Configure")
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                }
+                .buttonStyle(SecondaryButton())
+            }
+
+            if isExpanded {
+                InlineHarnessSetupDrawer(
+                    item: item,
+                    state: state,
+                    onRefreshCatalog: { await state.refreshPeerCatalog() },
+                    onKeySaved: { account in state.keySaved(account: account) },
+                    onBecameReady: {
+                        withAnimation(Theme.Motion.snappy) {
+                            _ = locallyReadyItemIDs.insert(item.id)
+                        }
+                    }
+                )
+
+                contextPointersEditor(for: item)
+            }
+        }
+        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+        .padding(.vertical, 10)
+    }
+
+    private func loadContextEditor(for item: PeerCatalogItem) {
+        let entry = HarnessOverridesStore.override(for: item.id)
+        let profile = entry.contextProfile ?? PeerContextProfile(mode: "none")
+        contextModeDraft = profile.mode
+        contextPointersDraft = profile.pointers
+        newPointerURIDraft = ""
+        contextSaveNote = nil
+    }
+
+    @ViewBuilder
+    private func contextPointersEditor(for item: PeerCatalogItem) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Optional context pointers")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(P.ink)
+                Spacer(minLength: 8)
+                SettingsSegmentedControl(
+                    selection: $contextModeDraft,
+                    options: [
+                        ("none", "None (0 bytes)"),
+                        ("pointer", "Pointer file or URL"),
+                        ("room_shared", "Room shared"),
+                    ],
+                    accessibilityLabel: "Context pointer mode"
+                )
+                .frame(width: 320)
+            }
+
+            if contextModeDraft == "pointer" {
+                if let slots = item.contextSlots, !slots.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(slots, id: \.self) { slot in
+                                Button {
+                                    let uri = slot.hasPrefix("file://") || slot.hasPrefix("http") ? slot : "file://\(slot)"
+                                    if !contextPointersDraft.contains(where: { $0.uri == uri }) {
+                                        contextPointersDraft.append(PeerContextPointer(kind: "file", uri: uri, label: slot))
+                                    }
+                                } label: {
+                                    Text("+ \(slot)")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(P.ink2)
+                                        .padding(.horizontal, 8)
+                                        .frame(height: 22)
+                                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
+                                }
+                                .buttonStyle(TactilePressStyle())
+                            }
+                        }
+                    }
+                }
+
+                ForEach(contextPointersDraft) { pointer in
+                    HStack(spacing: 8) {
+                        Image(systemName: pointer.kind == "url" ? "globe" : "doc.text")
+                            .font(.system(size: 11))
+                            .foregroundStyle(P.ink3)
+                        Text(pointer.uri)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(P.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 6)
+                        GlassActionButton(icon: "xmark", tooltip: "Remove pointer") {
+                            contextPointersDraft.removeAll { $0.id == pointer.id }
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    ScreenLookTextField(
+                        placeholder: "file:///path/to/brief.md or https://…",
+                        text: $newPointerURIDraft,
+                        monospaced: true,
+                        onSubmit: appendPointerFromDraft
+                    )
+                    Button("Add") { appendPointerFromDraft() }
+                        .buttonStyle(SecondaryButton())
+                        .disabled(newPointerURIDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Browse…") { browsePointerFile() }
+                        .buttonStyle(SecondaryButton())
+                }
+            }
+
+            HStack(spacing: 8) {
+                if let contextSaveNote {
+                    Text(contextSaveNote)
+                        .font(T.caption)
+                        .foregroundStyle(P.landed)
+                }
+                Spacer(minLength: 4)
+                Button("Save context pointers") {
+                    saveContextPointers(for: item)
+                }
+                .buttonStyle(SecondaryButton())
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                .fill(P.glassWell)
+        )
+    }
+
+    private func appendPointerFromDraft() {
+        let raw = newPointerURIDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        let kind = (raw.lowercased().hasPrefix("http://") || raw.lowercased().hasPrefix("https://")) ? "url" : "file"
+        let uri = (kind == "file" && !raw.hasPrefix("file://")) ? "file://\(raw)" : raw
+        if !contextPointersDraft.contains(where: { $0.uri == uri }) {
+            contextPointersDraft.append(PeerContextPointer(kind: kind, uri: uri))
+        }
+        newPointerURIDraft = ""
+    }
+
+    private func browsePointerFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let uri = url.absoluteString
+        if !contextPointersDraft.contains(where: { $0.uri == uri }) {
+            contextPointersDraft.append(PeerContextPointer(kind: "file", uri: uri, label: url.lastPathComponent))
+        }
+    }
+
+    private func saveContextPointers(for item: PeerCatalogItem) {
+        var entry = HarnessOverridesStore.override(for: item.id)
+        let pointers = contextModeDraft == "pointer" ? contextPointersDraft : []
+        entry.contextProfile = PeerContextProfile(
+            mode: contextModeDraft,
+            pointers: pointers,
+            maxBytes: 32768,
+            inheritRoomContext: contextModeDraft == "room_shared"
+        )
+        let ok = HarnessOverridesStore.upsert(harnessID: item.id, entry: entry)
+        contextSaveNote = ok ? "Saved to ~/.xdive/harness-overrides.json" : "Could not save overrides."
+    }
+
+    // MARK: - Section 3: Add Custom Harness / Engine
+
+    private var addCustomHarnessSection: some View {
+        SettingsSection(title: "Add custom harness or engine") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    ScreenLookTextField(placeholder: "Name (e.g. Local Duplex or Custom A2A)", text: $customName)
+                        .accessibilityLabel("Custom harness name")
+                    ScreenLookTextField(placeholder: "Kind (stream, turn, or any kind)", text: $customKind, monospaced: true)
+                        .frame(width: 190)
+                        .accessibilityLabel("Custom harness kind")
+                }
+
+                if !catalogGroups.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(catalogGroups) { group in
+                                Button {
+                                    customKind = group.kind
+                                } label: {
+                                    Text(group.kind)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(customKind == group.kind ? P.ink : P.ink2)
+                                        .padding(.horizontal, 8)
+                                        .frame(height: 22)
+                                        .glassControlFace(elevated: customKind == group.kind, cornerRadius: Theme.Radius.chip)
+                                }
+                                .buttonStyle(TactilePressStyle())
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    ScreenLookTextField(placeholder: "Protocol / dialect (e.g. mcp, acp, uhp, a2a, ws)", text: $customDialect, monospaced: true)
+                    ScreenLookTextField(placeholder: "Default model (optional)", text: $customDefaultModel, monospaced: true)
+                }
+
+                ScreenLookTextField(
+                    placeholder: "Endpoint URL (https:// or ws://) or CLI command",
+                    text: $customEndpointOrCommand,
+                    monospaced: true
+                )
+
+                HStack(spacing: 8) {
+                    ScreenLookTextField(
+                        placeholder: "API Key Env Var (optional, e.g. MY_ADAPTER_KEY)",
+                        text: $customAPIKeyEnv,
+                        monospaced: true
+                    )
+                    ScreenLookTextField(
+                        placeholder: "API Key (Keychain only, optional)",
+                        text: $customAPIKeySecret,
+                        monospaced: true,
+                        isSecure: true
+                    )
+                }
+
+                if let customStatusMessage {
+                    Text(customStatusMessage)
+                        .font(T.caption)
+                        .foregroundStyle(customStatusIsError ? P.cutaway : P.landed)
+                }
+
+                HStack {
+                    Text("Secrets are stored in macOS Keychain only — never written to JSON.")
+                        .font(T.caption)
+                        .foregroundStyle(P.ink3)
+                    Spacer(minLength: 8)
+                    Button(customSubmitting ? "Adding…" : "Add harness") {
+                        submitCustomAdapter()
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(customSubmitting || customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+            .padding(.vertical, 12)
+        }
+    }
+
+    private func submitCustomAdapter() {
+        guard !customSubmitting else { return }
+        let trimmedTarget = customEndpointOrCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isURL = trimmedTarget.contains("://")
+        let envVar = customAPIKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = customAPIKeySecret.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !secret.isEmpty {
+            let account = envVar.isEmpty
+                ? (customName.uppercased().replacingOccurrences(of: " ", with: "_") + "_API_KEY")
+                : envVar
+            guard KeychainStore.save(secret, account: account) else {
+                customStatusMessage = "Could not save API key to Keychain."
+                customStatusIsError = true
+                return
+            }
+            state.keySaved(account: account)
+            customAPIKeyEnv = account
+        }
+
+        let req = CustomAdapterRegistrationRequest(
+            name: customName,
+            harnessKind: customKind,
+            protocolDialect: customDialect.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : customDialect.trimmingCharacters(in: .whitespacesAndNewlines),
+            endpointURL: isURL ? trimmedTarget : nil,
+            command: isURL || trimmedTarget.isEmpty ? nil : trimmedTarget,
+            defaultModel: customDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : customDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            apiKeyEnv: customAPIKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : customAPIKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+
+        customSubmitting = true
+        customStatusMessage = nil
+        Task { @MainActor in
+            let result = await state.registerCustomAdapter(req)
+            customSubmitting = false
+            customStatusMessage = result.message
+            customStatusIsError = !result.ok
+            if result.ok {
+                customName = ""
+                customDialect = ""
+                customEndpointOrCommand = ""
+                customDefaultModel = ""
+                customAPIKeyEnv = ""
+                customAPIKeySecret = ""
+            }
+        }
+    }
+
+    // MARK: - Section 4: Import Catalog Pack
+
+    private var importCatalogPackSection: some View {
+        SettingsSection(title: "Import catalog pack") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    ScreenLookTextField(
+                        placeholder: "Catalog pack URL (https://…/pack.json)",
+                        text: $importURLDraft,
+                        monospaced: true
+                    )
+                    Button("Choose file…") {
+                        chooseCatalogPackFile()
+                    }
+                    .buttonStyle(SecondaryButton())
+                }
+
+                TextEditor(text: $importJSONDraft)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(P.ink)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .frame(minHeight: 72, maxHeight: 110)
+                    .background(
+                        RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                            .fill(P.glassWell)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
+                            .strokeBorder(P.glassBorder, lineWidth: 0.5)
+                    )
+                    .overlay(alignment: .topLeading) {
+                        if importJSONDraft.isEmpty {
+                            Text("Or paste catalog pack JSON here…")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(P.ink3)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .allowsHitTesting(false)
+                        }
+                    }
+
+                if let importStatusMessage {
+                    Text(importStatusMessage)
+                        .font(T.caption)
+                        .foregroundStyle(importStatusIsError ? P.cutaway : P.landed)
+                }
+
+                HStack {
+                    Text("Packs are declarative DATA only — raw secrets are automatically rejected.")
+                        .font(T.caption)
+                        .foregroundStyle(P.ink3)
+                    Spacer(minLength: 8)
+                    Button(importSubmitting ? "Importing…" : "Import pack") {
+                        submitCatalogPackImport()
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(
+                        importSubmitting
+                            || (importURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                && importJSONDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    )
+                }
+            }
+            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+            .padding(.vertical, 12)
+        }
+    }
+
+    private func chooseCatalogPackFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        importJSONDraft = text
+        importStatusMessage = nil
+    }
+
+    private func submitCatalogPackImport() {
+        guard !importSubmitting else { return }
+        importSubmitting = true
+        importStatusMessage = nil
+        let jsonText = importJSONDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let urlText = importURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { @MainActor in
+            let result = await state.importCatalogPack(
+                jsonText: jsonText.isEmpty ? nil : jsonText,
+                url: urlText.isEmpty ? nil : urlText
+            )
+            importSubmitting = false
+            importStatusMessage = result.message
+            importStatusIsError = !result.ok
+            if result.ok {
+                importJSONDraft = ""
+                importURLDraft = ""
             }
         }
     }
