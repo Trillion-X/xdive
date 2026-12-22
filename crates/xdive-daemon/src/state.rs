@@ -3191,6 +3191,76 @@ impl DaemonState {
         })
     }
 
+    /// Resolve broadcast target actor IDs for the active (or specified) room,
+    /// prioritizing `on_call == true` peers and falling back to all connected peers.
+    /// Deduplicates `base#alias` listener rows so each logical peer receives once.
+    pub(crate) fn collect_broadcast_actor_targets(&self, room_id: Option<&str>) -> Vec<String> {
+        let active_room = room_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| self.surfaces_party().active_room_id());
+        let mut room_req = Map::new();
+        room_req.insert("room_id".to_string(), Value::String(active_room));
+        let mut actors_val = self.list_actors(Some(&room_req));
+        if actors_val
+            .get("actors")
+            .and_then(|v| v.as_array())
+            .map(|a| a.is_empty())
+            .unwrap_or(true)
+        {
+            actors_val = self.list_actors(None);
+        }
+        let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) else {
+            return Vec::new();
+        };
+
+        fn push_unique_base(
+            out: &mut Vec<String>,
+            base_to_idx: &mut std::collections::HashMap<String, usize>,
+            id: &str,
+        ) {
+            let base = id.split('#').next().unwrap_or(id);
+            if let Some(&idx) = base_to_idx.get(base) {
+                // Prefer the canonical base ID (without `#alias`) if both are present.
+                if out[idx].contains('#') && !id.contains('#') {
+                    out[idx] = id.to_string();
+                }
+            } else {
+                base_to_idx.insert(base.to_string(), out.len());
+                out.push(id.to_string());
+            }
+        }
+
+        let mut on_call_ids: Vec<String> = Vec::new();
+        let mut on_call_bases: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut all_ids: Vec<String> = Vec::new();
+        let mut all_bases: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+
+        for row in arr {
+            let Some(id) = row
+                .get("id")
+                .or_else(|| row.get("client"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            push_unique_base(&mut all_ids, &mut all_bases, id);
+            if row.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false) {
+                push_unique_base(&mut on_call_ids, &mut on_call_bases, id);
+            }
+        }
+        if !on_call_ids.is_empty() {
+            on_call_ids
+        } else {
+            all_ids
+        }
+    }
+
     // ------------------------------------------------------------------ Open-DATA Equal Peers & Multi-Room
 
     fn load_data_file_from_roots(&self, rel_candidates: &[&str]) -> Option<Value> {

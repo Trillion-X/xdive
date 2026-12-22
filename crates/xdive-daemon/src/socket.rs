@@ -1064,6 +1064,10 @@ pub fn dispatch_op(
                 }
             }
             let had_explicit_targets = !targets.is_empty();
+            if !had_explicit_targets {
+                let req_room = req.get("room_id").and_then(|v| v.as_str());
+                targets = state.collect_broadcast_actor_targets(req_room);
+            }
             let (allowed_targets, skipped_kicked) = state.filter_kicked_targets(&targets);
             if had_explicit_targets && allowed_targets.is_empty() {
                 return Ok(json!({
@@ -1071,8 +1075,10 @@ pub fn dispatch_op(
                     "kicked": true,
                     "delivered": false,
                     "targets": [],
+                    "target_count": 0,
                     "skipped_kicked": skipped_kicked,
                     "dispatched": [],
+                    "dispatched_count": 0,
                     "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
                     "engine": "rust",
                 }));
@@ -1085,9 +1091,11 @@ pub fn dispatch_op(
                 .get("invoke_bridge")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            state
-                .voice_runtime()
-                .enqueue_heard_line(text, &allowed_targets);
+            if !allowed_targets.is_empty() {
+                state
+                    .voice_runtime()
+                    .enqueue_heard_line(text, &allowed_targets);
+            }
             let mut ev = Map::new();
             ev.insert("actor_id".to_string(), Value::String(client.unwrap_or("actor:person").to_string()));
             ev.insert("actor_name".to_string(), Value::String("You".to_string()));
@@ -1101,11 +1109,24 @@ pub fn dispatch_op(
             } else {
                 Vec::new()
             };
+            let delivered = !allowed_targets.is_empty();
+            state.broadcast_ws(&json!({
+                "type": "room:message_delivered",
+                "text": text,
+                "modality": modality,
+                "broadcast": !had_explicit_targets,
+                "delivered": delivered,
+                "targets": allowed_targets,
+                "target_count": allowed_targets.len(),
+                "dispatched_count": dispatched.len(),
+            }));
             let mut resp = json!({
                 "ok": true,
-                "delivered": true,
+                "delivered": delivered,
                 "targets": allowed_targets,
+                "target_count": allowed_targets.len(),
                 "dispatched": dispatched,
+                "dispatched_count": dispatched.len(),
                 "engine": "rust",
             });
             if !skipped_kicked.is_empty() {
@@ -1559,6 +1580,74 @@ mod tests {
         assert!(state
             .register_present("bot-bad", json!({ "name": "BadBot" }).as_object().unwrap())
             .is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn actor_steer_broadcast_expands_to_connected_peers_and_excludes_kicked() {
+        let (state, dir) = temp_state("broadcast-steer");
+
+        // Empty room broadcast must honestly report delivered: false with 0 targets.
+        let empty_res = dispatch_op(
+            &state,
+            "actor_steer",
+            json!({
+                "targeted_actor_ids": [],
+                "text": "anyone there",
+                "modality": "text",
+                "invoke_bridge": false
+            })
+            .as_object()
+            .unwrap(),
+            Some("person"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(empty_res["ok"], true);
+        assert_eq!(empty_res["delivered"], false);
+        assert_eq!(empty_res["targets"], json!([]));
+        assert_eq!(empty_res["target_count"], 0);
+
+        // Register three peers and kick one.
+        state
+            .register_present("bot-one", json!({ "name": "One" }).as_object().unwrap())
+            .unwrap();
+        state
+            .register_present("bot-two", json!({ "name": "Two" }).as_object().unwrap())
+            .unwrap();
+        state
+            .register_present("bot-kicked", json!({ "name": "Out" }).as_object().unwrap())
+            .unwrap();
+        let _ = state.kick_actor(json!({ "actor_id": "bot-kicked" }).as_object().unwrap());
+
+        let res = dispatch_op(
+            &state,
+            "actor_steer",
+            json!({
+                "targeted_actor_ids": [],
+                "text": "hello room",
+                "modality": "text",
+                "invoke_bridge": false
+            })
+            .as_object()
+            .unwrap(),
+            Some("person"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["delivered"], true);
+        let targets = res["targets"].as_array().unwrap();
+        assert_eq!(targets.len(), 2, "expected 2 active peers, got {targets:?}");
+        assert!(targets.contains(&json!("bot-one")));
+        assert!(targets.contains(&json!("bot-two")));
+        assert!(!targets.contains(&json!("bot-kicked")));
+        assert_eq!(res["target_count"], 2);
+
+        let heard_one = state.voice_runtime().pop_heard_line(Some("bot-one"));
+        assert!(heard_one.is_some(), "bot-one should receive broadcast line");
+        assert!(state.voice_runtime().pop_heard_line(Some("bot-kicked")).is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -822,6 +822,9 @@ final class AppState: ObservableObject {
     @Published var silentAckActive: Bool = false
     /// Last real dispatch error when steering a peer directly fails (e.g. peer disconnected).
     @Published var peerDispatchError: String? = nil
+    /// Crisp 1-line delivery receipt after steering peers (e.g. "Sent to 11 peers" / "Sent to Freya").
+    @Published var peerDispatchReceipt: String? = nil
+    private var peerDispatchReceiptResetTask: Task<Void, Never>?
     /// Open-DATA peer catalog fetched from `GET /api/peer-catalog`.
     @Published var peerCatalog: PeerCatalogPayload? = nil
     /// Multi-room state fetched from `GET /api/rooms`.
@@ -2425,6 +2428,35 @@ final class AppState: ObservableObject {
                 }
             }
 
+        case "voice:heard":
+            let text = (payload["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let targetCount = (payload["target_count"] as? Int)
+                ?? (payload["targets"] as? [String])?.count
+                ?? 0
+            if !text.isEmpty {
+                heardVoiceActive = true
+                lastHeardUtterance = text
+                liveVoicePartialText = ""
+                if targetCount > 0 {
+                    setPeerDispatchReceipt("Heard · sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
+                } else {
+                    setPeerDispatchReceipt(nil)
+                    peerDispatchError = "No voice peer in room · click + to add a streaming peer"
+                }
+            }
+
+        case "room:message_delivered":
+            let delivered = (payload["delivered"] as? Bool) ?? false
+            let targetCount = (payload["target_count"] as? Int)
+                ?? (payload["targets"] as? [String])?.count
+                ?? 0
+            if delivered && targetCount > 0 {
+                setPeerDispatchReceipt("Sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
+            } else if !delivered {
+                setPeerDispatchReceipt(nil)
+                peerDispatchError = "No peers in room · click + to add a peer"
+            }
+
         case "desk:event":
             let ev = (payload["event"] as? [String: Any]) ?? payload
             guard let text = ev["text"] as? String else { return }
@@ -4015,10 +4047,46 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Sends an inline text steering message to `targetIDs` (empty = broadcast to all live peers) via `actor_steer`.
-    func steerPeers(targetIDs: [String], text: String) async -> Bool {
+    /// Transient 1-line delivery confirmation for the popover composer (auto-clears after 4s).
+    func setPeerDispatchReceipt(_ message: String?) {
+        peerDispatchReceiptResetTask?.cancel()
+        peerDispatchReceiptResetTask = nil
+        if let message, !message.isEmpty {
+            peerDispatchError = nil
+            peerDispatchReceipt = message
+            peerDispatchReceiptResetTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                guard let self, !Task.isCancelled else { return }
+                if self.peerDispatchReceipt == message {
+                    self.peerDispatchReceipt = nil
+                }
+            }
+        } else {
+            peerDispatchReceipt = nil
+        }
+    }
+
+    struct PeerSteerResult: Sendable {
+        let ok: Bool
+        let delivered: Bool
+        let targets: [String]
+        let dispatchedCount: Int
+        let error: String?
+    }
+
+    /// Parses daemon socket responses wrapped as `{"value": {...}}` or flat `{...}`.
+    private static func unwrapSocketPayload(_ reply: [String: Any]?) -> [String: Any]? {
+        guard let reply else { return nil }
+        return (reply["value"] as? [String: Any]) ?? reply
+    }
+
+    /// Sends an inline text steering message to `targetIDs` (empty = broadcast to all live peers)
+    /// via `actor_steer` and returns the real delivery receipt from the daemon.
+    func steerPeersWithReceipt(targetIDs: [String], text: String) async -> PeerSteerResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty else {
+            return PeerSteerResult(ok: false, delivered: false, targets: [], dispatchedCount: 0, error: "Message is empty.")
+        }
         let socketPath = controlSocketPath
         let payload: [String: Any] = [
             "op": "actor_steer",
@@ -4026,8 +4094,30 @@ final class AppState: ObservableObject {
             "text": trimmed,
             "modality": "text",
         ]
-        let reply = try? await controlSocketSend(socketPath, payload, 5.0)
-        return (reply?["ok"] as? Bool) ?? false
+        guard let reply = try? await controlSocketSend(socketPath, payload, 5.0) else {
+            return PeerSteerResult(ok: false, delivered: false, targets: [], dispatchedCount: 0, error: "Could not reach daemon.")
+        }
+        let inner = Self.unwrapSocketPayload(reply)
+        let ok = (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
+        let delivered = (inner?["delivered"] as? Bool) ?? ok
+        let targets = (inner?["targets"] as? [String]) ?? []
+        let dispatchedCount = (inner?["dispatched"] as? [[String: Any]])?.count
+            ?? (inner?["dispatched_count"] as? Int)
+            ?? 0
+        let err = (reply["error"] as? String) ?? (inner?["error"] as? String)
+        return PeerSteerResult(
+            ok: ok,
+            delivered: delivered,
+            targets: targets,
+            dispatchedCount: dispatchedCount,
+            error: err
+        )
+    }
+
+    /// Sends an inline text steering message to `targetIDs` (empty = broadcast to all live peers) via `actor_steer`.
+    func steerPeers(targetIDs: [String], text: String) async -> Bool {
+        let res = await steerPeersWithReceipt(targetIDs: targetIDs, text: text)
+        return res.ok
     }
 
     /// Sends an inline text steering message to `actor` via `actor_steer` (non-blocking).
@@ -4041,8 +4131,11 @@ final class AppState: ObservableObject {
             "text": trimmed,
             "modality": "text",
         ]
-        let reply = try? await controlSocketSend(socketPath, payload, 5.0)
-        return (reply?["ok"] as? Bool) ?? false
+        guard let reply = try? await controlSocketSend(socketPath, payload, 5.0) else {
+            return false
+        }
+        let inner = Self.unwrapSocketPayload(reply)
+        return (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
     }
 
     /// Sends a quick Locket note, inline surface drawing, and/or photo attachment drop to `actor` via `drop_send`,

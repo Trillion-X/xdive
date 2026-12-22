@@ -882,6 +882,11 @@ pub fn search_path(path_env: Option<&str>, rules: &Value) -> String {
             }
         }
     }
+    // Always include standard user & Homebrew binary locations so Finder/LaunchServices
+    // launches (PATH=/usr/bin:/bin:/usr/sbin:/sbin) still find agy, t3, claude, codex, etc.
+    for fallback in ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"] {
+        raw_entries.push(expand_tilde(fallback).to_string_lossy().into_owned());
+    }
     let mut parts: Vec<String> = Vec::new();
     for raw in raw_entries {
         for entry in raw.split(':') {
@@ -2617,5 +2622,16 @@ mod tests {
             Some("sess_99")
         );
         assert_eq!(parse_spawn_output("worker-42\n").as_deref(), Some("worker-42"));
+    }
+
+    #[test]
+    fn search_path_always_includes_standard_user_and_homebrew_bins() {
+        let sp = search_path(Some("/usr/bin:/bin:/usr/sbin:/sbin"), &json!({}));
+        let parts: Vec<&str> = sp.split(':').collect();
+        let home_local = home_dir().join(".local/bin").to_string_lossy().into_owned();
+        assert!(parts.contains(&home_local.as_str()), "missing ~/.local/bin in {sp}");
+        assert!(parts.contains(&"/opt/homebrew/bin"), "missing /opt/homebrew/bin in {sp}");
+        assert!(parts.contains(&"/usr/local/bin"), "missing /usr/local/bin in {sp}");
+        assert!(parts.contains(&"/usr/bin"), "missing /usr/bin in {sp}");
     }
 }

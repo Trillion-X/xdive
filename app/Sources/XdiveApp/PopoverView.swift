@@ -1322,9 +1322,40 @@ struct PopoverView: View {
                         }
                     )
                 }
+
+                if isLiveOn && !hasStreamingVoicePeer {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(P.canopy.opacity(0.75))
+                            .frame(width: 5, height: 5)
+                            .accessibilityHidden(true)
+                        Text("Listening for peers · Click + to add a live voice AI")
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(P.ink3)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 4)
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Peers in room")
+        }
+    }
+
+    private var hasStreamingVoicePeer: Bool {
+        liveAgents.visible.contains { actor in
+            let kind = actor.harnessKind?.lowercased() ?? ""
+            if kind.contains("stream") || kind.contains("realtime") || kind.contains("duplex") || kind.contains("voice") {
+                return true
+            }
+            let adapter = actor.adapterID?.lowercased() ?? ""
+            if adapter.contains("realtime") || adapter.contains("stream") || adapter.contains("duplex") {
+                return true
+            }
+            return (actor.modalities ?? []).contains { mod in
+                let m = mod.lowercased()
+                return m.contains("audio") || m.contains("voice") || m.contains("stream") || m.contains("duplex") || m.contains("realtime")
+            }
         }
     }
 
@@ -1731,17 +1762,29 @@ struct PopoverView: View {
             }
         }
         state.peerDispatchError = nil
+        state.setPeerDispatchReceipt(nil)
         let eventID = "room:steer:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
         state.recordRoomMessage(id: eventID, role: "user", text: text, partial: false, modality: "typed")
         Task { @MainActor in
-            let ok = await state.steerPeers(targetIDs: targetIDs, text: text)
-            if !ok {
+            let res = await state.steerPeersWithReceipt(targetIDs: targetIDs, text: text)
+            if !res.ok {
                 if targetIDs.count == 1,
                    let sole = visible.first(where: { $0.id == targetIDs[0] }) {
                     state.peerDispatchError = "\(ActiveActors.shortName(for: sole.name)) disconnected."
                 } else {
-                    state.peerDispatchError = "Could not deliver message to peers."
+                    state.peerDispatchError = res.error ?? "Could not deliver message to peers."
                 }
+            } else if res.targets.isEmpty || !res.delivered {
+                state.peerDispatchError = "No voice peer in room · click + to add a streaming peer"
+            } else if res.targets.count == 1 {
+                let targetID = res.targets[0]
+                if let sole = visible.first(where: { $0.id == targetID }) {
+                    state.setPeerDispatchReceipt("Sent to \(ActiveActors.shortName(for: sole.name))")
+                } else {
+                    state.setPeerDispatchReceipt("Sent to 1 peer")
+                }
+            } else {
+                state.setPeerDispatchReceipt("Sent to \(res.targets.count) peers")
             }
         }
     }
@@ -1854,6 +1897,21 @@ struct PopoverView: View {
                     RoundedRectangle(cornerRadius: PopoverRoomMetrics.composerTrayRadius, style: .continuous)
                         .fill(P.cutaway.opacity(colorScheme == .dark ? 0.14 : 0.08))
                 )
+            } else if let receipt = state.peerDispatchReceipt, !receipt.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(P.canopy)
+                        .accessibilityHidden(true)
+                    Text(receipt)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(P.ink2)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.opacity)
             }
 
             if isActiveMic && !state.liveVoicePartialText.isEmpty {
@@ -2031,15 +2089,20 @@ struct PopoverView: View {
                             dismissMentionPicker()
                             return .handled
                         }
-                        .onKeyPress(.return) {
-                            guard isMentionPickerVisible else { return .ignored }
-                            let opts = filteredMentionOptions
-                            let idx = min(max(0, mentionHighlightedIndex), max(0, opts.count - 1))
-                            if idx < opts.count {
-                                selectMentionOption(opts[idx])
-                                return .handled
+                        .onKeyPress(keys: [.return]) { press in
+                            if press.modifiers.contains(.shift) {
+                                return .ignored
                             }
-                            return .ignored
+                            if isMentionPickerVisible {
+                                let opts = filteredMentionOptions
+                                let idx = min(max(0, mentionHighlightedIndex), max(0, opts.count - 1))
+                                if idx < opts.count {
+                                    selectMentionOption(opts[idx])
+                                    return .handled
+                                }
+                            }
+                            sendInlineChatMessage()
+                            return .handled
                         }
                         .accessibilityLabel(placeholder)
                 }
@@ -2079,7 +2142,7 @@ struct PopoverView: View {
                     }
                     .frame(maxWidth: .infinity)
 
-                    // Right: [ ■ ] 3D tactile destructive-red Liquid Glass Stop button
+                    // Right: [ ■ ] 3D tactile destructive-red Liquid Glass Stop button (+ [ ↑ ] Send whenever draft is non-empty)
                     Button {
                         state.stopDeskVoice()
                     } label: {
@@ -2093,6 +2156,23 @@ struct PopoverView: View {
                     .onHover { composerStopHovered = $0 }
                     .accessibilityLabel("Stop live voice")
                     .xdiveTooltip("Stop live voice")
+
+                    if canSend {
+                        Button {
+                            sendInlineChatMessage()
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(P.buttonPrimaryText)
+                                .frame(width: buttonSize, height: buttonSize)
+                                .background {
+                                    TactileButtonFace(primary: true, pressed: false, cornerRadius: buttonRadius)
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: buttonRadius, style: .continuous))
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .accessibilityLabel("Send message")
+                    }
                 } else {
                     // Left: [ @ ] Mention button (real 3D tactile Liquid Glass face)
                     Button {

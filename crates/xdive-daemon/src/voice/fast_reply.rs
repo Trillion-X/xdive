@@ -777,23 +777,9 @@ fn is_clause_ready(buf: &str) -> bool {
 
 /// Dispatch a work turn to connected AI actors & Coordinator Desk asynchronously so fast TTS never waits.
 pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDecision) -> Vec<String> {
-    let actors_val = state.list_actors(None);
     let mut targets = decision.target_actors.clone();
     if targets.is_empty() {
-        if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
-            for row in arr {
-                let on_call = row.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false);
-                if on_call {
-                    if let Some(id) = row
-                        .get("id")
-                        .or_else(|| row.get("client"))
-                        .and_then(|v| v.as_str())
-                    {
-                        targets.push(id.to_string());
-                    }
-                }
-            }
-        }
+        targets = state.collect_broadcast_actor_targets(None);
     }
 
     let state_bg = Arc::clone(state);
@@ -816,10 +802,30 @@ pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDeci
             focus.insert("actor".to_string(), Value::String("actor:person".to_string()));
             let _ = state_bg.update_speech_focus(&focus);
 
-            state_bg.voice_runtime().enqueue_heard_line(&text, &targets_bg);
             if !targets_bg.is_empty() {
-                let _ = state_bg.dispatch_wake_or_steer(&targets_bg, &text, "voice");
+                state_bg.voice_runtime().enqueue_heard_line(&text, &targets_bg);
             }
+            let dispatched = if !targets_bg.is_empty() {
+                state_bg.dispatch_wake_or_steer(&targets_bg, &text, "voice")
+            } else {
+                Vec::new()
+            };
+            state_bg.broadcast_ws(&json!({
+                "type": "voice:heard",
+                "text": text,
+                "targets": targets_bg,
+                "target_count": targets_bg.len(),
+            }));
+            state_bg.broadcast_ws(&json!({
+                "type": "room:message_delivered",
+                "text": text,
+                "modality": "voice",
+                "broadcast": true,
+                "delivered": !targets_bg.is_empty(),
+                "targets": targets_bg,
+                "target_count": targets_bg.len(),
+                "dispatched_count": dispatched.len(),
+            }));
         });
 
     targets
