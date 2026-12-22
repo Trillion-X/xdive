@@ -95,33 +95,19 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(unwrapped[0].quickActions.map(\.label) == ["Approve", "Hold"])
     }
 
-    @Test func coordinatorDisplayNameUsesCanonicalIdentityAndNeverLeaksRawSocketIDs() throws {
-        let (state, store, suite) = try makeIsolatedState()
-        defer { store.removePersistentDomain(forName: suite) }
-
-        // Default fallback when no live actors yet is clean "Coordinator" (never hardcoded "Neon")
-        #expect(state.coordinatorDisplayName == "Coordinator")
-
-        // Raw socket / MCP IDs must NEVER appear as the Coordinator name
-        state.actors = [
-            ActorSeen(id: "present:t3-neon-5bab9ceb", name: "t3-neon-5bab9ceb", voice: nil, working_on: "Coordinating", speaking: false, provider: "antigravity", on_call: true),
-            ActorSeen(id: "mcp_3b648ef9", name: "mcp_3b648ef9", voice: nil, working_on: "Listening", speaking: false, provider: nil, on_call: true),
+    @Test func decisionPeerNameUsesMatchedActorOrGenericFallbackNeverCoordinator() throws {
+        let actors = [
+            ActorSeen(id: "agy:install-fresh", name: "Install Fresh", voice: nil, working_on: "Reviewing", speaking: false, provider: "antigravity", on_call: true),
+            ActorSeen(id: "claude:1", name: "Claude Code", voice: nil, working_on: "Testing", speaking: false, provider: "claude", on_call: true),
         ]
-        #expect(state.coordinatorDisplayName == "Coordinator")
-        #expect(CoordinatorIdentity.sanitizeDisplayName("t3-neon-5bab9ceb") == nil)
-        #expect(CoordinatorIdentity.sanitizeDisplayName("mcp_3b648ef9") == nil)
-        #expect(CoordinatorIdentity.sanitizeDisplayName("5bab9ceb") == nil)
+        let matched = CoordinatorDecisionItem(id: "d1", title: "Run build?", madeBy: "agy:install-fresh")
+        #expect(matched.peerName(matching: actors) == "Install Fresh")
 
-        // Friendly named live Coordinator actor takes precedence
-        state.actors = [
-            ActorSeen(id: "present:t3-ada-5bab9ceb", name: "Ada", voice: "af_heart", working_on: "Coordinating swarm", speaking: false, provider: "claude", on_call: true),
-            ActorSeen(id: "proc:codex:1", name: "Codex", voice: nil, working_on: "Running tests", speaking: false, provider: "openai", on_call: false),
-        ]
-        #expect(state.coordinatorDisplayName == "Ada")
+        let explicit = CoordinatorDecisionItem(id: "d2", title: "Ship?", actorName: "Alec")
+        #expect(explicit.peerName(matching: actors) == "Alec")
 
-        // Canonical daemon coordinator name locks one consistent identity across Popover, Desk, and Voice
-        state.daemonCoordinatorName = "Aria"
-        #expect(state.coordinatorDisplayName == "Aria")
+        let coord = CoordinatorDecisionItem(id: "d3", title: "Continue?", madeBy: "coordinator:local", actorName: "Coordinator")
+        #expect(coord.peerName(matching: actors) == "A peer")
     }
 
     @Test func refreshAndRespondToDecisionUpdateOptimisticallyAndPostToRespondRoute() async throws {
@@ -222,73 +208,51 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(state.pendingDecisions == [item])
     }
 
-    @Test func popoverRendersFrontAndCenterCoordinatorBarAndInlineDecisionCardCleanly() throws {
+    @Test func popoverRendersEqualPeersAndPeerAttributedDecisionCardCleanly() throws {
         _ = NSApplication.shared
         let (state, store, suite) = try makeIsolatedState()
         defer { store.removePersistentDomain(forName: suite) }
 
+        // 1. 0-peer idle state stays compact under 260pt
+        let emptyHost = PopoverView(state: state, maximumHeight: 937).makeController()
+        emptyHost.view.layoutSubtreeIfNeeded()
+        #expect(emptyHost.preferredContentSize.width == 360)
+        #expect(emptyHost.preferredContentSize.height <= 260,
+                "0-peer popover must stay <= 260pt, got \(emptyHost.preferredContentSize.height)")
+
+        // 2. 1-peer + pending peer-attributed decision card expands cleanly within maxCompactHeight (420pt)
         state.actors = [
-            ActorSeen(id: "present:t3-neon-5bab9ceb", name: "Neon", voice: "am_michael", working_on: "Coordinating", speaking: false, provider: "antigravity", on_call: true),
+            ActorSeen(id: "agy:install-fresh", name: "Install Fresh", voice: nil, working_on: "Reviewing", speaking: false, provider: "antigravity", on_call: true),
         ]
-
-        // 1. Idle state (no pending decisions): Coordinator bar fits comfortably under 260pt ceiling
-        let idleHost = PopoverView(state: state, maximumHeight: 937).makeController()
-        idleHost.view.layoutSubtreeIfNeeded()
-        #expect(idleHost.preferredContentSize.width == 360)
-        #expect(idleHost.preferredContentSize.height <= 260,
-                "idle popover with front-and-center Coordinator bar must stay <= 260pt, got \(idleHost.preferredContentSize.height)")
-
-        // 2. Pending decisions state: inline 1-click decision card expands cleanly within maxCompactHeight (420pt)
         state.pendingDecisions = [
             CoordinatorDecisionItem(
                 id: "dec-ui-1",
                 title: "Send updated build to Jibran?",
                 summary: "All tests green and TCC signature intact.",
+                madeBy: "agy:install-fresh",
                 choices: [
                     CoordinatorDecisionChoice(id: "approve", label: "Approve", kind: "approve", variant: "primary"),
                     CoordinatorDecisionChoice(id: "hold", label: "Hold", kind: "hold", variant: "secondary"),
                 ],
                 proofURL: URL(string: "https://example.com/proof")
             ),
-            CoordinatorDecisionItem(
-                id: "dec-ui-2",
-                title: "Clean up scratch directory?"
-            ),
         ]
 
         let pendingHost = PopoverView(state: state, maximumHeight: 937).makeController()
         pendingHost.view.layoutSubtreeIfNeeded()
         #expect(pendingHost.preferredContentSize.width == 360)
-        #expect(pendingHost.preferredContentSize.height > idleHost.preferredContentSize.height + 40,
-                "inline decision card should render visibly inside PopoverView")
+        #expect(pendingHost.preferredContentSize.height > emptyHost.preferredContentSize.height + 40,
+                "peer decision card should render visibly inside PopoverView")
         #expect(pendingHost.preferredContentSize.height <= PopoverView.maxCompactHeight,
                 "popover with pending decision card must stay <= 420pt, got \(pendingHost.preferredContentSize.height)")
-
-        // Render pixel proof in both dark and light appearances at exact 360pt @2x (720px)
-        for (scheme, appearanceName) in [(ColorScheme.dark, NSAppearance.Name.darkAqua), (ColorScheme.light, NSAppearance.Name.aqua)] {
-            let appearance = try #require(NSAppearance(named: appearanceName))
-            let view = PopoverView(state: state, showArrow: true, arrowOffsetX: 180)
-                .environment(\.colorScheme, scheme)
-                .environment(\.popoverShotStatic, true)
-                .environment(\.livingAvatarStatic, true)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            var rendered: CGImage?
-            appearance.performAsCurrentDrawingAppearance {
-                rendered = renderer.cgImage
-            }
-            let image = try #require(rendered, "PopoverView with pending decision failed to render in \(scheme) mode")
-            #expect(image.width == 720, "expected 360pt @2x = 720px, got \(image.width)")
-            #expect(image.height > 400, "expected Coordinator + decision card height @2x, got \(image.height)")
-        }
     }
 
     @Test func menuBarStatusIconStaysPureXWithZeroDotsWhenDecisionsWait() throws {
         let activity = MenuBarActivity(label: .idle, microphoneOpen: false)
         #expect(StatusIcon.hasPendingIndicator(pendingDecisionsCount: 0) == false)
         #expect(StatusIcon.hasPendingIndicator(pendingDecisionsCount: 2) == false)
-        #expect(StatusIcon.pendingTooltip(coordinatorName: "Neon", pendingCount: 1) == "Neon: 1 decision ready to review.")
-        #expect(StatusIcon.pendingTooltip(coordinatorName: "Neon", pendingCount: 3) == "Neon: 3 decisions ready to review.")
+        #expect(StatusIcon.pendingTooltip(peerName: "Alec", pendingCount: 1) == "Alec: 1 decision ready to review.")
+        #expect(StatusIcon.pendingTooltip(peerName: "Alec", pendingCount: 3) == "Alec: 3 decisions ready to review.")
 
         let idleImg = StatusIcon.image(activity: activity, status: .connected, pendingDecisionsCount: 0)
         let pendingImg = StatusIcon.image(activity: activity, status: .connected, pendingDecisionsCount: 2)
@@ -296,124 +260,6 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(pendingImg.isTemplate == true)
         #expect(idleImg.tiffRepresentation == pendingImg.tiffRepresentation,
                 "menu-bar X icon must never draw a dot of any color")
-    }
-
-    @Test func resolvedCoordinatorProviderPrefersQwenModelAndNeverGetsHijackedByAntigravityActor() throws {
-        let (state, store, suite) = try makeIsolatedState()
-        defer { store.removePersistentDomain(forName: suite) }
-
-        // Connected Antigravity subagent + daemon reporting provider: "antigravity" alongside Qwen4 model
-        state.actors = [
-            ActorSeen(
-                id: "present:t3-neon-5bab9ceb",
-                name: "Neon",
-                voice: "am_michael",
-                working_on: "Coordinating",
-                speaking: false,
-                provider: "antigravity",
-                on_call: true
-            ),
-        ]
-        state.daemonCoordinatorProvider = "antigravity"
-        state.daemonCoordinatorModel = "mlx-community/Qwen4-35B-A3B-4bit"
-
-        #expect(state.coordinatorActor?.provider == "antigravity")
-        #expect(state.resolvedCoordinatorProvider == "qwen",
-                "Qwen4 local model must resolve to 'qwen' even when coordinatorActor & daemon provider report 'antigravity'")
-
-        // Open-DATA model mapping across other providers
-        state.daemonCoordinatorModel = "claude-sonnet-4-6"
-        #expect(state.resolvedCoordinatorProvider == "claude")
-
-        state.daemonCoordinatorModel = "gpt-5.4"
-        #expect(state.resolvedCoordinatorProvider == "openai")
-
-        state.daemonCoordinatorModel = "gemini-2.5-pro"
-        #expect(state.resolvedCoordinatorProvider == "gemini")
-
-        // When model is cleared and daemon provider is still hijacked by Antigravity, never return "antigravity"
-        state.daemonCoordinatorModel = nil
-        state.daemonCoordinatorProvider = "antigravity"
-        #expect(state.resolvedCoordinatorProvider != "antigravity")
-    }
-
-    @Test func inlineCoordinatorChatExpandsInsidePopoverAndRendersLightAndDark2xProofs() throws {
-        _ = NSApplication.shared
-        let (state, store, suite) = try makeIsolatedState()
-        defer { store.removePersistentDomain(forName: suite) }
-
-        state.daemonCoordinatorName = "Coordinator"
-        state.daemonCoordinatorModel = "mlx-community/Qwen4-35B-A3B-4bit"
-        state.daemonCoordinatorProvider = "antigravity"
-        state.live = true
-        state.actors = [
-            ActorSeen(id: "present:t3-neon-5bab9ceb", name: "Neon", voice: nil, working_on: "Shipping fixes", speaking: false, provider: "antigravity", on_call: true),
-            ActorSeen(id: "worker-codex", name: "Robbie", voice: nil, working_on: "Running tests", speaking: false, provider: "openai", on_call: true),
-        ]
-        state.coordinatorMessages = [
-            CoordinatorChatMessage(
-                id: "m1",
-                isUser: true,
-                senderName: "You",
-                text: "What's running across the team right now?",
-                partial: false,
-                modality: "voice",
-                timestamp: Date()
-            ),
-            CoordinatorChatMessage(
-                id: "m2",
-                isUser: false,
-                senderName: "Coordinator",
-                text: "Robbie is running tests and Neon is shipping fixes. Nothing is blocked.",
-                partial: false,
-                modality: "voice",
-                timestamp: Date()
-            ),
-        ]
-
-        let expandedHost = PopoverView(
-            state: state,
-            maximumHeight: 937,
-            initialCoordinatorChatExpanded: true
-        ).makeController()
-        expandedHost.view.layoutSubtreeIfNeeded()
-        #expect(expandedHost.preferredContentSize.width == 360)
-        #expect(expandedHost.preferredContentSize.height <= PopoverView.maxExpandedChatHeight,
-                "expanded inline popover chat must stay <= \(PopoverView.maxExpandedChatHeight)pt, got \(expandedHost.preferredContentSize.height)")
-
-        let proofDir = URL(fileURLWithPath: "/tmp/xdive-swarm177-proofs", isDirectory: true)
-        try? FileManager.default.createDirectory(at: proofDir, withIntermediateDirectories: true)
-
-        for (scheme, appearanceName, suffix) in [
-            (ColorScheme.dark, NSAppearance.Name.darkAqua, "dark"),
-            (ColorScheme.light, NSAppearance.Name.aqua, "light"),
-        ] {
-            let appearance = try #require(NSAppearance(named: appearanceName))
-            let view = PopoverView(
-                state: state,
-                initialCoordinatorChatExpanded: true,
-                showArrow: true,
-                arrowOffsetX: 180
-            )
-            .environment(\.colorScheme, scheme)
-            .environment(\.popoverShotStatic, true)
-            .environment(\.livingAvatarStatic, true)
-
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            var rendered: CGImage?
-            appearance.performAsCurrentDrawingAppearance {
-                rendered = renderer.cgImage
-            }
-            let image = try #require(rendered, "Expanded inline popover chat failed to render in \(suffix) mode")
-            #expect(image.width == 720)
-            #expect(image.height > 500)
-
-            let rep = NSBitmapImageRep(cgImage: image)
-            if let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: proofDir.appendingPathComponent("popover-inline-chat-\(suffix)-2x.png"))
-            }
-        }
     }
 
     @Test func popoverResizeBoundsAndPersistenceClampReloadAndKeepCaretAnchored() throws {
@@ -475,9 +321,9 @@ struct CoordinatorPopoverDecisionsTests {
 
     @Test func inlineMentionParserDetectsFiltersAndInsertsCleanly() {
         let candidates: [InlineMentionOption] = [
-            InlineMentionOption(id: "c", name: "Coordinator", avatarKey: "Coordinator", provider: "qwen", status: .idle, subtitle: "Coordinator", isCoordinator: true),
-            InlineMentionOption(id: "n", name: "Neon", avatarKey: "Neon", provider: "antigravity", status: .working, subtitle: "Shipping fixes", isCoordinator: false),
-            InlineMentionOption(id: "r", name: "Robbie", avatarKey: "Robbie", provider: "openai", status: .working, subtitle: "Running tests", isCoordinator: false),
+            InlineMentionOption(id: "a", name: "Alec", avatarKey: "Alec", provider: "human", status: .idle, subtitle: "human · live"),
+            InlineMentionOption(id: "n", name: "Neon", avatarKey: "Neon", provider: "antigravity", status: .working, subtitle: "Shipping fixes"),
+            InlineMentionOption(id: "r", name: "Robbie", avatarKey: "Robbie", provider: "openai", status: .working, subtitle: "Running tests"),
         ]
 
         // Active query detection
@@ -490,16 +336,16 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(InlineMentionParser.activeQuery(in: "ask @rob")?.query == "rob")
 
         // Case-insensitive filtering with prefix matches first
-        #expect(InlineMentionParser.filter(candidates, query: "").map(\.name) == ["Coordinator", "Neon", "Robbie"])
+        #expect(InlineMentionParser.filter(candidates, query: "").map(\.name) == ["Alec", "Neon", "Robbie"])
         #expect(InlineMentionParser.filter(candidates, query: "ne").map(\.name) == ["Neon"])
-        #expect(InlineMentionParser.filter(candidates, query: "qwen").map(\.name) == ["Coordinator"])
+        #expect(InlineMentionParser.filter(candidates, query: "human").map(\.name) == ["Alec"])
         #expect(InlineMentionParser.filter(candidates, query: "openai").map(\.name) == ["Robbie"])
         #expect(InlineMentionParser.filter(candidates, query: "zzz").isEmpty)
 
         // Clean insertion replaces active @query or appends cleanly
         #expect(InlineMentionParser.insert(candidates[1], into: "@ne") == "@Neon ")
         #expect(InlineMentionParser.insert(candidates[2], into: "check with @ro") == "check with @Robbie ")
-        #expect(InlineMentionParser.insert(candidates[0], into: "") == "@Coordinator ")
+        #expect(InlineMentionParser.insert(candidates[0], into: "") == "@Alec ")
         #expect(InlineMentionParser.insert(candidates[1], into: "hey") == "hey @Neon ")
 
         // Trigger insertion
@@ -507,165 +353,5 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(InlineMentionParser.insertTrigger(into: "hey") == "hey @")
         #expect(InlineMentionParser.insertTrigger(into: "hey ") == "hey @")
         #expect(InlineMentionParser.insertTrigger(into: "hey @ne") == "hey @ne")
-    }
-
-    @Test func popoverHasNoCoordinatorPopOutButtonAndRendersSwarm182LightAndDark2xProofs() throws {
-        _ = NSApplication.shared
-        let (state, store, suite) = try makeIsolatedState(suiteSuffix: "swarm182-proofs")
-        defer { store.removePersistentDomain(forName: suite) }
-
-        // Verify PopoverView has no pop-out button in source (only inline Coordinator Chat)
-        let popoverSourceURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/XdiveApp/PopoverView.swift")
-        let popoverSource = try String(contentsOf: popoverSourceURL, encoding: .utf8)
-        #expect(!popoverSource.contains("Pop out Coordinator Desk"), "PopoverView must NOT have a pop-out button")
-        #expect(!popoverSource.contains("onOpenCoordinatorDesk"), "PopoverView must NOT invoke a separate Coordinator Desk window")
-
-        state.daemonCoordinatorName = "Coordinator"
-        state.daemonCoordinatorModel = "mlx-community/Qwen4-35B-A3B-4bit"
-        state.daemonCoordinatorProvider = "antigravity"
-        state.actors = [
-            ActorSeen(id: "present:t3-neon-5bab9ceb", name: "Neon", voice: nil, working_on: "Shipping fixes", speaking: false, provider: "antigravity", on_call: true),
-            ActorSeen(id: "worker-codex", name: "Robbie", voice: nil, working_on: "Running tests", speaking: false, provider: "openai", on_call: true),
-        ]
-        state.coordinatorMessages = [
-            CoordinatorChatMessage(
-                id: "m1",
-                isUser: true,
-                senderName: "You",
-                text: "What's running across the team right now?",
-                partial: false,
-                modality: "voice",
-                timestamp: Date()
-            ),
-            CoordinatorChatMessage(
-                id: "m2",
-                isUser: false,
-                senderName: "Coordinator",
-                text: "Robbie is running tests and Neon is shipping fixes. Nothing is blocked.",
-                partial: false,
-                modality: "voice",
-                timestamp: Date()
-            ),
-        ]
-
-        let proofDir = URL(fileURLWithPath: "/tmp/xdive-swarm182-proofs", isDirectory: true)
-        try FileManager.default.createDirectory(at: proofDir, withIntermediateDirectories: true)
-
-        // 1. Voice-ACTIVE state: [✕] Cancel — Threads wavelength prism ribbon — RED [■] Stop INSIDE composer
-        //    + Coordinator showing BOTH overlapping circles (Avatar + Qwen purple logo)!
-        state.live = true
-        for (scheme, appearanceName, suffix) in [
-            (ColorScheme.light, NSAppearance.Name.aqua, "light"),
-            (ColorScheme.dark, NSAppearance.Name.darkAqua, "dark"),
-        ] {
-            let appearance = try #require(NSAppearance(named: appearanceName))
-            let view = PopoverView(
-                state: state,
-                initialCoordinatorChatExpanded: true,
-                showArrow: true,
-                arrowOffsetX: 180
-            )
-            .environment(\.colorScheme, scheme)
-            .environment(\.popoverShotStatic, true)
-            .environment(\.livingAvatarStatic, true)
-
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            var rendered: CGImage?
-            appearance.performAsCurrentDrawingAppearance {
-                rendered = renderer.cgImage
-            }
-            let image = try #require(rendered, "Voice-active popover failed to render in \(suffix)")
-            #expect(image.width == 720)
-            #expect(image.height > 480)
-
-            let rep = NSBitmapImageRep(cgImage: image)
-            let png = try #require(rep.representation(using: .png, properties: [:]))
-            try png.write(to: proofDir.appendingPathComponent("popover-inline-chat-voice-active-\(suffix)-2x.png"))
-
-            // Pixel proof: verify RED-accented Stop button container/glyph in bottom-right of composer
-            var redStopPixels = 0
-            let stopRegionMinX = Int(Double(image.width) * 0.75)
-            let stopRegionMaxX = Int(Double(image.width) * 0.94)
-            let stopRegionMinY = Int(Double(image.height) * 0.65)
-            let stopRegionMaxY = Int(Double(image.height) * 0.90)
-            for y in stopRegionMinY..<stopRegionMaxY {
-                for x in stopRegionMinX..<stopRegionMaxX {
-                    if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                       c.redComponent > 0.55,
-                       c.redComponent - c.greenComponent > 0.22,
-                       c.redComponent - c.blueComponent > 0.22 {
-                        redStopPixels += 1
-                    }
-                }
-            }
-            #expect(redStopPixels >= 20, "expected RED-accented Stop button pixels in voice-active \(suffix) proof, found \(redStopPixels)")
-        }
-
-        // 2. Voice-IDLE state with native Screen Look @mention picker open above the composer!
-        state.live = false
-        state.listening = false
-        for (scheme, appearanceName, suffix) in [
-            (ColorScheme.light, NSAppearance.Name.aqua, "light"),
-            (ColorScheme.dark, NSAppearance.Name.darkAqua, "dark"),
-        ] {
-            let appearance = try #require(NSAppearance(named: appearanceName))
-            let view = PopoverView(
-                state: state,
-                initialCoordinatorChatExpanded: true,
-                initialMentionPickerOpen: true,
-                initialInlineChatDraft: "@",
-                showArrow: true,
-                arrowOffsetX: 180
-            )
-            .environment(\.colorScheme, scheme)
-            .environment(\.popoverShotStatic, true)
-            .environment(\.livingAvatarStatic, true)
-
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            var rendered: CGImage?
-            appearance.performAsCurrentDrawingAppearance {
-                rendered = renderer.cgImage
-            }
-            let image = try #require(rendered, "Idle @mention popover failed to render in \(suffix)")
-            #expect(image.width == 720)
-            #expect(image.height > 620)
-
-            let rep = NSBitmapImageRep(cgImage: image)
-            let png = try #require(rep.representation(using: .png, properties: [:]))
-            try png.write(to: proofDir.appendingPathComponent("popover-inline-chat-idle-mention-\(suffix)-2x.png"))
-        }
-
-        // 3. Resized wider & taller proof (460 × 580 @2x = 920 × 1160px)
-        state.live = true
-        let darkApp = try #require(NSAppearance(named: .darkAqua))
-        let resizedView = PopoverView(
-            state: state,
-            initialCoordinatorChatExpanded: true,
-            preferredWidth: 460,
-            preferredHeight: 580,
-            showArrow: true,
-            arrowOffsetX: 230
-        )
-        .environment(\.colorScheme, .dark)
-        .environment(\.popoverShotStatic, true)
-        .environment(\.livingAvatarStatic, true)
-        let resizedRenderer = ImageRenderer(content: resizedView)
-        resizedRenderer.scale = 2
-        var resizedCG: CGImage?
-        darkApp.performAsCurrentDrawingAppearance {
-            resizedCG = resizedRenderer.cgImage
-        }
-        let resizedImage = try #require(resizedCG)
-        #expect(resizedImage.width == 920)
-        #expect(resizedImage.height == 1160)
-        let resizedRep = NSBitmapImageRep(cgImage: resizedImage)
-        let resizedPNG = try #require(resizedRep.representation(using: .png, properties: [:]))
-        try resizedPNG.write(to: proofDir.appendingPathComponent("popover-inline-chat-resized-dark-2x.png"))
     }
 }

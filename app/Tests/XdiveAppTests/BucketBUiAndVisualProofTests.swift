@@ -345,12 +345,9 @@ import XdiveCore
         #expect(decoded.kind == "other")
         #expect(decoded.source == "live")
 
-        var deskNotices: [String] = []
-        state.onDeskStatusNotice = { deskNotices.append($0) }
         state.handleVoiceGateRejected(decoded, clearAfter: .milliseconds(50))
-        // Background voice rejection stays silent in the popover waveform and emits a calm Desk notice.
+        // Background voice rejection stays silent in the popover waveform.
         #expect(state.voiceGateNotice == nil)
-        #expect(deskNotices == ["Voice filtered (speaker profile mismatch)"])
     }
 
     // MARK: - 5. Headless ImageRenderer Visual Proofs (Light & Dark)

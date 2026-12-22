@@ -732,7 +732,7 @@ public enum BYOProviderCatalog {
     /// so featured quick-add presets remain available in standalone builds before the brain catalog is staged.
     public static let defaultTemplates: [BYOProviderTemplate] = [
         BYOProviderTemplate(id: "ollama", name: "Ollama", kind: "local", defaultBaseURL: "http://127.0.0.1:11434/v1", apiStyle: "openai-compatible", requiresAPIKey: false, exampleModels: ["qwen3:8b"]),
-        BYOProviderTemplate(id: "mlx-local", name: "MLX Local", kind: "local", defaultBaseURL: "http://127.0.0.1:8080/v1", apiStyle: "openai-compatible", requiresAPIKey: false, exampleModels: ["mlx-community/Qwen4-35B-A3B-4bit", "mlx-community/Qwen3-8B-4bit"]),
+        BYOProviderTemplate(id: "mlx-local", name: "MLX Local", kind: "local", defaultBaseURL: "http://127.0.0.1:8080/v1", apiStyle: "openai-compatible", requiresAPIKey: false, exampleModels: ["mlx-community/Qwen3-8B-4bit"]),
         BYOProviderTemplate(id: "muse-glimmer-local", name: "Muse Glimmer 1.5 (30B Local)", kind: "local", defaultBaseURL: "http://127.0.0.1:8182/v1", apiStyle: "openai-compatible", requiresAPIKey: false, exampleModels: ["muse-glimmer-1.5-30b"], license: "Apache-2.0", notes: "1M context, computer-use + coding + vision"),
         BYOProviderTemplate(id: "openrouter", name: "OpenRouter", kind: "cloud", defaultBaseURL: "https://openrouter.ai/api/v1", apiStyle: "openai-compatible", requiresAPIKey: true, exampleModels: ["anthropic/claude-sonnet-4.5", "openai/gpt-5"]),
         BYOProviderTemplate(id: "groq", name: "Groq", kind: "cloud", defaultBaseURL: "https://api.groq.com/openai/v1", apiStyle: "openai-compatible", requiresAPIKey: true, exampleModels: ["qwen/qwen3-32b"]),

@@ -968,22 +968,13 @@ pub fn dispatch_screen_layer_op(req: &Value) -> Value {
             if let Some(res) = crate::cli_ops::dispatch_cli_op(other, req) {
                 return res;
             }
-            if let Some(res) = crate::byo::dispatch_byo_op(other, req) {
-                return res;
-            }
             if let Some(res) = crate::moment_tours::dispatch_moment_tours_op(other, req) {
-                return res;
-            }
-            if let Some(res) = crate::proactive::dispatch_proactive_op(other, req) {
                 return res;
             }
             if let Some(res) = crate::hub_lifecycle::dispatch_lifecycle_op(other, req) {
                 return res;
             }
             if let Some(res) = crate::hub_control::dispatch_hub_control_op(other, req) {
-                return res;
-            }
-            if let Some(res) = crate::wake_seeds::dispatch_wake_seeds_op(other, req) {
                 return res;
             }
             if let Some(res) = crate::mcp_ops::dispatch_mcp_op(other, req) {

@@ -225,7 +225,7 @@ public final class BuddyModel: ObservableObject {
 
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
-    /// Active Coordinator turn ID mirrored from daemon `coordinator:event` stream so floating pill Stop cancels it cleanly.
+    /// Active turn ID mirrored from daemon stream (if any) so floating pill Stop cancels it cleanly.
     @Published public var coordinatorActiveTurnID: String? = nil
     /// Active speaker identity mirrored across all 6 surfaces (Menu Bar, Popover, Floating Pill, Settings, Desk).
     @Published public var activeSpeakerName: String? = nil

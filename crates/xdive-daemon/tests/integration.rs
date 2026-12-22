@@ -1317,14 +1317,12 @@ fn flow_dispatch_tours_and_cli_ops_native_socket_http_and_ffi() {
     assert_eq!(sc, 200);
     assert_eq!(sbody["ok"], true);
 
-    // 4. Native V80-7 harnesses_list & byo_list_providers over socket & HTTP
+    // 4. Native harnesses_list over socket (byo_list_providers retired with embedded rival harness)
     let hl_sock = send_socket(&sock, &json!({"op": "harnesses_list", "path_env": "", "apps_dir": false}));
     assert_eq!(hl_sock["value"]["ok"], true);
     assert!(hl_sock["value"]["harnesses"].is_array());
-    let (bc, bbody) = http_request(port, "GET", "/v1/byo/providers", None);
-    assert_eq!(bc, 200);
-    assert_eq!(bbody["ok"], true);
-    assert!(bbody["providers"].is_array());
+    let (bc, _) = http_request(port, "GET", "/v1/byo/providers", None);
+    assert_eq!(bc, 404);
 }
 
 #[test]
@@ -1446,40 +1444,14 @@ fn wave6_moment_tours_profiles_proactive_and_ops_native_socket_http_and_ffi() {
     );
     assert_eq!(bad_cc, 400);
 
-    // 3. Local-first Proactive Next-Step: redact, should-propose, propose over socket & HTTP
-    let (prc, prbody) = http_request(
+    // 3. Retired proactive routes return 404 (external harnesses own proactive suggestions)
+    let (prc, _) = http_request(
         port,
         "POST",
         "/v1/proactive/redact",
         Some(&json!({ "text": "contact bob@example.com token sk-abcdefghijklmnop12345" })),
     );
-    assert_eq!(prc, 200);
-    assert!(prbody["text"].as_str().unwrap().contains("[REDACTED_EMAIL]"));
-    assert!(prbody["text"].as_str().unwrap().contains("[REDACTED_TOKEN]"));
-
-    let (spc, spbody) = http_request(
-        port,
-        "POST",
-        "/v1/proactive/should-propose",
-        Some(&json!({ "observation": { "app": "1Password", "text": "vault" } })),
-    );
-    assert_eq!(spc, 200);
-    assert_eq!(spbody["result"]["eligible"], false);
-
-    let (ppc, ppbody) = http_request(
-        port,
-        "POST",
-        "/v1/proactive/propose",
-        Some(&json!({
-            "observation": { "app": "Cursor", "window": "lib.rs", "text": "cargo test" },
-            "options": {
-                "mock_response": "{\"propose\":true,\"title\":\"Run tests\",\"action_summary\":\"Run cargo test\",\"proposed_text\":\"cargo test\",\"confidence\":0.95}"
-            }
-        })),
-    );
-    assert_eq!(ppc, 200);
-    assert_eq!(ppbody["result"]["propose"], true);
-    assert_eq!(ppbody["result"]["suggestion"]["requires_approval"], true);
+    assert_eq!(prc, 404);
 
     // 4. Direct C-ABI FFI roundtrip for Wave 6 hub/cli/wake helpers
     let call_ffi = |payload: Value| -> Value {
@@ -1542,8 +1514,8 @@ fn wave7_hub_lifecycle_mcp_and_cli_native_socket_http_and_ffi() {
     let sock_vg = send_socket(&sock, &json!({ "op": "voice_gate_get" }));
     assert_eq!(sock_vg["value"]["enabled"], false);
 
-    // 2. Stateful BYO Models CRUD over HTTP & Socket
-    let (bc, saved_byo) = http_request(
+    // 2. Retired BYO Models CRUD returns 400 (external harnesses own models/providers)
+    let (bc, _) = http_request(
         port,
         "POST",
         "/v1/byo/models",
@@ -1555,13 +1527,7 @@ fn wave7_hub_lifecycle_mcp_and_cli_native_socket_http_and_ffi() {
             "model_id": "qwen2.5"
         })),
     );
-    assert_eq!(bc, 200);
-    assert_eq!(saved_byo["created"], true);
-    let sock_byo = send_socket(&sock, &json!({ "op": "byo_models_list" }));
-    assert_eq!(sock_byo["value"]["models"].as_array().unwrap().len(), 1);
-    let (dc, del_byo) = http_request(port, "DELETE", "/v1/byo/models?id=local-qwen", None);
-    assert_eq!(dc, 200);
-    assert_eq!(del_byo["removed"], true);
+    assert_eq!(bc, 400);
 
     // 3. Stateful Moment Tour Publish + Interactive Tour Stepping over HTTP & Socket
     let (mtc, published) = http_request(
@@ -1654,21 +1620,14 @@ fn wave8_wake_seeds_hub_control_and_cli_doctor_native_socket_http_and_ffi() {
     let port = env.http_port();
     let sock = env.daemon.socket_path().to_path_buf();
 
-    // 1. Wake seeds term extraction over HTTP & Unix socket
-    let (tc, terms_http) = http_request(
+    // 1. Retired wake_seeds routes return 404
+    let (tc, _) = http_request(
         port,
         "POST",
         "/v1/wake/seeds/terms",
         Some(&json!({ "text": "Check the deployment pipeline status today", "limit": 8 })),
     );
-    assert_eq!(tc, 200);
-    assert_eq!(terms_http["terms"], json!(["check", "deployment", "pipeline", "status"]));
-
-    let sock_terms = send_socket(
-        &sock,
-        &json!({ "op": "wake_seeds_terms", "text": "hi ok yes" }),
-    );
-    assert_eq!(sock_terms["value"]["terms"], json!([]));
+    assert_eq!(tc, 404);
 
     // 2. Hub Control op classifier & task ID block allocator over HTTP & Unix socket
     let (bc1, blk1) = http_request(port, "POST", "/v1/hub/task-id-block", Some(&json!({})));
@@ -1764,13 +1723,6 @@ fn wave8_wake_seeds_hub_control_and_cli_doctor_native_socket_http_and_ffi() {
         "worker_suffix": true
     }));
     assert_eq!(bdp["decision"], "steer");
-
-    let proc_err = call_ffi(json!({
-        "op": "wake_format_proc_error",
-        "kind": "spawn_async",
-        "limit_s": 45.0
-    }));
-    assert_eq!(proc_err["message"], "spawn timed out after 45 s");
 
     let confirm_ok = call_ffi(json!({
         "op": "cli_check_live_confirm",

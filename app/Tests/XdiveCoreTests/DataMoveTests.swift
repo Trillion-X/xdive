@@ -47,7 +47,7 @@ private func bindUnixSocket(at path: String, listenBacklog: Int32 = 4) -> Int32?
 }
 
 @Test
-func migrateConfigDirCopiesAllFilesRewritesStale8182AndIsIdempotent() throws {
+func migrateConfigDirCopiesAllFilesWithoutRewritingLocalModelEndpointsAndIsIdempotent() throws {
     let home = try makeTempHome()
     defer { try? FileManager.default.removeItem(at: home) }
 
@@ -56,12 +56,11 @@ func migrateConfigDirCopiesAllFilesRewritesStale8182AndIsIdempotent() throws {
     try fm.createDirectory(at: oldDir, withIntermediateDirectories: true)
 
     let legacyToml = """
-    # Local Meta Muse Glimmer 1.5 (30B) on M5 Max (:8182)
-    provider = "openai-compatible:muse-glimmer-1.5-30b"
+    provider = "openai-compatible:custom-local"
     reasoning_effort = "low"
 
     [base_urls]
-    openai-compatible = "http://127.0.0.1:8182/v1"
+    openai-compatible = "http://127.0.0.1:8080/v1"
     """
     let seatNames = """
     {
@@ -83,15 +82,15 @@ func migrateConfigDirCopiesAllFilesRewritesStale8182AndIsIdempotent() throws {
     try seats.write(to: oldDir.appendingPathComponent("seats.json"), atomically: true, encoding: .utf8)
     try speed.write(to: oldDir.appendingPathComponent("speech-speed.json"), atomically: true, encoding: .utf8)
 
-    // First run migrates all 4 files
+    // First run migrates all 4 files faithfully (zero :8181 or Qwen4 rewriting)
     let migrated = XdiveDataMove.migrateConfigDir(home: home, fm: fm)
     #expect(migrated == true)
 
     let newDir = home.appendingPathComponent(".config/xdive", isDirectory: true)
     let migratedToml = try String(contentsOf: newDir.appendingPathComponent("config.toml"), encoding: .utf8)
-    #expect(migratedToml.contains("http://127.0.0.1:8181/v1"))
-    #expect(!migratedToml.contains(":8182"))
-    #expect(migratedToml.contains("mlx-community/Qwen4-35B-A3B-4bit"))
+    #expect(migratedToml == legacyToml)
+    #expect(!migratedToml.contains(":8181"))
+    #expect(!migratedToml.contains("Qwen4"))
 
     let migratedNames = try String(contentsOf: newDir.appendingPathComponent("seat-names.json"), encoding: .utf8)
     for expected in ["Lisa", "Cassandra", "Jennifer", "Robbie", "Alec", "Linda"] {
@@ -103,7 +102,7 @@ func migrateConfigDirCopiesAllFilesRewritesStale8182AndIsIdempotent() throws {
 
     // Legacy backup remains intact
     let backupToml = try String(contentsOf: oldDir.appendingPathComponent("config.toml"), encoding: .utf8)
-    #expect(backupToml.contains(":8182"))
+    #expect(backupToml == legacyToml)
 
     // Second run is idempotent and does NOT overwrite user edits in ~/.config/xdive
     let customToml = "# User edited config\nprovider = \"openai-compatible:custom\"\n"

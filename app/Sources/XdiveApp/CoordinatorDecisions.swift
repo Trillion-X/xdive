@@ -3,7 +3,7 @@ import Foundation
 import XdiveClient
 import XdiveCore
 
-/// One actionable button/option on a pending Coordinator decision card.
+/// One actionable button/option on a pending peer decision card (`xdive_decide`).
 struct CoordinatorDecisionChoice: Identifiable, Codable, Equatable, Sendable {
     var id: String
     var label: String
@@ -77,13 +77,14 @@ struct CoordinatorDecisionChoice: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-/// Live pending decision surfaced by the Coordinator (`GET /api/decisions`).
+/// Live pending decision surfaced by any peer in the room (`GET /api/decisions`).
 struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
     var id: String
     var itemID: String?
     var title: String
     var summary: String
     var madeBy: String?
+    var actorName: String?
     var workerID: String?
     var status: String
     var chosenID: String?
@@ -97,6 +98,7 @@ struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
         title: String,
         summary: String = "",
         madeBy: String? = nil,
+        actorName: String? = nil,
         workerID: String? = nil,
         status: String = "pending",
         chosenID: String? = nil,
@@ -109,6 +111,7 @@ struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
         self.title = title
         self.summary = summary
         self.madeBy = madeBy
+        self.actorName = actorName
         self.workerID = workerID
         self.status = status
         self.chosenID = chosenID
@@ -154,6 +157,31 @@ struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
         return trimmed
     }
 
+    /// Resolves the peer attribution label for inline cards (never `"Coordinator"`).
+    func peerName(matching actors: [ActorSeen]) -> String {
+        if let explicit = actorName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty,
+           explicit.caseInsensitiveCompare("coordinator") != .orderedSame {
+            return ActiveActors.shortName(for: explicit)
+        }
+        let keys = [madeBy, workerID].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        for key in keys {
+            if let matched = actors.first(where: {
+                $0.id.caseInsensitiveCompare(key) == .orderedSame
+                    || $0.name.caseInsensitiveCompare(key) == .orderedSame
+            }) {
+                return ActiveActors.shortName(for: matched.name)
+            }
+        }
+        if let first = keys.first,
+           first.caseInsensitiveCompare("coordinator") != .orderedSame,
+           !first.lowercased().hasPrefix("coordinator:"),
+           !first.contains(":") {
+            return ActiveActors.shortName(for: first)
+        }
+        return "A peer"
+    }
+
     static func parse(_ dict: [String: Any]) -> CoordinatorDecisionItem? {
         let rawID = (dict["decision_id"] as? String)
             ?? (dict["id"] as? String)
@@ -176,8 +204,9 @@ struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
         let title = !trimmedTitle.isEmpty ? trimmedTitle : (!summary.isEmpty ? summary : "Needs your call")
 
         let itemID = (dict["item_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let madeBy = ((dict["made_by"] as? String) ?? (dict["actor"] as? String))?
+        let madeBy = ((dict["made_by"] as? String) ?? (dict["actor_id"] as? String) ?? (dict["actor"] as? String))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let actorName = (dict["actor_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let workerID = (dict["worker_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let status = ((dict["status"] as? String) ?? "pending").trimmingCharacters(in: .whitespacesAndNewlines)
         let chosenID = ((dict["chosen_id"] as? String) ?? (dict["selected_choice_id"] as? String))?
@@ -194,6 +223,7 @@ struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
             title: title,
             summary: summary,
             madeBy: madeBy?.isEmpty == true ? nil : madeBy,
+            actorName: actorName?.isEmpty == true ? nil : actorName,
             workerID: workerID?.isEmpty == true ? nil : workerID,
             status: status.isEmpty ? "pending" : status,
             chosenID: chosenID?.isEmpty == true ? nil : chosenID,
@@ -280,254 +310,10 @@ enum CoordinatorDecisionCodec {
     }
 }
 
-/// Resolves ONE single canonical Coordinator name, NEVER hardcoded to `"Neon"`, NEVER leaking raw socket IDs,
-/// and NEVER flipping randomly between unrelated agent names.
-enum CoordinatorIdentity {
-    static let defaultName = "Coordinator"
-
-    private static let socketIDPatterns: [NSRegularExpression] = {
-        let patterns = [
-            #"^mcp_[0-9a-f]{4,}$"#,
-            #"^[a-z0-9_]+-[a-z0-9_]+-[0-9a-f]{6,}$"#,
-            #"^[a-z0-9_]+:[a-z0-9_]+:[0-9a-f]{4,}$"#,
-            #"^[0-9a-f]{6,}$"#,
-            #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#,
-        ]
-        return patterns.compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
-    }()
-
-    private static let genericExcluded: Set<String> = [
-        "xdive", "system", "coordinator", "unknown", "local", "default", "agent", "worker",
-    ]
-
-    private static let genericHarnessNames: Set<String> = [
-        "claude code", "claude", "codex", "openai", "chatgpt", "antigravity",
-        "t3 code", "cursor", "windsurf", "gemini", "aider", "goose",
-    ]
-
-    /// Returns a clean human name if `raw` is not a raw socket/session ID or bare generic label.
-    static func sanitizeDisplayName(_ raw: String, allowHarnessNames: Bool = false) -> String? {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return nil }
-
-        // Reject raw socket/session identifiers before stripping anything.
-        if isRawSocketIdentifier(cleaned) { return nil }
-
-        for prefix in ["present:", "actor:", "ai:", "proc:", "live:"] {
-            if cleaned.lowercased().hasPrefix(prefix) {
-                cleaned = String(cleaned.dropFirst(prefix.count))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        if let hashIdx = cleaned.firstIndex(of: "#") {
-            let suffix = String(cleaned[cleaned.index(after: hashIdx)...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            cleaned = suffix.isEmpty ? String(cleaned[..<hashIdx]) : suffix
-        }
-        if isRawSocketIdentifier(cleaned) { return nil }
-
-        cleaned = ActiveActors.shortName(for: cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, !isRawSocketIdentifier(cleaned) else { return nil }
-
-        // Reject any remaining colon/slash/underscore-heavy technical IDs.
-        if cleaned.contains(":") || cleaned.contains("/") || cleaned.contains("_") {
-            return nil
-        }
-
-        let lower = cleaned.lowercased()
-        if genericExcluded.contains(lower) { return nil }
-        if !allowHarnessNames && genericHarnessNames.contains(lower) { return nil }
-
-        // Normalize single lowercase tokens (e.g. "neon" -> "Neon").
-        if cleaned == lower, let first = cleaned.first {
-            return first.uppercased() + cleaned.dropFirst()
-        }
-        return cleaned
-    }
-
-    static func isRawSocketIdentifier(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
-        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-        for regex in socketIDPatterns {
-            if regex.firstMatch(in: trimmed, options: [], range: range) != nil {
-                return true
-            }
-        }
-        return false
-    }
-
-    /// Picks the active Coordinator actor from the live strip, preferring an on-call named coordinator.
-    static func coordinatorActor(
-        from actors: [ActorSeen],
-        connectedNames: Set<String> = []
-    ) -> ActorSeen? {
-        let visible = ActiveActors.strip(from: actors, connectedNames: connectedNames).visible
-        if visible.isEmpty { return nil }
-
-        // 1. Explicit coordinator actor (by id or working_on)
-        if let explicit = visible.first(where: { actor in
-            let lowerID = actor.id.lowercased()
-            let lowerWork = (actor.working_on ?? "").lowercased()
-            return (actor.on_call == true)
-                && (lowerID.contains("coordinator") || lowerWork.contains("coordinat"))
-        }) {
-            return explicit
-        }
-
-        // 2. First on-call actor with a human-friendly custom name
-        if let onCallNamed = visible.first(where: { $0.on_call == true && sanitizeDisplayName($0.name) != nil }) {
-            return onCallNamed
-        }
-
-        // 3. First visible actor with a human-friendly custom name
-        if let named = visible.first(where: { sanitizeDisplayName($0.name) != nil }) {
-            return named
-        }
-
-        return nil
-    }
-
-    /// Friendly display name for the Coordinator bar, Desk header, and menu-bar tooltip (never a raw socket ID).
-    static func friendlyName(
-        from actors: [ActorSeen],
-        agentNames: [String] = [],
-        seatsByAgent: [String: SeatSeen] = [:],
-        canonicalDaemonName: String? = nil,
-        fallback: String = defaultName
-    ) -> String {
-        if let daemonName = canonicalDaemonName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !daemonName.isEmpty {
-            if daemonName.caseInsensitiveCompare(defaultName) == .orderedSame {
-                return defaultName
-            }
-            if let clean = sanitizeDisplayName(daemonName) {
-                return clean
-            }
-        }
-
-        let connected = Set(agentNames).union(seatsByAgent.keys)
-        if let actor = coordinatorActor(from: actors, connectedNames: connected),
-           let clean = sanitizeDisplayName(actor.name) {
-            return clean
-        }
-
-        for seat in seatsByAgent.values.sorted(by: { $0.name < $1.name }) {
-            if let clean = sanitizeDisplayName(seat.name) {
-                return clean
-            }
-        }
-
-        for name in agentNames {
-            if let clean = sanitizeDisplayName(name) {
-                return clean
-            }
-        }
-
-        return fallback
-    }
-
-    /// External client harnesses that may appear on connected subagent/MCP actors and must NEVER
-    /// hijack the local Coordinator's model provider badge (e.g. Qwen4-35B-A3B).
-    private static let externalClientHarnessProviders: Set<String> = [
-        "antigravity", "agy", "cursor", "cursor-agent", "windsurf",
-        "zed", "t3-code", "opencode", "open-code", "pi", "pi-agent", "aider", "goose",
-    ]
-
-    /// Open-DATA ordered model/provider token rules mapping Coordinator model strings to canonical provider IDs.
-    /// Specific model families (e.g. `qwen` inside `mlx-community/Qwen4-35B-A3B-4bit`) match before generic runtimes (`mlx`).
-    private static let providerResolutionRules: [(tokens: [String], provider: String)] = [
-        (["qwen", "qwen4", "qwen3", "qwen2", "splash"], "qwen"),
-        (["claude", "anthropic", "sonnet", "opus", "haiku"], "claude"),
-        (["gpt", "o1", "o3", "o4", "openai", "chatgpt", "codex"], "openai"),
-        (["gemini", "google"], "gemini"),
-        (["deepseek"], "deepseek"),
-        (["llama", "mistral", "ollama"], "ollama"),
-        (["groq"], "groq"),
-        (["openrouter"], "openrouter"),
-        (["mlx"], "mlx"),
-    ]
-
-    /// Matches a model or provider string against `providerResolutionRules`.
-    static func inferProvider(from raw: String?) -> String? {
-        guard let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !cleaned.isEmpty else {
-            return nil
-        }
-        let tokens = Set(cleaned.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
-        for rule in providerResolutionRules {
-            if rule.tokens.contains(where: { tok in
-                tokens.contains(tok) || (tok.count >= 4 && cleaned.contains(tok))
-            }) {
-                return rule.provider
-            }
-        }
-        return nil
-    }
-
-    /// Canonical Coordinator provider resolver used across Popover, Coordinator Desk, and Settings.
-    /// Priority:
-    /// 1. `daemonCoordinatorModel` mapped via open-DATA rules (e.g. `mlx-community/Qwen4-35B-A3B-4bit` -> `"qwen"`).
-    /// 2. `daemonCoordinatorProvider` when it is NOT an external client harness hijack (never `"antigravity"`).
-    /// 3. Optional `fallbackModel` / `fallbackProvider` (filtered against harness hijacks).
-    /// Never reads `coordinatorActor?.provider`, so a connected Antigravity subagent can never override Qwen.
-    static func resolveProvider(
-        model: String?,
-        daemonProvider: String?,
-        fallbackModel: String? = nil,
-        fallbackProvider: String? = nil
-    ) -> String? {
-        if let fromModel = inferProvider(from: model) {
-            return fromModel
-        }
-        if let rawDaemon = daemonProvider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           !rawDaemon.isEmpty,
-           !externalClientHarnessProviders.contains(rawDaemon) {
-            return inferProvider(from: rawDaemon) ?? rawDaemon
-        }
-        if let fromFallbackModel = inferProvider(from: fallbackModel) {
-            return fromFallbackModel
-        }
-        if let rawFallback = fallbackProvider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           !rawFallback.isEmpty,
-           !externalClientHarnessProviders.contains(rawFallback) {
-            return inferProvider(from: rawFallback) ?? rawFallback
-        }
-        return nil
-    }
-}
-
-// MARK: - AppState Coordinator Decisions Polling & 1-Click Response
+// MARK: - AppState Peer Decisions Polling & 1-Click Response
 
 extension AppState {
-    /// Single canonical live Coordinator name synced with `xdive-daemon` (never hardcoded `"Neon"`, never flips).
-    var coordinatorDisplayName: String {
-        CoordinatorIdentity.friendlyName(
-            from: actors,
-            agentNames: agentNames,
-            seatsByAgent: seatsByAgent,
-            canonicalDaemonName: daemonCoordinatorName
-        )
-    }
-
-    /// Single canonical Coordinator provider icon key (`"qwen"`, `"claude"`, `"openai"`, `"gemini"`, etc.)
-    /// resolved from `daemonCoordinatorModel` -> `daemonCoordinatorProvider`, NEVER hijacked by a connected
-    /// Antigravity subagent or client actor.
-    var resolvedCoordinatorProvider: String? {
-        CoordinatorIdentity.resolveProvider(
-            model: daemonCoordinatorModel,
-            daemonProvider: daemonCoordinatorProvider,
-            fallbackModel: model,
-            fallbackProvider: provider
-        )
-    }
-
-    /// Live Coordinator actor if present in the active strip.
-    var coordinatorActor: ActorSeen? {
-        CoordinatorIdentity.coordinatorActor(from: actors, connectedNames: connectedActorNames)
-    }
-
-    /// Base HTTP URL for daemon `/api/decisions` calls.
+    /// Base HTTP URL for daemon `/api/decisions` and `/api/voice/settings` calls.
     var coordinatorDecisionsBaseURL: URL {
         if let override = decisionsBaseURLOverride {
             return override
@@ -538,7 +324,7 @@ extension AppState {
         return ScreenLayerHostController.daemonURL()
     }
 
-    /// Auto-activates lightweight Coordinator decision polling (immediate read + every 5s, zero churn).
+    /// Auto-activates lightweight peer decision polling (immediate read + every 5s, zero churn).
     @MainActor
     func startCoordinatorDecisionPolling() {
         guard coordinatorDecisionPollTask == nil else { return }
@@ -558,8 +344,8 @@ extension AppState {
         coordinatorDecisionPollTask = nil
     }
 
-    /// Cheap read of `GET <baseURL>/api/decisions` + canonical Coordinator identity (`GET /api/coordinator`),
-    /// updating published state only on actual diff.
+    /// Cheap read of `GET <baseURL>/api/decisions`, updating published state only on actual diff.
+    /// Zero `/api/coordinator` polling.
     @MainActor
     func refreshPendingDecisions() async {
         let url = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/decisions")
@@ -587,36 +373,11 @@ extension AppState {
         } catch {
             // Daemon may still be starting; stay calm and keep current state with zero noise.
         }
-
-        // Only poll /api/coordinator when using the live transport (keeps unit tests with single-endpoint mocks untouched).
-        guard decisionsTransport == nil else { return }
-        let coordURL = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/coordinator")
-        var coordReq = URLRequest(url: coordURL)
-        coordReq.httpMethod = "GET"
-        coordReq.timeoutInterval = 1.0
-        coordReq.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let (cdata, cresp) = try? await performDecisionsRequest(coordReq),
-           let http = cresp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-           let obj = (try? JSONSerialization.jsonObject(with: cdata)) as? [String: Any] {
-            let nextName = (obj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let nextProvider = (obj["provider"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let nextModel = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let nextName, !nextName.isEmpty, daemonCoordinatorName != nextName {
-                daemonCoordinatorName = nextName
-            }
-            if daemonCoordinatorProvider != nextProvider {
-                daemonCoordinatorProvider = nextProvider
-            }
-            if daemonCoordinatorModel != nextModel {
-                daemonCoordinatorModel = nextModel
-            }
-        }
     }
 
-    /// L083 1-click decision response directly from Swift:
+    /// 1-click decision response directly from Swift:
     /// optimistically removes the decision from `pendingDecisions` and POSTs to
-    /// `POST /api/decisions/<id>/respond` (with automatic fallback to `POST /api/decisions/respond`
-    /// when talking to a daemon build that only mounts the flat route).
+    /// `POST /api/decisions/<id>/respond` (with fallback to `POST /api/decisions/respond`).
     @MainActor
     @discardableResult
     func respondToDecision(id: String, choice: String, modality: String = "click") async -> Bool {
@@ -630,12 +391,10 @@ extension AppState {
         respondingDecisionIDs.insert(decisionID)
         defer { respondingDecisionIDs.remove(decisionID) }
 
-        // Optimistic update so the popover responds instantaneously on click.
         if pendingDecisions.contains(where: { $0.id == decisionID }) {
             pendingDecisions.removeAll(where: { $0.id == decisionID })
         }
 
-        // If this choice is a jump-to-worker action, open the worker surface right away.
         if choiceID.lowercased() == "jump_to_worker",
            let workerID = targetDecision?.workerID, !workerID.isEmpty {
             let matched = actors.first(where: {
@@ -668,7 +427,6 @@ extension AppState {
             if (200..<300).contains(statusCode) {
                 return true
             }
-            // Fall back cleanly to flat POST /api/decisions/respond if the server doesn't expose /{id}/respond.
             if statusCode == 404 || statusCode == 405 {
                 let fallbackURL = Self.decisionsEndpointURL(
                     base: coordinatorDecisionsBaseURL,

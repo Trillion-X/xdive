@@ -16,7 +16,66 @@
 //! - `reconcile_final_commit` deduplicates already-dispatched clauses so `FinalCommit`
 //!   **never double-executes**!
 
-pub use coordinate_tools_and_turns::llm::TurnCancelToken;
+#[derive(Debug, Default)]
+struct CancelInner {
+    cancelled: AtomicBool,
+    reason: Mutex<Option<String>>,
+    children: Mutex<Vec<Arc<CancelInner>>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TurnCancelToken {
+    inner: Arc<CancelInner>,
+}
+
+impl TurnCancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn child_token(&self) -> Self {
+        let child = Arc::new(CancelInner::default());
+        if self.is_cancelled() {
+            child.cancelled.store(true, Ordering::Release);
+            if let (Ok(pr), Ok(mut cr)) = (self.inner.reason.lock(), child.reason.lock()) {
+                *cr = pr.clone();
+            }
+        }
+        if let Ok(mut children) = self.inner.children.lock() {
+            children.push(Arc::clone(&child));
+        }
+        Self { inner: child }
+    }
+
+    pub fn cancel(&self, reason: impl Into<String>) {
+        let r = reason.into();
+        if let Ok(mut slot) = self.inner.reason.lock() {
+            if slot.is_none() {
+                *slot = Some(r.clone());
+            }
+        }
+        self.inner.cancelled.store(true, Ordering::Release);
+        if let Ok(children) = self.inner.children.lock() {
+            for ch in children.iter() {
+                if let Ok(mut slot) = ch.reason.lock() {
+                    if slot.is_none() {
+                        *slot = Some(r.clone());
+                    }
+                }
+                ch.cancelled.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn reason(&self) -> Option<String> {
+        self.inner.reason.lock().ok().and_then(|g| g.clone())
+    }
+}
+
 use crate::voice::turn_pipeline::AiInterruptionModePolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

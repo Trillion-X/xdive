@@ -183,7 +183,7 @@ enum SettingsHelpCatalog {
     static let nuanceScorers = SettingHelpContent(
         id: "settings.nuance-scorers",
         title: "Nuance scorers",
-        summary: "Fail-closed checks loaded from live-desk.json that keep agents quiet when you talk to a camera, livestream audience, or yourself while still remembering what you said."
+        summary: "Fail-closed checks that keep agents quiet when you talk to a camera, livestream audience, or yourself while still remembering what you said."
     )
 
     static let longHorizonMemory = SettingHelpContent(
@@ -201,7 +201,7 @@ enum SettingsHelpCatalog {
     static let soundEffects = SettingHelpContent(
         id: "settings.sound-effects",
         title: "Sound effects",
-        summary: "Short audio cues when Coordinator replies, decisions arrive, teammates finish, or stickers drop. Pick a built-in pack, add your own audio files, and choose when cues play."
+        summary: "Short audio cues when replies, decisions, peer updates, or stickers arrive. Pick a built-in pack, add your own audio files, and choose when cues play."
     )
 
     static let voiceEngine = SettingHelpContent(
@@ -1054,16 +1054,11 @@ struct SettingsView: View {
             ScreenLookDropdownOption(value: Self.customModelTag, label: "Custom…", symbol: "slider.horizontal.3", isDividerBefore: true)
         ]
 
-        return SettingsSection(title: "Coordinator model") {
+        return SettingsSection(title: "Optional model") {
             let six = state.sixSurfaceSnapshot
-            let modelSubtitle: String = {
-                if let activeModel = state.daemonCoordinatorModel, !activeModel.isEmpty {
-                    return "\(state.coordinatorDisplayName) · \(state.resolvedCoordinatorProvider ?? state.daemonCoordinatorProvider ?? "local") / \(activeModel)"
-                }
-                return "\(state.coordinatorDisplayName) · \(state.provider) / \(state.model)"
-            }()
+            let modelSubtitle: String = "\(state.provider) / \(state.model)"
             SettingsRow(
-                title: "Active Coordinator",
+                title: "Connection",
                 subtitle: modelSubtitle
             ) {
                 HStack(spacing: 8) {
@@ -1103,12 +1098,12 @@ struct SettingsView: View {
                         statusDot
                         Text(six.settingsStatusText)
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(six.isWorking ? P.ink : P.ink2)
+                            .foregroundStyle(P.ink2)
                             .lineLimit(1)
                     }
                 }
             }
-            SettingsRow(title: "Coordinator provider") {
+            SettingsRow(title: "Provider") {
                 HStack(spacing: 8) {
                     ProviderLogoView(provider: state.provider, size: 16)
                     ScreenLookDropdown(
@@ -1117,35 +1112,26 @@ struct SettingsView: View {
                             state.provider = name
                             let nextModel = ModelChoice.preselectedModel(provider: name)
                             state.model = nextModel
-                            state.syncCoordinatorSettings(provider: name, model: nextModel)
                             state.brainSettingsChanged()
                         }),
                         options: providerOptions,
                         placeholder: "Choose provider",
                         minWidth: 140,
                         maxWidth: 210,
-                        accessibilityLabel: "Coordinator provider"
+                        accessibilityLabel: "Provider"
                     )
                 }
             }
 
-            SettingsRow(title: "Coordinator model") {
+            SettingsRow(title: "Model") {
                 ScreenLookDropdown(
-                    selection: Binding<String>(
-                        get: { modelSelection.wrappedValue },
-                        set: { picked in
-                            modelSelection.wrappedValue = picked
-                            if picked != Self.customModelTag {
-                                state.syncCoordinatorSettings(provider: state.provider, model: picked)
-                            }
-                        }
-                    ),
+                    selection: modelSelection,
                     options: modelOptions,
                     placeholder: "Choose model",
                     minWidth: 170,
                     maxWidth: 240,
                     popoverMinWidth: 230,
-                    accessibilityLabel: "Coordinator model"
+                    accessibilityLabel: "Model"
                 )
             }
 
@@ -1182,60 +1168,11 @@ struct SettingsView: View {
         }
     }
 
-    var coordinatorInstructionsSection: some View {
-        SettingsSection(title: "Coordinator instructions") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Plain markdown read live on every voice and chat turn (~/.xdive/coordinator-instructions.md). Tell it how to talk, stay quiet, or handle tools.")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Palette.ink3)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                TextEditor(text: Binding(
-                    get: { state.coordinatorInstructions },
-                    set: { state.saveCoordinatorInstructions($0) }
-                ))
-                .font(.system(size: 12.5, design: .monospaced))
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .frame(minHeight: 84, maxHeight: 140)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                        .fill(Theme.Palette.glassWell)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                        .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75)
-                )
-
-                HStack(spacing: 6) {
-                    Button("Quiet (text only)") {
-                        state.saveCoordinatorInstructions("Reply in text only. Do not speak out loud unless I explicitly ask you to talk.")
-                    }
-                    .buttonStyle(SecondaryButton())
-                    Button("1-line replies") {
-                        state.saveCoordinatorInstructions("Keep every spoken reply to one crisp sentence. Never read file paths or long lists aloud.")
-                    }
-                    .buttonStyle(SecondaryButton())
-                    Spacer()
-                    if !state.coordinatorInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button("Clear") {
-                            state.saveCoordinatorInstructions("")
-                        }
-                        .buttonStyle(SecondaryButton())
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-        }
-    }
-
     private func applyCustomModelDraft() {
         let trimmed = customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         state.model = trimmed
         editingCustomModel = false
-        state.syncCoordinatorSettings(provider: state.provider, model: trimmed)
         state.brainSettingsChanged()
     }
 
@@ -1346,7 +1283,6 @@ struct SettingsView: View {
                     }
                 }
             }
-            coordinatorInstructionsSection
             advancedBrainSection
         }
     }
@@ -1605,9 +1541,9 @@ struct SettingsView: View {
 
             VoiceSpeechPrivacyAndModelsSection(state: state)
 
-            SettingsSection(title: "Coordinator voice engine & nuance") {
+            SettingsSection(title: "Voice & Audio") {
                 SettingsRow(
-                    title: "Coordinator voice engine",
+                    title: "Voice engine",
                     subtitle: capabilities.transportAdapters.first(where: { $0.id == capabilities.selectedTransportMode })?.description,
                     help: SettingsHelpCatalog.voiceTransport
                 ) {
@@ -1616,7 +1552,6 @@ struct SettingsView: View {
                             get: { capabilities.selectedTransportMode },
                             set: { mode in
                                 capabilities.setTransportMode(mode)
-                                state.syncCoordinatorSettings(voiceEngineId: mode)
                             }
                         ),
                         options: transportOptions,
@@ -1624,7 +1559,7 @@ struct SettingsView: View {
                         minWidth: 172,
                         maxWidth: 236,
                         popoverMinWidth: 280,
-                        accessibilityLabel: "Coordinator voice engine"
+                        accessibilityLabel: "Voice engine"
                     )
                 }
 
@@ -1650,62 +1585,62 @@ struct SettingsView: View {
                 }
             }
 
-            SettingsSection(title: "Coordinator voice") {
+            SettingsSection(title: "Speech playback") {
                 SettingsToggleRow(
-                    title: "Coordinator speaks replies",
+                    title: "Speak replies",
                     help: SettingsHelpCatalog.speakReplies,
                     isOn: Binding(
                         get: { state.voiceOn },
                         set: { enabled in
                             state.voiceOn = enabled
-                            state.syncCoordinatorSettings(ttsEnabled: enabled)
+                            state.syncVoiceSettings(speakReplies: enabled)
                         }
                     )
                 )
 
-                SettingsRow(title: "Coordinator voice") {
+                SettingsRow(title: "Voice") {
                     ScreenLookDropdown(
                         selection: Binding(
                             get: { state.voiceName },
                             set: { picked in
                                 state.voiceName = picked
-                                state.syncCoordinatorSettings(ttsVoice: picked)
+                                state.syncVoiceSettings(ttsVoice: picked)
                             }
                         ),
                         options: voiceOptions,
                         placeholder: "Built-in voice",
                         minWidth: 160,
                         maxWidth: 224,
-                        accessibilityLabel: "Coordinator voice"
+                        accessibilityLabel: "Voice"
                     )
                     .disabled(!state.voiceOn)
                     .task { serverVoices = await VoiceServerSpeech.voices() }
                 }
 
                 ScreenLookSliderRow(
-                    title: "Coordinator speech rate",
+                    title: "Speech rate",
                     value: Binding(
                         get: { state.voiceRate },
                         set: { rate in
                             state.voiceRate = rate
                             // Map 0...1 UI slider to 0.75...1.35 Kokoro speed
-                            state.syncCoordinatorSettings(ttsRate: 0.75 + (rate * 0.60))
+                            state.syncVoiceSettings(speechRate: 0.75 + (rate * 0.60))
                         }
                     ),
                     range: 0...1,
                     minLabel: "Slow",
                     maxLabel: "Fast",
                     sliderWidth: 140,
-                    accessibilityLabel: "Coordinator speech rate"
+                    accessibilityLabel: "Speech rate"
                 )
                 .disabled(!state.voiceOn)
 
-                SettingsRow(title: "Test Coordinator voice") {
+                SettingsRow(title: "Test voice") {
                     ScreenLookTactileButton(
                         title: "Play sample",
                         symbol: "play.fill",
                         variant: .secondary,
-                        tooltip: "Speaks one sample line in the Coordinator voice. No microphone needed."
+                        tooltip: "Speaks one sample line. No microphone needed."
                     ) {
                         state.playTestReply()
                     }
@@ -3553,7 +3488,7 @@ private struct AvatarStyleOptionCard: View {
         case .imagePack:
             let stems = ImagePackAvatarRenderer.previewAvatars(
                 for: definition,
-                preferredStems: ["lisa", "coordinator", "alec"],
+                preferredStems: ["lisa", "maya", "alec"],
                 count: 3
             )
             let leftId = stems.indices.contains(0) ? stems[0] : "Ada"

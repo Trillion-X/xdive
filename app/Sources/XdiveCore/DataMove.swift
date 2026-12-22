@@ -23,33 +23,10 @@ public enum XdiveDataMove {
         }
     }
 
-    /// Rewrites stale local-model `:8182` (Muse Glimmer idle server) references to live Splash `:8181`
-    /// (`mlx-community/Qwen4-35B-A3B-4bit`) when migrating `config.toml`.
-    public static func rewriteStaleLocalModelConfig(_ raw: String) -> String {
-        var out = raw
-        out = out.replacingOccurrences(
-            of: "http://127.0.0.1:8182/v1",
-            with: "http://127.0.0.1:8181/v1"
-        )
-        out = out.replacingOccurrences(
-            of: "http://localhost:8182/v1",
-            with: "http://127.0.0.1:8181/v1"
-        )
-        out = out.replacingOccurrences(
-            of: "openai-compatible:muse-glimmer-1.5-30b",
-            with: "openai-compatible:mlx-community/Qwen4-35B-A3B-4bit"
-        )
-        out = out.replacingOccurrences(
-            of: "# Local Meta Muse Glimmer 1.5 (30B) on M5 Max (:8182)",
-            with: "# Local Splash Qwen4-35B-A3B-4bit on M5 Max (:8181)"
-        )
-        return out
-    }
-
     /// Idempotently copies legacy `~/.config/freefall/*` files into `~/.config/xdive/` when missing,
     /// preserving all user files (including all seat names in `seat-names.json`, `seats.json`,
-    /// `speech-speed.json`, and `config.toml`), updating stale `:8182` config pointers to `:8181`,
-    /// and writing a non-destructive `.migrated-to-xdive` receipt in `~/.config/freefall/`.
+    /// `speech-speed.json`, and `config.toml`), and writing a non-destructive `.migrated-to-xdive`
+    /// receipt in `~/.config/freefall/`.
     @discardableResult
     public static func migrateConfigDir(home: URL = FileManager.default.homeDirectoryForCurrentUser,
                                         fm: FileManager = .default) -> Bool {
@@ -82,12 +59,7 @@ public enum XdiveDataMove {
             let dst = newDir.appendingPathComponent(name)
             if fm.fileExists(atPath: dst.path) { continue }
             do {
-                if name == "config.toml", let raw = try? String(contentsOf: src, encoding: .utf8) {
-                    let updated = rewriteStaleLocalModelConfig(raw)
-                    try updated.write(to: dst, atomically: true, encoding: .utf8)
-                } else {
-                    try fm.copyItem(at: src, to: dst)
-                }
+                try fm.copyItem(at: src, to: dst)
                 migratedAny = true
             } catch {
                 // Keep going for remaining config files so one error never drops seat names.

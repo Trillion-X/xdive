@@ -1898,7 +1898,6 @@ pub struct DaemonState {
     actual_http_port: RwLock<u16>,
     engines: NativeEngines,
     inner: RwLock<InnerState>,
-    coordinator: Arc<crate::coordinator::CoordinatorRuntime>,
     litert_coreai: Arc<crate::litert_coreai::LiteRtHandle>,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
@@ -1912,7 +1911,6 @@ pub struct DaemonState {
     screen_drafts: RwLock<crate::screen_drafts::DraftsPatchesStore>,
     screen_safety: RwLock<crate::screen_safety_a11y::SafetyA11yStore>,
     screen_audio: RwLock<crate::screen_audio_share::AudioShareStore>,
-    flow_engine: RwLock<crate::flow_engine::FlowEngineStore>,
     discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
 }
 
@@ -2041,13 +2039,12 @@ impl DaemonState {
                 byo_models_store: init_byo_store,
                 tour_state: None,
             }),
-            coordinator: Arc::new(crate::coordinator::CoordinatorRuntime::new(data_dir.as_deref())),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             tts_echo: Arc::clone(&tts_echo),
             voice_runtime: Arc::new(crate::voice::VoiceRuntime::new_with_config_path(
                 roots,
                 tts_echo,
-                resolved_data_dir.join("coordinator-config.json"),
+                resolved_data_dir.join("voice-config.json"),
             )),
             computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
             surfaces_party,
@@ -2059,7 +2056,6 @@ impl DaemonState {
             screen_drafts: RwLock::new(crate::screen_drafts::DraftsPatchesStore::default()),
             screen_safety: RwLock::new(crate::screen_safety_a11y::SafetyA11yStore::default()),
             screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
-            flow_engine: RwLock::new(crate::flow_engine::FlowEngineStore::default()),
             discovered_actors_cache: Mutex::new((None, Vec::new())),
         };
         let initial_rules = state.list_auto_approve_rules();
@@ -2067,10 +2063,6 @@ impl DaemonState {
             state.recompile_auto_approve_policy(&initial_rules);
         }
         state
-    }
-
-    pub fn coordinator_runtime(&self) -> &Arc<crate::coordinator::CoordinatorRuntime> {
-        &self.coordinator
     }
 
     pub fn litert_coreai(&self) -> &Arc<crate::litert_coreai::LiteRtHandle> {
@@ -2248,113 +2240,75 @@ impl DaemonState {
         ad.filter_processes(req)
     }
 
-    pub fn coordinator_status(&self) -> Value {
-        self.coordinator.resolve_identity(self)
+    pub fn harnesses_catalog_payload(&self) -> Value {
+        for root in discovery_roots() {
+            let candidates = [
+                root.join("tools/route-model-calls/read-data/agent-harnesses.json"),
+                root.join("Contents/Resources/brain/tools/route-model-calls/read-data/agent-harnesses.json"),
+            ];
+            for p in candidates {
+                if let Ok(raw) = fs::read_to_string(&p) {
+                    if let Ok(mut parsed) = serde_json::from_str::<Value>(&raw) {
+                        if let Some(obj) = parsed.as_object_mut() {
+                            obj.insert("ok".to_string(), Value::Bool(true));
+                        }
+                        return parsed;
+                    }
+                }
+            }
+        }
+        json!({ "ok": true, "harnesses": [] })
     }
 
-    pub fn update_coordinator(&self, patch: &Map<String, Value>) -> Value {
-        let _ = self.coordinator.update_settings(patch);
-        let status = self.coordinator.resolve_identity(self);
-        self.broadcast_ws(&json!({
-            "type": "coordinator:updated",
-            "coordinator": status,
-            "state": self.http_state_snapshot(),
-        }));
-        status
+    pub fn pop_heard_line_for_actor(
+        &self,
+        actor: Option<&str>,
+        client: Option<&str>,
+    ) -> Option<crate::voice::HeardUtterance> {
+        let mut seeds: Vec<String> = Vec::new();
+        for s in [actor, client].into_iter().flatten() {
+            let t = s.trim();
+            if !t.is_empty() && !seeds.iter().any(|x| x == t) {
+                seeds.push(t.to_string());
+            }
+        }
+        // Expand canonical aliases (`id`, `client`, `name`, `session_id`) from live actors
+        // so steering by `actor.id` ALWAYS delivers to MCP `xdive_listen(client_id)`.
+        let mut aliases = seeds.clone();
+        if !seeds.is_empty() {
+            if let Some(arr) = self.list_actors(None).get("actors").and_then(|v| v.as_array()) {
+                for row in arr {
+                    let mut row_keys: Vec<String> = Vec::new();
+                    for k in ["id", "client", "name", "session_id"] {
+                        if let Some(s) = row.get(k).and_then(|v| v.as_str()).map(str::trim) {
+                            if !s.is_empty() && !row_keys.iter().any(|x| x == s) {
+                                row_keys.push(s.to_string());
+                            }
+                        }
+                    }
+                    let matches = row_keys
+                        .iter()
+                        .any(|rk| seeds.iter().any(|sd| rk == sd || rk.eq_ignore_ascii_case(sd)));
+                    if matches {
+                        for rk in row_keys {
+                            if !aliases.iter().any(|a| a == &rk) {
+                                aliases.push(rk);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.voice_runtime.pop_heard_line_with_aliases(&aliases)
     }
 
     pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
         let updated = self.voice_runtime.configure_voice_stack(patch)?;
-        let mut coord_patch = Map::new();
-        if let Some(active) = updated.get("active") {
-            if let Some(raw_tts_url) = active.get("tts_url").and_then(|v| v.as_str()) {
-                let trimmed = raw_tts_url.trim().trim_end_matches('/');
-                let normalized = if trimmed.is_empty() {
-                    String::new()
-                } else if trimmed.ends_with("/audio/say") || trimmed.ends_with("/audio/speech") {
-                    trimmed.to_string()
-                } else {
-                    format!("{trimmed}/audio/say")
-                };
-                coord_patch.insert("tts_url".to_string(), Value::String(normalized));
-            } else if active.get("tts_url").map(|v| v.is_null()).unwrap_or(false) {
-                coord_patch.insert("tts_url".to_string(), Value::String(String::new()));
-            }
-            for key in ["tts_voice", "base_url", "model"] {
-                if let Some(val) = active.get(key).filter(|v| !v.is_null()) {
-                    coord_patch.insert(key.to_string(), val.clone());
-                }
-            }
-        }
-        if !coord_patch.is_empty() {
-            let _ = self.update_coordinator(&coord_patch);
-        }
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,
         }));
         Ok(updated)
-    }
-
-    pub fn dispatch_coordinator_for_desk_event(
-        self: &Arc<Self>,
-        stored_event: &Value,
-        target_actor_ids: Vec<String>,
-        speak_override: Option<bool>,
-    ) -> bool {
-        let mine = stored_event
-            .get("mine")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let partial = stored_event
-            .get("partial")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if !mine || partial {
-            return false;
-        }
-        let text = stored_event
-            .get("text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if text.is_empty() {
-            return false;
-        }
-        // If explicitly targeted at a specific non-coordinator worker, steer that worker
-        // instead of double-answering unless the target is the coordinator itself.
-        if !target_actor_ids.is_empty() {
-            let identity = self.coordinator.resolve_identity(self);
-            let coord_id = identity
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("coordinator:local");
-            let targets_coordinator = target_actor_ids
-                .iter()
-                .any(|t| t == "coordinator" || t == coord_id);
-            if !targets_coordinator {
-                return false;
-            }
-        }
-        let event_id = stored_event
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let modality = stored_event
-            .get("modality")
-            .and_then(|v| v.as_str())
-            .unwrap_or("typed")
-            .to_string();
-        self.coordinator.spawn_turn(
-            Arc::clone(self),
-            event_id,
-            text,
-            modality,
-            target_actor_ids,
-            speak_override,
-        )
     }
 
     pub fn set_actual_http_port(&self, port: u16) {
@@ -2403,15 +2357,6 @@ impl DaemonState {
             "screen-layer-host.js" => ("screen-layer-host.js", "application/javascript; charset=utf-8"),
             "screen-layer-host.css" => ("screen-layer-host.css", "text/css; charset=utf-8"),
             "screen-layer-host.html" | "" => ("screen-layer-host.html", "text/html; charset=utf-8"),
-            "desk" | "desk/" | "coordinator-desk.html" => {
-                ("coordinator-desk.html", "text/html; charset=utf-8")
-            }
-            "coordinator-desk.js" | "desk/coordinator-desk.js" => {
-                ("coordinator-desk.js", "application/javascript; charset=utf-8")
-            }
-            "coordinator-desk.css" | "desk/coordinator-desk.css" => {
-                ("coordinator-desk.css", "text/css; charset=utf-8")
-            }
             _ => return None,
         };
         let mut dirs: Vec<PathBuf> = Vec::new();
@@ -3375,16 +3320,6 @@ impl DaemonState {
         if let Ok(text) = serde_json::to_string_pretty(&Value::Object(doc.clone())) {
             let _ = fs::write(&path, text);
         }
-        if let Some(ve) = req
-            .get("coordinator_voice_engine_id")
-            .or_else(|| req.get("voice_transport_mode"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        {
-            let mut patch = Map::new();
-            patch.insert("voice_engine_id".to_string(), Value::String(ve.to_string()));
-            let _ = self.update_coordinator(&patch);
-        }
         json!({ "ok": true, "preferences": Value::Object(doc) })
     }
 
@@ -3574,35 +3509,33 @@ impl DaemonState {
                 }
                 // Load ALL harnesses dynamically from the open DATA registry (`harnesses.json` via `byo_list_harnesses`)
                 // — ZERO hardcoded closed harness lists!
-                let harness_catalog: Value = crate::byo::dispatch_byo_op("byo_list_harnesses", &json!({}))
-                    .and_then(|resp| {
-                        resp.get("result")
-                            .and_then(|r| r.get("harnesses"))
-                            .or_else(|| resp.get("harnesses"))
-                            .and_then(|h| h.as_array())
-                            .map(|arr| {
-                                let mapped: Vec<Value> = arr
-                                    .iter()
-                                    .filter_map(|h| {
-                                        let id = h.get("id").and_then(|v| v.as_str())?;
-                                        let binaries = h
-                                            .get("binaries")
-                                            .and_then(|v| v.as_array())
-                                            .cloned()
-                                            .or_else(|| {
-                                                h.get("binary")
-                                                    .and_then(|v| v.as_str())
-                                                    .map(|b| vec![Value::String(b.to_string())])
-                                            })
-                                            .unwrap_or_default();
-                                        if binaries.is_empty() {
-                                            return None;
-                                        }
-                                        Some(json!({
-                                            "id": id,
-                                            "name": h.get("name").and_then(|v| v.as_str()).unwrap_or(id),
-                                            "provider": h.get("provider").and_then(|v| v.as_str()).unwrap_or(id),
-                                            "binaries": binaries,
+                let harness_catalog: Value = self
+                    .harnesses_catalog_payload()
+                    .get("harnesses")
+                    .and_then(|h| h.as_array())
+                    .map(|arr| {
+                        let mapped: Vec<Value> = arr
+                            .iter()
+                            .filter_map(|h| {
+                                let id = h.get("id").and_then(|v| v.as_str())?;
+                                let binaries = h
+                                    .get("binaries")
+                                    .and_then(|v| v.as_array())
+                                    .cloned()
+                                    .or_else(|| {
+                                        h.get("binary")
+                                            .and_then(|v| v.as_str())
+                                            .map(|b| vec![Value::String(b.to_string())])
+                                    })
+                                    .unwrap_or_default();
+                                if binaries.is_empty() {
+                                    return None;
+                                }
+                                Some(json!({
+                                    "id": id,
+                                    "name": h.get("name").and_then(|v| v.as_str()).unwrap_or(id),
+                                    "provider": h.get("provider").and_then(|v| v.as_str()).unwrap_or(id),
+                                    "binaries": binaries,
                                             "ephemeral_flags": h.get("ephemeral_flags").cloned().unwrap_or_else(|| json!([])),
                                             "session_flags": h.get("session_flags").cloned().unwrap_or_else(|| json!([])),
                                             "cwd_flags": h.get("cwd_flags").cloned().unwrap_or_else(|| json!([])),
@@ -3611,7 +3544,6 @@ impl DaemonState {
                                     .collect();
                                 Value::Array(mapped)
                             })
-                    })
                     .unwrap_or_else(|| Value::Array(Vec::new()));
                 let proc_req = json!({
                     "processes": procs,
@@ -5364,7 +5296,6 @@ impl DaemonState {
     }
 
     pub fn put_decision(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        self.coordinator.note_workspace_activity();
         let dec_id = req
             .get("decision_id")
             .and_then(|v| v.as_str())
@@ -5790,7 +5721,7 @@ impl DaemonState {
             None
         };
 
-        let execution = crate::coordinator::execute_decision_action(
+        let execution = crate::decision_exec::execute_decision_action(
             self,
             &decision_snapshot,
             &choice,
@@ -5878,7 +5809,6 @@ impl DaemonState {
     }
 
     pub fn append_or_update_desk_event(&self, raw: &Map<String, Value>) -> Result<Value, DaemonError> {
-        self.coordinator.note_workspace_activity();
         let text = raw
             .get("text")
             .and_then(|v| v.as_str())
@@ -6351,10 +6281,6 @@ impl DaemonState {
 
     pub fn screen_audio_store(&self) -> &RwLock<crate::screen_audio_share::AudioShareStore> {
         &self.screen_audio
-    }
-
-    pub fn flow_engine_store(&self) -> &RwLock<crate::flow_engine::FlowEngineStore> {
-        &self.flow_engine
     }
 
     pub fn active_layer_path(&self) -> String {
@@ -7000,12 +6926,6 @@ impl DaemonState {
                 a.share_links.values().filter(|g| !g.revoked).cloned().collect::<Vec<_>>(),
             )
         };
-        let flows = self
-            .flow_engine
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot();
-
         let mut snap = Map::new();
         snap.insert("ok".to_string(), Value::Bool(true));
         snap.insert("daemon".to_string(), Value::String(DAEMON_NAME.to_string()));
@@ -7062,9 +6982,7 @@ impl DaemonState {
         snap.insert("read_aloud".to_string(), read_aloud);
         snap.insert("layer_memory".to_string(), layer_memory);
         snap.insert("sessions".to_string(), json!(sessions));
-        snap.insert("flows".to_string(), flows);
         snap.insert("lead_mode".to_string(), lead_mode);
-        snap.insert("coordinator".to_string(), self.coordinator_status());
         if let Some(active_speaker) = self.resolve_owner_voice_profile() {
             snap.insert("active_speaker".to_string(), json!(active_speaker));
         }

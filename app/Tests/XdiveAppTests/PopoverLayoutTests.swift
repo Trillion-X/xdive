@@ -914,10 +914,9 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 
     let state = AppState(store: store)
     state.status = .connected
-    state.coordinatorWorkingState = .working(
-        step: "Re-running full verification suite across all connected tools and surfaces",
-        startedAt: Date().addingTimeInterval(-12.3)
-    )
+    state.actors = [
+        ActorSeen(id: "agy:verify", name: "Install Fresh", voice: nil, working_on: "Re-running full verification suite across all connected tools and surfaces", speaking: false, provider: "antigravity", on_call: true)
+    ]
     state.recordCoordinatorMessage(
         id: "u1",
         role: "user",

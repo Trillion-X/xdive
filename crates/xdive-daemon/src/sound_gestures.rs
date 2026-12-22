@@ -1054,7 +1054,7 @@ fn resolve_pending_decision(
 /// Handles standard daemon/safety/voice operations (`approve_pending`, `reject_pending`,
 /// `stop_speaking`, `toggle_live`, `freedom_pause`, `trigger_chrome_op:<op>`, `party_set_mode:<mode>`,
 /// canonical `decision.*` / `control.emergency_stop` / `audio.mute_all` / `talk.toggle` /
-/// `coordinator.focus` actions) and forwards any custom open-DATA operation as a `trigger.operation`
+/// `popover.focus` actions) and forwards any custom open-DATA operation as a `trigger.operation`
 /// WS event so no sound-gesture binding is ever silently dropped.
 pub fn dispatch_sound_gesture_operation(
     state: &Arc<DaemonState>,
@@ -1314,13 +1314,13 @@ pub fn dispatch_sound_gesture_operation(
             true
         }
 
-        // 8. Coordinator focus
-        "coordinator.focus" | "focus_coordinator" => {
+        // 8. Popover focus
+        "popover.focus" | "focus_popover" => {
             let args = normalize_op_args(params);
             state.broadcast_ws(&json!({
                 "type": "trigger.operation",
-                "operation": "coordinator.focus",
-                "op": "coordinator.focus",
+                "operation": "popover.focus",
+                "op": "popover.focus",
                 "source": "sound_gesture",
                 "args": args,
             }));

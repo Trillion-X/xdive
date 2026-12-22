@@ -192,9 +192,101 @@ pub fn dispatch_actors_op(op: &str, req: &Value) -> Option<Value> {
     }
 }
 
+pub fn clean_human_actor_name(raw: &str) -> Option<String> {
+    let mut cleaned = raw.trim().to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.starts_with("mcp_")
+        || lower.starts_with("actor:")
+        || (cleaned.len() >= 8 && cleaned.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    for prefix in ["present:", "ai:", "proc:", "live:"] {
+        if cleaned.to_ascii_lowercase().starts_with(prefix) {
+            cleaned = cleaned[prefix.len()..].trim().to_string();
+        }
+    }
+    if let Some((_, tail)) = cleaned.split_once('#') {
+        let t = tail.trim();
+        if !t.is_empty() {
+            cleaned = t.to_string();
+        }
+    }
+    if cleaned.is_empty() || cleaned.contains(':') || cleaned.contains('/') || cleaned.contains('_') {
+        return None;
+    }
+    let l = cleaned.to_ascii_lowercase();
+    if matches!(
+        l.as_str(),
+        "xdive" | "system" | "unknown" | "local" | "default" | "agent" | "worker"
+    ) {
+        return None;
+    }
+    if cleaned == l {
+        let mut chars = cleaned.chars();
+        if let Some(first) = chars.next() {
+            return Some(format!("{}{}", first.to_uppercase(), chars.as_str()));
+        }
+    }
+    Some(cleaned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{DaemonConfig, DaemonState};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn make_isolated_test_state() -> DaemonState {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-actors-state-test-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut cfg = DaemonConfig::default();
+        cfg.socket_path = dir.join("control.sock");
+        cfg.http_port = 0;
+        cfg.enable_native_engines = false;
+        cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
+        DaemonState::new(cfg)
+    }
+
+    #[test]
+    fn clean_human_actor_name_rejects_raw_socket_ids() {
+        assert_eq!(clean_human_actor_name("mcp_21f46cfc5ea44722"), None);
+        assert_eq!(clean_human_actor_name("5bab9ceb"), None);
+        assert_eq!(
+            clean_human_actor_name("present:t3-ada#ada"),
+            Some("Ada".to_string())
+        );
+    }
+
+    #[test]
+    fn list_actors_listener_rows_always_include_speaking_boolean_for_swift_decoding() {
+        let state = make_isolated_test_state();
+        state
+            .register_present(
+                "t3-neon-5bab9ceb#neon",
+                json!({ "name": "Neon", "provider": "antigravity" })
+                    .as_object()
+                    .unwrap(),
+            )
+            .expect("register present listener");
+        let listed = state.list_actors(None);
+        let actors = listed["actors"].as_array().expect("actors array");
+        let neon = actors
+            .iter()
+            .find(|a| a.get("id").and_then(|v| v.as_str()) == Some("t3-neon-5bab9ceb#neon"))
+            .expect("registered Neon actor must appear in list_actors");
+        assert_eq!(neon.get("speaking").and_then(|v| v.as_bool()), Some(false));
+    }
 
     #[test]
     fn normalize_and_shape_rows_preserve_seats_voices_and_route_where() {

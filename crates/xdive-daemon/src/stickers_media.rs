@@ -5,8 +5,206 @@
 //! - Serves bundled local packs (`y2k-chrome-3d`, `unhinged-meme-stickers`), user drop-in packs (`~/.xdive/stickers/`),
 //!   and BLAKE3-cached placed remote GIFs/memes (`~/.xdive/sticker-cache/<blake3>.<ext>`).
 
-use crate::routines::blake3_hex;
 use crate::state::{DaemonError, DaemonState};
+
+// Pure-Rust BLAKE3-256 (moved from deleted routines.rs; sole remaining caller).
+const BLAKE3_IV: [u32; 8] = [
+    0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB,
+    0x5BE0CD19,
+];
+const BLAKE3_MSG_PERM: [usize; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
+const BLAKE3_CHUNK_LEN: usize = 1024;
+const BLAKE3_BLOCK_LEN: usize = 64;
+const BLAKE3_FLAG_CHUNK_START: u32 = 1 << 0;
+const BLAKE3_FLAG_CHUNK_END: u32 = 1 << 1;
+const BLAKE3_FLAG_PARENT: u32 = 1 << 2;
+const BLAKE3_FLAG_ROOT: u32 = 1 << 3;
+
+#[inline]
+fn blake3_g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+    state[a] = state[a].wrapping_add(state[b]).wrapping_add(mx);
+    state[d] = (state[d] ^ state[a]).rotate_right(16);
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] = (state[b] ^ state[c]).rotate_right(12);
+    state[a] = state[a].wrapping_add(state[b]).wrapping_add(my);
+    state[d] = (state[d] ^ state[a]).rotate_right(8);
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] = (state[b] ^ state[c]).rotate_right(7);
+}
+
+#[inline]
+fn blake3_round(state: &mut [u32; 16], m: &[u32; 16]) {
+    blake3_g(state, 0, 4, 8, 12, m[0], m[1]);
+    blake3_g(state, 1, 5, 9, 13, m[2], m[3]);
+    blake3_g(state, 2, 6, 10, 14, m[4], m[5]);
+    blake3_g(state, 3, 7, 11, 15, m[6], m[7]);
+    blake3_g(state, 0, 5, 10, 15, m[8], m[9]);
+    blake3_g(state, 1, 6, 11, 12, m[10], m[11]);
+    blake3_g(state, 2, 7, 8, 13, m[12], m[13]);
+    blake3_g(state, 3, 4, 9, 14, m[14], m[15]);
+}
+
+#[inline]
+fn blake3_permute(m: &mut [u32; 16]) {
+    let mut permuted = [0u32; 16];
+    for i in 0..16 {
+        permuted[i] = m[BLAKE3_MSG_PERM[i]];
+    }
+    *m = permuted;
+}
+
+fn blake3_compress(
+    chaining_value: &[u32; 8],
+    block_words: &[u32; 16],
+    counter: u64,
+    block_len: u32,
+    flags: u32,
+) -> [u32; 16] {
+    let mut state = [
+        chaining_value[0], chaining_value[1], chaining_value[2], chaining_value[3],
+        chaining_value[4], chaining_value[5], chaining_value[6], chaining_value[7],
+        BLAKE3_IV[0], BLAKE3_IV[1], BLAKE3_IV[2], BLAKE3_IV[3],
+        counter as u32, (counter >> 32) as u32, block_len, flags,
+    ];
+    let mut block = *block_words;
+    for r in 0..7 {
+        blake3_round(&mut state, &block);
+        if r < 6 {
+            blake3_permute(&mut block);
+        }
+    }
+    for i in 0..8 {
+        state[i] ^= state[i + 8];
+        state[i + 8] ^= chaining_value[i];
+    }
+    state
+}
+
+fn blake3_words_from_le_bytes(bytes: &[u8; 64]) -> [u32; 16] {
+    let mut out = [0u32; 16];
+    for i in 0..16 {
+        let base = i * 4;
+        out[i] = u32::from_le_bytes([bytes[base], bytes[base + 1], bytes[base + 2], bytes[base + 3]]);
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+struct Blake3Output {
+    input_cv: [u32; 8],
+    block_words: [u32; 16],
+    counter: u64,
+    block_len: u32,
+    flags: u32,
+}
+
+impl Blake3Output {
+    fn chaining_value(&self) -> [u32; 8] {
+        let out = blake3_compress(&self.input_cv, &self.block_words, self.counter, self.block_len, self.flags);
+        let mut cv = [0u32; 8];
+        cv.copy_from_slice(&out[..8]);
+        cv
+    }
+    fn root_bytes(&self) -> [u8; 32] {
+        let out = blake3_compress(&self.input_cv, &self.block_words, 0, self.block_len, self.flags | BLAKE3_FLAG_ROOT);
+        let mut bytes = [0u8; 32];
+        for (i, w) in out[..8].iter().enumerate() {
+            bytes[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        bytes
+    }
+}
+
+struct Blake3ChunkState {
+    chaining_value: [u32; 8],
+    chunk_counter: u64,
+    block: [u8; BLAKE3_BLOCK_LEN],
+    block_len: u8,
+    blocks_compressed: u8,
+}
+
+impl Blake3ChunkState {
+    fn new(chunk_counter: u64) -> Self {
+        Self { chaining_value: BLAKE3_IV, chunk_counter, block: [0u8; BLAKE3_BLOCK_LEN], block_len: 0, blocks_compressed: 0 }
+    }
+    fn len(&self) -> usize {
+        BLAKE3_BLOCK_LEN * (self.blocks_compressed as usize) + (self.block_len as usize)
+    }
+    fn start_flag(&self) -> u32 {
+        if self.blocks_compressed == 0 { BLAKE3_FLAG_CHUNK_START } else { 0 }
+    }
+    fn update(&mut self, mut input: &[u8]) {
+        while !input.is_empty() {
+            if self.block_len as usize == BLAKE3_BLOCK_LEN {
+                let words = blake3_words_from_le_bytes(&self.block);
+                let out = blake3_compress(&self.chaining_value, &words, self.chunk_counter, BLAKE3_BLOCK_LEN as u32, self.start_flag());
+                self.chaining_value.copy_from_slice(&out[..8]);
+                self.blocks_compressed += 1;
+                self.block = [0u8; BLAKE3_BLOCK_LEN];
+                self.block_len = 0;
+            }
+            let want = BLAKE3_BLOCK_LEN - (self.block_len as usize);
+            let take = want.min(input.len());
+            self.block[self.block_len as usize..self.block_len as usize + take].copy_from_slice(&input[..take]);
+            self.block_len += take as u8;
+            input = &input[take..];
+        }
+    }
+    fn output(&self) -> Blake3Output {
+        Blake3Output {
+            input_cv: self.chaining_value,
+            block_words: blake3_words_from_le_bytes(&self.block),
+            counter: self.chunk_counter,
+            block_len: self.block_len as u32,
+            flags: self.start_flag() | BLAKE3_FLAG_CHUNK_END,
+        }
+    }
+}
+
+fn blake3_hex(mut input: &[u8]) -> String {
+    let mut chunk_state = Blake3ChunkState::new(0);
+    let mut cv_stack: Vec<[u32; 8]> = Vec::new();
+    while !input.is_empty() {
+        if chunk_state.len() == BLAKE3_CHUNK_LEN {
+            let mut new_cv = chunk_state.output().chaining_value();
+            let mut total_chunks = chunk_state.chunk_counter + 1;
+            while total_chunks & 1 == 0 {
+                if let Some(left_cv) = cv_stack.pop() {
+                    let mut words = [0u32; 16];
+                    words[..8].copy_from_slice(&left_cv);
+                    words[8..].copy_from_slice(&new_cv);
+                    new_cv = Blake3Output {
+                        input_cv: BLAKE3_IV, block_words: words, counter: 0,
+                        block_len: BLAKE3_BLOCK_LEN as u32, flags: BLAKE3_FLAG_PARENT,
+                    }.chaining_value();
+                }
+                total_chunks >>= 1;
+            }
+            cv_stack.push(new_cv);
+            chunk_state = Blake3ChunkState::new(chunk_state.chunk_counter + 1);
+        }
+        let want = BLAKE3_CHUNK_LEN - chunk_state.len();
+        let take = want.min(input.len());
+        chunk_state.update(&input[..take]);
+        input = &input[take..];
+    }
+    let mut output = chunk_state.output();
+    while let Some(left_cv) = cv_stack.pop() {
+        let mut words = [0u32; 16];
+        words[..8].copy_from_slice(&left_cv);
+        words[8..].copy_from_slice(&output.chaining_value());
+        output = Blake3Output {
+            input_cv: BLAKE3_IV, block_words: words, counter: 0,
+            block_len: BLAKE3_BLOCK_LEN as u32, flags: BLAKE3_FLAG_PARENT,
+        };
+    }
+    let digest = output.root_bytes();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    hex
+}
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;

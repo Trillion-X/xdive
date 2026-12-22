@@ -162,14 +162,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var resizeStartBubbleSize: CGSize?
     private var resizeStartFrame: CGRect?
     private var surfaceViewerController: SurfaceViewerWindowController?
-    private var coordinatorDeskController: CoordinatorDeskWindowController?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
     var screenLayerHotkey: Hotkey?
-    var coordinatorDeskHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
@@ -251,7 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening, state.$voiceGateNotice)
-            .combineLatest(state.$pendingDecisions, state.$coordinatorWorkingState, state.$heardVoiceActive)
+            .combineLatest(state.$pendingDecisions, state.$heardVoiceActive)
             .combineLatest(state.$activeSpeakerName, state.$activeSpeakerVerified)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
@@ -269,27 +267,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
-        }
-        state.onOpenCoordinatorDesk = { [weak self] in
-            self?.openCoordinatorDesk()
-        }
-        state.onDeskTranscript = { [weak self] role, text, partial, modality, id in
-            guard let self else { return }
-            MainActor.assumeIsolated {
-                self.coordinatorDeskController?.pushTranscript(
-                    role: role,
-                    text: text,
-                    partial: partial,
-                    modality: modality,
-                    id: id
-                )
-            }
-        }
-        state.onDeskStatusNotice = { [weak self] message in
-            guard let self else { return }
-            MainActor.assumeIsolated {
-                self.coordinatorDeskController?.pushStatusNotice(message)
-            }
         }
         state.onChromeTrigger = { [weak self] op, _ in
             self?.handleChromeTrigger(op)
@@ -817,34 +794,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func openCoordinatorDesk() {
-        MainActor.assumeIsolated {
-            let desk: CoordinatorDeskWindowController
-            if let existing = coordinatorDeskController {
-                desk = existing
-            } else {
-                desk = CoordinatorDeskWindowController(
-                    state: state,
-                    onOpenSurfaceViewer: { [weak self] actors in
-                        self?.openSurfaceViewer(actors: actors)
-                    }
-                )
-                coordinatorDeskController = desk
-            }
-            desk.show()
-        }
-    }
-
-    @objc func toggleCoordinatorDesk() {
-        MainActor.assumeIsolated {
-            if let existing = coordinatorDeskController, existing.window?.isVisible == true {
-                existing.close()
-            } else {
-                openCoordinatorDesk()
-            }
-        }
-    }
-
     private func handleChromeTrigger(_ rawOp: String) {
         let op = rawOp.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch op {
@@ -857,8 +806,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "show_everyone", "view_surfaces", "open_surface_viewer":
             let strip = ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
             openSurfaceViewer(actors: strip.visible)
-        case "open_coordinator_desk", "coordinator_desk", "live_desk":
-            openCoordinatorDesk()
         default:
             break
         }
@@ -1123,7 +1070,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopHotkey = nil
         openHotkey = nil
         screenLayerHotkey = nil
-        coordinatorDeskHotkey = nil
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
@@ -1158,12 +1104,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            down: { [weak self] in self?.toggleScreenLayerInteractive() }, up: {})
             if d.registered { screenLayerHotkey = d }
         }
-        if let deskShortcut = Shortcut("cmd+shift+k"),
-           deskShortcut != c.talk, deskShortcut != c.stop, deskShortcut != c.open {
-            let k = Hotkey(id: 5, shortcut: deskShortcut,
-                           down: { [weak self] in self?.toggleCoordinatorDesk() }, up: {})
-            if k.registered { coordinatorDeskHotkey = k }
-        }
         state.openShortcutNote = openProblem
         let held = systemHolds(talk)
         state.shortcutNote = !taken.isEmpty
@@ -1174,7 +1114,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ n: Notification) {
         MainActor.assumeIsolated {
             state.stopCoordinatorDecisionPolling()
-            coordinatorDeskController?.tearDown()
             surfaceViewerController?.close()
             state.actorSurfaceHub.shutdown()
         }
@@ -1207,12 +1146,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let notice = state.voiceGateNotice {
             b.toolTip = notice
             b.setAccessibilityLabel("xdive. \(notice)")
-        } else if snapshot.isWorking {
-            let liveLine = "\(state.coordinatorDisplayName): \(snapshot.workingLabel)\(speakerSuffix)"
-            b.toolTip = liveLine
-            b.setAccessibilityLabel("xdive\(word). \(liveLine)")
         } else if pendingCount > 0 {
-            let summary = StatusIcon.pendingTooltip(coordinatorName: state.coordinatorDisplayName, pendingCount: pendingCount)
+            let peerName = state.pendingDecisions.first?.peerName(matching: state.actors) ?? "Room"
+            let summary = StatusIcon.pendingTooltip(peerName: peerName, pendingCount: pendingCount)
             b.toolTip = summary
             b.setAccessibilityLabel("xdive\(word). \(summary)")
         } else if state.status == .connected {
@@ -1225,7 +1161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             b.setAccessibilityLabel("xdive\(word). \(liveStatus)\(speakerSuffix)")
         } else if !state.actors.isEmpty {
             let count = state.actors.count
-            let actorSummary = count == 1 ? "1 teammate connected" : "\(count) teammates connected"
+            let actorSummary = count == 1 ? "1 peer connected" : "\(count) peers connected"
             b.toolTip = "xdive · \(actorSummary)\(speakerSuffix)"
             b.setAccessibilityLabel("xdive\(word). \(actorSummary)\(speakerSuffix)")
         } else {
@@ -1276,14 +1212,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(talkModeMenu())
         if !state.voices.isEmpty { m.addItem(agentVoicesMenu()) }
         m.addItem(.separator())
-        let coordinatorDeskItem = NSMenuItem(
-            title: "Coordinator Desk",
-            action: #selector(openCoordinatorDesk),
-            keyEquivalent: "K"
-        )
-        coordinatorDeskItem.keyEquivalentModifierMask = [.command, .shift]
-        coordinatorDeskItem.target = self
-        m.addItem(coordinatorDeskItem)
         let screenLayerItem = NSMenuItem(
             title: state.overlay.screenLayer.isInteractive ? "Done Drawing & Layers" : "Drawing & Layers",
             action: #selector(toggleScreenLayerInteractive),
@@ -1615,9 +1543,9 @@ enum StatusIcon {
         return false
     }
 
-    static func pendingTooltip(coordinatorName: String, pendingCount: Int) -> String {
+    static func pendingTooltip(peerName: String, pendingCount: Int) -> String {
         let noun = pendingCount == 1 ? "decision" : "decisions"
-        return "\(coordinatorName): \(pendingCount) \(noun) ready to review."
+        return "\(peerName): \(pendingCount) \(noun) ready to review."
     }
 
     /// Always renders the pure system-template Dive-X mark with zero dots of any color.

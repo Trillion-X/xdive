@@ -17,7 +17,7 @@ use crate::voice::clause_fsm::{
 use crate::voice::ring_buffer::SMART_TURN_WINDOW_SAMPLES;
 use crate::voice::turn_pipeline::route_voice_turn;
 use crate::ws::{owner_proof, read_ws_frame_ex, send_ws_close, write_ws_frame, WsFrameEx};
-use coordinate_tools_and_turns::TurnCancelToken;
+use crate::voice::clause_fsm::TurnCancelToken;
 use realtime::{
     default_transport_registry, resolve_active_stt_engine_id, AudioChunk, AudioRing,
     EnvCredentialProvider, LatestFrameMailbox, LiveToolSpec, RealtimeEvent, RealtimeTransport,
@@ -414,7 +414,6 @@ fn execute_queued_turn(
         tts_playing.store(false, Ordering::Release);
         tx.bump_playback_gen();
         crate::voice::fast_reply::cancel_active_voice_turns();
-        let _ = state.coordinator_runtime().cancel_all_turns("voice_end_call");
         let _ = voice_rt.fast_reply().stop_kokoro_playback();
 
         let ack_text = profile.end_call_policy.ack_text.trim();
@@ -1410,7 +1409,7 @@ fn handle_binary_frame(
                     tts_playing.store(false, Ordering::Release);
                     audio_cap.accept_barge_in();
                     crate::voice::fast_reply::cancel_active_voice_turns();
-                    let _ = state.coordinator_runtime().cancel_all_turns("voice_barge_in");
+                    sess.session_cancel.cancel("voice_barge_in");
                     let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
                     send_envelope(
                         tx,
@@ -1777,8 +1776,8 @@ fn handle_text_frame(
                 .filter(|s| !s.is_empty());
             if let Some(speak) = data.get("speak").and_then(|v| v.as_bool()) {
                 let mut patch = Map::new();
-                patch.insert("tts_enabled".to_string(), Value::Bool(speak));
-                let _ = state.update_coordinator(&patch);
+                patch.insert("speak_replies".to_string(), Value::Bool(speak));
+                let _ = state.voice_runtime().voice_settings_set(&patch);
             }
             let prev_transport = sess
                 .live_slot
@@ -1960,7 +1959,7 @@ fn handle_text_frame(
             turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
             tts_playing.store(false, Ordering::Release);
             crate::voice::fast_reply::cancel_active_voice_turns();
-            let _ = state.coordinator_runtime().cancel_all_turns("voice_barge_in");
+            sess.session_cancel.cancel("voice_barge_in");
             let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
             let active_transport = sess
                 .live_slot
@@ -2072,7 +2071,7 @@ fn handle_text_frame(
                 turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
                 crate::voice::fast_reply::cancel_active_voice_turns();
                 let reason = if is_end_call { "voice_end_call" } else { "mic_mute" };
-                let _ = state.coordinator_runtime().cancel_all_turns(reason);
+                sess.session_cancel.cancel(reason);
             }
             let queue_epoch = turn_queue.current_cancel_epoch();
             turn_queue.enqueue_immediate(QueuedTurn {
@@ -2110,7 +2109,7 @@ fn handle_text_frame(
             turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
             tts_playing.store(false, Ordering::Release);
             crate::voice::fast_reply::cancel_active_voice_turns();
-            let _ = state.coordinator_runtime().cancel_all_turns("user_nack");
+            sess.session_cancel.cancel("user_nack");
             let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
             let _ = state.computer_rpc().op_cancel(&Map::new());
             if scope == "user-input" {
@@ -2303,7 +2302,7 @@ fn handle_text_frame(
                 sess.voice_override = Some(v.clone());
                 let mut patch = Map::new();
                 patch.insert("tts_voice".to_string(), Value::String(v.clone()));
-                let _ = state.update_coordinator(&patch);
+                let _ = state.voice_runtime().voice_settings_set(&patch);
             }
             let _ = fs::write(
                 state.data_dir_resolved().join("voices.json"),
@@ -2539,7 +2538,7 @@ fn resolve_final_commit_dispatch_text(
 }
 
 /// Execute a speculative clause immediately mid-sentence (with Pattern 65 taint & cancel token)
-/// using the supplied runner (real `CoordinatorHarness::run_voice_harness_turn_ex` in production,
+/// using the supplied runner (direct peer utterance enqueue in production,
 /// deterministic stub in unit tests).
 ///
 /// Lock hygiene: NEVER holds `spec_ledger` across `thread::spawn`, `send_envelope`, or WS broadcasts.
@@ -2645,141 +2644,25 @@ where
     spawned
 }
 
-/// Real non-blocking mid-sentence AI interjection turn (`watchful` / `banter` / custom open-DATA modes;
-/// NEVER called in `polite` mode). Keeps the user's mic open and honors `<250 ms` owner barge-in.
+/// Mid-sentence AI interjection hook — retired with the embedded rival harness.
 #[allow(clippy::too_many_arguments)]
 fn spawn_ai_interjection_turn(
-    state: Arc<DaemonState>,
-    tx: SessionOutboundTx,
-    session_id: String,
-    started: Instant,
-    utterance_epoch: u64,
-    active_utterance_epoch: Arc<AtomicU64>,
-    session_cancel: TurnCancelToken,
-    active_interjection_cancel: Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
-    voice_override: Option<String>,
-    synthesize_only_tts: bool,
-    tts_playing: Arc<AtomicBool>,
-    tts_active_speakers: Arc<AtomicU64>,
-    barge_in_cancel: Arc<AtomicBool>,
-    owner_score: Option<f64>,
-    interj: AiInterjectionReady,
-) {
-    if interj.max_interjection_words == 0 {
-        return;
-    }
-    cancel_active_interjection(&active_interjection_cancel, "superseded_interjection");
-    let cancel_tok = session_cancel.child_token();
-    if let Ok(mut slot) = active_interjection_cancel.lock() {
-        *slot = Some((utterance_epoch, cancel_tok.clone()));
-    }
-    let slot_clear = Arc::clone(&active_interjection_cancel);
-    let _ = thread::Builder::new()
-        .name(format!("xdive-ai-interj-{utterance_epoch}"))
-        .spawn(move || {
-            let _slot_guard = InterjectionSlotGuard {
-                slot: slot_clear,
-                epoch: utterance_epoch,
-            };
-            if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch
-                || cancel_tok.is_cancelled()
-            {
-                return;
-            }
-            let prompt = format!(
-                "User paused mid-sentence saying: {:?}. Active interruption mode: {} (allowed triggers: {}). If warranted right now, respond in at most {} words; otherwise respond with the exact word SKIP.",
-                interj.partial_transcript,
-                interj.mode,
-                interj.trigger_kinds.join(", "),
-                interj.max_interjection_words
-            );
-            let max_tokens = ((interj.max_interjection_words as u32) * 3 + 12).min(96);
-            let res = state.coordinator_runtime().run_voice_harness_turn_ex(
-                &state,
-                &session_id,
-                &prompt,
-                owner_score,
-                vec![
-                    SPECULATIVE_TAINT_TAG.to_string(),
-                    "ai_interjection_check".to_string(),
-                ],
-                Some(max_tokens),
-                Some(1),
-                cancel_tok.clone(),
-                |_| {},
-            );
-            let Ok(outcome) = res else {
-                return;
-            };
-            if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch
-                || cancel_tok.is_cancelled()
-                || barge_in_cancel.load(Ordering::Acquire)
-            {
-                return;
-            }
-            let trimmed = outcome.final_text.trim();
-            if should_drop_interjection_text(trimmed) {
-                return;
-            }
-            let capped = cap_interjection_words(trimmed, interj.max_interjection_words);
-            if capped.is_empty() {
-                return;
-            }
-            let payload = json!({
-                "session_id": session_id,
-                "utterance_epoch": utterance_epoch,
-                "mode": interj.mode,
-                "text": capped,
-                "max_interjection_words": interj.max_interjection_words,
-                "owner_barge_in_budget_ms": interj.owner_barge_in_budget_ms,
-                "fade_out_ms": interj.fade_out_ms,
-                "keep_mic_open": true,
-            });
-            send_envelope(
-                &tx,
-                "coordinator:ai_interjection",
-                Some(&session_id),
-                started,
-                payload.clone(),
-            );
-            let mut ws_evt = payload;
-            if let Some(obj) = ws_evt.as_object_mut() {
-                obj.insert(
-                    "type".to_string(),
-                    Value::String("coordinator:ai_interjection".to_string()),
-                );
-            }
-            state.broadcast_ws(&ws_evt);
-
-            let coord_settings = state.coordinator_runtime().current_settings();
-            if coord_settings.tts_enabled.unwrap_or(true) {
-                if cancel_tok.is_cancelled() || barge_in_cancel.load(Ordering::Acquire) {
-                    return;
-                }
-                let effective_voice = voice_override
-                    .as_deref()
-                    .filter(|v| !v.trim().is_empty())
-                    .or(coord_settings.tts_voice.as_deref());
-                let _tts_guard = if !synthesize_only_tts {
-                    Some(TtsSpeakerGuard::acquire_and_mark_playing(
-                        &tts_playing,
-                        &tts_active_speakers,
-                    ))
-                } else {
-                    None
-                };
-                if cancel_tok.is_cancelled() || barge_in_cancel.load(Ordering::Acquire) {
-                    return;
-                }
-                let _ = state.voice_runtime().fast_reply().speak_kokoro_with_rate(
-                    &capped,
-                    effective_voice,
-                    coord_settings.tts_rate,
-                    synthesize_only_tts,
-                );
-            }
-        });
-}
+    _state: Arc<DaemonState>,
+    _tx: SessionOutboundTx,
+    _session_id: String,
+    _started: Instant,
+    _utterance_epoch: u64,
+    _active_utterance_epoch: Arc<AtomicU64>,
+    _session_cancel: TurnCancelToken,
+    _active_interjection_cancel: Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
+    _voice_override: Option<String>,
+    _synthesize_only_tts: bool,
+    _tts_playing: Arc<AtomicBool>,
+    _tts_active_speakers: Arc<AtomicU64>,
+    _barge_in_cancel: Arc<AtomicBool>,
+    _owner_score: Option<f64>,
+    _interj: AiInterjectionReady,
+) {}
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_early_pause_worker(
@@ -3056,7 +2939,6 @@ fn spawn_early_pause_worker(
                     match dispatch_decision {
                         Ok(receipt) => {
                             let state_exec = Arc::clone(&state);
-                            let sid_exec = session_id.clone();
                             let execution_started = dispatch_speculative_clause_with_runner(
                                 &state,
                                 &tx,
@@ -3066,21 +2948,9 @@ fn spawn_early_pause_worker(
                                 &receipt,
                                 side_effect_class,
                                 Some(&spec_ledger),
-                                move |text, taint_sources, cancel_tok| {
-                                    state_exec
-                                        .coordinator_runtime()
-                                        .run_voice_harness_turn_ex(
-                                            &state_exec,
-                                            &sid_exec,
-                                            &text,
-                                            owner_score,
-                                            taint_sources,
-                                            None,
-                                            None,
-                                            cancel_tok,
-                                            |_| {},
-                                        )
-                                        .map(|o| o.final_text)
+                                move |text, _taint_sources, _cancel_tok| {
+                                    state_exec.voice_runtime().enqueue_heard_line(&text, &[]);
+                                    Ok(String::new())
                                 },
                             );
                             let payload = json!({
@@ -3518,22 +3388,16 @@ fn deliver_promoted_speculative_turn(
         }
         SpeculativeWaitOutcome::Ready(Ok(final_text)) if !final_text.trim().is_empty() => {
             let trimmed = final_text.trim().to_string();
-            // Record promoted speculative turn into ConversationMemory now that FinalCommit
-            // verified it verbatim (the speculative run itself stayed ephemeral until promoted!).
-            let promoted_total_ms = t_pipeline.elapsed().as_millis() as u64;
-            state.coordinator_runtime().record_promoted_voice_turn(
-                state,
-                session_id,
-                &promoted.fallback_text,
-                &trimmed,
-                speaker_similarity,
-                promoted_total_ms,
-            );
+            let _ = (speaker_similarity, t_pipeline);
             let voice_rt = state.voice_runtime();
-            let coord_settings = state.coordinator_runtime().current_settings();
+            let vs = voice_rt.voice_settings_get();
+            let tts_enabled = vs.get("speak_replies").and_then(|v| v.as_bool()).unwrap_or(true)
+                && !vs.get("muted").and_then(|v| v.as_bool()).unwrap_or(false);
+            let tts_rate = vs.get("speech_rate").and_then(|v| v.as_f64());
+            let cfg_voice = vs.get("tts_voice").and_then(|v| v.as_str()).map(String::from);
             let mut tts_first_ms = 0.0f64;
 
-            if coord_settings.tts_enabled.unwrap_or(true)
+            if tts_enabled
                 && !promoted.cancel_token.is_cancelled()
                 && !barge_in_cancel.load(Ordering::Acquire)
             {
@@ -3546,7 +3410,7 @@ fn deliver_promoted_speculative_turn(
                 );
                 let effective_voice = voice_override
                     .filter(|v| !v.trim().is_empty())
-                    .or(coord_settings.tts_voice.as_deref());
+                    .or(cfg_voice.as_deref());
                 let _tts_guard = if !synthesize_only_tts {
                     Some(TtsSpeakerGuard::acquire_and_mark_playing(
                         tts_playing,
@@ -3560,7 +3424,7 @@ fn deliver_promoted_speculative_turn(
                     let (mut ok, mut lat_ms, mut bytes) = voice_rt.fast_reply().speak_kokoro_with_rate(
                         &trimmed,
                         effective_voice,
-                        coord_settings.tts_rate,
+                        tts_rate,
                         synthesize_only_tts,
                     );
                     if !ok
@@ -3571,7 +3435,7 @@ fn deliver_promoted_speculative_turn(
                         let retry = voice_rt.fast_reply().speak_kokoro_with_rate(
                             &trimmed,
                             effective_voice,
-                            coord_settings.tts_rate,
+                            tts_rate,
                             false,
                         );
                         ok = retry.0;
@@ -3697,7 +3561,6 @@ fn run_routed_reply(
         barge_in_cancel.store(true, Ordering::Release);
         tts_playing.store(false, Ordering::Release);
         crate::voice::fast_reply::cancel_active_voice_turns();
-        let _ = state.coordinator_runtime().cancel_all_turns("mic_muted");
         let _ = voice_rt.fast_reply().stop_kokoro_playback();
         send_envelope(
             tx,
@@ -3749,7 +3612,6 @@ fn run_routed_reply(
         barge_in_cancel.store(true, Ordering::Release);
         tts_playing.store(false, Ordering::Release);
         crate::voice::fast_reply::cancel_active_voice_turns();
-        let _ = state.coordinator_runtime().cancel_all_turns("voice_barge_in");
         let _ = voice_rt.fast_reply().stop_kokoro_playback();
         send_envelope(
             tx,
@@ -4019,22 +3881,10 @@ fn dispatch_live_tool(
     map: &Map<String, Value>,
 ) -> Result<Value, (String, bool)> {
     match tool_name {
-        "observe" => {
-            let res = state
-                .computer_rpc()
-                .op_observe(map)
-                .map_err(|e| (e.message().to_string(), false));
-            if let Ok(ref val) = res {
-                let sid = val
-                    .get("session_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("ws");
-                state
-                    .coordinator_runtime()
-                    .record_screen_observation_fact(sid, "observe", map, val);
-            }
-            res
-        }
+        "observe" => state
+            .computer_rpc()
+            .op_observe(map)
+            .map_err(|e| (e.message().to_string(), false)),
         "find" => state
             .computer_rpc()
             .op_find(state, map)
@@ -4047,22 +3897,10 @@ fn dispatch_live_tool(
             .computer_rpc()
             .op_resolve_ladder(map)
             .map_err(|e| (e.message().to_string(), false)),
-        "elements" => {
-            let res = state
-                .computer_rpc()
-                .op_elements(map)
-                .map_err(|e| (e.message().to_string(), false));
-            if let Ok(ref val) = res {
-                let sid = val
-                    .get("session_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("ws");
-                state
-                    .coordinator_runtime()
-                    .record_screen_observation_fact(sid, "elements", map, val);
-            }
-            res
-        }
+        "elements" => state
+            .computer_rpc()
+            .op_elements(map)
+            .map_err(|e| (e.message().to_string(), false)),
         "act" => match state.computer_rpc().op_act(state, map) {
             Ok(val) => {
                 if is_policy_or_user_denial_value(&val) {
@@ -4099,7 +3937,6 @@ pub(crate) fn handle_memory_set(state: &DaemonState, data: &Map<String, Value>) 
 
     if explicit_clear {
         crate::voice::fast_reply::clear_voice_history();
-        state.coordinator_runtime().harness().memory.clear();
         let _ = fs::write(
             state.data_dir_resolved().join("memory.json"),
             serde_json::to_string_pretty(&json!({ "memory": "", "updated_at_ms": now_epoch_ms() }))
@@ -5171,30 +5008,19 @@ mod tests {
         cfg.http_port = 0;
         cfg.auto_approve_rules_path = tmp.join("auto-approve-rules.json");
         let state = Arc::new(DaemonState::new(cfg));
-        let mem = state.coordinator_runtime().harness().memory.clone();
-        mem.record_turn("voice", None, "Remember blue widgets", "Got it, blue widgets.", Vec::new());
         let saved_path = state.data_dir_resolved().join("memory.json");
         fs::write(&saved_path, r#"{"memory":"keep me"}"#).unwrap();
-        let turns_before = mem.turn_count();
-        assert_eq!(turns_before, 1);
 
-        // 1. Empty `memory.set` without `clear: true` MUST be a no-op!
         let mut empty_req = Map::new();
         empty_req.insert("text".to_string(), Value::String("".to_string()));
         assert!(!handle_memory_set(&state, &empty_req));
-        assert_eq!(mem.turn_count(), 1, "empty memory.set must preserve ConversationMemory");
-        assert!(
-            fs::read_to_string(&saved_path).unwrap().contains("keep me"),
-            "empty memory.set must not overwrite memory.json"
-        );
+        assert!(fs::read_to_string(&saved_path).unwrap().contains("keep me"));
 
-        // 2. Explicit `clear: true` MUST clear memory!
         let mut clear_req = Map::new();
         clear_req.insert("text".to_string(), Value::String("".to_string()));
         clear_req.insert("clear".to_string(), Value::Bool(true));
         assert!(handle_memory_set(&state, &clear_req));
-        assert_eq!(mem.turn_count(), 0, "explicit clear: true must clear ConversationMemory");
-        assert_eq!(mem.epoch_id(), 0);
+        assert!(fs::read_to_string(&saved_path).unwrap().contains(r#""memory": """#));
         let _ = fs::remove_dir_all(&tmp);
     }
 

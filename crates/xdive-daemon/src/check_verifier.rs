@@ -6,16 +6,16 @@
 //!   3. `ax_predicate_text` (text-only AX delta predicate — works on non-vision endpoints!)
 //!   4. `vision_predicate` (vision endpoint only, newest post-action frame)
 //!
-//! Uses `coordinate_tools_and_turns::OpenAiCompatibleProvider::simple_json_request` (native
-//! pure-`std` HTTP + `rustls 0.23` TLS) — ZERO `Command::new("curl")`, ZERO hardcoded model IDs
-//! or loopback URLs, ZERO `AXSecureTextField` / clipboard leakage to cloud.
+//! Uses `crate::endpoint_cfg::simple_json_request` (native pure-`std` HTTP + `rustls 0.23` TLS)
+//! — ZERO `Command::new("curl")`, ZERO hardcoded model IDs or loopback URLs, ZERO
+//! `AXSecureTextField` / clipboard leakage to cloud.
 
 use crate::element_store::{AxSnapshotDelta, ElementTableStore};
-use crate::target_resolver::AttemptReceipt;
-use coordinate_tools_and_turns::{
+use crate::endpoint_cfg::{
     chat_completions_url, is_vision_unsupported, is_vision_unsupported_error,
-    mark_vision_unsupported, EndpointSpec, OpenAiCompatibleProvider,
+    mark_vision_unsupported, simple_json_request, EndpointSpec,
 };
+use crate::target_resolver::AttemptReceipt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -629,7 +629,7 @@ pub trait CheckLlmClient {
     ) -> Result<PredicateResponse, String>;
 }
 
-/// Native pure-Rust HTTP/TLS implementation using `coordinate-tools-and-turns` (`rustls 0.23`).
+/// Native pure-Rust HTTP/TLS implementation using `endpoint_cfg::simple_json_request` (`rustls 0.23`).
 /// ZERO `Command::new("curl")` subprocesses!
 pub struct NativeHttpCheckClient;
 
@@ -640,8 +640,7 @@ impl NativeHttpCheckClient {
     ) -> Result<(u16, String), String> {
         let url = chat_completions_url(&ep.base_url);
         let payload = serde_json::to_string(body).map_err(|e| e.to_string())?;
-        let provider = OpenAiCompatibleProvider::new();
-        provider.simple_json_request(
+        simple_json_request(
             &url,
             "POST",
             &payload,

@@ -20,7 +20,7 @@ use super::ws_client::{
     base64_decode, base64_encode, connect_ws, read_server_ws_frame, spawn_tls_io_actor,
     ClientWsStream, ControlCmd, Pattern60Sender, Pattern60WriterConfig, WsMessage,
 };
-use coordinate_tools_and_turns::TurnCancelToken;
+use crate::voice::clause_fsm::TurnCancelToken;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::io;

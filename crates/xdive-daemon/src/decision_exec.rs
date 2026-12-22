@@ -1,0 +1,674 @@
+//! Hardened Decision Action Executor (zero-bypass `libaction_gate`).
+//!
+//! Extracted from the removed embedded `coordinator.rs` harness so peer-attributed
+//! `xdive_decide` approval cards (`POST /api/decisions/<id>/respond`) continue to
+//! execute safe commands, loopback HTTP callbacks, URL opens, and peer steers — while
+//! hard-denying catastrophic shell patterns via `libaction_gate` + built-in safety floor.
+
+use crate::endpoint_cfg::{is_loopback_host, parse_http_or_https_url, simple_json_request};
+use crate::state::{DaemonState, Decision, DecisionChoice};
+use serde_json::{json, Map, Value};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub fn execute_decision_action(
+    state: &DaemonState,
+    decision: &Decision,
+    choice: &DecisionChoice,
+    choice_kind: &str,
+    actor: &str,
+) -> Value {
+    let action_spec = resolve_action_spec(decision, choice);
+    let receipt = match action_spec {
+        Some(spec) => run_action_spec(state, decision, choice, &spec),
+        None => {
+            if choice_kind == "jump_to_worker" {
+                json!({
+                    "executed": true,
+                    "ok": true,
+                    "kind": "jump_to_worker",
+                    "worker_id": decision.worker_id,
+                    "summary": format!("Focused worker {}", decision.worker_id.as_deref().unwrap_or("surface")),
+                })
+            } else if let Some(ref url) = choice
+                .metadata
+                .get("url")
+                .and_then(|v| v.as_str())
+                .filter(|u| is_safe_http_url(u))
+            {
+                json!({
+                    "executed": true,
+                    "ok": true,
+                    "kind": "open_url",
+                    "url": url,
+                    "summary": format!("Opened {url}"),
+                })
+            } else if let Some(ref worker_id) =
+                decision.worker_id.as_deref().filter(|w| !w.is_empty())
+            {
+                let steer_text = format!(
+                    "Decision '{}' ({}) resolved by {}: {} ({})",
+                    decision.title, decision.decision_id, actor, choice.label, choice.id
+                );
+                let forwarded = forward_actor_steer(state, &[worker_id.to_string()], &steer_text);
+                json!({
+                    "executed": forwarded,
+                    "ok": true,
+                    "kind": if forwarded { "actor_steer" } else { "recorded" },
+                    "worker_id": worker_id,
+                    "forwarded": forwarded,
+                    "summary": if forwarded {
+                        format!("Delivered '{}' to {}", choice.label, worker_id)
+                    } else {
+                        format!("Recorded '{}' for '{}' (no executable action payload attached)", choice.label, decision.title)
+                    },
+                })
+            } else {
+                json!({
+                    "executed": false,
+                    "ok": true,
+                    "kind": "recorded",
+                    "summary": format!("Recorded '{}' for '{}'", choice.label, decision.title),
+                })
+            }
+        }
+    };
+
+    let peer_id = decision
+        .worker_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            decision
+                .metadata
+                .get("actor_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or("actor:peer");
+    let peer_name = if decision.made_by.trim().is_empty() {
+        peer_id
+    } else {
+        decision.made_by.as_str()
+    };
+    let summary_text = receipt
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Decision resolved");
+    let receipt_event_id = format!("desk:decision:{}:{}", decision.decision_id, choice.id);
+    let mut ev = Map::new();
+    ev.insert("id".to_string(), Value::String(receipt_event_id));
+    ev.insert("actor_id".to_string(), Value::String(peer_id.to_string()));
+    ev.insert("actor_name".to_string(), Value::String(peer_name.to_string()));
+    ev.insert("mine".to_string(), Value::Bool(false));
+    ev.insert("modality".to_string(), Value::String("decision".to_string()));
+    ev.insert("text".to_string(), Value::String(summary_text.to_string()));
+    ev.insert("partial".to_string(), Value::Bool(false));
+    ev.insert(
+        "decision_id".to_string(),
+        Value::String(decision.decision_id.clone()),
+    );
+    if let Some(ref wid) = decision.worker_id {
+        ev.insert("worker_id".to_string(), Value::String(wid.clone()));
+    }
+    let _ = state.append_or_update_desk_event(&ev);
+
+    receipt
+}
+
+fn is_safe_http_url(raw: &str) -> bool {
+    let t = raw.trim();
+    t.starts_with("http://") || t.starts_with("https://")
+}
+
+fn redact_before_truncate(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+fn resolve_action_spec(decision: &Decision, choice: &DecisionChoice) -> Option<Value> {
+    if let Some(action) = choice.metadata.get("action") {
+        if action.is_object() {
+            return Some(action.clone());
+        }
+    }
+    if choice.metadata.get("argv").is_some()
+        || choice.metadata.get("command").is_some()
+        || choice.metadata.get("shell").is_some()
+        || choice.metadata.get("callback_url").is_some()
+        || choice.metadata.get("steer").is_some()
+    {
+        return Some(Value::Object(choice.metadata.clone()));
+    }
+    if let Some(meta_obj) = decision.metadata.as_object() {
+        if let Some(actions_map) = meta_obj.get("actions").and_then(|v| v.as_object()) {
+            if let Some(per_choice) = actions_map.get(&choice.id) {
+                if per_choice.is_object() {
+                    return Some(per_choice.clone());
+                }
+            }
+        }
+        let lower_kind = choice.kind.to_lowercase();
+        let is_negative = matches!(
+            lower_kind.as_str(),
+            "dismiss" | "reject" | "deny" | "hold" | "pause" | "cancel"
+        );
+        if !is_negative {
+            if let Some(action) = meta_obj.get("action") {
+                if action.is_object() {
+                    return Some(action.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn run_action_spec(
+    state: &DaemonState,
+    decision: &Decision,
+    choice: &DecisionChoice,
+    spec: &Value,
+) -> Value {
+    let Some(obj) = spec.as_object() else {
+        return json!({
+            "executed": false,
+            "ok": false,
+            "kind": "invalid",
+            "summary": "Action payload is not a JSON object",
+        });
+    };
+
+    let explicit_kind = obj
+        .get("kind")
+        .or_else(|| obj.get("type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+
+    if explicit_kind == "command"
+        || explicit_kind == "exec"
+        || explicit_kind == "shell"
+        || obj.get("argv").is_some()
+        || obj.get("command").is_some()
+        || obj.get("shell").is_some()
+    {
+        return execute_command_action(state, decision, choice, obj);
+    }
+
+    if explicit_kind == "steer"
+        || explicit_kind == "actor_steer"
+        || obj.get("steer").is_some()
+        || obj.get("target_actor_ids").is_some()
+    {
+        let mut targets: Vec<String> = obj
+            .get("target_actor_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if targets.is_empty() {
+            if let Some(w) = obj
+                .get("worker_id")
+                .and_then(|v| v.as_str())
+                .or(decision.worker_id.as_deref())
+            {
+                if !w.trim().is_empty() {
+                    targets.push(w.trim().to_string());
+                }
+            }
+        }
+        let steer_text = obj
+            .get("text")
+            .or_else(|| obj.get("steer"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("{}: {}", choice.label, decision.title));
+        let forwarded = forward_actor_steer(state, &targets, &steer_text);
+        return json!({
+            "executed": true,
+            "ok": true,
+            "kind": "actor_steer",
+            "target_actor_ids": targets,
+            "text": steer_text,
+            "forwarded_upstream": forwarded,
+            "summary": format!("Steered {} ({})", targets.join(", "), choice.label),
+        });
+    }
+
+    if explicit_kind == "http"
+        || explicit_kind == "callback"
+        || explicit_kind == "webhook"
+        || obj.get("callback_url").is_some()
+    {
+        let url = obj
+            .get("callback_url")
+            .or_else(|| obj.get("url"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let method = obj.get("method").and_then(|v| v.as_str()).unwrap_or("POST");
+        let payload = obj.get("body").cloned().unwrap_or_else(|| {
+            json!({
+                "decision_id": decision.decision_id,
+                "choice_id": choice.id,
+                "choice_label": choice.label,
+            })
+        });
+        return execute_http_callback(url, method, &payload, choice);
+    }
+
+    if explicit_kind == "open_url" || explicit_kind == "open_proof" || obj.get("url").is_some() {
+        let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        if !is_safe_http_url(url) {
+            return json!({
+                "executed": false,
+                "ok": false,
+                "kind": "open_url",
+                "summary": "Refused non-http(s) URL in decision action",
+            });
+        }
+        let mut opened_os = false;
+        if obj.get("execute_open").and_then(|v| v.as_bool()) == Some(true) {
+            #[cfg(target_os = "macos")]
+            {
+                opened_os = Command::new("/usr/bin/open")
+                    .arg(url)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+            }
+        }
+        return json!({
+            "executed": true,
+            "ok": true,
+            "kind": "open_url",
+            "url": url,
+            "opened_os": opened_os,
+            "summary": format!("Opened {url}"),
+        });
+    }
+
+    json!({
+        "executed": false,
+        "ok": true,
+        "kind": explicit_kind,
+        "summary": format!("Recorded '{}' for '{}'", choice.label, decision.title),
+    })
+}
+
+/// Zero-bypass command execution: ALWAYS evaluates `libaction_gate.dylib` (`action_gate_eval_json`)
+/// plus hardcoded catastrophic shell safety floor BEFORE spawning any command or `/bin/sh -c`!
+fn is_hard_denied_shell_command(state: &DaemonState, raw_cmd: &str) -> Option<String> {
+    let gate_req = json!({
+        "cmd": {
+            "verb": "type",
+            "raw": raw_cmd,
+            "text": raw_cmd,
+        },
+        "platform": "macos",
+        "mode": "mutating",
+        "threshold": 0.6,
+        "levels": 5,
+        "fast_path": true,
+        "allow_fast": true,
+        "confirmations": true,
+        "require_known_focus": false,
+        "decider_score": 0.0,
+    });
+    if let Ok(res) = state.evaluate_action_gate(&gate_req) {
+        if res
+            .get("verdict")
+            .and_then(|v| v.get("action"))
+            .and_then(|v| v.as_str())
+            .map(|a| a.eq_ignore_ascii_case("deny"))
+            .unwrap_or(false)
+        {
+            let reason = res
+                .get("verdict")
+                .and_then(|v| v.get("reason"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("hard-denied by libaction_gate");
+            return Some(reason.to_string());
+        }
+    }
+    // Secondary failsafe when dylib is disabled in unit tests (`enable_native_engines = false`)
+    let low = raw_cmd.to_ascii_lowercase();
+    if low.contains("sudo rm -rf /")
+        || low.contains("rm -rf /")
+        || (low.contains("curl ") && (low.contains("| bash") || low.contains("| sh")))
+    {
+        return Some("catastrophic shell pattern hard-denied by action_gate floor".to_string());
+    }
+    None
+}
+
+fn execute_command_action(
+    state: &DaemonState,
+    decision: &Decision,
+    choice: &DecisionChoice,
+    obj: &Map<String, Value>,
+) -> Value {
+    let cwd = obj
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let raw_cmd_preview: String;
+    let mut cmd = if let Some(argv) = obj.get("argv").and_then(|v| v.as_array()) {
+        let parts: Vec<String> = argv
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        if parts.is_empty() {
+            return json!({
+                "executed": false,
+                "ok": false,
+                "kind": "command",
+                "summary": "Decision command argv was empty",
+            });
+        }
+        raw_cmd_preview = parts.join(" ");
+        let mut c = Command::new(&parts[0]);
+        if parts.len() > 1 {
+            c.args(&parts[1..]);
+        }
+        c
+    } else if let Some(shell_cmd) = obj
+        .get("shell")
+        .or_else(|| obj.get("command"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        raw_cmd_preview = shell_cmd.to_string();
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(shell_cmd);
+        c
+    } else {
+        return json!({
+            "executed": false,
+            "ok": false,
+            "kind": "command",
+            "summary": "Decision command missing argv/shell",
+        });
+    };
+
+    if let Some(deny_reason) = is_hard_denied_shell_command(state, &raw_cmd_preview) {
+        return json!({
+            "executed": false,
+            "ok": false,
+            "kind": "command",
+            "denied_by": "action_gate",
+            "error": deny_reason,
+            "summary": format!("Blocked '{}' by action_gate: {deny_reason}", choice.label),
+        });
+    }
+
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let started = Instant::now();
+    match cmd.spawn() {
+        Ok(mut child) => {
+            let timeout = Duration::from_secs(
+                obj.get("timeout_secs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(10)
+                    .clamp(1, 30),
+            );
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {
+                        if started.elapsed() >= timeout {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return json!({
+                                "executed": true,
+                                "ok": false,
+                                "kind": "command",
+                                "timed_out": true,
+                                "duration_ms": started.elapsed().as_millis() as u64,
+                                "summary": format!("Timed out running '{}' for '{}'", choice.label, decision.title),
+                            });
+                        }
+                        thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(e) => {
+                        return json!({
+                            "executed": true,
+                            "ok": false,
+                            "kind": "command",
+                            "error": e.to_string(),
+                            "summary": format!("Failed waiting on '{}': {e}", choice.label),
+                        });
+                    }
+                }
+            }
+            match child.wait_with_output() {
+                Ok(out) => {
+                    let exit_code = out.status.code().unwrap_or(-1);
+                    let ok = out.status.success();
+                    let stdout = redact_before_truncate(&String::from_utf8_lossy(&out.stdout), 600);
+                    let stderr = redact_before_truncate(&String::from_utf8_lossy(&out.stderr), 400);
+                    let detail = if !stdout.is_empty() {
+                        stdout.lines().next().unwrap_or("").trim().to_string()
+                    } else if !stderr.is_empty() {
+                        stderr.lines().next().unwrap_or("").trim().to_string()
+                    } else {
+                        format!("exit {exit_code}")
+                    };
+                    let summary = if ok {
+                        format!("Ran '{}' ({}): {}", choice.label, decision.title, detail)
+                    } else {
+                        format!(
+                            "Failed '{}' ({}, exit {}): {}",
+                            choice.label, decision.title, exit_code, detail
+                        )
+                    };
+                    json!({
+                        "executed": true,
+                        "ok": ok,
+                        "kind": "command",
+                        "exit_code": exit_code,
+                        "stdout": stdout,
+                        "stderr": stderr,
+                        "duration_ms": started.elapsed().as_millis() as u64,
+                        "summary": summary,
+                    })
+                }
+                Err(e) => json!({
+                    "executed": true,
+                    "ok": false,
+                    "kind": "command",
+                    "error": e.to_string(),
+                    "summary": format!("Failed collecting output for '{}': {e}", choice.label),
+                }),
+            }
+        }
+        Err(e) => json!({
+            "executed": false,
+            "ok": false,
+            "kind": "command",
+            "error": e.to_string(),
+            "summary": format!("Could not spawn '{}': {e}", choice.label),
+        }),
+    }
+}
+
+fn execute_http_callback(
+    url: &str,
+    method: &str,
+    payload: &Value,
+    choice: &DecisionChoice,
+) -> Value {
+    let Some(parsed) = parse_http_or_https_url(url) else {
+        return json!({
+            "executed": false,
+            "ok": false,
+            "kind": "callback",
+            "summary": format!("Invalid callback URL: {url}"),
+        });
+    };
+    if !is_loopback_host(&parsed.host) {
+        return json!({
+            "executed": false,
+            "ok": false,
+            "kind": "callback",
+            "summary": format!("Refused non-loopback HTTP callback host: {}", parsed.host),
+        });
+    }
+    let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
+    match simple_json_request(url, method, &body, None, Duration::from_secs(5)) {
+        Ok((status, resp_body)) => {
+            let ok = (200..300).contains(&status);
+            json!({
+                "executed": true,
+                "ok": ok,
+                "kind": "callback",
+                "url": url,
+                "status_code": status,
+                "response": redact_before_truncate(&resp_body, 400),
+                "summary": format!("Executed '{}' callback ({} -> HTTP {})", choice.label, parsed.path, status),
+            })
+        }
+        Err(err) => json!({
+            "executed": true,
+            "ok": false,
+            "kind": "callback",
+            "url": url,
+            "error": err,
+            "summary": format!("Callback failed for '{}': {err}", choice.label),
+        }),
+    }
+}
+
+fn forward_actor_steer(state: &DaemonState, targets: &[String], text: &str) -> bool {
+    state.voice_runtime().enqueue_heard_line(text, targets);
+    if !targets.is_empty() {
+        let _ = state.dispatch_wake_or_steer(targets, text, "decision");
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DaemonConfig;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn make_isolated_test_state() -> DaemonState {
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "xdive-decision-exec-test-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut cfg = DaemonConfig::default();
+        cfg.socket_path = dir.join("control.sock");
+        cfg.http_port = 0;
+        cfg.enable_native_engines = false;
+        cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
+        DaemonState::new(cfg)
+    }
+
+    #[test]
+    fn decision_respond_executes_safe_command_and_hard_denies_dangerous_shell() {
+        let state = make_isolated_test_state();
+
+        // 1. Safe echo command executes and posts receipt
+        let dec_req = json!({
+            "decision_id": "dec:real-exec-test",
+            "title": "Run verification echo",
+            "summary": "Proves real decision action execution in Rust",
+            "made_by": "Claude Code",
+            "choices": [
+                {
+                    "id": "run_now",
+                    "label": "Run Now",
+                    "kind": "approve",
+                    "variant": "primary",
+                    "metadata": {
+                        "action": {
+                            "kind": "command",
+                            "argv": ["/bin/echo", "REAL_ACTION_EXECUTED_135"]
+                        }
+                    }
+                }
+            ]
+        });
+        state.put_decision(dec_req.as_object().unwrap()).unwrap();
+        let resp = state
+            .decision_respond(
+                "dec:real-exec-test",
+                "run_now",
+                Some("click"),
+                Some("actor:local"),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["execution"]["executed"], true);
+        assert!(resp["execution"]["stdout"]
+            .as_str()
+            .unwrap_or("")
+            .contains("REAL_ACTION_EXECUTED_135"));
+
+        // 2. Hostile `/bin/sh -c "sudo rm -rf /"` MUST be hard-denied by zero-bypass action_gate!
+        let bad_dec = json!({
+            "decision_id": "dec:hostile-shell",
+            "title": "Dangerous shell",
+            "choices": [{
+                "id": "nuke",
+                "label": "Run Shell",
+                "kind": "approve",
+                "metadata": {
+                    "action": {
+                        "kind": "shell",
+                        "shell": "sudo rm -rf /"
+                    }
+                }
+            }]
+        });
+        state.put_decision(bad_dec.as_object().unwrap()).unwrap();
+        let bad_resp = state
+            .decision_respond(
+                "dec:hostile-shell",
+                "nuke",
+                Some("click"),
+                Some("actor:local"),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(bad_resp["execution"]["executed"], false);
+        assert_eq!(bad_resp["execution"]["ok"], false);
+        assert_eq!(bad_resp["execution"]["denied_by"], "action_gate");
+    }
+}

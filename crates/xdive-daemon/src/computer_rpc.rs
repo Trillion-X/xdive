@@ -791,13 +791,9 @@ impl ComputerRpcHub {
         state: &DaemonState,
         frame_opt: Option<FrameSnapshot>,
     ) -> LiveResolverBackend {
-        let ep = state.coordinator_runtime().resolve_active_endpoint();
-        let settings = state.coordinator_runtime().current_settings();
-        let api_key = settings
-            .api_key_env
-            .as_deref()
-            .and_then(|k| std::env::var(k).ok())
-            .filter(|v| !v.trim().is_empty());
+        let data_dir = state.data_dir_resolved();
+        let ep = crate::endpoint_cfg::resolve_active_endpoint(Some(&data_dir));
+        let api_key = crate::endpoint_cfg::current_api_key(Some(&data_dir));
         LiveResolverBackend {
             endpoints: load_multimodal_endpoints(),
             active_base_url: ep.as_ref().map(|e| e.base_url.clone()),
@@ -1026,13 +1022,9 @@ impl ComputerRpcHub {
             }
         }
 
-        let ep = state.coordinator_runtime().resolve_active_endpoint();
-        let settings = state.coordinator_runtime().current_settings();
-        let api_key = settings
-            .api_key_env
-            .as_deref()
-            .and_then(|k| std::env::var(k).ok())
-            .filter(|v| !v.trim().is_empty());
+        let data_dir = state.data_dir_resolved();
+        let ep = crate::endpoint_cfg::resolve_active_endpoint(Some(&data_dir));
+        let api_key = crate::endpoint_cfg::current_api_key(Some(&data_dir));
         let active_supports_vision = req
             .get("supports_vision")
             .and_then(|v| v.as_bool())
@@ -2589,14 +2581,9 @@ impl ComputerRpcHub {
         }
 
         let endpoints = load_multimodal_endpoints();
-        let ep = state.coordinator_runtime().resolve_active_endpoint();
-        let api_key = state
-            .coordinator_runtime()
-            .current_settings()
-            .api_key_env
-            .as_deref()
-            .and_then(|k| std::env::var(k).ok())
-            .filter(|v| !v.trim().is_empty());
+        let data_dir = state.data_dir_resolved();
+        let ep = crate::endpoint_cfg::resolve_active_endpoint(Some(&data_dir));
+        let api_key = crate::endpoint_cfg::current_api_key(Some(&data_dir));
 
         let Some(role_ep) = endpoints
             .resolve_role(

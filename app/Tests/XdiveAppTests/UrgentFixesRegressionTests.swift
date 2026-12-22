@@ -194,7 +194,6 @@ import XdiveCore
         let t2 = iso.string(from: now.addingTimeInterval(0.4))
         let t3 = iso.string(from: now.addingTimeInterval(1.2))
 
-        state.coordinatorWorkingState = .timedOut(lastPrompt: "What's running?")
         state.coordinatorMessagesTransport = { req in
             let payload: [String: Any] = [
                 "events": [
@@ -213,7 +212,6 @@ import XdiveCore
         let assistantBubbles = state.coordinatorMessages.filter { !$0.isUser }
         #expect(userBubbles.count == 1, "same-turn user duplicate echo must collapse into one bubble")
         #expect(assistantBubbles.count == 1)
-        #expect(state.coordinatorWorkingState == .idle, "hydrated finalized reply must clear stale No follow-up received pill")
     }
 
     // MARK: - Helium #293: XDIVE_WORKSPACE_DIR & memory wipe guard

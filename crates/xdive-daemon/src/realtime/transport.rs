@@ -4,7 +4,7 @@
 //! sample rates, backpressure bounds, and circuit-breaker thresholds are loaded from
 //! `transport-adapters.json` (`schema_version: 2`) at runtime.
 
-use coordinate_tools_and_turns::TurnCancelToken;
+use crate::voice::clause_fsm::TurnCancelToken;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -83,7 +83,7 @@ impl VideoFrame {
     }
 }
 
-/// Open tool specification (matches `coordinate-tools-and-turns` `ToolDescriptor`).
+/// Open tool specification (matches `read-data/daemon-tools.json` descriptor shape).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveToolSpec {
     pub name: String,
@@ -1550,7 +1550,7 @@ pub fn resolve_active_stt_engine_id(roots: &[PathBuf]) -> String {
                     if let Some(id) = val
                         .get("stt_selection_policy")
                         .and_then(|p| p.get("role_defaults"))
-                        .and_then(|r| r.get("coordinator_fast_verbatim"))
+                        .and_then(|r| r.get("live_verbatim").or_else(|| r.get("coordinator_fast_verbatim")))
                         .and_then(|a| a.as_array())
                         .and_then(|a| a.first())
                         .and_then(|v| v.as_str())

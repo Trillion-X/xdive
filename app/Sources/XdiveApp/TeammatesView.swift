@@ -28,6 +28,33 @@ enum TeammatesSelection {
     static func prune(_ currentTargets: [String], keeping visibleIDs: Set<String>) -> [String] {
         currentTargets.filter { visibleIDs.contains($0) }
     }
+
+    /// Resolves `@Name` mentions in a typed message directly to connected peer actor IDs
+    /// so xdive steers peers over `actor_steer` / `xdive-daemon mcp` with zero LLM middleman.
+    static func resolveMentionedActorIDs(in text: String, actors: [ActorSeen]) -> [String] {
+        guard !actors.isEmpty, text.contains("@") else { return [] }
+        let lower = text.lowercased()
+        var matched: [String] = []
+        for actor in actors {
+            let candidates = [
+                actor.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                ActiveActors.shortName(for: actor.name).trimmingCharacters(in: .whitespacesAndNewlines),
+            ].filter { !$0.isEmpty }
+            let hit = candidates.contains { candidate in
+                let token = "@\(candidate.lowercased())"
+                guard let range = lower.range(of: token) else { return false }
+                let beforeOK = range.lowerBound == lower.startIndex
+                    || lower[lower.index(before: range.lowerBound)].isWhitespace
+                let afterOK = range.upperBound == lower.endIndex
+                    || !lower[range.upperBound].isLetter && !lower[range.upperBound].isNumber
+                return beforeOK && afterOK
+            }
+            if hit && !matched.contains(actor.id) {
+                matched.append(actor.id)
+            }
+        }
+        return matched
+    }
 }
 
 /// Compact single-line horizontal strip of ALL live active agents (horizontally scrollable).

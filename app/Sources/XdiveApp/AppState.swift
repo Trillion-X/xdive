@@ -794,17 +794,8 @@ final class AppState: ObservableObject {
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
 
-    /// Opens or focuses the floating Coordinator Desk panel (`⌘⇧K` or menu bar).
-    var onOpenCoordinatorDesk: (() -> Void)?
-
-    /// Streams live voice transcripts, coordinator replies, and typed turns into Coordinator Desk.
-    var onDeskTranscript: ((_ role: String, _ text: String, _ partial: Bool, _ modality: String, _ id: String?) -> Void)?
-
-    /// Surfaces a calm, transient status hint inside Coordinator Desk (e.g. voice-gate rejection).
-    var onDeskStatusNotice: ((_ message: String) -> Void)?
-
     /// Per-turn user/assistant bubble state so streaming voice partials and `say` clauses
-    /// update ONE Coordinator Chat bubble in-place and ALWAYS stay `[user, assistant]`.
+    /// update ONE room transcript bubble in-place and ALWAYS stay `[user, assistant]`.
     private var activeVoiceUserEventID: String?
     private var activeVoiceAssistantEventID: String?
     private var activeVoiceAssistantText: String = ""
@@ -815,50 +806,30 @@ final class AppState: ObservableObject {
     /// Injectable hook for unit-testing hands-free auto-endpoint dispatch without a live socket.
     var onHandsFreeAutoEndpoint: (() -> Void)?
 
-    /// Live pending Coordinator decisions auto-polled from `GET /api/decisions` (L083).
+    /// Live pending peer decisions auto-polled from `GET /api/decisions`.
     @Published var pendingDecisions: [CoordinatorDecisionItem] = []
     @Published var respondingDecisionIDs: Set<String> = []
-    /// Shared live Coordinator conversation feed rendered directly inside the menu-bar popover
-    /// inline chat and mirrored in sync with the optional detached Coordinator Desk window.
+    /// Lightweight room transcript feed (user messages steered to peers + peer replies).
     @Published var coordinatorMessages: [CoordinatorChatMessage] = []
-    /// Live working/thinking activity state for Coordinator (rendered in both header row & chat thread).
-    @Published var coordinatorWorkingState: CoordinatorWorkingState = .idle {
-        didSet { syncCoordinatorStateToOverlay() }
-    }
-    /// Active Coordinator turn ID from canonical `coordinator:event` stream (cancelled via `POST /v1/coordinator/turns/:id/cancel`).
-    @Published var activeCoordinatorTurnID: String? = nil {
-        didSet { overlay.model.coordinatorActiveTurnID = activeCoordinatorTurnID }
-    }
-    /// Monotonic last-processed `coordinator:event` sequence number for `WS /ws?after_seq=N` replay & dedup.
-    private(set) var lastCoordinatorEventSeq: UInt64 = 0
-    /// True while voice was actively heard for the current Coordinator turn (mirrored across all 6 surfaces).
+    /// True while voice was actively heard for the current utterance.
     @Published var heardVoiceActive: Bool = false {
         didSet { overlay.model.heardVoiceActive = heardVoiceActive }
     }
     @Published var lastHeardUtterance: String? = nil
     /// Live partial user spoken transcript shown emanating softly above the voice wavelength bar.
     @Published var liveVoicePartialText: String = ""
-    /// Brief subtle header confirmation when the Coordinator heard a turn and intentionally chose `stay_quiet`.
+    /// Brief subtle confirmation when an utterance was heard and no peer spoke back.
     @Published var silentAckActive: Bool = false
-    /// Last real HTTP/network error from typed Coordinator dispatch (`POST /v1/desk/events`) when non-nil.
-    @Published var coordinatorDispatchError: String? = nil
+    /// Last real dispatch error when steering a peer directly fails (e.g. peer disconnected).
+    @Published var peerDispatchError: String? = nil
     private var silentAckResetTask: Task<Void, Never>?
     private var turnEmittedAssistantOutput: Bool = false
-    /// Accumulated streaming assistant text per active Coordinator `turn_id` from canonical `text.delta` frames.
-    private var streamingCoordinatorTextByTurnID: [String: String] = [:]
-    /// Optional injectable HTTP transports for deterministic unit testing of Desk event dispatch and hydration.
+    /// Optional injectable HTTP transports for deterministic unit testing.
     var deskEventTransport: ((URLRequest) async throws -> (Data, URLResponse))?
     var coordinatorMessagesTransport: ((URLRequest) async throws -> (Data, URLResponse))?
-    /// Optional test hook capturing `POST /v1/coordinator/turns/:id/cancel` invocations deterministically.
-    var onCancelCoordinatorTurn: ((String, String) -> Void)?
-    /// Live popover & inline chat visibility synced into `SoundCuePlayer` for context-aware sound gating.
+    /// Live popover visibility synced into `SoundCuePlayer` for context-aware sound gating.
     @Published var popoverIsOpen: Bool = false
     @Published var coordinatorChatExpanded: Bool = false
-    @Published var coordinatorDeskVisible: Bool = false
-    /// Safety timeout before showing the crisp `"No follow-up received — Retry"` pill.
-    var coordinatorTurnTimeoutSeconds: TimeInterval = 35.0
-    private var coordinatorTurnTimeoutTask: Task<Void, Never>?
-    private var lastCoordinatorPrompt: String = ""
     private var lastChimedAssistantNorm: String = ""
     private var lastChimedAssistantAt: Date = .distantPast
     private var previousActiveActorWork: [String: String] = [:]
@@ -867,10 +838,6 @@ final class AppState: ObservableObject {
     var hasCompletedInitialDecisionPoll: Bool = false
     /// Optional hook for unit testing sound cue dispatches cleanly without hardware audio.
     var onSoundCue: ((SoundCueEvent) -> Void)?
-    /// Canonical Coordinator identity synced from `GET /api/coordinator` (single source of truth across Popover, Desk, and Voice).
-    @Published var daemonCoordinatorName: String? = nil
-    @Published var daemonCoordinatorProvider: String? = nil
-    @Published var daemonCoordinatorModel: String? = nil
     /// Active verified speaker / owner profile identity synced from daemon voice-print & person profile DATA.
     @Published var activeSpeakerId: String? = nil
     @Published var activeSpeakerName: String? = nil {
@@ -881,8 +848,6 @@ final class AppState: ObservableObject {
     }
     /// Per-agent muted IDs persisted in `~/.xdive/muted-actors.json` and honored by `xdive-daemon`.
     @Published var mutedActorIDs: Set<String> = AppState.loadMutedActorIDs()
-    /// Free-form Coordinator instructions markdown loaded live by `xdive-daemon` on every turn (`~/.xdive/coordinator-instructions.md`).
-    @Published var coordinatorInstructions: String = AppState.loadCoordinatorInstructions()
     /// User-resized menu-bar popover dimensions persisted in `defaults` (`nil` = default auto-sizing).
     static let popoverCustomWidthKey = "popoverCustomWidth"
     static let popoverCustomHeightKey = "popoverCustomHeight"
@@ -1644,29 +1609,14 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        let effectiveLabel: BuddyState = {
-            switch coordinatorWorkingState {
-            case .thinking: return .thinking
-            case .working: return .working
-            case .idle, .timedOut:
-                return status == .connected ? label : .idle
-            }
-        }()
+        let effectiveLabel: BuddyState = status == .connected ? label : .idle
         return MenuBarActivity(label: effectiveLabel, microphoneOpen: listening || live)
     }
 
-    /// Single source of truth snapshot projecting live Coordinator status, heard-voice,
-    /// and verified speaker consistently across all 6 surfaces.
+    /// Snapshot projecting live room status, heard-voice, and verified speaker across surfaces.
     var sixSurfaceSnapshot: SixSurfaceCoordinatorSnapshot {
         let mba = menuBarActivity
-        let workingLabel = coordinatorWorkingState.displayLabel
         let settingsStatus: String = {
-            if coordinatorWorkingState.isActive {
-                return workingLabel
-            }
-            if case .timedOut = coordinatorWorkingState {
-                return "No follow-up received"
-            }
             if listening || live {
                 return "Listening"
             }
@@ -1674,9 +1624,9 @@ final class AppState: ObservableObject {
         }()
         return SixSurfaceCoordinatorSnapshot(
             menuBarLabel: mba.displayLabel,
-            isWorking: coordinatorWorkingState.isActive,
-            workingLabel: workingLabel,
-            activeTurnID: activeCoordinatorTurnID,
+            isWorking: false,
+            workingLabel: "",
+            activeTurnID: nil,
             overlayPillState: overlay.model.state,
             overlayPillLabel: overlay.model.labelText,
             heardVoiceActive: heardVoiceActive || listening || live,
@@ -1684,34 +1634,6 @@ final class AppState: ObservableObject {
             speakerVerified: activeSpeakerVerified,
             settingsStatusText: settingsStatus
         )
-    }
-
-    /// Mirrors live Coordinator working state, heard-voice, and verified speaker into the Floating Overlay Pill (`BuddyModel`).
-    private func syncCoordinatorStateToOverlay() {
-        let apply = { [weak self] in
-            guard let self else { return }
-            self.overlay.model.coordinatorActiveTurnID = self.activeCoordinatorTurnID
-            self.overlay.model.activeSpeakerName = self.activeSpeakerName
-            self.overlay.model.activeSpeakerVerified = self.activeSpeakerVerified
-            self.overlay.model.heardVoiceActive = self.heardVoiceActive || self.listening || self.live
-            guard self.overlay.model.confirm == nil else { return }
-            switch self.coordinatorWorkingState {
-            case .thinking(let label, _):
-                if !self.listening {
-                    self.overlay.model.set(state: .thinking, text: label)
-                }
-            case .working(let step, _):
-                if !self.listening {
-                    self.overlay.model.set(state: .working, text: step)
-                }
-            case .idle, .timedOut:
-                if (self.overlay.model.state == .thinking || self.overlay.model.state == .working)
-                    && self.current == nil && !self.listening && !self.live {
-                    self.overlay.model.set(state: .idle, text: "")
-                }
-            }
-        }
-        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
     /// The streaming indicator line, while connected.
@@ -2091,13 +2013,6 @@ final class AppState: ObservableObject {
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
             self.stopDaemonActivityWebSocket()
-            if self.coordinatorWorkingState.isActive {
-                self.coordinatorTurnTimeoutTask?.cancel()
-                self.coordinatorTurnTimeoutTask = nil
-                self.coordinatorWorkingState = self.lastCoordinatorPrompt.isEmpty
-                    ? .idle
-                    : .timedOut(lastPrompt: self.lastCoordinatorPrompt)
-            }
             if lost { self.triggerSoundCue(.agentError) }
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
@@ -2131,7 +2046,6 @@ final class AppState: ObservableObject {
                     self.activeVoiceUserEventID = nil
                     self.liveVoicePartialText = ""
                     self.handsFreeEndpointTracker.noteDaemonEndpointed()
-                    self.beginCoordinatorThinking(label: "Thinking…", prompt: t.text)
                 }
                 self.recordCoordinatorMessage(
                     id: eventID,
@@ -2143,9 +2057,6 @@ final class AppState: ObservableObject {
                     speakerName: self.activeSpeakerName,
                     speakerVerified: self.activeSpeakerVerified
                 )
-                self.onDeskTranscript?("user", t.text, partial, "voice", eventID)
-                // B-31: `/v1/session` already runs the Coordinator turn for spoken audio; mirror the
-                // transcript into the Desk feed WITHOUT re-dispatching a duplicate Coordinator turn!
                 self.postDeskEventToDaemon(
                     role: "user",
                     text: t.text,
@@ -2169,15 +2080,12 @@ final class AppState: ObservableObject {
                 }
                 if partial {
                     self.activeVoiceAssistantEventID = eventID
-                    self.updateCoordinatorWorking(step: "Drafting reply…")
                 } else {
                     self.activeVoiceAssistantEventID = nil
                     self.activeVoiceAssistantText = ""
-                    self.finishCoordinatorTurn()
                     self.triggerCoordinatorReplySound(for: t.text)
                 }
                 self.recordCoordinatorMessage(id: eventID, role: "assistant", text: t.text, partial: partial, modality: "voice")
-                self.onDeskTranscript?("assistant", t.text, partial, "voice", eventID)
                 self.postDeskEventToDaemon(
                     role: "assistant",
                     text: t.text,
@@ -2209,10 +2117,8 @@ final class AppState: ObservableObject {
                 self.activeVoiceAssistantText = trimmed
             }
             let combined = self.activeVoiceAssistantText
-            self.finishCoordinatorTurn()
             self.triggerCoordinatorReplySound(for: combined)
             self.recordCoordinatorMessage(id: eventID, role: "assistant", text: combined, partial: false, modality: "voice")
-            self.onDeskTranscript?("assistant", combined, false, "voice", eventID)
             self.postDeskEventToDaemon(
                 role: "assistant",
                 text: combined,
@@ -2226,27 +2132,6 @@ final class AppState: ObservableObject {
             guard let self else { return }
             let next = BuddyState(label: l.label)
             if self.label != next { self.label = next }
-            switch next {
-            case .thinking:
-                if !self.coordinatorWorkingState.isActive {
-                    self.beginCoordinatorThinking(label: "Thinking…", prompt: nil)
-                }
-            case .working:
-                if case .working = self.coordinatorWorkingState {
-                    break
-                }
-                self.updateCoordinatorWorking(step: "Working…")
-            case .done, .error, .listening, .idle:
-                let shouldQuietAck = (next == .listening || next == .done)
-                    && self.coordinatorWorkingState.isActive
-                    && !self.turnEmittedAssistantOutput
-                self.finishCoordinatorTurn()
-                if shouldQuietAck {
-                    self.markLatestUserMessageStayedQuiet()
-                }
-            default:
-                break
-            }
         }
         // The agents connected now, by the name each answers to (else what its client calls itself): the Voices menu.
         s.events.agents = { [weak self, weak s] agents in
@@ -2274,7 +2159,6 @@ final class AppState: ObservableObject {
         s.events.audioEnded = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
             self.handsFreeEndpointTracker.noteDaemonEndpointed()
-            self.beginCoordinatorThinking(label: "Thinking…", prompt: nil)
             self.triggerSoundCue(.voiceSent)
             guard self.listening, self.talkMode.keeps_listening != true else { return }
             self.recovery.finish()  // the brain ended the utterance itself: it has all of it
@@ -2292,9 +2176,6 @@ final class AppState: ObservableObject {
         s.events.error = { [weak self] e in
             guard let self else { return }
             if e.code == "insert" || e.code == "bad_event" { self.insertFinished(ok: false, dryRun: false) }
-            if self.coordinatorWorkingState.isActive {
-                self.finishCoordinatorTurn()
-            }
             self.triggerSoundCue(.agentError)
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
@@ -2334,61 +2215,39 @@ final class AppState: ObservableObject {
             && !session.micPaused
     }
 
-    /// `replay`: History's "Replay in Dry-run". The title may have been written
-    /// by the model or the Live model, so the brain starts it as a model task
-    /// (origin "model") and it never becomes a remembered task or preference.
+    /// `replay`: History's "Replay in Dry-run" runs on `/v1/session`.
+    /// Normal typed messages route straight to connected peers over `actor_steer` (never an internal LLM).
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        // Name a missing permission now, instead of sending a request no frame can follow.
         if let problem = checkReadiness(for: .typed) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
-            return  // the draft stays, so the request can be sent again once it is fixed
+            return
         }
-        coordinatorDispatchError = nil
-        let handledBySession: Bool
         if replay {
-            // Replay in Dry-run executes a computer-control command on `/v1/session`.
             if let session, status == .connected, disclosureAccepted {
                 session.sendText(t, replay: true)
-                handledBySession = true
             } else {
                 pendingText.append(PendingText(text: t, replay: true))
                 if status != .connecting { connect() }
-                handledBySession = false
             }
-        } else if isVoiceSessionLiveForTypedRouting, let session {
-            // Live voice session is actively connected & unpaused: route once via `/v1/session`.
-            session.sendText(t, replay: false)
-            handledBySession = true
-        } else {
-            // Voice is OFF, paused, or `/v1/session` is not connected:
-            // Dispatch cleanly ONCE via `POST /v1/desk/events` with `dispatch_coordinator: true`
-            // and NEVER double-enqueue into `pendingText`!
-            handledBySession = false
-            startDaemonActivityWebSocketIfNeeded()
+            draft = ""
+            return
         }
-        let typedEventID = "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
-        activeVoiceUserEventID = nil
-        finalizeActiveVoiceAssistantTurn()
-        beginCoordinatorThinking(label: "Thinking…", prompt: t)
-        recordCoordinatorMessage(id: typedEventID, role: "user", text: t, partial: false, modality: "typed")
-        onDeskTranscript?("user", t, false, "typed", typedEventID)
-        // Single deterministic dispatch path: only dispatch via HTTP Desk when `/v1/session` did NOT handle it
-        // (and never double-dispatch a replay command queued into `pendingText`).
-        let shouldDispatchViaDeskHTTP = !handledBySession && !replay
-        postDeskEventToDaemon(
-            role: "user",
-            text: t,
-            modality: "typed",
-            partial: false,
-            dispatchCoordinator: shouldDispatchViaDeskHTTP,
-            eventID: typedEventID
-        )
+        peerDispatchError = nil
+        let eventID = "room:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
+        recordCoordinatorMessage(id: eventID, role: "user", text: t, partial: false, modality: "typed")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ok = await self.steerPeers(targetIDs: [], text: t)
+            if !ok {
+                self.peerDispatchError = "No peers reachable right now."
+            }
+        }
         draft = ""
     }
 
-    // MARK: - Live Coordinator Working State & Sound Cue Context Sync
+    // MARK: - Popover Visibility & Sound Cue Context Sync
 
     func setPopoverOpen(_ open: Bool) {
         if popoverIsOpen != open {
@@ -2413,18 +2272,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    func setCoordinatorDeskVisible(_ visible: Bool) {
-        if coordinatorDeskVisible != visible {
-            coordinatorDeskVisible = visible
-        }
-        syncSoundCueContext()
-    }
-
     private func syncSoundCueContext() {
         let ctx = SoundCueContext(
             popoverIsOpen: popoverIsOpen,
             coordinatorChatExpanded: coordinatorChatExpanded,
-            deskWindowVisible: coordinatorDeskVisible,
+            deskWindowVisible: false,
             appIsActive: NSApp?.isActive ?? false
         )
         Task { @MainActor in
@@ -2446,7 +2298,7 @@ final class AppState: ObservableObject {
         let ctx = SoundCueContext(
             popoverIsOpen: popoverIsOpen,
             coordinatorChatExpanded: coordinatorChatExpanded,
-            deskWindowVisible: coordinatorDeskVisible,
+            deskWindowVisible: false,
             appIsActive: NSApp?.isActive ?? false
         )
         Task { @MainActor in
@@ -2478,49 +2330,7 @@ final class AppState: ObservableObject {
         triggerSoundCue(.coordinatorReply)
     }
 
-    /// Transitions Coordinator into `.thinking` immediately when a user prompt/voice turn starts
-    /// so there is zero dead silence while waiting for the model, with a safety timeout fallback.
-    func beginCoordinatorThinking(label: String = "Thinking…", prompt: String? = nil, now: Date = Date()) {
-        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedLabel = cleanLabel.isEmpty ? "Thinking…" : cleanLabel
-        if let prompt {
-            let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedPrompt.isEmpty {
-                lastCoordinatorPrompt = trimmedPrompt
-            }
-        }
-        let apply = { [weak self] in
-            guard let self else { return }
-            let wasActive = self.coordinatorWorkingState.isActive
-            if !wasActive {
-                self.turnEmittedAssistantOutput = false
-                self.silentAckActive = false
-            }
-            let startedAt = self.coordinatorWorkingState.startedAt ?? now
-            self.coordinatorWorkingState = .thinking(label: resolvedLabel, startedAt: startedAt)
-            self.armCoordinatorTurnTimeout()
-            if !wasActive {
-                self.triggerSoundCue(.coordinatorThinking)
-            }
-        }
-        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
-    }
-
-    /// Updates the live Coordinator working pill with a concrete active step (preserving start timestamp).
-    func updateCoordinatorWorking(step: String, now: Date = Date()) {
-        let trimmed = step.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let apply = { [weak self] in
-            guard let self else { return }
-            let startedAt = self.coordinatorWorkingState.startedAt ?? now
-            self.coordinatorWorkingState = .working(step: trimmed, startedAt: startedAt)
-            self.armCoordinatorTurnTimeout()
-        }
-        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
-    }
-
-    /// Marks the latest trailing user bubble with a subtle `"Heard · staying quiet"` silent-ack
-    /// read-receipt when the Coordinator intentionally stayed quiet (e.g., speaker talking to audience).
+    /// Marks the latest trailing user bubble with a subtle `"Heard · staying quiet"` ack.
     func markLatestUserMessageStayedQuiet() {
         let apply = { [weak self] in
             guard let self else { return }
@@ -2542,392 +2352,10 @@ final class AppState: ObservableObject {
         if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
-    /// Reconciles a streaming assistant delta from canonical `text.delta` or `coordinator:token`
-    /// into a live `partial: true` bubble in `coordinatorMessages` so replies flow smoothly word-by-word.
-    private func appendStreamingCoordinatorDelta(
-        _ delta: String,
-        turnID: String?,
-        modality: String,
-        now: Date
-    ) {
-        guard !delta.isEmpty else { return }
-        let key = (turnID?.isEmpty == false) ? turnID! : (activeCoordinatorTurnID ?? "active-turn")
-        let accumulated = (streamingCoordinatorTextByTurnID[key] ?? "") + delta
-        streamingCoordinatorTextByTurnID[key] = accumulated
-        let cleaned = CoordinatorMessageDeduplicator.stripHiddenThinking(accumulated)
-        let visible = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !visible.isEmpty else { return }
-        turnEmittedAssistantOutput = true
-        let streamMsgID = "turn:\(key)"
-        recordCoordinatorMessage(
-            id: streamMsgID,
-            role: "assistant",
-            text: visible,
-            partial: true,
-            modality: modality,
-            timestamp: now,
-            turnID: key
-        )
-    }
-
-    /// Settles any live partial assistant bubble for `turnID` back to `partial: false` when a turn
-    /// cancels or fails mid-stream so no bubble stays stuck in streaming state.
-    private func settlePartialAssistantBubble(forTurnID turnID: String?) {
-        let key = (turnID?.isEmpty == false) ? turnID! : (activeCoordinatorTurnID ?? "active-turn")
-        streamingCoordinatorTextByTurnID.removeValue(forKey: key)
-        let apply = { [weak self] in
-            guard let self else { return }
-            for idx in self.coordinatorMessages.indices.reversed() {
-                let msg = self.coordinatorMessages[idx]
-                if !msg.isUser && msg.partial && (msg.turnID == key || msg.id == "turn:\(key)") {
-                    self.coordinatorMessages[idx].partial = false
-                    break
-                }
-            }
-        }
-        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
-    }
-
-    /// Cleanly transitions Coordinator activity back to `.idle` when a final reply lands or is cancelled.
-    func finishCoordinatorTurn() {
-        let apply = { [weak self] in
-            guard let self else { return }
-            self.coordinatorTurnTimeoutTask?.cancel()
-            self.coordinatorTurnTimeoutTask = nil
-            self.activeCoordinatorTurnID = nil
-            self.heardVoiceActive = false
-            self.liveVoicePartialText = ""
-            if self.coordinatorWorkingState != .idle {
-                self.coordinatorWorkingState = .idle
-            } else {
-                self.syncCoordinatorStateToOverlay()
-            }
-        }
-        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
-    }
-
-    /// Cancels the active daemon Coordinator turn via `POST /v1/coordinator/turns/:id/cancel`.
-    func cancelActiveCoordinatorTurn(reason: String = "user_stop") {
-        guard let turnID = activeCoordinatorTurnID, !turnID.isEmpty else { return }
-        if let hook = onCancelCoordinatorTurn {
-            hook(turnID, reason)
-            return
-        }
-        let encodedID = turnID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? turnID
-        let endpoint = coordinatorDecisionsBaseURL
-            .appendingPathComponent("v1/coordinator/turns/\(encodedID)/cancel")
-        var req = URLRequest(url: endpoint)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 1.5
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["reason": reason], options: [])
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.connectionProxyDictionary = [:]
-        let urlSession = URLSession(configuration: cfg)
-        let task = urlSession.dataTask(with: req) { _, _, _ in
-            urlSession.finishTasksAndInvalidate()
-        }
-        task.resume()
-    }
-
-    /// Hydrates any in-flight Coordinator turn from `GET /v1/coordinator/turns?status=active`
-    /// so reopening the popover or reconnecting never misses live work.
-    @MainActor
-    func refreshActiveCoordinatorTurns() async {
-        guard decisionsTransport == nil else { return }
-        var comps = URLComponents(
-            url: coordinatorDecisionsBaseURL.appendingPathComponent("v1/coordinator/turns"),
-            resolvingAgainstBaseURL: false
-        )
-        comps?.queryItems = [URLQueryItem(name: "status", value: "active")]
-        guard let url = comps?.url else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 1.2
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 1.2
-        cfg.timeoutIntervalForResource = 1.5
-        cfg.connectionProxyDictionary = [:]
-        let urlSession = URLSession(configuration: cfg)
-        defer { urlSession.finishTasksAndInvalidate() }
-        guard let (data, resp) = try? await urlSession.data(for: req),
-              let http = resp as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let active = (root["active_turns"] as? [[String: Any]]) ?? (root["turns"] as? [[String: Any]]) else {
-            return
-        }
-        if let first = active.first {
-            let turnID = first["turn_id"] as? String
-            let phase = (first["phase"] as? String)?.lowercased() ?? "thinking"
-            let label = (first["label"] as? String) ?? (phase == "working" ? "Working…" : "Thinking…")
-            let elapsedMs = (first["elapsed_ms"] as? Double) ?? Double((first["elapsed_ms"] as? Int) ?? 0)
-            let started = Date().addingTimeInterval(-max(0, elapsedMs / 1000.0))
-            if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-            if phase == "working" {
-                updateCoordinatorWorking(step: label, now: started)
-            } else {
-                beginCoordinatorThinking(label: label, prompt: nil, now: started)
-            }
-        }
-    }
-
-    /// Re-sends the last Coordinator prompt from the `"No follow-up received — Retry"` fallback pill.
-    func retryLastCoordinatorTurn() {
-        let prompt: String = {
-            if case .timedOut(let saved) = coordinatorWorkingState, !saved.isEmpty {
-                return saved
-            }
-            return lastCoordinatorPrompt
-        }()
-        finishCoordinatorTurn()
-        guard !prompt.isEmpty else { return }
-        ask(prompt)
-    }
-
-    private func armCoordinatorTurnTimeout() {
-        coordinatorTurnTimeoutTask?.cancel()
-        let timeoutSec = max(0.05, coordinatorTurnTimeoutSeconds)
-        coordinatorTurnTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(Int((timeoutSec * 1000).rounded())))
-            guard !Task.isCancelled, let self, self.coordinatorWorkingState.isActive else { return }
-            self.coordinatorWorkingState = .timedOut(lastPrompt: self.lastCoordinatorPrompt)
-        }
-    }
-
-    /// Handles incoming Coordinator & Actor activity WebSocket events — including the canonical 11-event
-    /// `coordinator:event` stream (`turn.started` .. `turn.failed` + `memory.compacted`), `coordinator:status`,
-    /// compat `coordinator:thinking`/`step`/`token`/`reply`/`done`, `actor:update`, and `desk:event` —
-    /// with deterministic state transitions, monotonic `seq` dedup, and six-surface alignment.
+    /// Handles incoming peer & room activity WebSocket events (`state`, `actors:updated`, `actor:update`, `desk:event`).
     func handleCoordinatorActivityEvent(type: String, payload: [String: Any], now: Date = Date()) {
         let lower = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch lower {
-        case "coordinator:event":
-            let ev = (payload["event"] as? [String: Any]) ?? payload
-            let seq = (ev["seq"] as? UInt64) ?? UInt64((ev["seq"] as? Int) ?? 0)
-            if seq > 0 && seq <= lastCoordinatorEventSeq {
-                return
-            }
-            if seq > lastCoordinatorEventSeq {
-                lastCoordinatorEventSeq = seq
-            }
-            let kind = ((ev["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let turnID = (ev["turn_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let evPayload = (ev["payload"] as? [String: Any]) ?? [:]
-            if let modality = evPayload["modality"] as? String, modality.lowercased() == "voice" {
-                heardVoiceActive = true
-            }
-            if let speakerName = (evPayload["speaker_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !speakerName.isEmpty {
-                activeSpeakerName = speakerName
-                if let verified = evPayload["speaker_verified"] as? Bool {
-                    activeSpeakerVerified = verified
-                }
-            } else if let verified = evPayload["speaker_verified"] as? Bool {
-                activeSpeakerVerified = verified
-            }
-
-            switch kind {
-            case "turn.started":
-                if let turnID, !turnID.isEmpty {
-                    activeCoordinatorTurnID = turnID
-                    streamingCoordinatorTextByTurnID[turnID] = ""
-                }
-                let label = (evPayload["label"] as? String) ?? "Thinking…"
-                let prompt = evPayload["prompt"] as? String
-                beginCoordinatorThinking(label: label, prompt: prompt, now: now)
-
-            case "step.started":
-                if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-                let stepKind = (evPayload["step_kind"] as? String)?.lowercased() ?? "reason"
-                let label = (evPayload["label"] as? String) ?? (stepKind == "tool_batch" ? "Working…" : "Thinking…")
-                if stepKind == "tool_batch" {
-                    updateCoordinatorWorking(step: label, now: now)
-                } else {
-                    beginCoordinatorThinking(label: label, prompt: nil, now: now)
-                }
-
-            case "step.progress":
-                if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-                let label = (evPayload["label"] as? String) ?? (evPayload["message"] as? String) ?? "Working…"
-                updateCoordinatorWorking(step: label, now: now)
-
-            case "tool.call":
-                if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-                let toolName = (evPayload["tool_name"] as? String) ?? "tool"
-                let label = (evPayload["label"] as? String) ?? "Running \(toolName)…"
-                updateCoordinatorWorking(step: label, now: now)
-
-            case "tool.approval_required":
-                if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-                let label = (evPayload["label"] as? String) ?? "Waiting for your approval…"
-                updateCoordinatorWorking(step: label, now: now)
-
-            case "tool.result":
-                if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-                let label = (evPayload["label"] as? String) ?? "Reviewing result…"
-                updateCoordinatorWorking(step: label, now: now)
-
-            case "text.delta":
-                if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-                let label = (evPayload["label"] as? String) ?? "Drafting reply…"
-                updateCoordinatorWorking(step: label, now: now)
-                let channel = (evPayload["channel"] as? String)?.lowercased()
-                if channel != "thinking" && channel != "reasoning",
-                   let delta = (evPayload["delta"] as? String)
-                    ?? (evPayload["text"] as? String)
-                    ?? (evPayload["token"] as? String),
-                   !delta.isEmpty {
-                    let modality = (evPayload["modality"] as? String)
-                        ?? (ev["modality"] as? String)
-                        ?? "typed"
-                    appendStreamingCoordinatorDelta(delta, turnID: turnID, modality: modality, now: now)
-                }
-
-            case "turn.escalated":
-                if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-                let label = (evPayload["label"] as? String) ?? "Thinking deeper…"
-                updateCoordinatorWorking(step: label, now: now)
-
-            case "turn.completed":
-                let streamKey = (turnID?.isEmpty == false) ? turnID! : (activeCoordinatorTurnID ?? "active-turn")
-                let streamedFallback = streamingCoordinatorTextByTurnID.removeValue(forKey: streamKey)
-                    .map { CoordinatorMessageDeduplicator.stripHiddenThinking($0) }
-                let explicitQuiet = ((evPayload["action"] as? String)?.lowercased() == "stay_quiet")
-                    || ((evPayload["reason"] as? String)?.lowercased() == "stay_quiet")
-                    || ((evPayload["stayed_quiet"] as? Bool) == true)
-                    || ((evPayload["silent_ack"] as? Bool) == true)
-                let rawReply = (evPayload["reply"] as? String) ?? (evPayload["text"] as? String) ?? streamedFallback
-                let trimmed = rawReply?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !trimmed.isEmpty {
-                    let msgID = (evPayload["event_id"] as? String) ?? turnID
-                    let modality = (evPayload["modality"] as? String)
-                        ?? (ev["modality"] as? String)
-                        ?? "typed"
-                    turnEmittedAssistantOutput = true
-                    recordCoordinatorMessage(
-                        id: msgID,
-                        role: "assistant",
-                        text: trimmed,
-                        partial: false,
-                        modality: modality,
-                        timestamp: now,
-                        turnID: turnID ?? activeCoordinatorTurnID
-                    )
-                    triggerCoordinatorReplySound(for: trimmed, now: now)
-                } else if explicitQuiet || !turnEmittedAssistantOutput {
-                    markLatestUserMessageStayedQuiet()
-                }
-                finishCoordinatorTurn()
-
-            case "turn.stayed_quiet", "silent_ack", "turn.silent_ack", "stay_quiet":
-                markLatestUserMessageStayedQuiet()
-                finishCoordinatorTurn()
-
-            case "turn.cancelled":
-                settlePartialAssistantBubble(forTurnID: turnID)
-                finishCoordinatorTurn()
-
-            case "turn.failed":
-                settlePartialAssistantBubble(forTurnID: turnID)
-                finishCoordinatorTurn()
-                triggerSoundCue(.agentError)
-
-            case "memory.compacted":
-                break
-
-            default:
-                break
-            }
-
-        case "coordinator:status":
-            let phase = ((payload["phase"] as? String) ?? "").lowercased()
-            let turnID = (payload["turn_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = (payload["label"] as? String) ?? (phase == "working" ? "Working…" : "Thinking…")
-            switch phase {
-            case "thinking":
-                if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-                beginCoordinatorThinking(label: label, prompt: nil, now: now)
-            case "working":
-                if let turnID, !turnID.isEmpty { activeCoordinatorTurnID = turnID }
-                updateCoordinatorWorking(step: label, now: now)
-            case "done", "error":
-                finishCoordinatorTurn()
-            default:
-                break
-            }
-
-        case "coordinator:thinking":
-            if let turnID = (payload["turn_id"] as? String), !turnID.isEmpty {
-                activeCoordinatorTurnID = turnID
-            }
-            let label = (payload["label"] as? String)
-                ?? (payload["step"] as? String)
-                ?? (payload["status"] as? String)
-                ?? "Thinking…"
-            beginCoordinatorThinking(label: label, prompt: nil, now: now)
-
-        case "coordinator:step":
-            if let turnID = (payload["turn_id"] as? String), !turnID.isEmpty {
-                activeCoordinatorTurnID = turnID
-            }
-            let step = (payload["step"] as? String)
-                ?? (payload["label"] as? String)
-                ?? (payload["tool"] as? String).map { "Running \($0)…" }
-                ?? "Working…"
-            updateCoordinatorWorking(step: step, now: now)
-
-        case "coordinator:token":
-            let step = (payload["step"] as? String) ?? "Drafting reply…"
-            updateCoordinatorWorking(step: step, now: now)
-            if let delta = (payload["delta"] as? String)
-                ?? (payload["text"] as? String)
-                ?? (payload["token"] as? String),
-               !delta.isEmpty {
-                let turnID = payload["turn_id"] as? String
-                let modality = (payload["modality"] as? String) ?? "typed"
-                appendStreamingCoordinatorDelta(delta, turnID: turnID, modality: modality, now: now)
-            }
-
-        case "coordinator:silent_ack", "coordinator:stay_quiet", "stay_quiet":
-            markLatestUserMessageStayedQuiet()
-            finishCoordinatorTurn()
-
-        case "coordinator:reply", "coordinator:done":
-            let explicitQuiet = ((payload["action"] as? String)?.lowercased() == "stay_quiet")
-                || ((payload["reason"] as? String)?.lowercased() == "stay_quiet")
-                || ((payload["stayed_quiet"] as? Bool) == true)
-                || ((payload["silent_ack"] as? Bool) == true)
-            let wasWorking = coordinatorWorkingState.isActive
-            if let text = (payload["text"] as? String) ?? (payload["reply"] as? String) {
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    let msgID = (payload["id"] as? String) ?? (payload["event_id"] as? String)
-                    let modality = (payload["modality"] as? String) ?? "typed"
-                    let turnID = payload["turn_id"] as? String
-                    turnEmittedAssistantOutput = true
-                    recordCoordinatorMessage(
-                        id: msgID,
-                        role: "assistant",
-                        text: trimmed,
-                        partial: false,
-                        modality: modality,
-                        timestamp: now,
-                        turnID: turnID ?? activeCoordinatorTurnID
-                    )
-                    triggerCoordinatorReplySound(for: trimmed, now: now)
-                } else if explicitQuiet || (lower == "coordinator:done" && wasWorking && !turnEmittedAssistantOutput) {
-                    markLatestUserMessageStayedQuiet()
-                }
-            } else if explicitQuiet || (lower == "coordinator:done" && wasWorking && !turnEmittedAssistantOutput) {
-                markLatestUserMessageStayedQuiet()
-            }
-            if let turnID = payload["turn_id"] as? String {
-                streamingCoordinatorTextByTurnID.removeValue(forKey: turnID)
-            }
-            finishCoordinatorTurn()
-
         case "state":
             let stateObj = (payload["state"] as? [String: Any]) ?? payload
             if let actorRows = stateObj["actors"] as? [[String: Any]] {
@@ -2948,41 +2376,31 @@ final class AppState: ObservableObject {
             let actorDict = (payload["actor"] as? [String: Any]) ?? payload
             let actorID = (actorDict["id"] as? String) ?? (actorDict["actor_id"] as? String) ?? ""
             let workingOn = (actorDict["working_on"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            // Strictly isolate Coordinator's working pill from Antigravity/worker subagents.
-            // Never fall back to `coordinatorActor?.id` (which may pick an arbitrary named teammate).
-            let isCoord = Self.isExplicitCoordinatorActorID(actorID, role: actorDict["role"] as? String)
-            if isCoord {
-                if !workingOn.isEmpty {
-                    updateCoordinatorWorking(step: workingOn, now: now)
-                } else if case .working = coordinatorWorkingState {
-                    finishCoordinatorTurn()
+            guard !actorID.isEmpty else { return }
+            let prev = previousActiveActorWork[actorID] ?? ""
+            if !workingOn.isEmpty {
+                previousActiveActorWork[actorID] = workingOn
+            } else if !prev.isEmpty {
+                previousActiveActorWork.removeValue(forKey: actorID)
+                triggerSoundCue(.agentFinished, forActorID: actorID)
+            }
+            if let idx = actors.firstIndex(where: { $0.id == actorID }) {
+                var updated = actors[idx]
+                if actorDict["working_on"] != nil {
+                    updated.working_on = workingOn.isEmpty ? nil : workingOn
                 }
-            } else if !actorID.isEmpty {
-                let prev = previousActiveActorWork[actorID] ?? ""
-                if !workingOn.isEmpty {
-                    previousActiveActorWork[actorID] = workingOn
-                } else if !prev.isEmpty {
-                    previousActiveActorWork.removeValue(forKey: actorID)
-                    triggerSoundCue(.agentFinished, forActorID: actorID)
+                if let sp = actorDict["speaking"] as? Bool {
+                    updated.speaking = sp
                 }
-                if let idx = actors.firstIndex(where: { $0.id == actorID }) {
-                    var updated = actors[idx]
-                    if actorDict["working_on"] != nil {
-                        updated.working_on = workingOn.isEmpty ? nil : workingOn
-                    }
-                    if let sp = actorDict["speaking"] as? Bool {
-                        updated.speaking = sp
-                    }
-                    if let oc = actorDict["on_call"] as? Bool {
-                        updated.on_call = oc
-                    }
-                    if updated != actors[idx] {
-                        actors[idx] = updated
-                    }
-                } else if decisionsTransport == nil {
-                    Task { @MainActor [weak self] in
-                        await self?.refreshActors()
-                    }
+                if let oc = actorDict["on_call"] as? Bool {
+                    updated.on_call = oc
+                }
+                if updated != actors[idx] {
+                    actors[idx] = updated
+                }
+            } else if decisionsTransport == nil {
+                Task { @MainActor [weak self] in
+                    await self?.refreshActors()
                 }
             }
 
@@ -3023,14 +2441,9 @@ final class AppState: ObservableObject {
                 speakerName: speakerName,
                 speakerVerified: speakerVerified
             )
-            if !mine {
+            if !mine && !partial {
                 turnEmittedAssistantOutput = true
-                if partial {
-                    updateCoordinatorWorking(step: "Drafting reply…", now: now)
-                } else {
-                    finishCoordinatorTurn()
-                    triggerCoordinatorReplySound(for: text, now: now)
-                }
+                triggerCoordinatorReplySound(for: text, now: now)
             }
 
         default:
@@ -3038,27 +2451,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// True ONLY for explicit Coordinator actor identities — never teammates or Antigravity subagents.
-    static func isExplicitCoordinatorActorID(_ actorID: String, role: String? = nil) -> Bool {
-        if let role, role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "coordinator" {
-            return true
-        }
-        let lowerID = actorID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lowerID == "coordinator"
-            || lowerID == "coordinator:local"
-            || lowerID.hasPrefix("coordinator:")
-            || lowerID.hasPrefix("coordinator-")
-    }
-
     private func observeActorWorkTransitions(_ nextActors: [ActorSeen]) {
         var nextWork: [String: String] = [:]
         for actor in nextActors {
-            // Never let polled teammate/subagent `working_on` strings overwrite `coordinatorWorkingState`.
-            // Coordinator's working pill strictly tracks `coordinator:local`, `coordinator:event`,
-            // `coordinator:thinking`, and `coordinator:step`.
-            if Self.isExplicitCoordinatorActorID(actor.id) {
-                continue
-            }
             let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !work.isEmpty {
                 nextWork[actor.id] = work
@@ -3075,9 +2470,6 @@ final class AppState: ObservableObject {
         guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return }
         comps.scheme = (comps.scheme == "https") ? "wss" : "ws"
         comps.path = "/ws"
-        comps.queryItems = lastCoordinatorEventSeq > 0
-            ? [URLQueryItem(name: "after_seq", value: String(lastCoordinatorEventSeq))]
-            : nil
         comps.fragment = nil
         guard let wsURL = comps.url else { return }
 
@@ -3270,7 +2662,7 @@ final class AppState: ObservableObject {
         }()
         let resolvedSpeakerId = isUser ? (speakerId ?? (modality == "voice" ? activeSpeakerId : nil)) : nil
         let resolvedSpeakerVerified = isUser && (speakerVerified || (modality == "voice" && cleanedSpeakerName != nil && activeSpeakerVerified))
-        let sender = isUser ? (cleanedSpeakerName ?? "You") : coordinatorDisplayName
+        let sender = isUser ? (cleanedSpeakerName ?? "You") : "Peer"
         let item = CoordinatorChatMessage(
             id: resolvedID,
             isUser: isUser,
@@ -3469,15 +2861,6 @@ final class AppState: ObservableObject {
                 claimedIndices.insert(matchedIdx)
             }
         }
-        // If reopening recovered a finalized assistant reply after the latest user turn,
-        // clear any stale `.timedOut` ("No follow-up received") or expired active pill.
-        if let last = coordinatorMessages.last, !last.isUser, !last.partial {
-            if case .timedOut = coordinatorWorkingState {
-                finishCoordinatorTurn()
-            } else if let startedAt = coordinatorWorkingState.startedAt, last.timestamp >= startedAt {
-                finishCoordinatorTurn()
-            }
-        }
     }
 
     private func postDeskEventToDaemon(
@@ -3496,16 +2879,15 @@ final class AppState: ObservableObject {
         let endpoint = ScreenLayerHostController.daemonURL().appendingPathComponent("v1/desk/events")
         let isUser = role == "user"
         let resolvedID = eventID ?? "desk:app:\(role):\(Int(Date().timeIntervalSince1970 * 1000))"
-        let shouldDispatch = dispatchCoordinator && isUser && !partial
         var payload: [String: Any] = [
             "id": resolvedID,
             "role": role,
-            "actor_name": isUser ? (speakerName ?? "You") : coordinatorDisplayName,
+            "actor_name": isUser ? (speakerName ?? "You") : "Peer",
             "mine": isUser,
             "modality": modality,
             "text": trimmed,
             "partial": partial,
-            "dispatch_coordinator": shouldDispatch,
+            "dispatch_coordinator": false,
         ]
         if isUser {
             if let speakerId, !speakerId.isEmpty { payload["speaker_id"] = speakerId }
@@ -3535,10 +2917,7 @@ final class AppState: ObservableObject {
                     defer { urlSession.finishTasksAndInvalidate() }
                     (data, resp) = try await urlSession.data(for: req)
                 }
-                guard let http = resp as? HTTPURLResponse else {
-                    if shouldDispatch {
-                        self.handleDeskDispatchFailure("Coordinator daemon returned an invalid response.", prompt: trimmed)
-                    }
+                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                     return
                 }
                 let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -3547,27 +2926,9 @@ final class AppState: ObservableObject {
                 if let serverID, !serverID.isEmpty {
                     self.reconcilePersistedEventID(localID: resolvedID, serverID: serverID)
                 }
-                guard (200..<300).contains(http.statusCode) else {
-                    if shouldDispatch {
-                        let msg = (root?["error"] as? String) ?? "Coordinator dispatch failed (HTTP \(http.statusCode))."
-                        self.handleDeskDispatchFailure(msg, prompt: trimmed)
-                    }
-                    return
-                }
-                if shouldDispatch {
-                    if (root?["ok"] as? Bool) == false {
-                        let msg = (root?["error"] as? String) ?? "Coordinator rejected the message."
-                        self.handleDeskDispatchFailure(msg, prompt: trimmed)
-                    } else if (root?["coordinator_dispatched"] as? Bool) == false {
-                        self.handleDeskDispatchFailure("Coordinator is not ready to handle typed messages right now.", prompt: trimmed)
-                    } else {
-                        self.coordinatorDispatchError = nil
-                    }
-                }
+                self.peerDispatchError = nil
             } catch {
-                if shouldDispatch {
-                    self.handleDeskDispatchFailure("Couldn't reach the local xdive daemon (\(error.localizedDescription)).", prompt: trimmed)
-                }
+                // Non-fatal transcript mirror error; peer steering uses actor_steer directly.
             }
         }
     }
@@ -3575,37 +2936,26 @@ final class AppState: ObservableObject {
     @MainActor
     private func handleDeskDispatchFailure(_ message: String, prompt: String) {
         NSLog("xdive: desk event dispatch failed: %@", message)
-        coordinatorDispatchError = message
-        if coordinatorWorkingState.isActive && lastCoordinatorPrompt == prompt {
-            coordinatorTurnTimeoutTask?.cancel()
-            coordinatorTurnTimeoutTask = nil
-            coordinatorWorkingState = .timedOut(lastPrompt: prompt)
-        }
+        peerDispatchError = message
     }
 
-    /// Sync live Coordinator model/voice/mute/rate settings directly to `POST /api/coordinator`
-    /// so Settings changes take effect immediately in pure-Rust `xdive-daemon` (B-66 / B-67).
-    func syncCoordinatorSettings(
-        provider: String? = nil,
-        model: String? = nil,
-        baseURL: String? = nil,
-        ttsEnabled: Bool? = nil,
+    /// Syncs pure voice I/O settings to `POST /api/voice/settings` (`tts_voice`, `speech_rate`, `speak_replies`, `muted`).
+    /// Zero `base_url`, zero `model`, zero `/api/coordinator`.
+    func syncVoiceSettings(
+        speakReplies: Bool? = nil,
         ttsVoice: String? = nil,
-        ttsRate: Double? = nil,
-        voiceEngineId: String? = nil
+        speechRate: Double? = nil,
+        muted: Bool? = nil
     ) {
         var payload: [String: Any] = [:]
-        if let provider, !provider.isEmpty { payload["provider"] = provider }
-        if let model, !model.isEmpty { payload["model"] = model }
-        if let baseURL, !baseURL.isEmpty { payload["base_url"] = baseURL }
-        if let ttsEnabled { payload["tts_enabled"] = ttsEnabled }
+        if let speakReplies { payload["speak_replies"] = speakReplies }
         if let ttsVoice, !ttsVoice.isEmpty { payload["tts_voice"] = ttsVoice }
-        if let ttsRate { payload["tts_rate"] = ttsRate }
-        if let voiceEngineId, !voiceEngineId.isEmpty { payload["voice_engine_id"] = voiceEngineId }
+        if let speechRate { payload["speech_rate"] = speechRate }
+        if let muted { payload["muted"] = muted }
         guard !payload.isEmpty,
               let body = try? JSONSerialization.data(withJSONObject: payload, options: [])
         else { return }
-        let endpoint = ScreenLayerHostController.daemonURL().appendingPathComponent("api/coordinator")
+        let endpoint = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/voice/settings")
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.timeoutInterval = 2.0
@@ -3614,18 +2964,45 @@ final class AppState: ObservableObject {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.connectionProxyDictionary = [:]
         let urlSession = URLSession(configuration: cfg)
-        let task = urlSession.dataTask(with: req) { [weak self] data, _, _ in
+        let task = urlSession.dataTask(with: req) { _, _, _ in
             urlSession.finishTasksAndInvalidate()
-            guard let data,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return }
-            DispatchQueue.main.async {
-                if let name = obj["name"] as? String, !name.isEmpty { self?.daemonCoordinatorName = name }
-                if let prov = obj["provider"] as? String, !prov.isEmpty { self?.daemonCoordinatorProvider = prov }
-                if let mod = obj["model"] as? String, !mod.isEmpty { self?.daemonCoordinatorModel = mod }
-            }
         }
         task.resume()
+    }
+
+    /// Reads pure voice I/O settings from `GET /api/voice/settings`.
+    @MainActor
+    func refreshVoiceSettings() async {
+        let endpoint = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/voice/settings")
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 1.5
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.5
+        cfg.timeoutIntervalForResource = 2.0
+        cfg.connectionProxyDictionary = [:]
+        let urlSession = URLSession(configuration: cfg)
+        defer { urlSession.finishTasksAndInvalidate() }
+        guard let (data, resp) = try? await urlSession.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        if let speak = obj["speak_replies"] as? Bool, voiceOn != speak {
+            voiceOn = speak
+        }
+        if let voice = obj["tts_voice"] as? String, !voice.isEmpty, voiceName != voice {
+            voiceName = voice
+        }
+        if let rate = obj["speech_rate"] as? Double {
+            let clampedUI = min(1.0, max(0.0, (rate - 0.75) / 0.60))
+            voiceRate = clampedUI
+        }
+        if let muted = obj["muted"] as? Bool, voiceMuted != muted {
+            voiceMuted = muted
+        }
     }
 
     // MARK: - First-run dry run
@@ -3828,8 +3205,8 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
-        cancelActiveCoordinatorTurn(reason: "user_stop")
-        finishCoordinatorTurn()
+        heardVoiceActive = false
+        liveVoicePartialText = ""
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }
@@ -4069,7 +3446,6 @@ final class AppState: ObservableObject {
         }
         session.resumeInput()
         session.endAudio()
-        beginCoordinatorThinking(label: "Thinking…", prompt: nil)
         triggerSoundCue(.voiceSent)
         if overlay.model.state == .listening {
             overlay.model.set(state: .thinking)
@@ -4355,7 +3731,6 @@ final class AppState: ObservableObject {
     func stopListening() {
         guard listening, !live else { return }
         closeMicrophone()
-        beginCoordinatorThinking(label: "Thinking…", prompt: nil)
         triggerSoundCue(.voiceSent)
         if let session, status == .connected {
             session.endAudio()
@@ -4601,6 +3976,21 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Sends an inline text steering message to `targetIDs` (empty = broadcast to all live peers) via `actor_steer`.
+    func steerPeers(targetIDs: [String], text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let socketPath = controlSocketPath
+        let payload: [String: Any] = [
+            "op": "actor_steer",
+            "targeted_actor_ids": targetIDs,
+            "text": trimmed,
+            "modality": "text",
+        ]
+        let reply = try? await controlSocketSend(socketPath, payload, 5.0)
+        return (reply?["ok"] as? Bool) ?? false
+    }
+
     /// Sends an inline text steering message to `actor` via `actor_steer` (non-blocking).
     func steerActor(_ actor: ActorSeen, text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4736,30 +4126,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    private static var coordinatorInstructionsFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/coordinator-instructions.md")
-    }
-
-    static func loadCoordinatorInstructions() -> String {
-        (try? String(contentsOf: coordinatorInstructionsFileURL, encoding: .utf8)) ?? ""
-    }
-
-    /// Persists free-form Coordinator instructions markdown (`~/.xdive/coordinator-instructions.md`)
-    /// which `xdive-daemon` loads live on every voice/chat turn.
-    func saveCoordinatorInstructions(_ raw: String) {
-        coordinatorInstructions = raw
-        let url = Self.coordinatorInstructionsFileURL
-        let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            try? fm.removeItem(at: url)
-        } else {
-            try? raw.write(to: url, atomically: true, encoding: .utf8)
-        }
-    }
-
-    /// Renames a teammate/actor seat (1 to 40 characters), syncing to the brain (`seats.set`)
+    /// Renames a peer seat (1 to 40 characters), syncing to the brain (`seats.set`)
     /// and updating local `actors` immediately so the popover chip reflects the new name.
     @discardableResult
     func renameActor(_ actor: ActorSeen, to rawName: String) -> Bool {
@@ -4786,11 +4153,9 @@ final class AppState: ObservableObject {
         _ event: VoiceGateRejectedEvent = VoiceGateRejectedEvent(),
         clearAfter: Duration = .milliseconds(2000)
     ) {
-        // Silently filter background voice without cluttering the popover waveform,
-        // while surfacing a calm one-line hint inside Coordinator Desk if open.
+        // Silently filter background voice without cluttering the popover waveform.
         voiceGateNoticeTask?.cancel()
         voiceGateNotice = nil
-        onDeskStatusNotice?("Voice filtered (speaker profile mismatch)")
     }
 
     /// Invokes V80-3 AI-conjured live moment tour (`moment_tour_brief` → `moment_tour_publish` with `start_now: true`),

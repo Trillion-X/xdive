@@ -484,15 +484,50 @@ fn tool_error_result(msg: &str) -> Value {
     })
 }
 
-/// Single DATA authority for all 34 MCP tool schemas (`read-data/daemon-tools.json`),
-/// shared verbatim with `coordinate-tools-and-turns::ToolCatalog`. Zero schema duplication.
+const EMBEDDED_DAEMON_TOOLS_JSON: &str = include_str!("../read-data/daemon-tools.json");
+
+#[derive(serde::Deserialize)]
+struct DaemonToolsManifest {
+    #[serde(default)]
+    tools: Vec<DaemonToolEntry>,
+}
+
+#[derive(serde::Deserialize)]
+struct DaemonToolEntry {
+    id: String,
+    #[serde(default)]
+    mcp_exposed: bool,
+    #[serde(default)]
+    description: String,
+    #[serde(rename = "inputSchema", alias = "input_schema", default = "default_tool_schema")]
+    input_schema: Value,
+}
+
+fn default_tool_schema() -> Value {
+    json!({ "type": "object", "properties": {} })
+}
+
+/// Single DATA authority for all 34 MCP tool schemas (`read-data/daemon-tools.json`).
+/// Loaded directly via `include_str!` with zero dependency on any embedded LLM harness.
 pub fn tool_definitions() -> Vec<Value> {
-    let cfg = coordinate_tools_and_turns::HarnessConfig::default();
-    let catalog = coordinate_tools_and_turns::ToolCatalog::from_embedded_defaults(
-        cfg.bm25,
-        cfg.tier0_tool_ids,
-    );
-    catalog.mcp_tool_definitions()
+    let manifest: DaemonToolsManifest =
+        serde_json::from_str(EMBEDDED_DAEMON_TOOLS_JSON).expect("valid embedded daemon-tools.json");
+    let mut entries: Vec<DaemonToolEntry> = manifest
+        .tools
+        .into_iter()
+        .filter(|t| t.mcp_exposed)
+        .collect();
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    entries
+        .into_iter()
+        .map(|t| {
+            json!({
+                "name": t.id,
+                "description": t.description,
+                "inputSchema": t.input_schema,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -308,7 +308,7 @@ public struct ScreenLookPreset: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// Concrete payload consumed directly by `overlay-look-tokens.js` (`window.xdiveLayerBridge?.setTheme(...)`
-    /// and `window.xdiveDeskBridge?.setTheme(...)`) so every embedded WKWebView switches in lockstep.
+    /// so every embedded WKWebView switches in lockstep.
     public func webThemePayload(isDark: Bool) -> [String: Any] {
         let swatch = swatch(isDark: isDark)
         let vars = isDark ? webDark : webLight
@@ -510,7 +510,7 @@ public enum Theme {
         return resolved
     }
 
-    /// Concrete CSS variable & look-ref payload for embedded WKWebViews (`screen-layer-host`, `coordinator-desk`).
+    /// Concrete CSS variable & look-ref payload for embedded WKWebViews (`screen-layer-host`).
     public static func webThemePayload(for id: String? = nil, isDark: Bool) -> [String: Any] {
         let preset = id.flatMap { bootstrap.catalog.preset(id: $0) } ?? activePreset
         return preset.webThemePayload(isDark: isDark)

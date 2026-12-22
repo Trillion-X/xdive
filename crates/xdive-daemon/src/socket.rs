@@ -645,17 +645,7 @@ pub fn dispatch_op(
                 .unwrap_or_else(|| json!({ "ok": false, "error": "wake_active_spawns failed" })))
         }
         "harnesses_list" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::byo::dispatch_byo_op("byo_list_harnesses", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "harnesses_list failed" }));
-            let mut out = resp.get("result").and_then(|v| v.as_object()).cloned().unwrap_or_default();
-            out.insert("ok".to_string(), Value::Bool(true));
-            Ok(Value::Object(out))
-        }
-        "byo_list_providers" => {
-            let val = Value::Object(req.clone());
-            Ok(crate::byo::dispatch_byo_op("byo_list_providers", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "byo_list_providers failed" })))
+            Ok(state.harnesses_catalog_payload())
         }
         "capabilities_discover"
         | "moment_tour_brief"
@@ -691,30 +681,6 @@ pub fn dispatch_op(
             .sound_gestures()
             .handle_op(op, req)
             .map_err(DaemonError::BadRequest),
-        "coordinator_instructions_get" => crate::instructions::op_get(&state.data_dir_resolved()),
-        "coordinator_instructions_set" => crate::instructions::op_set(&state.data_dir_resolved(), req),
-        "coordinator_instructions_patch" => crate::instructions::op_patch(&state.data_dir_resolved(), req),
-        "routine_save_from_steps"
-        | "routine_list"
-        | "routine_get"
-        | "routine_delete"
-        | "routine_prepare_replay"
-        | "routine_export"
-        | "routine_match" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::routines::dispatch_routines_op(op, &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("routine op failed")
-                        .to_string(),
-                ))
-            }
-        }
         "profile_validate" | "profile_tts_config" | "profile_update_calibration" | "profile_set_gesture" | "profile_list_setups" => {
             let mut enriched = req.clone();
             if op == "profile_update_calibration" && !enriched.contains_key("kind") {
@@ -760,21 +726,6 @@ pub fn dispatch_op(
                 state.profile_stateful_op("create", req, kind)
             }
         }
-        "proactive_redact" | "proactive_should_propose" | "proactive_build_prompt" | "proactive_propose_next_step" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::proactive::dispatch_proactive_op(op, &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("proactive op failed")
-                        .to_string(),
-                ))
-            }
-        }
         "profiles_list" => Ok(state.profiles_list_stateful()),
         "profile_select" => state.profile_stateful_op("select", req, kind),
         "profile_get" => state.profile_stateful_op("get", req, kind),
@@ -791,36 +742,12 @@ pub fn dispatch_op(
             .voice_runtime()
             .speaker_gate()
             .enroll_voice_sample(state, req),
-        "observe" => {
-            let res = state.computer_rpc().op_observe(req);
-            if let Ok(ref val) = res {
-                let sid = val
-                    .get("session_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("socket");
-                state
-                    .coordinator_runtime()
-                    .record_screen_observation_fact(sid, "observe", req, val);
-            }
-            res
-        }
+        "observe" => state.computer_rpc().op_observe(req),
         "find" => state.computer_rpc().op_find(state, req),
         "check" => state.computer_rpc().op_check(state, req),
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
         "act" => state.computer_rpc().op_act(state, req),
-        "elements" => {
-            let res = state.computer_rpc().op_elements(req);
-            if let Ok(ref val) = res {
-                let sid = val
-                    .get("session_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("socket");
-                state
-                    .coordinator_runtime()
-                    .record_screen_observation_fact(sid, "elements", req, val);
-            }
-            res
-        }
+        "elements" => state.computer_rpc().op_elements(req),
         "tasks" => state.computer_rpc().op_tasks(),
         "task_status" => state.computer_rpc().op_task_status(req),
         "run_task" => state.computer_rpc().op_run_task(req),
@@ -909,21 +836,6 @@ pub fn dispatch_op(
                 ))
             }
         }
-        "wake_seeds_terms" | "wake_seeds_block" | "wake_read_seeds_direct" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::wake_seeds::dispatch_wake_seeds_op(op, &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("wake seeds op failed")
-                        .to_string(),
-                ))
-            }
-        }
         "hub_next_task_id_block" | "hub_classify_control_op" | "hub_plan_busy_dispatch" => {
             let val = Value::Object(req.clone());
             let resp = crate::hub_control::dispatch_hub_control_op(op, &val)
@@ -973,7 +885,7 @@ pub fn dispatch_op(
                         "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
                     }));
                 }
-                if let Some(heard) = state.voice_runtime().pop_heard_line(actor) {
+                if let Some(heard) = state.pop_heard_line_for_actor(actor, client) {
                     return Ok(json!({
                         "heard": true,
                         "text": heard.text,

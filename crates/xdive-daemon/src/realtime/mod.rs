@@ -32,7 +32,7 @@ pub use ws_client::{
 mod tests {
     use super::*;
     use crate::ws::ws_accept_key;
-    use coordinate_tools_and_turns::TurnCancelToken;
+    use crate::voice::clause_fsm::TurnCancelToken;
     use serde_json::{json, Value};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};

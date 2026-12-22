@@ -2,6 +2,7 @@
 //! (`src/xdive/cli_platform.py`).
 
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy)]
 pub struct PlatformSpec {
@@ -136,9 +137,74 @@ pub fn dispatch_platform_op(op: &str, req: &Value) -> Option<Value> {
     }
 }
 
+/// Resolve workspace directory from (1) `XDIVE_WORKSPACE_DIR`, (2) optional `workspace_dir`
+/// in config (expanding leading `~/`), (3) process cwd ONLY if it is not filesystem root `/`
+/// (macOS LaunchServices launches `.app` bundles with cwd = `/`).
+pub fn resolve_workspace_dir(
+    env_workspace: Option<PathBuf>,
+    config_workspace: Option<&str>,
+    cwd: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(p) = env_workspace {
+        if p != Path::new("/") && !p.as_os_str().is_empty() {
+            return Some(p);
+        }
+    }
+    if let Some(raw) = config_workspace.map(str::trim).filter(|s| !s.is_empty()) {
+        let expanded = if let Some(rest) = raw.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|h| h.join(rest))
+                .unwrap_or_else(|| PathBuf::from(raw))
+        } else {
+            PathBuf::from(raw)
+        };
+        if expanded != Path::new("/") && expanded.is_dir() {
+            return Some(expanded);
+        }
+    }
+    if let Some(p) = cwd {
+        if p != Path::new("/") && !p.as_os_str().is_empty() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn resolve_workspace_dir_rejects_root_and_prefers_env_then_config() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive-ws-resolve-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        assert_eq!(
+            resolve_workspace_dir(None, None, Some(PathBuf::from("/"))),
+            None
+        );
+        assert_eq!(
+            resolve_workspace_dir(None, tmp.to_str(), Some(PathBuf::from("/"))),
+            Some(tmp.clone())
+        );
+        let env_dir = tmp.join("env-ws");
+        fs::create_dir_all(&env_dir).unwrap();
+        assert_eq!(
+            resolve_workspace_dir(Some(env_dir.clone()), tmp.to_str(), Some(PathBuf::from("/"))),
+            Some(env_dir)
+        );
+        assert_eq!(
+            resolve_workspace_dir(None, Some("/"), Some(PathBuf::from("/"))),
+            None
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn platform_specs_and_helpers_match_python_parity() {

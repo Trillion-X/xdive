@@ -66,15 +66,13 @@ mkdir -p "$APP/Contents/Resources/brain/tools/screens/show/built" \
          "$APP/Contents/Resources/brain/tools/let-an-ai-write-a-guided-tour-for-the-moment/read-data" \
          "$APP/Contents/Resources/brain/tools/place-stickers-and-gifs-on-a-layer/read-data" \
          "$APP/Contents/Resources/brain/tools/tell-our-own-voice-from-what-was-heard/read-data" \
-         "$APP/Contents/Resources/brain/tools/route-model-calls/read-data" \
-         "$APP/Contents/Resources/brain/tools/coordinate-tools-and-turns/read-data"
+         "$APP/Contents/Resources/brain/tools/route-model-calls/read-data"
 cp -f "$ROOT/tools/screens/what-this-tool-does-and-how-to-run-it.json" "$APP/Contents/Resources/brain/tools/screens/"
 cp -f "$ROOT/tools/screens/read-data/provider-icons.json" "$APP/Contents/Resources/brain/tools/screens/read-data/" 2>/dev/null || true
 cp -f "$ROOT/tools/screens/read-data/device-mirrors-and-sync.json" "$APP/Contents/Resources/brain/tools/screens/read-data/" 2>/dev/null || true
 cp -f "$ROOT/tools/screens/read-data/screen-flows/"*.json "$APP/Contents/Resources/brain/tools/screens/read-data/screen-flows/"
 cp -f "$ROOT/tools/screens/show/"*.mjs "$APP/Contents/Resources/brain/tools/screens/show/"
 cp -f "$ROOT/tools/screens/show/"*.ts "$APP/Contents/Resources/brain/tools/screens/show/" 2>/dev/null || true
-cp -f "$ROOT/tools/screens/show/built/coordinator-desk."{html,js,css} "$APP/Contents/Resources/brain/tools/screens/show/built/"
 cp -f "$ROOT/tools/screens/show/built/screen-layer-host."{html,js,css} "$APP/Contents/Resources/brain/tools/screens/show/built/"
 cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/turn-routing.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
 cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/voice-engines.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
@@ -87,7 +85,6 @@ cp -f "$ROOT/tools/route-model-calls/read-data/target-resolver-policy.json" "$AP
 cp -f "$ROOT/tools/route-model-calls/read-data/check-verifier-policy.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
 cp -f "$ROOT/tools/route-model-calls/read-data/multimodal-endpoints.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
 cp -f "$ROOT/tools/route-model-calls/read-data/byo-providers.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
-cp -f "$ROOT/tools/coordinate-tools-and-turns/read-data/daemon-tools.json" "$APP/Contents/Resources/brain/tools/coordinate-tools-and-turns/read-data/"
 cp -f "$ROOT/tools/share-cursors-between-people-and-computers/read-data/default-gestures.json" "$APP/Contents/Resources/brain/tools/share-cursors-between-people-and-computers/read-data/" 2>/dev/null || true
 cp -f "$ROOT/tools/operate-a-computer-screen/read-data/escalation-policy.json" "$APP/Contents/Resources/brain/tools/operate-a-computer-screen/read-data/" 2>/dev/null || true
 cp -f "$ROOT/tools/let-an-ai-write-a-guided-tour-for-the-moment/read-data/tutor-preset.json" "$APP/Contents/Resources/brain/tools/let-an-ai-write-a-guided-tour-for-the-moment/read-data/" 2>/dev/null || true
@@ -148,5 +145,4 @@ touch "$APP"
 open -g -a "$APP"
 sleep 4
 curl -sf http://127.0.0.1:8765/health && echo ""
-curl -sfI http://127.0.0.1:8765/desk | head -3
 codesign --verify --deep --strict "$APP" && echo "POST_LAUNCH_CODESIGN_STILL_STRICT_OK"

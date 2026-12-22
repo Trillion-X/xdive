@@ -447,13 +447,6 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
                 | "/screen-layer-host.html"
                 | "/screen-layer-host.js"
                 | "/screen-layer-host.css"
-                | "/desk"
-                | "/desk/"
-                | "/coordinator-desk.html"
-                | "/coordinator-desk.js"
-                | "/coordinator-desk.css"
-                | "/desk/coordinator-desk.js"
-                | "/desk/coordinator-desk.css"
         )
     {
         let asset = req.path.trim_start_matches('/');
@@ -573,97 +566,19 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         ("GET", "/status") => (200, state.status_payload()),
         ("GET", "/metrics") => (200, state.metrics_payload()),
         ("GET", "/api/state") => (200, state.http_state_snapshot()),
-        ("GET", "/v1/coordinator") | ("GET", "/api/coordinator") => (200, state.coordinator_status()),
-        ("POST", "/v1/coordinator") | ("POST", "/api/coordinator") => {
+        ("GET", "/api/voice/settings") | ("GET", "/v1/voice/settings") => {
+            (200, state.voice_runtime().voice_settings_get())
+        }
+        ("POST", "/api/voice/settings") | ("POST", "/v1/voice/settings") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
             };
             let Some(obj) = val.as_object() else {
-                return (400, json!({ "ok": false, "error": "coordinator config must be an object" }));
+                return (400, json!({ "ok": false, "error": "voice settings payload must be an object" }));
             };
-            (200, state.update_coordinator(obj))
-        }
-        ("GET", "/v1/coordinator/turns") | ("GET", "/api/coordinator/turns") => {
-            (200, state.coordinator_runtime().active_turns_payload())
-        }
-        ("GET", "/v1/coordinator/tools") | ("GET", "/api/coordinator/tools") => {
-            (200, state.coordinator_runtime().catalog_summary_payload())
-        }
-        ("GET", "/v1/coordinator/events") | ("GET", "/api/coordinator/events") => {
-            let after_seq = req
-                .query
-                .get("after_seq")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-            let turn_id = req.query.get("turn_id").map(String::as_str);
-            (
-                200,
-                state
-                    .coordinator_runtime()
-                    .events_after_payload(after_seq, turn_id),
-            )
-        }
-        ("GET", "/v1/context") | ("GET", "/api/context") => {
-            (200, state.coordinator_runtime().context_status_payload())
-        }
-        ("POST", "/v1/context/refresh") | ("POST", "/api/context/refresh") => {
-            let _ = state.coordinator_runtime().refresh_context();
-            (200, state.coordinator_runtime().context_status_payload())
-        }
-        ("POST", "/v1/context/mount") | ("POST", "/api/context/mount") => {
-            let Ok(spec) = serde_json::from_slice::<
-                coordinate_tools_and_turns::mount_system_context_by_pointer::UserMountSpec,
-            >(&req.body) else {
-                return (
-                    400,
-                    json!({ "ok": false, "error": "invalid UserMountSpec JSON body (requires id and path)" }),
-                );
-            };
-            (200, state.coordinator_runtime().mount_user_pointer(spec))
-        }
-        ("GET", "/v1/coordinator/instructions") | ("GET", "/api/coordinator/instructions") => {
-            match crate::instructions::op_get(&state.data_dir_resolved()) {
+            match state.voice_runtime().voice_settings_set(obj) {
                 Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("PUT", "/v1/coordinator/instructions")
-        | ("PUT", "/api/coordinator/instructions")
-        | ("POST", "/v1/coordinator/instructions")
-        | ("POST", "/api/coordinator/instructions") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let Some(obj) = val.as_object() else {
-                return (
-                    400,
-                    json!({ "ok": false, "error": "coordinator instructions payload must be an object with content string" }),
-                );
-            };
-            match crate::instructions::op_set(&state.data_dir_resolved(), obj) {
-                Ok(v) => {
-                    let _ = state.coordinator_runtime().refresh_context();
-                    (200, v)
-                }
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("PATCH", "/v1/coordinator/instructions") | ("PATCH", "/api/coordinator/instructions") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let Some(obj) = val.as_object() else {
-                return (
-                    400,
-                    json!({ "ok": false, "error": "coordinator instructions patch must be an object" }),
-                );
-            };
-            match crate::instructions::op_patch(&state.data_dir_resolved(), obj) {
-                Ok(v) => {
-                    let _ = state.coordinator_runtime().refresh_context();
-                    (200, v)
-                }
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+                Err(e) => (400, json!({ "ok": false, "error": e })),
             }
         }
         ("GET", "/v1/actors") | ("GET", "/api/actors") => (200, state.list_actors(None)),
@@ -787,24 +702,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 );
             };
             match state.append_or_update_desk_event(obj) {
-                Ok(mut v) => {
-                    let allow_dispatch = obj
-                        .get("dispatch_coordinator")
-                        .and_then(|b| b.as_bool())
-                        .unwrap_or(true);
-                    let speak_override = obj.get("speak").and_then(|b| b.as_bool());
-                    let dispatched = if allow_dispatch {
-                        v.get("event")
-                            .map(|ev| state.dispatch_coordinator_for_desk_event(ev, Vec::new(), speak_override))
-                            .unwrap_or(false)
-                    } else {
-                        false
-                    };
-                    if let Some(map) = v.as_object_mut() {
-                        map.insert("coordinator_dispatched".to_string(), Value::Bool(dispatched));
-                    }
-                    (200, v)
-                }
+                Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
@@ -822,12 +720,13 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 );
             };
             match state.send_desk_message(obj) {
-                Ok(mut v) => {
-                    let allow_dispatch = obj
-                        .get("dispatch_coordinator")
-                        .and_then(|b| b.as_bool())
-                        .unwrap_or(true);
-                    let speak_override = obj.get("speak").and_then(|b| b.as_bool());
+                Ok(v) => {
+                    let text = v
+                        .get("event")
+                        .and_then(|ev| ev.get("text"))
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .trim();
                     let targets: Vec<String> = v
                         .get("target_actor_ids")
                         .and_then(|a| a.as_array())
@@ -837,15 +736,11 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let dispatched = if allow_dispatch {
-                        v.get("event")
-                            .map(|ev| state.dispatch_coordinator_for_desk_event(ev, targets, speak_override))
-                            .unwrap_or(false)
-                    } else {
-                        false
-                    };
-                    if let Some(map) = v.as_object_mut() {
-                        map.insert("coordinator_dispatched".to_string(), Value::Bool(dispatched));
+                    if !text.is_empty() {
+                        state.voice_runtime().enqueue_heard_line(text, &targets);
+                        if !targets.is_empty() {
+                            let _ = state.dispatch_wake_or_steer(&targets, text, "text");
+                        }
                     }
                     (200, v)
                 }
@@ -1406,14 +1301,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             (200, resp)
         }
         ("GET", "/v1/harnesses/list") | ("GET", "/api/harnesses/list") => {
-            let resp = crate::byo::dispatch_byo_op("byo_list_harnesses", &json!({}))
-                .unwrap_or_else(|| json!({ "ok": false, "error": "harnesses_list failed" }));
-            (200, resp)
-        }
-        ("GET", "/v1/byo/providers") | ("GET", "/api/byo/providers") => {
-            let resp = crate::byo::dispatch_byo_op("byo_list_providers", &json!({}))
-                .unwrap_or_else(|| json!({ "ok": false, "error": "byo_list_providers failed" }));
-            (200, resp)
+            (200, state.harnesses_catalog_payload())
         }
         ("POST", "/v1/capabilities/discover") | ("POST", "/api/capabilities/discover") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
@@ -1457,31 +1345,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             }
             let resp = crate::profiles::dispatch_profile_op("profile_tts_config", &Value::Object(body))
                 .unwrap_or_else(|| json!({ "ok": false, "error": "profile_tts_config failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
-        ("POST", "/v1/proactive/redact") | ("POST", "/api/proactive/redact") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::proactive::dispatch_proactive_op("proactive_redact", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "proactive_redact failed" }));
-            (200, resp)
-        }
-        ("POST", "/v1/proactive/should-propose") | ("POST", "/api/proactive/should-propose") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::proactive::dispatch_proactive_op("proactive_should_propose", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "proactive_should_propose failed" }));
-            (200, resp)
-        }
-        ("POST", "/v1/proactive/propose") | ("POST", "/api/proactive/propose") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::proactive::dispatch_proactive_op("proactive_propose_next_step", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "proactive_propose_next_step failed" }));
             let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
             (code, resp)
         }
@@ -1602,23 +1465,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
             (code, resp)
         }
-        ("POST", "/v1/wake/seeds/terms") | ("POST", "/api/wake/seeds/terms") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::wake_seeds::dispatch_wake_seeds_op("wake_seeds_terms", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "wake_seeds_terms failed" }));
-            (200, resp)
-        }
-        ("POST", "/v1/wake/seeds") | ("POST", "/api/wake/seeds") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::wake_seeds::dispatch_wake_seeds_op("wake_seeds_block", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "wake_seeds_block failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
         ("POST", "/v1/hub/classify-op") | ("POST", "/api/hub/classify-op") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
@@ -1711,117 +1557,12 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 .unwrap_or("");
             crate::screen_drafts::handle_job_finish(state, &percent_decode(jid), &req.body)
         }
-        (_, p)
-            if p.starts_with("/v1/coordinator/turns/")
-                || p.starts_with("/api/coordinator/turns/") =>
-        {
-            let rest = p
-                .strip_prefix("/v1/coordinator/turns/")
-                .or_else(|| p.strip_prefix("/api/coordinator/turns/"))
-                .unwrap_or("");
-            let decoded = percent_decode(rest);
-            let (turn_id, subpath) = match decoded.rsplit_once('/') {
-                Some((tid, sub)) if !tid.is_empty() && !sub.is_empty() => (tid, Some(sub)),
-                _ => (decoded.as_str(), None),
-            };
-            match (req.method.as_str(), subpath) {
-                ("GET", Some("events")) => {
-                    let after_seq = req
-                        .query
-                        .get("after_seq")
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or(0);
-                    (
-                        200,
-                        state
-                            .coordinator_runtime()
-                            .events_after_payload(after_seq, Some(turn_id)),
-                    )
-                }
-                ("POST", Some("cancel")) => {
-                    let reason = serde_json::from_slice::<Value>(&req.body)
-                        .ok()
-                        .and_then(|v| v.get("reason").and_then(|r| r.as_str()).map(String::from))
-                        .unwrap_or_else(|| "user_stop".to_string());
-                    let cancelled = state.coordinator_runtime().cancel_turn(turn_id, &reason);
-                    (
-                        200,
-                        json!({
-                            "ok": true,
-                            "turn_id": turn_id,
-                            "cancelled": cancelled,
-                            "reason": reason,
-                        }),
-                    )
-                }
-                ("POST", Some("steer")) => {
-                    let text = serde_json::from_slice::<Value>(&req.body)
-                        .ok()
-                        .and_then(|v| {
-                            v.get("text")
-                                .or_else(|| v.get("message"))
-                                .and_then(|s| s.as_str())
-                                .map(String::from)
-                        })
-                        .unwrap_or_default();
-                    if text.trim().is_empty() {
-                        (400, json!({ "ok": false, "error": "steer requires non-empty text" }))
-                    } else {
-                        let queued = state.coordinator_runtime().steer_turn(turn_id, &text);
-                        (
-                            200,
-                            json!({
-                                "ok": true,
-                                "turn_id": turn_id,
-                                "queued": queued,
-                            }),
-                        )
-                    }
-                }
-                _ => (
-                    405,
-                    json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
-                ),
-            }
-        }
-        ("GET", "/api/flows") | ("GET", "/v1/flows") => {
-            crate::flow_engine::list_flows_http(state)
-        }
-        (_, p) if p.starts_with("/api/flows/") || p.starts_with("/v1/flows/") => {
-            let rest = p
-                .strip_prefix("/api/flows/")
-                .or_else(|| p.strip_prefix("/v1/flows/"))
-                .unwrap_or("");
-            let decoded = percent_decode(rest);
-            let (flow_id, subpath) = match decoded.split_once('/') {
-                Some((fid, sub)) if !sub.is_empty() => (fid, Some(sub)),
-                Some((fid, _)) => (fid, None),
-                None => (decoded.as_str(), None),
-            };
-            let body_val = if req.body.is_empty() {
-                json!({})
-            } else {
-                match serde_json::from_slice::<Value>(&req.body) {
-                    Ok(v) => v,
-                    Err(_) => return (400, json!({ "ok": false, "error": "invalid JSON body" })),
-                }
-            };
-            crate::flow_engine::dispatch_flow_http(state, &req.method, flow_id, subpath, &body_val)
-        }
         (_, "/health")
         | (_, "/status")
         | (_, "/metrics")
         | (_, "/api/state")
-        | (_, "/v1/coordinator")
-        | (_, "/api/coordinator")
-        | (_, "/v1/context")
-        | (_, "/api/context")
-        | (_, "/v1/context/refresh")
-        | (_, "/api/context/refresh")
-        | (_, "/v1/context/mount")
-        | (_, "/api/context/mount")
-        | (_, "/v1/coordinator/instructions")
-        | (_, "/api/coordinator/instructions")
+        | (_, "/api/voice/settings")
+        | (_, "/v1/voice/settings")
         | (_, "/v1/actors")
         | (_, "/v1/placed-items")
         | (_, "/api/placed-items")
@@ -1856,8 +1597,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/v1/speech-focus")
         | (_, "/api/captions")
         | (_, "/v1/captions")
-        | (_, "/api/flows/pr-diff-parse")
-        | (_, "/v1/flows/pr-diff-parse")
         | (_, "/v1/space-layers/filter")
         | (_, "/v1/space-layers/algebra")
         | (_, "/v1/space-layers/merge")
@@ -1904,8 +1643,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/wake/spawns")
         | (_, "/v1/harnesses/list")
         | (_, "/api/harnesses/list")
-        | (_, "/v1/byo/providers")
-        | (_, "/api/byo/providers")
         | (_, "/v1/capabilities/discover")
         | (_, "/api/capabilities/discover")
         | (_, "/v1/moment-tours/brief")
@@ -1916,12 +1653,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/profiles/validate")
         | (_, "/v1/profiles/tts-config")
         | (_, "/api/profiles/tts-config")
-        | (_, "/v1/proactive/redact")
-        | (_, "/api/proactive/redact")
-        | (_, "/v1/proactive/should-propose")
-        | (_, "/api/proactive/should-propose")
-        | (_, "/v1/proactive/propose")
-        | (_, "/api/proactive/propose")
         | (_, "/v1/profiles")
         | (_, "/api/profiles")
         | (_, "/v1/profiles/select")
@@ -1943,10 +1674,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/mcp/validate-token")
         | (_, "/v1/mcp/format-point")
         | (_, "/api/mcp/format-point")
-        | (_, "/v1/wake/seeds/terms")
-        | (_, "/api/wake/seeds/terms")
-        | (_, "/v1/wake/seeds")
-        | (_, "/api/wake/seeds")
         | (_, "/v1/hub/classify-op")
         | (_, "/api/hub/classify-op")
         | (_, "/v1/hub/task-id-block")
@@ -2033,14 +1760,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             ) {
                 return res;
             }
-            if let Some(res) = crate::routines::dispatch_routines_http(
-                &req.method,
-                &req.path,
-                &req.query,
-                &req.body,
-            ) {
-                return res;
-            }
             (
                 404,
                 json!({ "ok": false, "error": format!("not found: {}", req.path) }),
@@ -2069,10 +1788,10 @@ mod context_http_tests {
     }
 
     #[test]
-    fn http_v1_context_and_coordinator_instructions_get_put_utf8_safe_and_refresh_prefix() {
+    fn http_api_coordinator_returns_404_and_voice_settings_round_trip() {
         let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "xdive-http-ctx-{}-{seq}",
+            "xdive-http-voice-settings-{}-{seq}",
             std::process::id()
         ));
         let _ = std::fs::create_dir_all(&dir);
@@ -2082,49 +1801,33 @@ mod context_http_tests {
         cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
         let state = Arc::new(DaemonState::new(cfg));
 
-        // 1. GET /v1/context returns initial Decide-Once status payload
-        let (code, ctx0) = route_http(&state, &make_req("GET", "/v1/context", Vec::new()));
-        assert_eq!(code, 200);
-        assert_eq!(ctx0["ok"], true);
-        let gen0 = ctx0["generation"].as_u64().unwrap_or(0);
+        let (code404, _) = route_http(&state, &make_req("GET", "/api/coordinator", Vec::new()));
+        assert_eq!(code404, 404, "GET /api/coordinator must return 404");
 
-        // 2. PUT /v1/coordinator/instructions with rich multi-byte UTF-8 (`—`, `ö`, emoji) > 400 bytes
-        let long_utf8 = format!(
-            "- Keep replies concise — zero filler 🦀.\n- Handle Unicode safely (über, naïve, 日本語): {}\n",
-            "café—🚀 ".repeat(80)
-        );
-        let put_body = serde_json::to_vec(&json!({ "content": long_utf8 })).unwrap();
-        let (put_code, put_resp) = route_http(
-            &state,
-            &make_req("PUT", "/v1/coordinator/instructions", put_body),
-        );
-        assert_eq!(put_code, 200);
-        assert_eq!(put_resp["ok"], true);
+        let body = serde_json::to_vec(&json!({
+            "tts_voice": "af_heart",
+            "speech_rate": 1.15,
+            "speak_replies": false,
+            "muted": true,
+            "base_url": "http://127.0.0.1:9999/v1"
+        }))
+        .unwrap();
+        let (post_code, post_resp) =
+            route_http(&state, &make_req("POST", "/api/voice/settings", body));
+        assert_eq!(post_code, 200);
+        assert_eq!(post_resp["tts_voice"], "af_heart");
+        assert_eq!(post_resp["speak_replies"], false);
+        assert_eq!(post_resp["muted"], true);
+        assert!(post_resp.get("base_url").is_none());
+        assert!(post_resp.get("model").is_none());
 
-        // 3. GET /v1/coordinator/instructions reads back exact UTF-8 rules
-        let (get_code, get_resp) = route_http(
-            &state,
-            &make_req("GET", "/v1/coordinator/instructions", Vec::new()),
-        );
+        let (get_code, get_resp) =
+            route_http(&state, &make_req("GET", "/api/voice/settings", Vec::new()));
         assert_eq!(get_code, 200);
-        assert_eq!(get_resp["ok"], true);
-        assert!(get_resp["content"]
-            .as_str()
-            .unwrap_or("")
-            .contains("zero filler 🦀"));
-
-        // 4. GET /v1/context reflects monotonic generation bump + mounted standing rules!
-        let (code2, ctx1) = route_http(&state, &make_req("GET", "/v1/context", Vec::new()));
-        assert_eq!(code2, 200);
-        assert!(
-            ctx1["generation"].as_u64().unwrap_or(0) > gen0,
-            "PUT /v1/coordinator/instructions must Decide-Once refresh CompiledPrefix generation"
-        );
-        let zone0 = state
-            .coordinator_runtime()
-            .harness()
-            .compiled_tier0_prefix("Coordinator");
-        assert!(zone0.contains("zero filler 🦀"));
+        assert_eq!(get_resp["tts_voice"], "af_heart");
+        assert_eq!(get_resp["speech_rate"], 1.15);
+        assert_eq!(get_resp["speak_replies"], false);
+        assert_eq!(get_resp["muted"], true);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

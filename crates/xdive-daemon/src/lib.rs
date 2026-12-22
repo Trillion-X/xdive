@@ -3,30 +3,26 @@
 pub mod action_ladder;
 pub mod actors;
 pub mod app_status;
-pub mod byo;
 pub mod check_verifier;
 pub mod cli_ops;
 pub mod computer_rpc;
-pub mod coordinator;
+pub mod decision_exec;
 pub mod device_sync;
 pub mod doctor;
 pub mod element_store;
+pub mod endpoint_cfg;
 pub mod flow_dispatch;
-pub mod flow_engine;
 pub mod harness_attach;
 pub mod http;
 pub mod hub_control;
 pub mod hub_lifecycle;
 pub mod hub_ops;
-pub mod instructions;
 pub mod litert_coreai;
 pub mod mcp_ops;
 pub mod mcp_stdio;
 pub mod moment_tours;
 pub mod platform;
-pub mod proactive;
 pub mod profiles;
-pub mod routines;
 pub mod screen_audio_share;
 pub mod screen_drafts;
 pub mod screen_items_ops;
@@ -42,7 +38,6 @@ pub mod target_resolver;
 pub mod tours_engine;
 pub mod voice;
 pub mod wake;
-pub mod wake_seeds;
 pub mod ws;
 
 use crate::http::HttpServer;
@@ -80,12 +75,6 @@ impl DaemonHandle {
         let http_server = HttpServer::bind(&http_host, http_port)?;
         let http_addr = http_server.local_addr();
         state.set_actual_http_port(http_addr.port());
-
-        // Immediately warm loopback Splash (:8181) weights + static KV prefix in the background
-        // at daemon startup so the user's very first voice or chat turn hits warm TTFT (~36-55ms).
-        if http_port > 0 || std::env::var("XDIVE_COORDINATOR_KEEP_WARM").as_deref() == Ok("1") {
-            state.coordinator_runtime().start_background_keep_warm();
-        }
 
         let socket_server = SocketServer::bind(socket_path.clone())?;
 

@@ -408,14 +408,18 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                                                 .collect()
                                         })
                                         .unwrap_or_default();
-                                    let speak_override =
-                                        send_map.get("speak").and_then(|b| b.as_bool());
                                     if let Some(ev) = res.get("event") {
-                                        let _ = state.dispatch_coordinator_for_desk_event(
-                                            ev,
-                                            targets,
-                                            speak_override,
-                                        );
+                                        let text = ev
+                                            .get("text")
+                                            .and_then(|t| t.as_str())
+                                            .unwrap_or("")
+                                            .trim();
+                                        if !text.is_empty() {
+                                            state.voice_runtime().enqueue_heard_line(text, &targets);
+                                            if !targets.is_empty() {
+                                                let _ = state.dispatch_wake_or_steer(&targets, text, "text");
+                                            }
+                                        }
                                     }
                                     let _ = send_ws_json(
                                         &mut stream,

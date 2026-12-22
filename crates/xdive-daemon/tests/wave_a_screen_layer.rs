@@ -510,112 +510,16 @@ fn wave_a_safety_a11y_audio_share_and_pdf_parity() {
 }
 
 #[test]
-fn wave_a_generic_open_data_flow_engine_and_hot_dropped_unseen_flow() {
-    let tmp = TempDir::new("flow-engine");
+fn wave_a_retired_flow_engine_returns_404() {
+    let tmp = TempDir::new("flow-engine-retired");
     let handle = start_test_daemon(&tmp);
     let addr = handle.http_addr();
 
-    // 1. Registered DATA flow: board-game
-    let (code, bg) = http_json(
+    let (code, _) = http_json(
         addr,
         "POST",
         "/api/flows/board-game",
         Some(json!({ "title": "Cutover Chess", "pieces": ["K", "Q"] })),
     );
-    assert_eq!(code, 200);
-    assert_eq!(bg["ok"], json!(true));
-    assert_eq!(bg["descriptor_matched"], json!(true));
-    assert_eq!(bg["item"]["kind"], json!("board.game"));
-    assert_eq!(bg["item"]["a2ui"]["title"], json!("Cutover Chess"));
-
-    // 2. Registered DATA flow with reorder verb: broll-order
-    let (code, br) = http_json(
-        addr,
-        "POST",
-        "/api/flows/broll-order",
-        Some(json!({
-            "title": "Launch Reel",
-            "clips": [
-                { "id": "clip-1", "title": "Intro" },
-                { "id": "clip-2", "title": "Demo" },
-                { "id": "clip-3", "title": "CTA" }
-            ]
-        })),
-    );
-    assert_eq!(code, 200);
-    assert!(br["items"].as_array().unwrap().len() >= 3);
-    let (code, reord) = http_json(
-        addr,
-        "POST",
-        "/api/flows/broll-order/reorder",
-        Some(json!({ "order": ["clip-3", "clip-1", "clip-2"] })),
-    );
-    assert_eq!(code, 200);
-    assert_eq!(reord["order"], json!(["clip-3", "clip-1", "clip-2"]));
-
-    // 3. Registered DATA flow with target/action subpath: cut-review/{fix_id}/apply
-    let (code, cut) = http_json(
-        addr,
-        "POST",
-        "/api/flows/cut-review/fix-42/apply",
-        Some(json!({ "note": "Keep pause intact" })),
-    );
-    assert_eq!(code, 200);
-    assert_eq!(cut["applied"], json!(true));
-    assert_eq!(cut["target_id"], json!("fix-42"));
-
-    // 4. L069 ZERO-CODE UNSEEN-VARIANT PROOF:
-    // Drop a brand-new JSON flow descriptor into `<data_dir>/screen-flows/` AFTER daemon startup
-    // and invoke it immediately with ZERO Rust edits or restarts!
-    let runtime_flows = tmp.path().join("screen-flows");
-    fs::create_dir_all(&runtime_flows).unwrap();
-    fs::write(
-        runtime_flows.join("plumbing-bid-compare.json"),
-        serde_json::to_vec_pretty(&json!({
-            "flow_id": "plumbing-bid-compare",
-            "item_kind": "trade.bid-matrix",
-            "default_layer": "/workspace/home",
-            "title": "Plumbing Bids",
-            "allowed_ops": ["create", "pick", "patch"],
-            "a2ui_template": {
-                "version": "v0.9",
-                "surfaceId": "flow:plumbing:{{item_id}}",
-                "headline": "Bid Matrix: {{title}}",
-                "vendorCount": "{{vendor_count}}"
-            }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let (code, unseen) = http_json(
-        addr,
-        "POST",
-        "/api/flows/plumbing-bid-compare",
-        Some(json!({ "title": "Kitchen Copper Repipe", "vendor_count": 3 })),
-    );
-    assert_eq!(code, 200);
-    assert_eq!(unseen["ok"], json!(true));
-    assert_eq!(unseen["descriptor_matched"], json!(true));
-    assert_eq!(unseen["item"]["kind"], json!("trade.bid-matrix"));
-    assert_eq!(unseen["item"]["layer_path"], json!("/workspace/home"));
-    assert_eq!(
-        unseen["item"]["a2ui"]["headline"],
-        json!("Bid Matrix: Kitchen Copper Repipe")
-    );
-    assert_eq!(unseen["item"]["a2ui"]["vendorCount"], json!("3"));
-
-    // 5. Completely unregistered ad-hoc flow name still succeeds (no closed enums!)
-    let (code, adhoc) = http_json(
-        addr,
-        "POST",
-        "/api/flows/quantum-beekeeper-telemetry",
-        Some(json!({ "title": "Hive 7", "temp_c": 34.8 })),
-    );
-    assert_eq!(code, 200);
-    assert_eq!(adhoc["ok"], json!(true));
-    assert_eq!(adhoc["descriptor_matched"], json!(false));
-    let (code, fetched) = http_json(addr, "GET", "/api/flows/quantum-beekeeper-telemetry", None);
-    assert_eq!(code, 200);
-    assert_eq!(fetched["count"], json!(1));
+    assert_eq!(code, 404);
 }

@@ -8,7 +8,6 @@
 //!
 //! Zero extra Cargo dependencies (`std` + `serde_json` only).
 
-use crate::byo;
 use crate::hub_ops;
 use crate::moment_tours;
 use crate::profiles;
@@ -623,83 +622,22 @@ pub fn tour_check_signal(tour_state: Option<&Value>, signal_ref: &str) -> bool {
 pub fn byo_state_op(
     action: &str,
     store: &Value,
-    req: &Map<String, Value>,
-    read_data_dir: Option<&str>,
+    _req: &Map<String, Value>,
+    _read_data_dir: Option<&str>,
 ) -> Result<Value, String> {
+    let models = store
+        .get("models")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     match action {
-        "list" => {
-            let providers = byo::dispatch_byo_op(
-                "byo_list_providers",
-                &json!({ "read_data_dir": read_data_dir }),
-            )
-            .and_then(|v| v.get("providers").cloned())
-            .unwrap_or_else(|| json!([]));
-            let models = store
-                .get("models")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            Ok(json!({
-                "ok": true,
-                "store": store,
-                "changed": false,
-                "response": {
-                    "ok": true,
-                    "models": models,
-                    "providers": providers,
-                },
-            }))
-        }
-        "save" => {
-            let entry = hub_ops::extract_byo_entry(req)?;
-            let out = byo::upsert_custom_model(Some(store), &entry, read_data_dir)?;
-            let next_store = out.get("store").cloned().unwrap_or_else(|| store.clone());
-            let models = next_store
-                .get("models")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            Ok(json!({
-                "ok": true,
-                "store": next_store,
-                "changed": true,
-                "response": {
-                    "ok": true,
-                    "entry": out.get("entry").cloned().unwrap_or(Value::Null),
-                    "created": out.get("created").and_then(|v| v.as_bool()).unwrap_or(false),
-                    "models": models,
-                },
-            }))
-        }
-        "remove" => {
-            let model_id = req
-                .get("id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .unwrap_or("");
-            if model_id.is_empty() {
-                return Err("byo_models_remove requires an id".to_string());
-            }
-            let out = byo::remove_custom_model(Some(store), model_id)?;
-            let next_store = out.get("store").cloned().unwrap_or_else(|| store.clone());
-            let models = next_store
-                .get("models")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            Ok(json!({
-                "ok": true,
-                "store": next_store,
-                "changed": true,
-                "response": {
-                    "ok": true,
-                    "removed": out.get("removed").and_then(|v| v.as_bool()).unwrap_or(false),
-                    "removed_id": out.get("removed_id").cloned().unwrap_or(Value::Null),
-                    "models": models,
-                },
-            }))
-        }
-        other => Err(format!("unknown byo action: {other}")),
+        "list" => Ok(json!({
+            "ok": true,
+            "store": store,
+            "changed": false,
+            "response": { "ok": true, "models": models, "providers": [] },
+        })),
+        other => Err(format!("byo action '{other}' retired — external harnesses manage their own models/providers")),
     }
 }
 
@@ -1277,27 +1215,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(renamed["response"]["name"], "Brian A");
-
-        // BYO save -> list -> remove
-        let store0 = json!({"schema_version": 1, "models": []});
-        let saved = byo_state_op(
-            "save",
-            &store0,
-            json!({"id": "local-llama", "display_name": "Local Llama", "provider": "ollama", "base_url": "http://127.0.0.1:11434/v1", "model_id": "llama3"}).as_object().unwrap(),
-            None,
-        )
-        .unwrap();
-        assert_eq!(saved["response"]["created"], true);
-        assert_eq!(saved["response"]["models"].as_array().unwrap().len(), 1);
-        let removed = byo_state_op(
-            "remove",
-            &saved["store"],
-            json!({"id": "local-llama"}).as_object().unwrap(),
-            None,
-        )
-        .unwrap();
-        assert_eq!(removed["response"]["removed"], true);
-        assert_eq!(removed["response"]["models"].as_array().unwrap().len(), 0);
 
         // Tour start -> advance -> finish -> stop
         let static_tours = vec![json!({

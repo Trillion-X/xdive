@@ -1482,7 +1482,7 @@ impl SttRegistry {
   },
   "stt_selection_policy": {
     "role_defaults": {
-      "coordinator_fast_verbatim": ["parakeet-ultra", "parakeet-tdt-0.6b-v3", "cohere-transcribe-2.0-nano", "moonshine-streaming-small"],
+      "live_verbatim": ["parakeet-ultra", "parakeet-tdt-0.6b-v3", "cohere-transcribe-2.0-nano", "moonshine-streaming-small"],
       "human_dictation_clean": ["cohere-transcribe-2.0-nano", "cohere-transcribe-2.0", "parakeet-ultra", "parakeet-tdt-0.6b-v3"]
     },
     "fallback_stt_engine_id": "parakeet-tdt-0.6b-v3"
@@ -1695,7 +1695,7 @@ fn build_registry_state(
 
     let mut role_defaults: HashMap<String, Vec<String>> = HashMap::new();
     let mut fallback_engine_id = "parakeet-tdt-0.6b-v3".to_string();
-    let mut active_role = "coordinator_fast_verbatim".to_string();
+    let mut active_role = "live_verbatim".to_string();
 
     if let Some(sel) = val.get("stt_selection_policy") {
         if let Some(fb) = sel.get("fallback_stt_engine_id").and_then(|v| v.as_str()) {
@@ -2053,7 +2053,7 @@ mod tests {
           },
           "stt_selection_policy": {
             "role_defaults": {
-              "coordinator_fast_verbatim": ["bad-fritter", "bad-phonon", "parakeet-tdt-0.6b-v3"]
+              "live_verbatim": ["bad-fritter", "bad-phonon", "parakeet-tdt-0.6b-v3"]
             },
             "fallback_stt_engine_id": "parakeet-tdt-0.6b-v3"
           },

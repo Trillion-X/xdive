@@ -125,62 +125,53 @@ import XdiveCore
             )
         )
 
-        // Popover Coordinator Card concentric ladder (crisp 12pt Theme.Radius.card, NEVER a 16pt pill on a 34pt row):
-        // Level 1: Coordinator card (12pt) -> 3pt symmetric chatBodyInset -> Composer tray (9pt)
-        #expect(PopoverCoordinatorMetrics.cardRadius == Theme.Radius.card)
+        // Popover Room Card concentric ladder (crisp 12pt Theme.Radius.card):
+        // Level 1: Room card (12pt) -> 3pt symmetric chatBodyInset -> Composer tray (9pt)
+        #expect(PopoverRoomMetrics.cardRadius == Theme.Radius.card)
         #expect(
             Theme.Radius.isConcentric(
-                outer: PopoverCoordinatorMetrics.cardRadius,
-                inner: PopoverCoordinatorMetrics.composerTrayRadius,
-                insetX: PopoverCoordinatorMetrics.chatBodyInset,
-                insetY: PopoverCoordinatorMetrics.chatBodyInset
+                outer: PopoverRoomMetrics.cardRadius,
+                inner: PopoverRoomMetrics.composerTrayRadius,
+                insetX: PopoverRoomMetrics.chatBodyInset,
+                insetY: PopoverRoomMetrics.chatBodyInset
             )
         )
         // Level 2: Composer tray (9pt) -> 3pt symmetric railInset -> Action buttons (6pt)
-        #expect(PopoverCoordinatorMetrics.composerButtonRadius == Theme.Radius.chip)
+        #expect(PopoverRoomMetrics.composerButtonRadius == Theme.Radius.chip)
         #expect(
             Theme.Radius.isConcentric(
-                outer: PopoverCoordinatorMetrics.composerTrayRadius,
-                inner: PopoverCoordinatorMetrics.composerButtonRadius,
-                insetX: PopoverCoordinatorMetrics.composerRailInset,
-                insetY: PopoverCoordinatorMetrics.composerRailInset
+                outer: PopoverRoomMetrics.composerTrayRadius,
+                inner: PopoverRoomMetrics.composerButtonRadius,
+                insetX: PopoverRoomMetrics.composerRailInset,
+                insetY: PopoverRoomMetrics.composerRailInset
             )
         )
-        // Collapsed Coordinator row (12pt card, 34pt tall) -> 6pt inset -> 22pt working badge (6pt)
+        // Room card (12pt) -> 6pt inset -> 22pt badge (6pt)
         #expect(
             Theme.Radius.isConcentric(
-                outer: PopoverCoordinatorMetrics.cardRadius,
-                inner: PopoverCoordinatorMetrics.headerBadgeRadius,
-                insetX: PopoverCoordinatorMetrics.headerBadgeInset,
-                insetY: PopoverCoordinatorMetrics.headerBadgeInset
+                outer: PopoverRoomMetrics.cardRadius,
+                inner: PopoverRoomMetrics.headerBadgeRadius,
+                insetX: PopoverRoomMetrics.headerBadgeInset,
+                insetY: PopoverRoomMetrics.headerBadgeInset
             )
         )
         // Mention dropdown (12pt) -> 4pt symmetric inset -> row (8pt)
         #expect(
             Theme.Radius.isConcentric(
-                outer: PopoverCoordinatorMetrics.mentionOuterRadius,
-                inner: PopoverCoordinatorMetrics.mentionRowRadius,
-                insetX: PopoverCoordinatorMetrics.mentionInset,
-                insetY: PopoverCoordinatorMetrics.mentionInset
+                outer: PopoverRoomMetrics.mentionOuterRadius,
+                inner: PopoverRoomMetrics.mentionRowRadius,
+                insetX: PopoverRoomMetrics.mentionInset,
+                insetY: PopoverRoomMetrics.mentionInset
             )
         )
-        // Working shimmer pill (10pt) -> 4pt symmetric inset -> tactile red Stop button (6pt)
+        // Room card (12pt) -> 4pt symmetric decision inset -> decision buttons (8pt == Live button)
+        #expect(PopoverRoomMetrics.decisionButtonRadius == Theme.Radius.button)
         #expect(
             Theme.Radius.isConcentric(
-                outer: PopoverCoordinatorMetrics.workingPillRadius,
-                inner: PopoverCoordinatorMetrics.workingPillStopRadius,
-                insetX: PopoverCoordinatorMetrics.workingPillInset,
-                insetY: PopoverCoordinatorMetrics.workingPillInset
-            )
-        )
-        // Coordinator card (12pt) -> 4pt symmetric decision inset -> decision buttons (8pt == Live button)
-        #expect(PopoverCoordinatorMetrics.decisionButtonRadius == Theme.Radius.button)
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: PopoverCoordinatorMetrics.cardRadius,
-                inner: PopoverCoordinatorMetrics.decisionButtonRadius,
-                insetX: PopoverCoordinatorMetrics.decisionInset,
-                insetY: PopoverCoordinatorMetrics.decisionInset
+                outer: PopoverRoomMetrics.cardRadius,
+                inner: PopoverRoomMetrics.decisionButtonRadius,
+                insetX: PopoverRoomMetrics.decisionInset,
+                insetY: PopoverRoomMetrics.decisionInset
             )
         )
 

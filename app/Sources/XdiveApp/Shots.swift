@@ -502,53 +502,18 @@ enum Shots {
             state.tasks = []
             state.answer = nil
             state.answerIsProblem = false
-            state.daemonCoordinatorName = "Coordinator"
-            state.daemonCoordinatorModel = "mlx-community/Qwen4-35B-A3B-4bit"
-            state.daemonCoordinatorProvider = "qwen"
             state.activeSpeakerId = "owner-profile"
             state.activeSpeakerName = "Jibran Akhtar"
             state.activeSpeakerVerified = true
             state.actors = [
-                ActorSeen(id: "t3-neon-5bab9ceb#neon", name: "Neon", voice: nil, working_on: "Shipping popover polish", speaking: false, provider: "antigravity", on_call: true),
-                ActorSeen(id: "agy:robbie", name: "Robbie", voice: "lewis-george", working_on: "Coordinating swarm", speaking: false, provider: "antigravity", on_call: true),
-                ActorSeen(id: "live:codex:3", name: "Codex", voice: "am_adam", working_on: "Running test suite", speaking: false, provider: "openai", on_call: true),
-                ActorSeen(id: "live:claude:4", name: "Claude Code", voice: "af_heart", working_on: "Auditing build", speaking: false, provider: "claude", on_call: true),
+                ActorSeen(id: "agy:install-fresh", name: "Install Fresh", voice: nil, working_on: "Reviewing popover", speaking: false, provider: "antigravity", on_call: true),
+                ActorSeen(id: "live:claude:4", name: "Claude Code", voice: "af_heart", working_on: "Running checks", speaking: false, provider: "claude", on_call: true),
             ]
-            state.coordinatorMessages = [
-                CoordinatorChatMessage(
-                    id: "shot:u1",
-                    isUser: true,
-                    senderName: "Jibran Akhtar",
-                    text: "Who is active across the workspace right now?",
-                    partial: false,
-                    modality: "voice",
-                    timestamp: Date().addingTimeInterval(-14),
-                    speakerId: "jibran-akhtar",
-                    speakerName: "Jibran Akhtar",
-                    speakerVerified: true
-                ),
-                CoordinatorChatMessage(
-                    id: "shot:a1",
-                    isUser: false,
-                    senderName: "Coordinator",
-                    text: "Neon is shipping popover polish and Robbie is coordinating the swarm. All checks are moving cleanly.",
-                    partial: false,
-                    modality: "voice",
-                    timestamp: Date().addingTimeInterval(-10)
-                ),
-            ]
+            state.coordinatorMessages = []
             if name == "popover-chat-voice" {
                 state.live = true
                 state.listening = true
                 state.overlay.model.micLevel = 0.52
-            } else if name == "popover-chat-working" {
-                state.live = false
-                state.listening = false
-                state.coordinatorWorkingState = .thinking(
-                    label: "Thinking…",
-                    startedAt: Date().addingTimeInterval(-1.4)
-                )
-                state.overlay.model.micLevel = 0.0
             } else {
                 state.live = false
                 state.listening = false

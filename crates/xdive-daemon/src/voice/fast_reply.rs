@@ -1,21 +1,17 @@
-//! Unified Voice Turn Bridge (`CoordinatorHarness` -> Kokoro `:8179` sentence-chunked TTS + parallel actor wake).
+//! Direct Voice Turn Router -> Parallel Peer Delivery (`enqueue_heard_line` + `dispatch_wake_or_steer`)
+//! + pure Kokoro/system-say TTS playback.
 //!
-//! All voice turns now run through the SINGLE AAIF Goose `oi-kit` + OpenMausBot `CoordinatorHarness`
-//! (`state.coordinator_runtime()`), sharing one unified `ConversationMemory`, verified `[Speaker]`
-//! identity, all 34 MCP + core tools, zero-bypass `libaction_gate.dylib`, and 11-event WAL —
-//! with zero split-brain tag regex hacks and zero duplicate history stores.
+//! Zero embedded LLM harness, zero local model middleman, zero fake `"Got it."` drops.
 
-use crate::instructions;
 use crate::state::DaemonState;
 use crate::voice::own_voice_echo::TtsEchoTracker;
 use crate::voice::turn_pipeline::TurnDecision;
-use coordinate_tools_and_turns::{RunStatus, TurnCancelToken};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -92,39 +88,27 @@ pub fn cancel_active_voice_turns() -> u64 {
     ACTIVE_VOICE_GEN.fetch_add(1, Ordering::AcqRel) + 1
 }
 
-/// Clear shared conversation history (legacy compatibility hook; callers with `DaemonState`
-/// also clear `state.coordinator_runtime().harness().memory.clear()`).
+/// Clear shared conversation history hook (no-op now that external peers own memory).
 pub fn clear_voice_history() {}
 
-/// Detect a spoken or typed standing-rule directive (e.g. `"Remember: always open apps via Raycast"`,
-/// `"Add to my instructions: ..."`, `"Forget the rule about ..."`) and atomically mutate
-/// `~/.xdive/coordinator-instructions.md`, returning a crisp 1-sentence confirmation without
-/// burning a slow LLM turn.
-pub fn try_apply_standing_rule_from_turn(text: &str) -> Option<String> {
-    let mutation = instructions::parse_standing_rule_intent(text)?;
-    let path = instructions::default_instructions_path();
-    instructions::apply_mutation_at(&path, &mutation)
-        .ok()
-        .map(|outcome| outcome.reply)
-}
+const DEFAULT_TTS_SAY_URL: &str = "http://127.0.0.1:8179/v1/audio/say";
 
-/// Data-directory scoped variant of [`try_apply_standing_rule_from_turn`] used by live turns
-/// and isolated tests.
-pub fn try_apply_standing_rule_from_turn_in(
-    data_dir: &std::path::Path,
-    text: &str,
-) -> Option<String> {
-    let mutation = instructions::parse_standing_rule_intent(text)?;
-    let path = instructions::instructions_path_in(data_dir);
-    instructions::apply_mutation_at(&path, &mutation)
-        .ok()
-        .map(|outcome| outcome.reply)
+pub(crate) fn normalize_tts_say_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return DEFAULT_TTS_SAY_URL.to_string();
+    }
+    if trimmed.to_ascii_lowercase().contains("/audio/") {
+        return trimmed.to_string();
+    }
+    if trimmed.to_ascii_lowercase().ends_with("/v1") {
+        return format!("{trimmed}/audio/say");
+    }
+    trimmed.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FastReplyConfig {
-    pub splash_url: String,
-    pub splash_model: String,
     pub kokoro_url: String,
     pub default_voice: String,
     #[serde(default)]
@@ -137,13 +121,13 @@ pub struct FastReplyConfig {
     pub timeout_ms: u64,
 }
 
-/// Default path for the user's shared coordinator configuration JSON (`~/.xdive/coordinator-config.json`).
+/// Default path for pure voice I/O configuration (`~/.xdive/voice-config.json`).
 pub fn default_coordinator_config_path() -> std::path::PathBuf {
     std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
         .join(".xdive")
-        .join("coordinator-config.json")
+        .join("voice-config.json")
 }
 
 /// Safely read a coordinator config JSON file (returns `{}` when absent or malformed).
@@ -283,120 +267,8 @@ pub fn is_loopback_url_reachable(raw_url: &str, timeout_ms: u64) -> bool {
         .any(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
 }
 
-/// Resolve default local LLM endpoint URL and model ID from env, coordinator config JSON,
-/// or `tools/route-model-calls/read-data/byo-providers.json` — zero hardcoded model/URL literals.
-fn resolve_default_llm_from_data() -> (String, String) {
-    let mut url = String::new();
-    let mut model = String::new();
-
-    let val = read_coordinator_config_at(&default_coordinator_config_path());
-    if let Some(u) = val
-        .get("base_url")
-        .or_else(|| val.get("endpoint_url"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let trimmed = u.trim_end_matches('/');
-        url = if trimmed.ends_with("/chat/completions") {
-            trimmed.to_string()
-        } else {
-            format!("{trimmed}/chat/completions")
-        };
-    }
-    if let Some(m) = val
-        .get("model")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        model = m.to_string();
-    }
-
-    if url.is_empty() || model.is_empty() {
-        let mut byo_candidates = Vec::new();
-        if let Ok(cwd) = std::env::current_dir() {
-            byo_candidates.push(cwd.join("tools/route-model-calls/read-data/byo-providers.json"));
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
-                byo_candidates.push(
-                    contents.join("Resources/brain/tools/route-model-calls/read-data/byo-providers.json"),
-                );
-            }
-        }
-        for path in byo_candidates {
-            let Ok(raw) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            let Some(providers) = val.get("providers").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            let local_providers: Vec<&Value> = providers
-                .iter()
-                .filter(|p| p.get("kind").and_then(|v| v.as_str()) == Some("local"))
-                .collect();
-            let chosen = local_providers
-                .iter()
-                .copied()
-                .find(|p| {
-                    p.get("default_base_url")
-                        .and_then(|v| v.as_str())
-                        .map(|u| is_loopback_url_reachable(u, 15))
-                        .unwrap_or(false)
-                })
-                .or_else(|| {
-                    local_providers
-                        .iter()
-                        .copied()
-                        .find(|p| p.get("id").and_then(|v| v.as_str()) == Some("splash-local"))
-                })
-                .or_else(|| local_providers.first().copied());
-            if let Some(p) = chosen {
-                if url.is_empty() {
-                    if let Some(u) = p
-                        .get("default_base_url")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        url = format!("{}/chat/completions", u.trim_end_matches('/'));
-                    }
-                }
-                if model.is_empty() {
-                    if let Some(m) = p
-                        .get("example_models")
-                        .and_then(|v| v.as_array())
-                        .and_then(|a| a.first())
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        model = m.to_string();
-                    }
-                }
-                break;
-            }
-        }
-    }
-
-    (url, model)
-}
-
 impl Default for FastReplyConfig {
     fn default() -> Self {
-        let (data_url, data_model) = resolve_default_llm_from_data();
-        let splash_url = std::env::var("XDIVE_FAST_LLM_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(data_url);
-        let splash_model = std::env::var("XDIVE_FAST_LLM_MODEL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(data_model);
         let cfg_val = read_coordinator_config_at(&default_coordinator_config_path());
         let (manifest_tts_url, manifest_tts_backend, manifest_tts_tone, manifest_tts_lang) =
             default_tts_url_and_backend_from_manifest();
@@ -469,8 +341,6 @@ impl Default for FastReplyConfig {
             .map(|v| v != "1")
             .unwrap_or(true);
         Self {
-            splash_url,
-            splash_model,
             kokoro_url: kokoro_url.trim_end_matches('/').to_string(),
             default_voice,
             tts_tone,
@@ -846,36 +716,38 @@ impl FastReplyClient {
         F: FnMut(&str),
     {
         // Supersede any older in-flight voice turn so turns NEVER stack up or talk over each other!
-        let my_gen = cancel_active_voice_turns();
+        let _my_gen = cancel_active_voice_turns();
         cancel_flag.store(false, Ordering::Release);
-        let is_stale = || {
-            cancel_flag.load(Ordering::Acquire)
-                || ACTIVE_VOICE_GEN.load(Ordering::Acquire) != my_gen
-        };
+        let _ = (session_id, speaker_similarity, voice_override, tts_playing, synthesize_only_tts);
 
-        // Branch 2: Parallel deep-work dispatch (never blocks fast spoken reply!)
-        let actors_woken = if decision.wake_actors {
+        // Route EVERY committed STT utterance deterministically straight to targeted peers
+        // (or all active listen peers when none explicitly targeted). Zero embedded LLM middleman,
+        // zero local LLM middleman, zero silent fake `"Got it."` drops.
+        let actors_woken = if !decision.text.trim().is_empty() {
             dispatch_to_actors_parallel(state, decision)
         } else {
             Vec::new()
         };
 
-        let coord_settings = state.coordinator_runtime().current_settings();
-        let resolved_ep = state.coordinator_runtime().resolve_active_endpoint();
-        let active_model = resolved_ep
-            .as_ref()
-            .map(|ep| ep.model.clone())
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| self.config.splash_model.clone());
-        let effective_voice: Option<String> = voice_override
-            .filter(|v| !v.trim().is_empty())
-            .map(String::from)
-            .or_else(|| coord_settings.tts_voice.clone());
-        let tts_enabled = coord_settings.tts_enabled.unwrap_or(true);
-        let tts_rate = coord_settings.tts_rate;
-
-        if !decision.fast_spoke {
-            return FastReplyOutcome {
+        let cancelled = cancel_flag.load(Ordering::Acquire);
+        if decision.fast_spoke && !actors_woken.is_empty() && !cancelled {
+            let names = actors_woken.join(", ");
+            let ack = format!("Sent to {names}");
+            on_clause(&ack);
+            FastReplyOutcome {
+                reply_text: ack.clone(),
+                first_clause: ack,
+                fast_spoke: true,
+                llm_ttft_ms: 0.0,
+                llm_total_ms: 0.0,
+                tts_first_ms: 0.0,
+                tts_bytes: 0,
+                cancelled,
+                actors_woken,
+                model_used: "direct:peer_steer".to_string(),
+            }
+        } else {
+            FastReplyOutcome {
                 reply_text: String::new(),
                 first_clause: String::new(),
                 fast_spoke: false,
@@ -883,254 +755,10 @@ impl FastReplyClient {
                 llm_total_ms: 0.0,
                 tts_first_ms: 0.0,
                 tts_bytes: 0,
-                cancelled: false,
+                cancelled,
                 actors_woken,
-                model_used: active_model,
-            };
-        }
-
-        let data_dir = state.data_dir_resolved();
-        // Zero hot-path disk reads: inspect Decide-Once `Arc<CompiledPrefix>` inline standing rules!
-        let compiled_ctx = state.coordinator_runtime().harness().compiled_context_prefix();
-        let instructions_quiet = compiled_ctx
-            .as_deref()
-            .map(|p| {
-                let l = p.inline_standing_rules.to_lowercase();
-                l.contains("text only")
-                    || l.contains("do not speak")
-                    || l.contains("don't speak")
-                    || l.contains("stay silent")
-            })
-            .unwrap_or(false);
-        let tts_enabled = tts_enabled && !instructions_quiet;
-
-        // Deterministic voice-editable standing instructions fast-path
-        if let Some(rule_reply) = try_apply_standing_rule_from_turn_in(&data_dir, &decision.text) {
-            // Decide-Once: refresh compiled prefix immediately on standing-rule write!
-            let _ = state.coordinator_runtime().refresh_context();
-            let mut tts_first_ms = 0.0_f64;
-            let mut tts_bytes = 0usize;
-            if !is_stale() {
-                on_clause(&rule_reply);
-                if tts_enabled {
-                    if !synthesize_only_tts {
-                        tts_playing.store(true, Ordering::Release);
-                    }
-                    let (_, ms, bytes) = self.speak_kokoro_with_rate(
-                        &rule_reply,
-                        effective_voice.as_deref(),
-                        tts_rate,
-                        synthesize_only_tts,
-                    );
-                    tts_first_ms = ms;
-                    tts_bytes = bytes;
-                    tts_playing.store(false, Ordering::Release);
-                }
-                let wal_seq = state.coordinator_runtime().harness().wal.current_max_seq();
-                state
-                    .coordinator_runtime()
-                    .harness()
-                    .memory
-                    .record_turn_detailed(
-                        session_id,
-                        wal_seq,
-                        "voice",
-                        None,
-                        &decision.text,
-                        &rule_reply,
-                        Vec::new(),
-                        Vec::new(),
-                    );
+                model_used: "direct:peer_steer".to_string(),
             }
-            return FastReplyOutcome {
-                reply_text: rule_reply.clone(),
-                first_clause: rule_reply,
-                fast_spoke: true,
-                llm_ttft_ms: 0.0,
-                llm_total_ms: 0.0,
-                tts_first_ms,
-                tts_bytes,
-                cancelled: is_stale(),
-                actors_woken,
-                model_used: "deterministic:standing-instructions".to_string(),
-            };
-        }
-
-        // Unified Goose `oi-kit` multi-step CoordinatorHarness execution with live sentence-chunked
-        // Kokoro TTS streaming over an mpsc channel!
-        let cancel_token = TurnCancelToken::new();
-        let watcher_done = Arc::new(AtomicBool::new(false));
-        let watcher_done_bg = Arc::clone(&watcher_done);
-        let cancel_flag_bg = Arc::clone(cancel_flag);
-        let cancel_tok_bg = cancel_token.clone();
-        let watcher = thread::Builder::new()
-            .name("xdive-voice-cancel-bridge".to_string())
-            .spawn(move || {
-                while !watcher_done_bg.load(Ordering::Acquire) {
-                    if cancel_flag_bg.load(Ordering::Acquire)
-                        || ACTIVE_VOICE_GEN.load(Ordering::Acquire) != my_gen
-                    {
-                        cancel_tok_bg.cancel("voice_barge_in");
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(15));
-                }
-            })
-            .ok();
-
-        let (delta_tx, delta_rx) = mpsc::channel::<String>();
-        let state_bg = Arc::clone(state);
-        let prompt_text = if decision.wake_actors {
-            format!("(delegated to agents) {}", decision.text)
-        } else {
-            decision.text.clone()
-        };
-        let cancel_for_harness = cancel_token.clone();
-
-        if tts_enabled && !synthesize_only_tts {
-            tts_playing.store(true, Ordering::Release);
-        }
-
-        let mut first_clause = String::new();
-        let mut tts_first_ms = 0.0_f64;
-        let mut tts_bytes = 0usize;
-        let mut spoke_first = false;
-        let mut pending_clause = String::new();
-
-        let effective_session_id = if session_id.trim().is_empty() {
-            "voice:session".to_string()
-        } else {
-            session_id.to_string()
-        };
-        let harness_res = thread::scope(|scope| {
-            let worker = scope.spawn(move || {
-                let res = state_bg.coordinator_runtime().run_voice_harness_turn(
-                    &state_bg,
-                    &effective_session_id,
-                    &prompt_text,
-                    speaker_similarity,
-                    cancel_for_harness,
-                    move |delta| {
-                        let _ = delta_tx.send(delta.to_string());
-                    },
-                );
-                res
-            });
-
-            // Stream clauses to Kokoro as deltas arrive from Splash `:8181`, checking `is_stale()`
-            // before AND after every spoken clause so barge-in kills multi-sentence paragraphs at once!
-            while let Ok(delta) = delta_rx.recv() {
-                if is_stale() {
-                    cancel_token.cancel("voice_barge_in");
-                    let _ = self.stop_kokoro_playback();
-                    break;
-                }
-                pending_clause.push_str(&delta);
-                if is_clause_ready(&pending_clause) {
-                    let clause = pending_clause.trim().to_string();
-                    pending_clause.clear();
-                    if !clause.is_empty() && !is_stale() {
-                        if !spoke_first {
-                            spoke_first = true;
-                            first_clause = clause.clone();
-                        }
-                        on_clause(&clause);
-                        if tts_enabled {
-                            let (_, ms, bytes) = self.speak_kokoro_with_rate(
-                                &clause,
-                                effective_voice.as_deref(),
-                                tts_rate,
-                                synthesize_only_tts,
-                            );
-                            if tts_first_ms == 0.0 {
-                                tts_first_ms = ms;
-                            }
-                            tts_bytes += bytes;
-                            if is_stale() {
-                                cancel_token.cancel("voice_barge_in");
-                                let _ = self.stop_kokoro_playback();
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            worker.join().unwrap_or_else(|_| Err("voice harness worker panicked".to_string()))
-        });
-
-        watcher_done.store(true, Ordering::Release);
-        if let Some(h) = watcher {
-            let _ = h.join();
-        }
-
-        let (reply_text, llm_ttft_ms, llm_total_ms, cancelled) = match harness_res {
-            Ok(outcome) => (
-                outcome.final_text,
-                outcome.ttft_ms.unwrap_or(outcome.total_ms) as f64,
-                outcome.total_ms as f64,
-                outcome.status == RunStatus::Cancelled || is_stale(),
-            ),
-            Err(_) => {
-                let fallback = if decision.wake_actors {
-                    "On it — I sent that to your team.".to_string()
-                } else {
-                    "Got it.".to_string()
-                };
-                if pending_clause.is_empty() && !spoke_first {
-                    pending_clause = fallback.clone();
-                }
-                (fallback, 0.0, 0.0, is_stale())
-            }
-        };
-
-        // Speak remaining tail clause (or final_text if model produced a summary without streaming deltas)
-        let tail = if !pending_clause.trim().is_empty() {
-            pending_clause.trim().to_string()
-        } else if !spoke_first && !reply_text.trim().is_empty() {
-            reply_text.trim().to_string()
-        } else {
-            String::new()
-        };
-
-        if !tail.is_empty() && !cancelled && !is_stale() {
-            if !spoke_first {
-                first_clause = tail.clone();
-            }
-            on_clause(&tail);
-            if tts_enabled {
-                let (_, ms, bytes) = self.speak_kokoro_with_rate(
-                    &tail,
-                    effective_voice.as_deref(),
-                    tts_rate,
-                    synthesize_only_tts,
-                );
-                if !spoke_first {
-                    tts_first_ms = ms;
-                    spoke_first = true;
-                }
-                tts_bytes += bytes;
-            } else if !spoke_first {
-                spoke_first = true;
-            }
-        }
-
-        if cancelled || is_stale() {
-            let _ = self.stop_kokoro_playback();
-        }
-        tts_playing.store(false, Ordering::Release);
-
-        FastReplyOutcome {
-            reply_text,
-            first_clause,
-            fast_spoke: spoke_first,
-            llm_ttft_ms,
-            llm_total_ms,
-            tts_first_ms,
-            tts_bytes,
-            cancelled: cancelled || is_stale(),
-            actors_woken,
-            model_used: active_model,
         }
     }
 }
@@ -1326,39 +954,23 @@ mod tests {
     }
 
     #[test]
-    fn standing_rule_turn_helper_mutates_and_replies_crisply() {
-        let dir = std::env::temp_dir().join(format!(
-            "xdive-fast-reply-rules-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::create_dir_all(&dir);
-        let instr_path = dir.join("coordinator-instructions.md");
-        let _ = std::fs::remove_file(&instr_path);
-
-        let reply = try_apply_standing_rule_from_turn_in(
-            &dir,
-            "Remember: always open apps via Raycast",
+    fn normalize_tts_say_url_handles_v1_base_and_preserves_audio_paths() {
+        assert_eq!(
+            normalize_tts_say_url("http://127.0.0.1:8183/v1"),
+            "http://127.0.0.1:8183/v1/audio/say"
         );
         assert_eq!(
-            reply.as_deref(),
-            Some("Saved to your instructions: always open apps via Raycast.")
+            normalize_tts_say_url("http://127.0.0.1:8183/v1/"),
+            "http://127.0.0.1:8183/v1/audio/say"
         );
-        let saved = std::fs::read_to_string(&instr_path).unwrap();
-        assert!(saved.contains("always open apps via Raycast"));
-
-        let forget = try_apply_standing_rule_from_turn_in(&dir, "Forget the rule about Raycast");
         assert_eq!(
-            forget.as_deref(),
-            Some("Removed from your instructions: always open apps via Raycast.")
+            normalize_tts_say_url("http://127.0.0.1:8179/v1/audio/say"),
+            "http://127.0.0.1:8179/v1/audio/say"
         );
-        let after = std::fs::read_to_string(&instr_path).unwrap();
-        assert!(!after.contains("Raycast"));
-
         assert_eq!(
-            try_apply_standing_rule_from_turn_in(&dir, "What is on my screen?"),
-            None
+            normalize_tts_say_url("http://127.0.0.1:8179/v1/audio/speech"),
+            "http://127.0.0.1:8179/v1/audio/speech"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

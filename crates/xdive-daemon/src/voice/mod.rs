@@ -10,7 +10,7 @@
 //! - `speaker_gate`: WeSpeaker ONNX + `libspeaker_attribution.dylib` voiceprint gate (sticky epoch cache)
 //! - `parakeet_stt`: Parakeet TDT 0.6B v3 ONNX (`ort`, INT8-first, zero per-step clones)
 //! - `turn_pipeline`: `potion32m_pure_turn.onnx` (`memmap2` safetensors) + `libturn_router.dylib` + dual-clock profile
-//! - `fast_reply`: Splash `:8181` static-prefix SSE -> Kokoro `:8179` TTS + parallel actor wake
+//! - `fast_reply`: Direct peer utterance dispatch + optional Kokoro/system TTS playback
 //! - `session_ws`: Full 46-event `Protocol.swift` `/v1/session` WebSocket server
 
 pub mod audio_capture;
@@ -733,27 +733,6 @@ impl VoiceRuntime {
             {
                 next_cfg.tts_language = lang.to_string();
             }
-            if let Some(u) = merged
-                .get("base_url")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let trimmed = u.trim_end_matches('/');
-                next_cfg.splash_url = if trimmed.ends_with("/chat/completions") {
-                    trimmed.to_string()
-                } else {
-                    format!("{trimmed}/chat/completions")
-                };
-            }
-            if let Some(m) = merged
-                .get("model")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                next_cfg.splash_model = m.to_string();
-            }
             *fr_guard = Arc::new(FastReplyClient::new_with_echo(next_cfg, Arc::clone(&self.tts_echo)));
         }
 
@@ -797,16 +776,95 @@ impl VoiceRuntime {
     }
 
     pub fn pop_heard_line(&self, actor_id: Option<&str>) -> Option<HeardUtterance> {
+        let aliases: Vec<String> = actor_id
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .collect();
+        self.pop_heard_line_with_aliases(&aliases)
+    }
+
+    pub fn pop_heard_line_with_aliases(&self, aliases: &[String]) -> Option<HeardUtterance> {
         let mut q = self.heard_queue.lock().ok()?;
-        if let Some(target) = actor_id {
+        if !aliases.is_empty() {
             if let Some(pos) = q.iter().position(|u| {
-                u.target_actors.is_empty() || u.target_actors.iter().any(|t| t == target)
+                u.target_actors.is_empty()
+                    || u.target_actors
+                        .iter()
+                        .any(|t| aliases.iter().any(|a| a == t || a.eq_ignore_ascii_case(t)))
             }) {
                 return q.remove(pos);
             }
             return None;
         }
         q.pop_front()
+    }
+
+    /// Pure voice I/O settings persisted in `~/.xdive/voice-config.json`
+    /// (zero `base_url` / `model` / embedded LLM fields).
+    pub fn voice_settings_get(&self) -> Value {
+        let cfg = read_coordinator_config_at(&self.config_path);
+        let tts_voice = cfg
+            .get("tts_voice")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&self.fast_reply().config.default_voice)
+            .to_string();
+        let speech_rate = cfg
+            .get("speech_rate")
+            .or_else(|| cfg.get("tts_rate"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0);
+        let speak_replies = cfg
+            .get("speak_replies")
+            .or_else(|| cfg.get("tts_enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let muted = cfg.get("muted").and_then(|v| v.as_bool()).unwrap_or(false);
+        json!({
+            "ok": true,
+            "tts_voice": tts_voice,
+            "speech_rate": speech_rate,
+            "speak_replies": speak_replies,
+            "muted": muted,
+        })
+    }
+
+    pub fn voice_settings_set(&self, patch: &Map<String, Value>) -> Result<Value, String> {
+        let mut clean = Map::new();
+        if let Some(v) = patch.get("tts_voice").and_then(|x| x.as_str()).map(str::trim) {
+            if !v.is_empty() {
+                clean.insert("tts_voice".to_string(), Value::String(v.to_string()));
+            }
+        }
+        if let Some(r) = patch
+            .get("speech_rate")
+            .or_else(|| patch.get("tts_rate"))
+            .and_then(|x| x.as_f64())
+        {
+            if r.is_finite() {
+                clean.insert("speech_rate".to_string(), json!(r.clamp(0.5, 2.5)));
+            }
+        }
+        if let Some(b) = patch
+            .get("speak_replies")
+            .or_else(|| patch.get("tts_enabled"))
+            .and_then(|x| x.as_bool())
+        {
+            clean.insert("speak_replies".to_string(), Value::Bool(b));
+        }
+        if let Some(m) = patch.get("muted").and_then(|x| x.as_bool()) {
+            clean.insert("muted".to_string(), Value::Bool(m));
+        }
+        if !clean.is_empty() {
+            let _ = merge_coordinator_config_at(&self.config_path, &clean)?;
+            if let Some(v) = clean.get("tts_voice").and_then(|x| x.as_str()) {
+                let mut fr_guard = self.fast_reply.write().unwrap_or_else(|e| e.into_inner());
+                let mut next_cfg = fr_guard.config.clone();
+                next_cfg.default_voice = v.to_string();
+                *fr_guard = Arc::new(FastReplyClient::new_with_echo(next_cfg, Arc::clone(&self.tts_echo)));
+            }
+        }
+        Ok(self.voice_settings_get())
     }
 
     /// True when the local Mac has `libonnxruntime.dylib` + an installed local STT artifact
@@ -979,7 +1037,7 @@ impl VoiceRuntime {
             "potion_loaded": self.potion.get().and_then(|o| o.as_ref()).is_some(),
             "active_sessions": self.active_session_count(),
             "turn_profile": profile,
-            "splash_url": self.fast_reply().config.splash_url,
+            "splash_url": Value::Null,
             "kokoro_url": self.fast_reply().config.kokoro_url,
             "ai_interruption_mode": self.active_ai_interruption_mode(),
             "echo_suppression": self.tts_echo.diagnostics_json(),
@@ -1129,6 +1187,37 @@ mod voice_stack_tests {
         assert_eq!(rt.fast_reply().config.tts_backend, "native_macos_say");
         assert_eq!(rt.fast_reply().config.kokoro_url, "");
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pop_heard_line_with_aliases_matches_actor_id_client_name_and_session() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive-alias-listen-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
+        let rt = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, tmp.join("voice-config.json"));
+
+        // Steer by canonical actor.id
+        rt.enqueue_heard_line("hello from popover", &["agy:b6196ed3".to_string()]);
+
+        // Unrelated peer does NOT receive it
+        assert!(rt
+            .pop_heard_line_with_aliases(&["mcp_other".to_string(), "Other".to_string()])
+            .is_none());
+
+        // MCP listener presenting client_id + name + canonical actor.id DOES receive it
+        let heard = rt
+            .pop_heard_line_with_aliases(&[
+                "mcp_rust_12345".to_string(),
+                "Facet Xdive".to_string(),
+                "agy:b6196ed3".to_string(),
+            ])
+            .expect("alias set containing canonical actor.id must pop steered utterance");
+        assert_eq!(heard.text, "hello from popover");
         let _ = fs::remove_dir_all(&tmp);
     }
 }
