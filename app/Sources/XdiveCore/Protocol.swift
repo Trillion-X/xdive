@@ -1083,8 +1083,63 @@ public struct ModalityRoutingPolicy: Codable, Equatable, Sendable {
 
 /// Open-DATA capability evaluator for peers (zero hardcoded vendor/provider names).
 public enum ActorCapabilities {
-    /// True when `actor` declares live-streaming capability via `hasStreamSlot`, `capabilities`,
-    /// `modalities`, or `harnessKind` according to open-DATA `policy`. Never checks vendor names.
+    /// Six plainspeak interaction types derived from three independent open-DATA capabilities:
+    /// `continuous_listen`, `concurrent_respond`, and `concurrent_do` (zero closed vendor enums).
+    public struct InteractionType: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let label: String
+        public let continuousListen: Bool
+        public let concurrentRespond: Bool
+        public let concurrentDo: Bool
+
+        public init(
+            id: String,
+            label: String,
+            continuousListen: Bool,
+            concurrentRespond: Bool,
+            concurrentDo: Bool
+        ) {
+            self.id = id
+            self.label = label
+            self.continuousListen = continuousListen
+            self.concurrentRespond = concurrentRespond
+            self.concurrentDo = concurrentDo
+        }
+    }
+
+    public static let sixInteractionTypes: [InteractionType] = [
+        InteractionType(id: "full_message_afterwards", label: "Receive full message, respond afterwards", continuousListen: false, concurrentRespond: false, concurrentDo: false),
+        InteractionType(id: "listen_live_afterwards", label: "Listen live, respond afterwards", continuousListen: true, concurrentRespond: false, concurrentDo: false),
+        InteractionType(id: "listen_respond_same_time", label: "Listen, respond at same time", continuousListen: true, concurrentRespond: true, concurrentDo: false),
+        InteractionType(id: "listen_do_same_time", label: "Listen, do at same time", continuousListen: true, concurrentRespond: false, concurrentDo: true),
+        InteractionType(id: "respond_do_same_time", label: "Respond, do at same time", continuousListen: false, concurrentRespond: true, concurrentDo: true),
+        InteractionType(id: "listen_respond_do_same_time", label: "Listen, respond, do at same time", continuousListen: true, concurrentRespond: true, concurrentDo: true),
+    ]
+
+    /// Resolves which of the 6 plainspeak interaction types an actor matches from its open-DATA
+    /// capability tags (never hardcoding provider/model names).
+    public static func interactionType(
+        for actor: ActorSeen,
+        policy: ModalityRoutingPolicy = .default
+    ) -> InteractionType {
+        let caps = Set((actor.capabilities ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let liveListen = supportsLiveStream(actor, policy: policy) || caps.contains("continuous_listen")
+        let concRespond = caps.contains("concurrent_respond") || caps.contains("duplex_audio") || caps.contains("realtime_stream")
+        let concDo = caps.contains("concurrent_do") || caps.contains("live_tool_exec") || caps.contains("silent_live_exec")
+
+        switch (liveListen, concRespond, concDo) {
+        case (true, true, true): return sixInteractionTypes[5]
+        case (false, true, true): return sixInteractionTypes[4]
+        case (true, false, true): return sixInteractionTypes[3]
+        case (true, true, false): return sixInteractionTypes[2]
+        case (true, false, false): return sixInteractionTypes[1]
+        default: return sixInteractionTypes[0]
+        }
+    }
+
+    /// True when `actor` declares live-listening / streaming capability (`continuous_listen`,
+    /// `hasStreamSlot`, `capabilities`, `modalities`, or `harnessKind`) according to open-DATA `policy`.
+    /// Never checks vendor names.
     public static func supportsLiveStream(
         _ actor: ActorSeen,
         policy: ModalityRoutingPolicy = .default
@@ -1094,7 +1149,9 @@ public enum ActorCapabilities {
         }
         let preds = policy.liveStreamCapabilityPredicates
         if let caps = actor.capabilities, !caps.isEmpty {
-            let wanted = Set(preds.capabilitiesAny.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            var wanted = Set(preds.capabilitiesAny.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            wanted.insert("continuous_listen")
+            wanted.insert("silent_live_exec")
             if caps.contains(where: { wanted.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }) {
                 return true
             }

@@ -154,9 +154,15 @@ enum RoomKindFilter {
         return kinds
     }
 
-    /// Resolves a human-friendly label for an open-DATA kind using catalog group labels when available.
+    /// Resolves a human-friendly label for an open-DATA kind or plainspeak interaction type (`type:<id>`).
     static func displayLabel(for kind: String, catalog: PeerCatalogPayload?) -> String {
         let lower = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("type:") {
+            let typeID = String(lower.dropFirst("type:".count))
+            if let match = ActorCapabilities.sixInteractionTypes.first(where: { $0.id == typeID }) {
+                return match.label
+            }
+        }
         if let group = catalog?.groups.first(where: { $0.kind.lowercased() == lower }),
            !group.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return group.label
@@ -167,11 +173,15 @@ enum RoomKindFilter {
             .capitalized
     }
 
-    /// Filters actors by an open-DATA `harness_kind` (`nil` = all kinds).
+    /// Filters actors by an open-DATA `harness_kind` or plainspeak interaction type (`type:<id>`; `nil` = all).
     static func filter(_ actors: [ActorSeen], selectedKind: String?) -> [ActorSeen] {
         guard let selected = selectedKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !selected.isEmpty else {
             return actors
+        }
+        if selected.hasPrefix("type:") {
+            let typeID = String(selected.dropFirst("type:".count))
+            return actors.filter { ActorCapabilities.interactionType(for: $0).id == typeID }
         }
         return actors.filter { actor in
             actor.harnessKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == selected
@@ -548,7 +558,9 @@ struct PopoverView: View {
     }
 
     /// Explicit user-resized height (`260...840`, clamped to display `maximumHeight`), or `nil` for auto-size.
+    /// Never stretches compact/idle/live popover into a giant empty gap when no expandable drawer is open.
     var activeCustomHeight: CGFloat? {
+        guard coordinatorChatExpanded || showAddPeerLauncher || hasActivity else { return nil }
         guard let raw = preferredHeight ?? state.popoverCustomHeight else { return nil }
         return Self.clampedHeight(raw, screenLimit: maximumHeight)
     }
@@ -1912,7 +1924,7 @@ struct PopoverView: View {
         .onHover { filterHovered = $0 }
         .screenLookHoverPopover(id: "filter", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Filter peers")
+                Text("Filter by how they work")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(P.ink3)
                     .padding(.horizontal, 8)
@@ -1920,15 +1932,24 @@ struct PopoverView: View {
 
                 kindFilterRow(label: "All", kind: nil)
 
-                ForEach(kinds, id: \.self) { kind in
-                    kindFilterRow(
-                        label: RoomKindFilter.displayLabel(for: kind, catalog: state.peerCatalog),
-                        kind: kind
-                    )
+                ForEach(ActorCapabilities.sixInteractionTypes) { interaction in
+                    kindFilterRow(label: interaction.label, kind: "type:\(interaction.id)")
+                }
+
+                if !kinds.isEmpty {
+                    Divider()
+                        .padding(.vertical, 3)
+                        .padding(.horizontal, 6)
+                    ForEach(kinds, id: \.self) { kind in
+                        kindFilterRow(
+                            label: RoomKindFilter.displayLabel(for: kind, catalog: state.peerCatalog),
+                            kind: kind
+                        )
+                    }
                 }
             }
             .padding(4)
-            .frame(width: 172)
+            .frame(width: 248)
         }
         .accessibilityLabel("Filter peers by kind: \(labelText)")
     }
@@ -2053,7 +2074,7 @@ struct PopoverView: View {
         let filtered = RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter)
         let visible = RoomKindFilter.orderedForVoiceMode(filtered, mode: state.voiceCaptureMode)
         let dormant = liveAgents.dormantDrawer
-        let avatarKeys = Self.distinctAvatarKeys(for: visible + dormant)
+        let avatarKeys = Self.distinctAvatarKeys(for: dormantDrawerExpanded ? (visible + dormant) : visible)
         let pendingActorKeys = Set(state.pendingDecisions.flatMap { decision in
             [decision.madeBy, decision.workerID]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -2202,7 +2223,7 @@ struct PopoverView: View {
                         .fill(P.canopy.opacity(0.75))
                         .frame(width: 5, height: 5)
                         .accessibilityHidden(true)
-                    Text("Listening · Click + to add a live voice peer")
+                    Text("No live-listening peer in room · click + to add one")
                         .font(.system(size: 10.5, weight: .regular))
                         .foregroundStyle(P.ink3)
                         .lineLimit(1)
@@ -2811,35 +2832,21 @@ struct PopoverView: View {
         let buttonRadius = PopoverRoomMetrics.composerButtonRadius
         let buttonSize: CGFloat = 28
 
-        VStack(alignment: .leading, spacing: 4) {
-            if mode == .liveDuplex {
-                // Continuous live duplex: fixed-height 32pt live wave (zero duplicate Stop button; Row-2 Live pill toggles Live).
-                HStack(spacing: 8) {
-                    PopoverLiveWaveView(
-                        meter: state.overlay.model.audioMeter,
-                        active: waveActive,
-                        shortcutWords: state.companion.talk.words,
-                        reduceMotion: reduceMotion,
-                        shotStatic: shotStatic,
-                        height: 32
-                    ) {
-                        state.setLive(false)
-                    }
-                    .frame(maxWidth: .infinity)
-
-                    if !state.liveVoicePartialText.isEmpty {
-                        Text(state.liveVoicePartialText)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                            .frame(maxWidth: 160, alignment: .trailing)
-                    }
-                }
-                .frame(height: 32)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-            } else {
+        if mode == .liveDuplex {
+            // Continuous live mode: velvety unclipped 40pt signal ribbon (zero clipping dark box!).
+            PopoverLiveWaveView(
+                meter: state.overlay.model.audioMeter,
+                active: waveActive,
+                shortcutWords: state.companion.talk.words,
+                reduceMotion: reduceMotion,
+                shotStatic: shotStatic,
+                height: 40
+            ) {
+                state.setLive(false)
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
                 // Top text input row: crisp 13.5pt type, dynamic placeholder ("Message everyone…" / "Message <Name>…")
                 Group {
                     if shotStatic {
@@ -3023,10 +3030,10 @@ struct PopoverView: View {
                 .padding(.bottom, railInset)
                 .padding(.top, 2)
             }
+            .background(
+                BorderlessTonalGlassWell(cornerRadius: trayRadius, focused: inlineComposerFocused)
+            )
         }
-        .background(
-            BorderlessTonalGlassWell(cornerRadius: trayRadius, focused: inlineComposerFocused)
-        )
     }
 
     // MARK: - Living Signal Ribbon (velvety Siri-silk wave with generous vertical breathing room)

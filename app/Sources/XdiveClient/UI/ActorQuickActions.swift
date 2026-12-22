@@ -467,7 +467,7 @@ public enum ActiveActors {
             guard seenIDs.insert(actor.id).inserted else { continue }
             unique.append(actor)
         }
-        let filteredDormant = dormant.filter { !seenIDs.contains($0.id) }
+        let filteredDormant = Array(dormant.filter { !seenIDs.contains($0.id) }.prefix(12))
 
         if let limit {
             let capped = Array(unique.prefix(limit))

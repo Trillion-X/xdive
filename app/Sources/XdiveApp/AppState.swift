@@ -2551,7 +2551,12 @@ final class AppState: ObservableObject {
                     setPeerDispatchReceipt("Heard · sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
                 } else {
                     setPeerDispatchReceipt(nil)
-                    peerDispatchError = "No voice peer in room · click + to add a streaming peer"
+                    // Never show a false "No peers in room" error when peers exist (e.g. turn-only peers during Live).
+                    if visibleRoomActors.isEmpty {
+                        peerDispatchError = "No peers in room · click + to add a peer"
+                    } else {
+                        peerDispatchError = nil
+                    }
                 }
             }
 
@@ -2564,7 +2569,11 @@ final class AppState: ObservableObject {
                 setPeerDispatchReceipt("Sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
             } else if !delivered {
                 setPeerDispatchReceipt(nil)
-                peerDispatchError = "No peers in room · click + to add a peer"
+                if visibleRoomActors.isEmpty {
+                    peerDispatchError = "No peers in room · click + to add a peer"
+                } else {
+                    peerDispatchError = nil
+                }
             }
 
         case "room:toast":

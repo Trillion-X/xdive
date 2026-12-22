@@ -984,9 +984,6 @@ private struct ScreenLookHoverAnchorRepresentable: NSViewRepresentable {
         nsView.onMouseEntered = onMouseEntered
         nsView.onMouseExited = onMouseExited
         nsView.onScreenRectResolved = onScreenRectResolved
-        if let rect = nsView.currentScreenRect() {
-            onScreenRectResolved(rect)
-        }
     }
 }
 
