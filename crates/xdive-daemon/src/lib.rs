@@ -19,6 +19,7 @@ pub mod hub_control;
 pub mod hub_lifecycle;
 pub mod hub_ops;
 pub mod instructions;
+pub mod litert_coreai;
 pub mod mcp_ops;
 pub mod mcp_stdio;
 pub mod moment_tours;

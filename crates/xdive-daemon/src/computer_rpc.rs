@@ -8,7 +8,7 @@
 use crate::action_ladder::{load_ladder_config, resolve_ladder, LadderResolution};
 use crate::check_verifier::{
     diff_frame_bytes, fast_roi_hash64, load_check_policy, load_multimodal_endpoints,
-    run_decide_native, verify_check, CheckRequest, NativeHttpCheckClient, ResolvedRoleEndpoint,
+    run_decide_native, verify_check, CheckRequest, NativeHttpCheckClient,
 };
 use crate::element_store::ElementTableStore;
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const ESCALATION_POLICY_REL_PATH: &str =
@@ -805,6 +805,7 @@ impl ComputerRpcHub {
             active_api_key: api_key,
             active_supports_vision: true,
             frame: frame_opt,
+            litert_coreai: Arc::clone(state.litert_coreai()),
         }
     }
 
@@ -2656,6 +2657,7 @@ struct LiveResolverBackend {
     active_api_key: Option<String>,
     active_supports_vision: bool,
     frame: Option<FrameSnapshot>,
+    litert_coreai: Arc<crate::litert_coreai::LiteRtHandle>,
 }
 
 impl ResolverBackend for LiveResolverBackend {
@@ -2664,124 +2666,185 @@ impl ResolverBackend for LiveResolverBackend {
         query: &str,
         choices: &[(usize, String)],
     ) -> Result<Option<DisambiguateChoice>, String> {
-        let Some(ep) = self.endpoints.resolve_role(
+        let mut last_err: Option<String> = None;
+        if let Some(ep) = self.endpoints.resolve_role(
             "checker_text",
             self.active_base_url.as_deref(),
             self.active_model.as_deref(),
             self.active_api_key.as_deref(),
             self.active_supports_vision,
-        ) else {
-            return Ok(None);
-        };
-        let list = choices
-            .iter()
-            .map(|(idx, desc)| format!("{idx}. {desc}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let body = json!({
-            "model": ep.model,
-            "stream": false,
-            "temperature": 0.0,
-            "max_tokens": 64,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "Pick the element index matching the user target. Return ONLY JSON: {\"index\": int, \"probability\": 0.0..1.0}."
-                },
-                {
-                    "role": "user",
-                    "content": format!("Target: {query}\nCandidates:\n{list}")
+        ) {
+            let list = choices
+                .iter()
+                .map(|(idx, desc)| format!("{idx}. {desc}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let body = json!({
+                "model": ep.model,
+                "stream": false,
+                "temperature": 0.0,
+                "max_tokens": 64,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "Pick the element index matching the user target. Return ONLY JSON: {\"index\": int, \"probability\": 0.0..1.0}."
+                    },
+                    {
+                        "role": "user",
+                        "content": format!("Target: {query}\nCandidates:\n{list}")
+                    }
+                ]
+            });
+            match NativeHttpCheckClient::post_chat_json(&ep, &body) {
+                Ok((status, resp)) if (200..300).contains(&status) => {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&resp) {
+                        let content = parsed["choices"][0]["message"]["content"]
+                            .as_str()
+                            .unwrap_or("");
+                        if let (Some(s), Some(e)) = (content.find('{'), content.rfind('}')) {
+                            if s <= e {
+                                if let Ok(v) = serde_json::from_str::<Value>(&content[s..=e]) {
+                                    if let Some(idx) = v.get("index").and_then(|x| x.as_u64()) {
+                                        let prob = v
+                                            .get("probability")
+                                            .and_then(|x| x.as_f64())
+                                            .unwrap_or(0.5);
+                                        return Ok(Some(DisambiguateChoice {
+                                            index: idx as usize,
+                                            probability: prob,
+                                            cost_usd: 0.0,
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-            ]
-        });
-        let (status, resp) = NativeHttpCheckClient::post_chat_json(&ep, &body)?;
-        if !(200..300).contains(&status) {
-            return Err(format!("ax_choice_text HTTP {status}"));
-        }
-        let parsed: Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
-        let content = parsed["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("");
-        if let (Some(s), Some(e)) = (content.find('{'), content.rfind('}')) {
-            if s <= e {
-                let v: Value = serde_json::from_str(&content[s..=e]).map_err(|e| e.to_string())?;
-                if let Some(idx) = v.get("index").and_then(|x| x.as_u64()) {
-                    let prob = v
-                        .get("probability")
-                        .and_then(|x| x.as_f64())
-                        .unwrap_or(0.5);
-                    return Ok(Some(DisambiguateChoice {
-                        index: idx as usize,
-                        probability: prob,
-                        cost_usd: 0.0,
-                    }));
-                }
+                Ok((status, _)) => last_err = Some(format!("ax_choice_text HTTP {status}")),
+                Err(e) => last_err = Some(e),
             }
         }
-        Ok(None)
+        // Local Apple Neural Engine CoreAI fallback (`clone + score`, <50 ms).
+        if self.litert_coreai.is_available() {
+            if let Ok(Some((index, probability))) =
+                self.litert_coreai.choose_ax_candidate(query, choices)
+            {
+                return Ok(Some(DisambiguateChoice {
+                    index,
+                    probability,
+                    cost_usd: 0.0,
+                }));
+            }
+        }
+        if let Some(err) = last_err {
+            Err(err)
+        } else {
+            Ok(None)
+        }
     }
 
     fn ground_visually(&self, query: &str) -> Result<Option<GrounderHit>, String> {
         let Some(ref frame) = self.frame else {
             return Ok(None);
         };
-        let Some(ep): Option<ResolvedRoleEndpoint> = self.endpoints.resolve_role(
+        let (w, h) = (frame.width.max(1), frame.height.max(1));
+        let mut last_err: Option<String> = None;
+        if let Some(ep) = self.endpoints.resolve_role(
             "grounder",
             self.active_base_url.as_deref(),
             self.active_model.as_deref(),
             self.active_api_key.as_deref(),
             self.active_supports_vision,
-        ) else {
-            return Ok(None);
-        };
-        let b64 = base64_encode(&frame.jpeg_bytes);
-        let body = json!({
-            "model": ep.model,
-            "stream": false,
-            "temperature": 0.0,
-            "max_tokens": 96,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": format!(
-                        "Locate the requested UI target in the screenshot. Coordinates use space '{}'. Return ONLY JSON: {{\"found\": bool, \"x\": number, \"y\": number, \"confidence\": 0.0..1.0}}.",
-                        ep.coord_space
-                    )
-                },
-                {
-                    "role": "user",
-                    "content": [
-                        { "type": "text", "text": format!("Target: {query}") },
-                        { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
-                    ]
+        ) {
+            let b64 = base64_encode(&frame.jpeg_bytes);
+            let body = json!({
+                "model": ep.model,
+                "stream": false,
+                "temperature": 0.0,
+                "max_tokens": 96,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": format!(
+                            "Locate the requested UI target in the screenshot. Coordinates use space '{}'. Return ONLY JSON: {{\"found\": bool, \"x\": number, \"y\": number, \"confidence\": 0.0..1.0}}.",
+                            ep.coord_space
+                        )
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            { "type": "text", "text": format!("Target: {query}") },
+                            { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
+                        ]
+                    }
+                ]
+            });
+            match NativeHttpCheckClient::post_chat_json(&ep, &body) {
+                Ok((status, resp)) if (200..300).contains(&status) => {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&resp) {
+                        let content = parsed["choices"][0]["message"]["content"]
+                            .as_str()
+                            .unwrap_or("");
+                        if let Some((px, py, box_px, conf)) =
+                            parse_grounder_response(content, &ep.coord_space, w, h)
+                        {
+                            let (bw, bh) = box_px.map(|b| (b[2], b[3])).unwrap_or((1, 1));
+                            return Ok(Some(GrounderHit {
+                                provider_id: ep.provider_id,
+                                x: px,
+                                y: py,
+                                w: bw,
+                                h: bh,
+                                confidence: conf,
+                                frame_seq: frame.seq,
+                                cost_usd: 0.002,
+                            }));
+                        }
+                    }
                 }
-            ]
-        });
-        let (status, resp) = NativeHttpCheckClient::post_chat_json(&ep, &body)?;
-        if !(200..300).contains(&status) {
-            return Err(format!("grounder HTTP {status}"));
+                Ok((status, _)) => last_err = Some(format!("grounder HTTP {status}")),
+                Err(e) => last_err = Some(e),
+            }
         }
-        let parsed: Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
-        let content = parsed["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("");
-        let (w, h) = (frame.width.max(1), frame.height.max(1));
-        if let Some((px, py, box_px, conf)) =
-            parse_grounder_response(content, &ep.coord_space, w, h)
-        {
-            let (bw, bh) = box_px.map(|b| (b[2], b[3])).unwrap_or((1, 1));
-            return Ok(Some(GrounderHit {
-                provider_id: ep.provider_id,
-                x: px,
-                y: py,
-                w: bw,
-                h: bh,
-                confidence: conf,
-                frame_seq: frame.seq,
-                cost_usd: 0.002,
-            }));
+        // Local Apple Neural Engine / GPU vision CoreAI fallback.
+        if self.litert_coreai.is_available() {
+            let tmp_path = std::env::temp_dir().join(format!(
+                "xdive-coreai-ground-{}-{}.jpg",
+                std::process::id(),
+                frame.seq
+            ));
+            if std::fs::write(&tmp_path, &frame.jpeg_bytes).is_ok() {
+                struct TempGuard(std::path::PathBuf);
+                impl Drop for TempGuard {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_file(&self.0);
+                    }
+                }
+                let _guard = TempGuard(tmp_path.clone());
+                match self.litert_coreai.ground_image(&tmp_path, query) {
+                    Ok((x_norm, y_norm, _raw)) => {
+                        let (px, py) =
+                            crate::litert_coreai::norm_xy_to_pixels(x_norm, y_norm, w, h);
+                        return Ok(Some(GrounderHit {
+                            provider_id: "coreai_npu_litert".to_string(),
+                            x: px,
+                            y: py,
+                            w: 1,
+                            h: 1,
+                            confidence: 0.75,
+                            frame_seq: frame.seq,
+                            cost_usd: 0.0,
+                        }));
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
         }
-        Ok(None)
+        if let Some(err) = last_err {
+            Err(err)
+        } else {
+            Ok(None)
+        }
     }
 }
 
