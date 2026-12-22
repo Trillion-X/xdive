@@ -795,7 +795,10 @@ def stage_native_engines(app: Path, root: Path = ROOT) -> list[str]:
     install names and zero build/home path leaks, plus xdive-daemon into APP/Contents/MacOS/xdive-daemon."""
     build_script = root / "scripts" / "build_native_engines.sh"
     if build_script.is_file() and shutil.which("cargo"):
-        subprocess.run([str(build_script), "--stage", str(app)], check=True)
+        cmd = [str(build_script), "--stage", str(app)]
+        if os.environ.get("XDIVE_VERIFY_ONLY_NATIVE") == "1":
+            cmd.insert(1, "--verify-only")
+        subprocess.run(cmd, check=True)
     else:
         frameworks = app / "Contents" / "Frameworks"
         macos = app / "Contents" / "MacOS"
