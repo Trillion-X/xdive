@@ -86,6 +86,7 @@ struct TeammatesView: View {
     var onSelectTargets: (([String]) -> Void)? = nil
     var onViewSurface: ((ActorSeen) -> Void)? = nil
     var onViewAllSurfaces: (() -> Void)? = nil
+    var onDropNote: ((ActorSeen) -> Void)? = nil
     var mutedActorIDs: Set<String> = []
     var isLiveDuplex: Bool = false
     var onToggleMute: ((ActorSeen) -> Void)? = nil
@@ -121,7 +122,8 @@ struct TeammatesView: View {
         onRequestMessage: ((ActorSeen) -> Void)? = nil,
         onSelectTargets: (([String]) -> Void)? = nil,
         onViewSurface: ((ActorSeen) -> Void)? = nil,
-        onViewAllSurfaces: (() -> Void)? = nil
+        onViewAllSurfaces: (() -> Void)? = nil,
+        onDropNote: ((ActorSeen) -> Void)? = nil
     ) {
         self.actors = actors
         self.connectedNames = connectedNames
@@ -150,6 +152,7 @@ struct TeammatesView: View {
         self.onSelectTargets = onSelectTargets
         self.onViewSurface = onViewSurface
         self.onViewAllSurfaces = onViewAllSurfaces
+        self.onDropNote = onDropNote
     }
 
     private var strip: ActiveActors.Strip {
@@ -304,7 +307,11 @@ struct TeammatesView: View {
                     onViewAllSurfaces: {
                         hoverGlance.dismissImmediately()
                         onViewAllSurfaces?()
-                    }
+                    },
+                    onDropNote: onDropNote.map { cb in { actor in
+                        hoverGlance.dismissImmediately()
+                        cb(actor)
+                    }}
                 )
                 .equatable()
 
@@ -396,6 +403,7 @@ struct TeammatesScrollStripView: View, Equatable {
     var onClearRole: ((ActorSeen) -> Void)? = nil
     var onViewSurface: ((ActorSeen) -> Void)? = nil
     var onViewAllSurfaces: (() -> Void)? = nil
+    var onDropNote: ((ActorSeen) -> Void)? = nil
 
     static func == (lhs: TeammatesScrollStripView, rhs: TeammatesScrollStripView) -> Bool {
         lhs.visible == rhs.visible
@@ -472,7 +480,8 @@ struct TeammatesScrollStripView: View, Equatable {
                         ? { onClearRole?(actor) }
                         : nil,
                     onViewSurface: hasViewSurface ? { onViewSurface?(actor) } : nil,
-                    onViewAllSurfaces: hasViewAllSurfaces ? { onViewAllSurfaces?() } : nil
+                    onViewAllSurfaces: hasViewAllSurfaces ? { onViewAllSurfaces?() } : nil,
+                    onDropNote: onDropNote.map { cb in { cb(actor) } }
                 )
                 .opacity(turnOnlyDisabled ? 0.42 : 1.0)
             }
@@ -542,6 +551,7 @@ private struct ActorChip: View {
     var onClearRole: (() -> Void)? = nil
     var onViewSurface: (() -> Void)? = nil
     var onViewAllSurfaces: (() -> Void)? = nil
+    var onDropNote: (() -> Void)? = nil
     @ViewState private var hovered = false
     @ViewState private var hoverAnchor = ActorHoverAnchorBox()
 
@@ -699,6 +709,13 @@ private struct ActorChip: View {
                     onMessage()
                 } label: {
                     Label("Message \(displayName)…", systemImage: "bubble.left")
+                }
+            }
+            if let onDropNote {
+                Button {
+                    onDropNote()
+                } label: {
+                    Label("Drop note…", systemImage: "tray.and.arrow.down")
                 }
             }
             if let onInvite {

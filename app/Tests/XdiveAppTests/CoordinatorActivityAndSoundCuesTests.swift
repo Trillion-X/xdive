@@ -426,8 +426,8 @@ struct CoordinatorActivityAndSoundCuesTests {
         // 1. Live tooltip NEVER exposes raw internal engine jargon like `rust-onnx-splash · 1 fps`.
         let onTip = PopoverView.liveButtonTooltip(isLiveOn: true)
         let offTip = PopoverView.liveButtonTooltip(isLiveOn: false)
-        #expect(onTip == "Live mode on — click to stop")
-        #expect(offTip == "Talk while xdive watches and acts")
+        #expect(onTip == "Live is on. Click to stop.")
+        #expect(offTip == "Talk live while xdive watches and acts")
         #expect(!onTip.contains("rust-onnx"))
         #expect(!onTip.contains("fps"))
 

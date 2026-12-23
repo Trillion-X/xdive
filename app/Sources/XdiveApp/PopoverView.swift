@@ -359,34 +359,6 @@ struct PopoverView: View {
         return min(screenMaxHeight, cap)
     }
 
-    /// Clean human-readable idle duration label (e.g., `"Idle · 5m ago"`).
-    static func formattedIdleLabel(seconds: Double?) -> String? {
-        guard let seconds, seconds.isFinite, seconds >= 0 else { return nil }
-        if seconds < 60 {
-            return "Idle · just now"
-        }
-        let minutes = Int(seconds / 60)
-        if minutes < 60 {
-            return "Idle · \(minutes)m ago"
-        }
-        let hours = Int(seconds / 3600)
-        return "Idle · \(hours)h ago"
-    }
-
-    /// Returns the harness-owned session title when distinct from the peer's call-name.
-    static func cleanedSessionTitle(for actor: ActorSeen) -> String? {
-        guard let raw = actor.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            return nil
-        }
-        let short = ActiveActors.shortName(for: actor.name).trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.caseInsensitiveCompare(short) == .orderedSame
-            || raw.caseInsensitiveCompare(actor.name.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame {
-            return nil
-        }
-        return raw
-    }
-
     @ObservedObject var state: AppState
     @ObservedObject private var soundEngine: SoundFeedbackEngine = .shared
     @ObservedObject private var cursorVisibility: AgentCursorVisibilityStore = .shared
@@ -462,8 +434,6 @@ struct PopoverView: View {
     @ViewState private var savedTurnTargets: [String]? = nil
     @ViewState private var selectedKindFilter: String? = nil
     @ViewState private var liveBurstExpanded: Bool = false
-    @ViewState private var inlineRenamingActorID: String? = nil
-    @ViewState private var inlineRenameDraft: String = ""
     @ViewState private var stepsHovered = false
     @ViewState private var showAddPeerLauncher: Bool
     @ViewState private var showRoomSwitcherCard: Bool = false
@@ -1555,24 +1525,6 @@ struct PopoverView: View {
         return "Message everyone…"
     }
 
-    private func togglePeerTarget(_ actor: ActorSeen, additive: Bool) {
-        let baseTargets: [String] = {
-            if !targetedActorIDs.isEmpty { return targetedActorIDs }
-            if let focused = focusedActorID { return [focused] }
-            return []
-        }()
-        let nextTargets = TeammatesSelection.apply(
-            tappedID: actor.id,
-            currentTargets: baseTargets,
-            additive: additive
-        )
-        withAnimation(Theme.Motion.snappy) {
-            targetedActorIDs = nextTargets
-            focusedActorID = (nextTargets.count == 1) ? nextTargets.first : nil
-        }
-        syncTargetedActorsToBrain(nextTargets)
-    }
-
     @ViewBuilder
     private var roomHeaderTitle: some View {
         let visibleCount = liveAgents.visible.count
@@ -1992,7 +1944,7 @@ struct PopoverView: View {
 
             FooterLiveButton(
                 icon: "waveform",
-                label: isLiveOn ? "Live" : "Talk",
+                label: "Live",
                 active: isLiveOn,
                 tooltip: Self.liveButtonTooltip(isLiveOn: isLiveOn)
             ) {
@@ -2046,12 +1998,15 @@ struct PopoverView: View {
     private var equalPeerRoomMiddleContent: some View {
         let filtered = RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter)
         let visible = RoomKindFilter.orderedForVoiceMode(filtered, mode: state.voiceCaptureMode)
-        let avatarKeys = Self.distinctAvatarKeys(for: visible)
         let pendingActorKeys = Set(state.pendingDecisions.flatMap { decision in
             [decision.madeBy, decision.workerID]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
                 .filter { !$0.isEmpty }
         })
+
+        // One tile layout for any number of peers, so what tests render is what people see.
+        let attentionActorID = (state.hasPendingApproval ? activeTaskActor?.id : nil)
+            ?? visible.first { pendingActorKeys.contains($0.id.lowercased()) || pendingActorKeys.contains($0.name.lowercased()) }?.id
 
         VStack(alignment: .leading, spacing: 6) {
             if showRoomSwitcherCard {
@@ -2068,36 +2023,11 @@ struct PopoverView: View {
 
             if visible.isEmpty {
                 EmptyView()
-            } else if visible.count <= 4 && !hasActivity {
-                VStack(spacing: 0) {
-                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, actor in
-                        let isTargeted = targetedActorIDs.contains(actor.id)
-                        let hasPending = pendingActorKeys.contains(actor.id.lowercased())
-                            || pendingActorKeys.contains(actor.name.lowercased())
-                        let avatarKey = avatarKeys[actor.id] ?? Self.avatarIdentityKey(for: actor)
-
-                        equalPeerRow(
-                            actor: actor,
-                            avatarKey: avatarKey,
-                            isTargeted: isTargeted,
-                            hasPendingDecision: hasPending
-                        )
-
-                        if index < visible.count - 1 {
-                            Rectangle()
-                                .fill(P.hairline)
-                                .frame(height: 0.5)
-                                .padding(.horizontal, 10)
-                        }
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: PopoverRoomMetrics.cardRadius, style: .continuous))
-                .glassControlFace(elevated: false, cornerRadius: PopoverRoomMetrics.cardRadius)
             } else {
                 TeammatesView(
                     actors: visible,
                     connectedNames: connectedActorNames,
-                    attentionActorID: state.hasPendingApproval ? activeTaskActor?.id : nil,
+                    attentionActorID: attentionActorID,
                     focusedActorID: $focusedActorID,
                     targetedActorIDs: $targetedActorIDs,
                     showFocusedDetail: false,
@@ -2137,6 +2067,10 @@ struct PopoverView: View {
                     },
                     onViewAllSurfaces: {
                         openSurfaceViewer(visible)
+                    },
+                    onDropNote: { actor in
+                        quickDropText = ""
+                        dropTargetActor = actor
                     }
                 )
             }
@@ -2161,279 +2095,6 @@ struct PopoverView: View {
 
     private var hasStreamingVoicePeer: Bool {
         liveAgents.visible.contains { ActorCapabilities.supportsLiveStream($0) }
-    }
-
-    private func equalPeerRow(
-        actor: ActorSeen,
-        avatarKey: String,
-        isTargeted: Bool,
-        hasPendingDecision: Bool
-    ) -> some View {
-        let shortName = ActiveActors.shortName(for: actor.name)
-        let displayName = shortName.isEmpty ? actor.name : shortName
-        let provider = ActiveActors.provider(for: actor, fallback: nil)
-        let hm = ActiveActors.harnessAndModel(for: actor)
-        let sessionTitle = Self.cleanedSessionTitle(for: actor)
-        let isRenamingThisRow = inlineRenamingActorID == actor.id
-        let roleTag = actor.ephemeralRole?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let turnOnlyDisabled = (state.voiceCaptureMode == .liveDuplex) && !ActorCapabilities.supportsLiveStream(actor)
-
-        let lineTwoStatus: String = {
-            if turnOnlyDisabled {
-                return "Turn-only"
-            }
-            if actor.speaking { return "Speaking" }
-            if hasPendingDecision { return "Waiting on you" }
-            if let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines), !work.isEmpty {
-                return work
-            }
-            if let idle = Self.formattedIdleLabel(seconds: actor.idleSeconds) {
-                return idle
-            }
-            if ActiveActors.isOnCall(actor, connectedNames: connectedActorNames) {
-                return "Listening"
-            }
-            return "Idle"
-        }()
-
-        let isActiveDot = actor.speaking || hasPendingDecision || ActiveActors.isOnCall(actor, connectedNames: connectedActorNames)
-        let statusColor: Color = {
-            if turnOnlyDisabled { return P.ink3 }
-            if actor.speaking { return P.canopy }
-            if hasPendingDecision { return P.hold }
-            if isActiveDot { return P.landed }
-            return P.ink3
-        }()
-        let openInID = "open-in-\(actor.id)"
-
-        return HStack(spacing: 8) {
-            Button {
-                let additive = !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
-                togglePeerTarget(actor, additive: additive)
-            } label: {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-
-                    AmbientActorIdentityStack(
-                        actorId: avatarKey,
-                        size: 22,
-                        status: ActiveActors.status(for: actor, needsAttention: hasPendingDecision),
-                        speechLevel: actor.speaking ? state.overlay.model.audioMeter.level : 0,
-                        provider: provider,
-                        harness: hm.harness,
-                        model: hm.model
-                    )
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            if isRenamingThisRow {
-                                TextField("Name", text: $inlineRenameDraft)
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(P.ink)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                            .fill(P.glassWell)
-                                    )
-                                    .frame(maxWidth: 128)
-                                    .onSubmit {
-                                        let trimmed = inlineRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        if !trimmed.isEmpty {
-                                            _ = state.renameActor(actor, to: trimmed)
-                                        }
-                                        inlineRenamingActorID = nil
-                                    }
-                                    .onKeyPress(.escape) {
-                                        inlineRenamingActorID = nil
-                                        return .handled
-                                    }
-                                Button {
-                                    let trimmed = inlineRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !trimmed.isEmpty {
-                                        _ = state.renameActor(actor, to: trimmed)
-                                    }
-                                    inlineRenamingActorID = nil
-                                } label: {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(P.landed)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                Text(displayName)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(P.ink)
-                                    .lineLimit(1)
-                                    .layoutPriority(2)
-                                if !shotStatic {
-                                    Button {
-                                        inlineRenameDraft = displayName
-                                        inlineRenamingActorID = actor.id
-                                    } label: {
-                                        Image(systemName: "pencil")
-                                            .font(.system(size: 9, weight: .medium))
-                                            .foregroundStyle(P.ink3.opacity(0.75))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .xdiveTooltip("Rename \(displayName)")
-                                    .accessibilityLabel("Rename \(displayName)")
-                                }
-                            }
-                            if let sessionTitle {
-                                Text("· \(sessionTitle)")
-                                    .font(.system(size: 11.5, weight: .regular))
-                                    .foregroundStyle(P.ink2)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .layoutPriority(1)
-                            }
-                            if !roleTag.isEmpty {
-                                Text(roleTag)
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(P.canopy)
-                                    .padding(.horizontal, 4.5)
-                                    .padding(.vertical, 0.5)
-                                    .background(Capsule().fill(P.canopy.opacity(colorScheme == .dark ? 0.22 : 0.14)))
-                                    .lineLimit(1)
-                                    .layoutPriority(1)
-                            }
-                        }
-
-                        Text(lineTwoStatus)
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundStyle(turnOnlyDisabled ? P.ink3 : (isTargeted ? P.canopy : P.ink2))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .allowsHitTesting(!turnOnlyDisabled)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(displayName)\(sessionTitle.map { ", \($0)" } ?? "")\(roleTag.isEmpty ? "" : ", \(roleTag)"), \(lineTwoStatus)")
-            .accessibilityAddTraits(!turnOnlyDisabled && isTargeted ? .isSelected : [])
-
-            HStack(spacing: 3) {
-                Button {
-                    openPrimaryHarness(for: actor)
-                } label: {
-                    Image(systemName: "bubble.left")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(hoverPopoverGroup.activeID == openInID || isTargeted ? P.canopy : P.ink2)
-                        .frame(width: 24, height: 24)
-                        .glassControlFace(elevated: hoverPopoverGroup.activeID == openInID || isTargeted, cornerRadius: Theme.Radius.chip)
-                }
-                .buttonStyle(TactilePressStyle(isIcon: true))
-                .onHover { hovering in
-                    if hovering && !shotStatic {
-                        loadInstalledHarnesses(for: actor)
-                    }
-                }
-                .screenLookHoverPopover(id: openInID, group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                    AgentOpenInPopover(
-                        actorName: actor.name,
-                        harnesses: harnesses(for: actor),
-                        loading: loadingHarnessesActorIDs.contains(actor.id) && harnesses(for: actor).isEmpty,
-                        staticRender: shotStatic,
-                        showArrow: false,
-                        onToggleFavorite: { harnessID in
-                            toggleFavoriteHarness(harnessID, for: actor)
-                        },
-                        onReorder: { orderedIDs in
-                            reorderHarnesses(orderedIDs, for: actor)
-                        },
-                        onChatHere: {
-                            focusChatHere(for: actor)
-                        },
-                        onSelect: { item in
-                            hoverPopoverGroup.dismiss(id: openInID)
-                            openActor(actor, in: item)
-                        }
-                    )
-                }
-                .accessibilityLabel("Open \(displayName) in harness or chat here")
-
-                Button {
-                    openSurfaceViewer([actor])
-                } label: {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(P.ink2)
-                        .frame(width: 24, height: 24)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
-                }
-                .buttonStyle(TactilePressStyle(isIcon: true))
-                .accessibilityLabel("View \(displayName) surface")
-                .xdiveTooltip("View live surface")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .opacity(turnOnlyDisabled ? 0.42 : 1.0)
-        .background(!turnOnlyDisabled && isTargeted ? P.canopy.opacity(colorScheme == .dark ? 0.14 : 0.09) : Color.clear)
-        .contextMenu {
-            if !turnOnlyDisabled {
-                Button {
-                    togglePeerTarget(actor, additive: true)
-                } label: {
-                    Label(isTargeted ? "Remove from targets" : "Add to targets", systemImage: isTargeted ? "minus.circle" : "plus.circle")
-                }
-            }
-            Button {
-                quickDropText = ""
-                dropTargetActor = actor
-            } label: {
-                Label("Drop note…", systemImage: "tray.and.arrow.down")
-            }
-            Button {
-                openSurfaceViewer([actor])
-            } label: {
-                Label("View live surface", systemImage: "rectangle.inset.filled.on.rectangle")
-            }
-            Button {
-                loadInstalledHarnesses(for: actor)
-                hoverPopoverGroup.setClickPinned(true, id: openInID)
-            } label: {
-                Label("Open in…", systemImage: "arrow.up.forward.app")
-            }
-            Button {
-                state.toggleMute(for: actor)
-            } label: {
-                Label("Toggle mute", systemImage: "speaker.slash")
-            }
-            Divider()
-            Button {
-                state.promptSetPeerRole(for: actor)
-            } label: {
-                Label("Set role…", systemImage: "tag")
-            }
-            if !roleTag.isEmpty {
-                Button {
-                    Task { @MainActor in
-                        await state.setPeerRole(peerID: actor.id, role: nil)
-                    }
-                } label: {
-                    Label("Clear role", systemImage: "tag.slash")
-                }
-            }
-            Button {
-                state.promptRenameActor(actor)
-            } label: {
-                Label("Rename…", systemImage: "pencil")
-            }
-            Button(role: .destructive) {
-                removePeer(for: actor)
-            } label: {
-                Label("Remove from room", systemImage: "person.badge.minus")
-            }
-        }
     }
 
     /// Peer-attributed inline approval card (`"<Peer> asks: <title>"`).
@@ -3529,11 +3190,11 @@ struct PopoverView: View {
         }
     }
 
-    // MARK: - Single Calm Footer Row (teammate chips on left + Live / Talk button on right)
+    // MARK: - Single Calm Footer Row (teammate chips on left + Live button on right)
 
     /// Clean plain human tooltip copy for the `Live` footer toggle (never exposes raw internal engine strings).
     static func liveButtonTooltip(isLiveOn: Bool) -> String {
-        isLiveOn ? "Live mode on — click to stop" : "Talk while xdive watches and acts"
+        isLiveOn ? "Live is on. Click to stop." : "Talk live while xdive watches and acts"
     }
 
     /// Clean plain human tooltip copy for YOUR microphone mute button.

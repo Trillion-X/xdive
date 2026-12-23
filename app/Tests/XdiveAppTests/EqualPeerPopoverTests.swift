@@ -674,6 +674,30 @@ struct EqualPeerPopoverTests {
         )
     }
 
+    /// Proof renders use a room shaped like the ones people really have: T3 sessions with titles, a live peer, 13 in all.
+    private var roomLikeARealMac: [ActorSeen] {
+        let sessions: [(String, String)] = [
+            ("Sloane", "Neon Invite and Talk Button Lag"), ("Joel", "Decision Dashboard UI Comparison"),
+            ("Owen", "X-Dive Mobile and Apple Watch Timeline"), ("Jennifer", "neon lead for lots of stuff"),
+            ("Nora", "Matchmaker History and Migration"), ("Cora", "Custom Typeface Shootout"),
+            ("Elle", "Organize Brand Canon"), ("Mark", "Unified Creative Direction"),
+            ("Colin", "Catalog Skills by Leverage"), ("Jude", "Community App and Identity"),
+            ("Sam", "livestream chat ui"), ("Luke", "livestream chat ui"),
+        ]
+        var room = sessions.enumerated().map { index, session in
+            ActorSeen(
+                id: "agy:real-\(index)", name: session.0, voice: nil, working_on: nil, speaking: false,
+                provider: "antigravity", on_call: true, model: "gemini-4-neon",
+                sessionTitle: session.1, harnessId: "t3-code"
+            )
+        }
+        room.append(ActorSeen(
+            id: "peer:stream:cascaded", name: "Cascaded Local", voice: nil, working_on: nil, speaking: false,
+            provider: "local", on_call: true, harnessKind: "stream", capabilities: ["realtime_stream", "continuous_listen"]
+        ))
+        return room
+    }
+
     @Test func rendersEqualPeerPopoverProofsInZeroPeerAndTwoPeerLightAndDark() throws {
         _ = NSApplication.shared
         let outDir = URL(fileURLWithPath: "/tmp/xdive-equal-peer-proofs", isDirectory: true)
@@ -683,28 +707,10 @@ struct EqualPeerPopoverTests {
             ("0peers", [], nil),
             (
                 "2peers",
-                [
-                    ActorSeen(
-                        id: "agy:install-fresh",
-                        name: "Install Fresh",
-                        voice: nil,
-                        working_on: "Checking popover layout",
-                        speaking: false,
-                        provider: "antigravity",
-                        on_call: true
-                    ),
-                    ActorSeen(
-                        id: "claude:code-1",
-                        name: "Claude Code",
-                        voice: nil,
-                        working_on: nil,
-                        speaking: false,
-                        provider: "claude",
-                        on_call: true
-                    ),
-                ],
+                Array(roomLikeARealMac.prefix(2)),
                 nil
             ),
+            ("13peers", roomLikeARealMac, nil),
         ]
 
         for variant in variants {

@@ -506,7 +506,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "text"],
       "operated_targets": ["screen", "room", "delegated_peers"],
-      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in", "continuous_listen"],
       "setup": {
         "methods": [
           { "kind": "local_runtime", "label": "Built-in Local Cascade", "endpoint": "http://127.0.0.1:8179" }
@@ -536,7 +536,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in", "continuous_listen"],
       "setup": {
         "methods": [
           { "kind": "local_endpoint", "label": "NeuralSplice Local Server", "endpoint": "http://127.0.0.1:18092" }
@@ -573,7 +573,7 @@
       "tool_orchestration_mode": "hybrid_reflex_plus_brain",
       "modalities": ["duplex_audio", "text"],
       "operated_targets": ["screen", "room", "delegated_peers"],
-      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in", "continuous_listen", "concurrent_respond"],
       "setup": {
         "methods": [
           { "kind": "local_endpoint", "label": "Local Duplex WebSocket", "endpoint": "ws://127.0.0.1:8793/duplex", "endpoint_env": "XDIVE_DUPLEX_QWEN3_4B_URL" },
@@ -608,7 +608,7 @@
       "tool_orchestration_mode": "hybrid_reflex_plus_brain",
       "modalities": ["duplex_audio", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in", "continuous_listen", "concurrent_respond"],
       "setup": {
         "methods": [
           { "kind": "local_endpoint", "label": "Local Duplex WebSocket", "endpoint": "ws://127.0.0.1:8790/duplex", "endpoint_env": "XDIVE_DUPLEX_2B_URL" }
@@ -642,7 +642,7 @@
       "tool_orchestration_mode": "hybrid_reflex_plus_brain",
       "modalities": ["duplex_audio", "video", "screen", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "live_video", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "live_video", "barge_in", "continuous_listen", "concurrent_respond"],
       "setup": {
         "methods": [
           { "kind": "local_endpoint", "label": "Local MiniCPM-o Server", "endpoint": "ws://127.0.0.1:8791/duplex", "endpoint_env": "XDIVE_MINICPM_O_URL" },
@@ -678,7 +678,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "video", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in", "continuous_listen"],
       "setup": {
         "methods": [
           { "kind": "local_endpoint", "label": "Local Qwen3-Omni Server", "endpoint": "ws://127.0.0.1:8792/duplex", "endpoint_env": "XDIVE_QWEN3_OMNI_URL" },
@@ -712,7 +712,7 @@
       "tool_orchestration_mode": "hybrid_reflex_plus_brain",
       "modalities": ["duplex_audio", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in", "continuous_listen"],
       "setup": {
         "methods": [
           { "kind": "local_endpoint", "label": "Kyutai Unmute WebSocket", "endpoint": "ws://127.0.0.1:8794/duplex", "endpoint_env": "XDIVE_KYUTAI_UNMUTE_URL" }
@@ -745,7 +745,7 @@
       "tool_orchestration_mode": "hybrid_reflex_plus_brain",
       "modalities": ["duplex_audio", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in", "continuous_listen"],
       "setup": {
         "methods": [
           { "kind": "local_endpoint", "label": "Local Voxtral Server", "endpoint": "ws://127.0.0.1:8795/duplex", "endpoint_env": "XDIVE_VOXTRAL_URL" }
@@ -785,7 +785,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "video", "screen", "text"],
       "operated_targets": ["screen", "room", "delegated_peers"],
-      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "live_video", "client_delegation", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "live_video", "client_delegation", "barge_in", "continuous_listen", "concurrent_respond", "concurrent_do"],
       "pricing": {
         "voice_per_min_usd": 0.05,
         "video_per_min_usd": 0.07,
@@ -827,7 +827,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "video", "screen", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in", "continuous_listen", "concurrent_do"],
       "pricing": {
         "in_text_per_m": 0.75,
         "in_audio_per_m": 3.0,
@@ -873,7 +873,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "video", "screen", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "live_video", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "live_video", "barge_in", "continuous_listen", "concurrent_respond", "concurrent_do"],
       "pricing": {
         "voice_per_min_usd": 0.09,
         "video_per_min_usd": 0.105,
@@ -917,7 +917,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "screen", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in", "continuous_listen", "concurrent_do"],
       "setup": {
         "methods": [
           { "kind": "api_key", "env_var": "OPENAI_API_KEY", "provider": "openai", "label": "OpenAI API Key", "key_url": "https://platform.openai.com/api-keys" }
@@ -954,7 +954,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "full_duplex", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in", "continuous_listen", "concurrent_do"],
       "setup": {
         "methods": [
           { "kind": "api_key", "env_var": "XAI_API_KEY", "provider": "xai", "label": "xAI API Key", "key_url": "https://console.x.ai" }
@@ -990,7 +990,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "video", "text"],
       "operated_targets": ["screen", "room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "live_video", "barge_in", "continuous_listen", "concurrent_do"],
       "pricing": {
         "in_audio_per_m": 0.93,
         "in_image_per_m": 0.23,
@@ -1029,7 +1029,7 @@
       "tool_orchestration_mode": "native",
       "modalities": ["duplex_audio", "text"],
       "operated_targets": ["room"],
-      "capabilities": ["realtime_stream", "duplex_audio", "barge_in"],
+      "capabilities": ["realtime_stream", "duplex_audio", "barge_in", "continuous_listen"],
       "setup": {
         "methods": [
           { "kind": "api_key", "env_var": "AWS_ACCESS_KEY_ID", "provider": "aws", "label": "AWS Bedrock Credentials" }

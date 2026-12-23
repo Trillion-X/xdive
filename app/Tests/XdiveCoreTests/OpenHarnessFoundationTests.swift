@@ -171,6 +171,46 @@ import Testing
         #expect(ActorCapabilities.supportsLiveStream(turnOnly, policy: customPolicy) == false)
     }
 
+    /// Streaming alone never means "can talk over you" or "can work while listening"; those come from declared tags.
+    @Test func interactionTypeComesOnlyFromDeclaredCapabilities() {
+        func type(_ caps: [String], kind: String = "stream") -> String {
+            ActorCapabilities.interactionType(for: ActorSeen(
+                id: "peer:t", name: "T", voice: nil, working_on: nil, speaking: false,
+                harnessKind: kind, capabilities: caps
+            )).id
+        }
+        #expect(type(["mailbox", "cli_exec"], kind: "turn") == "full_message_afterwards")
+        #expect(type(["realtime_stream", "duplex_audio", "barge_in"]) == "listen_live_afterwards")
+        #expect(type(["realtime_stream", "full_duplex"]) == "listen_respond_same_time")
+        #expect(type(["realtime_stream", "concurrent_do"]) == "listen_do_same_time")
+        #expect(type(["concurrent_respond", "concurrent_do"], kind: "turn") == "respond_do_same_time")
+        #expect(type(["realtime_stream", "full_duplex", "concurrent_do"]) == "listen_respond_do_same_time")
+    }
+
+    /// Every shipped live engine states what it can do, and each lands in the type its provider documents.
+    @Test func shippedLiveEnginesDeclareTheirInteractionType() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("tools/talk-to-my-ais-by-voice/read-data/voice-engines.json"))
+        let doc = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let engines = try #require(doc["engines"] as? [[String: Any]])
+        var byID: [String: String] = [:]
+        for engine in engines {
+            let id = try #require(engine["id"] as? String)
+            let caps = engine["capabilities"] as? [String] ?? []
+            #expect(caps.contains("continuous_listen"), "\(id) must declare its interaction tags")
+            byID[id] = ActorCapabilities.interactionType(for: ActorSeen(
+                id: id, name: id, voice: nil, working_on: nil, speaking: false,
+                harnessKind: engine["harness_kind"] as? String, capabilities: caps
+            )).id
+        }
+        #expect(byID["cascaded_local_splash_kokoro"] == "listen_live_afterwards")
+        #expect(byID["minicpm_o_4_5_duplex"] == "listen_respond_same_time")
+        #expect(byID["gemini_live_1"] == "listen_do_same_time")
+        #expect(byID["openai_gpt_live_1_2"] == "listen_respond_do_same_time")
+        #expect(byID["gemini_live_duplex_1"] == "listen_respond_do_same_time")
+    }
+
     @Test func openTargetAcceptsDataDeclaredCustomSchemesAndRejectsUnsafeSchemes() throws {
         // Default call (no allowedSchemes) keeps strict http/https/mailto policy.
         #expect(throws: OpenTarget.LinkError.scheme) {

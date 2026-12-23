@@ -1123,7 +1123,7 @@ public enum ActorCapabilities {
     ) -> InteractionType {
         let caps = Set((actor.capabilities ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         let liveListen = supportsLiveStream(actor, policy: policy) || caps.contains("continuous_listen")
-        let concRespond = caps.contains("concurrent_respond") || caps.contains("duplex_audio") || caps.contains("realtime_stream")
+        let concRespond = caps.contains("concurrent_respond") || caps.contains("full_duplex")
         let concDo = caps.contains("concurrent_do") || caps.contains("live_tool_exec") || caps.contains("silent_live_exec")
 
         switch (liveListen, concRespond, concDo) {
