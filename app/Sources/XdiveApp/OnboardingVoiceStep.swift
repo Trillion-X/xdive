@@ -187,7 +187,7 @@ struct OnboardingTactilePickerCard: View {
     let accessibilityHintText: String
     let action: () -> Void
 
-    @State private var hovered = false
+    @ViewState private var hovered = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)

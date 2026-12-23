@@ -662,11 +662,11 @@ struct OnboardingHarnessMultiSelectSection: View {
     let turnApps: [OnboardingView.ConnectableApp]
     let isStatic: Bool
 
-    @State private var selectedIDs: Set<String> = []
-    @State private var didHydrateSelection: Bool = false
-    @State private var importedPacks: [String] = []
-    @State private var statusNote: String? = nil
-    @State private var statusIsError: Bool = false
+    @ViewState private var selectedIDs: Set<String> = []
+    @ViewState private var didHydrateSelection: Bool = false
+    @ViewState private var importedPacks: [String] = []
+    @ViewState private var statusNote: String? = nil
+    @ViewState private var statusIsError: Bool = false
 
     private var selectableItems: [OnboardingSelectablePeer] {
         var rows: [OnboardingSelectablePeer] = []

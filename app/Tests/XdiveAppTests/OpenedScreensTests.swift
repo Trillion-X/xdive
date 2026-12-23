@@ -99,7 +99,7 @@ import XdiveCore
 
 private struct ChoosesAScreen: View {
     let bump: Bump
-    @State private var count = 0
+    @ViewState private var count = 0
 
     var body: some View {
         let screens = ScreenOpener()

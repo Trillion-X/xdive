@@ -3490,40 +3490,40 @@ struct SettingsHarnessesPane: View {
     @ObservedObject var navigation: SettingsNavigationState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
-    @State private var selectedIDs: Set<String> = []
-    @State private var selectedPayload: SelectedHarnessesPayload = SelectedHarnessesPayload()
-    @State private var isLoadingSelection: Bool = false
-    @State private var selectionStatusNote: String? = nil
+    @ViewState private var selectedIDs: Set<String> = []
+    @ViewState private var selectedPayload: SelectedHarnessesPayload = SelectedHarnessesPayload()
+    @ViewState private var isLoadingSelection: Bool = false
+    @ViewState private var selectionStatusNote: String? = nil
 
-    @State private var activeKindFilter: String? = nil
-    @State private var searchQuery: String = ""
-    @State private var expandedItemID: String? = nil
-    @State private var locallyReadyItemIDs: Set<String> = []
+    @ViewState private var activeKindFilter: String? = nil
+    @ViewState private var searchQuery: String = ""
+    @ViewState private var expandedItemID: String? = nil
+    @ViewState private var locallyReadyItemIDs: Set<String> = []
 
     // Optional Context Pointers per expanded item (~/.xdive/harness-overrides.json)
-    @State private var contextModeDraft: String = "none"
-    @State private var contextPointersDraft: [PeerContextPointer] = []
-    @State private var newPointerURIDraft: String = ""
-    @State private var contextSaveNote: String? = nil
+    @ViewState private var contextModeDraft: String = "none"
+    @ViewState private var contextPointersDraft: [PeerContextPointer] = []
+    @ViewState private var newPointerURIDraft: String = ""
+    @ViewState private var contextSaveNote: String? = nil
 
     // Section 3: Add Custom Harness / Engine
-    @State private var customName: String = ""
-    @State private var customKind: String = "turn"
-    @State private var customDialect: String = ""
-    @State private var customEndpointOrCommand: String = ""
-    @State private var customDefaultModel: String = ""
-    @State private var customAPIKeyEnv: String = ""
-    @State private var customAPIKeySecret: String = ""
-    @State private var customSubmitting: Bool = false
-    @State private var customStatusMessage: String? = nil
-    @State private var customStatusIsError: Bool = false
+    @ViewState private var customName: String = ""
+    @ViewState private var customKind: String = "turn"
+    @ViewState private var customDialect: String = ""
+    @ViewState private var customEndpointOrCommand: String = ""
+    @ViewState private var customDefaultModel: String = ""
+    @ViewState private var customAPIKeyEnv: String = ""
+    @ViewState private var customAPIKeySecret: String = ""
+    @ViewState private var customSubmitting: Bool = false
+    @ViewState private var customStatusMessage: String? = nil
+    @ViewState private var customStatusIsError: Bool = false
 
     // Section 4: Import Catalog Pack
-    @State private var importURLDraft: String = ""
-    @State private var importJSONDraft: String = ""
-    @State private var importSubmitting: Bool = false
-    @State private var importStatusMessage: String? = nil
-    @State private var importStatusIsError: Bool = false
+    @ViewState private var importURLDraft: String = ""
+    @ViewState private var importJSONDraft: String = ""
+    @ViewState private var importSubmitting: Bool = false
+    @ViewState private var importStatusMessage: String? = nil
+    @ViewState private var importStatusIsError: Bool = false
 
     private var effectiveCatalog: PeerCatalogPayload {
         if let live = state.peerCatalog, !live.groups.isEmpty {

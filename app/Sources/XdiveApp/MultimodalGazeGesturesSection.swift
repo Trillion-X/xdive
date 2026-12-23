@@ -447,7 +447,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
 struct MultimodalGazeGesturesSection: View {
     @StateObject private var store = MultimodalGazeGesturesStore()
     @ObservedObject private var gaze: GazeCursorState = .shared
-    @State private var showingAddBlinkForm = false
+    @ViewState private var showingAddBlinkForm = false
 
     static func allCursorSkinOptions(from skins: [GazeCursorSkinOption]) -> [(value: String, label: String)] {
         skins.map { ($0.id, MultimodalGazeLabels.skinLabel(for: $0)) }

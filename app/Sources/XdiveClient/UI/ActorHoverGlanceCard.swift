@@ -1316,8 +1316,8 @@ public struct ScreenLookTactileSlider: View {
     public var accessibilityLabel: String
     public var onEditingChanged: ((Bool) -> Void)?
 
-    @State private var isDragging = false
-    @State private var isHovered = false
+    @ViewState private var isDragging = false
+    @ViewState private var isHovered = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
 
@@ -1665,16 +1665,16 @@ public struct ActorHoverGlanceCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var fallbackOpenIn = false
-    @State private var fallbackMessage = false
-    @State private var fallbackAudioMixer = false
-    @State private var fallbackDraggingSlider = false
-    @State private var fallbackRenaming = false
-    @State private var renameDraft = ""
-    @State private var messageDraft = ""
-    @State private var sending = false
-    @State private var sentNotice = false
-    @State private var sendError: String? = nil
+    @ViewState private var fallbackOpenIn = false
+    @ViewState private var fallbackMessage = false
+    @ViewState private var fallbackAudioMixer = false
+    @ViewState private var fallbackDraggingSlider = false
+    @ViewState private var fallbackRenaming = false
+    @ViewState private var renameDraft = ""
+    @ViewState private var messageDraft = ""
+    @ViewState private var sending = false
+    @ViewState private var sentNotice = false
+    @ViewState private var sendError: String? = nil
     @FocusState private var composerFocused: Bool
     @FocusState private var renameFieldFocused: Bool
 

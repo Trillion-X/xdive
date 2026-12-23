@@ -1553,25 +1553,25 @@ struct InlineHarnessSetupDrawer: View {
     var onEndpointSaved: ((String, String) -> Void)? = nil
     var onBecameReady: (() -> Void)? = nil
 
-    @State private var apiKeyDraft: String = ""
-    @State private var apiKeyBusy: Bool = false
-    @State private var apiKeyStatus: String? = nil
-    @State private var apiKeyStatusIsError: Bool = false
-    @State private var apiKeyRefusedOfferSaveAnyway: Bool = false
+    @ViewState private var apiKeyDraft: String = ""
+    @ViewState private var apiKeyBusy: Bool = false
+    @ViewState private var apiKeyStatus: String? = nil
+    @ViewState private var apiKeyStatusIsError: Bool = false
+    @ViewState private var apiKeyRefusedOfferSaveAnyway: Bool = false
 
-    @State private var copiedInstallCommand: Bool = false
-    @State private var cliBusy: Bool = false
-    @State private var cliStatus: String? = nil
+    @ViewState private var copiedInstallCommand: Bool = false
+    @ViewState private var cliBusy: Bool = false
+    @ViewState private var cliStatus: String? = nil
 
-    @State private var mcpBusy: Bool = false
-    @State private var mcpConnectedLocal: Bool = false
-    @State private var mcpStatus: String? = nil
+    @ViewState private var mcpBusy: Bool = false
+    @ViewState private var mcpConnectedLocal: Bool = false
+    @ViewState private var mcpStatus: String? = nil
 
-    @State private var endpointDraft: String = ""
-    @State private var endpointBusy: Bool = false
-    @State private var endpointStatus: String? = nil
-    @State private var endpointStatusIsError: Bool = false
-    @State private var copiedRepoID: Bool = false
+    @ViewState private var endpointDraft: String = ""
+    @ViewState private var endpointBusy: Bool = false
+    @ViewState private var endpointStatus: String? = nil
+    @ViewState private var endpointStatusIsError: Bool = false
+    @ViewState private var copiedRepoID: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -2162,12 +2162,12 @@ struct AddPeerLauncherView: View {
     let onSpawn: (PeerSpawnRequest) async -> Bool
     let onClose: () -> Void
 
-    @State private var selectedTabKind: String = ""
-    @State private var selectedItemID: String? = nil
-    @State private var expandedSetupItemID: String? = nil
-    @State private var locallyReadyItemIDs: Set<String> = []
-    @State private var overriddenEndpoints: [String: String] = [:]
-    @State private var isSubmitting: Bool = false
+    @ViewState private var selectedTabKind: String = ""
+    @ViewState private var selectedItemID: String? = nil
+    @ViewState private var expandedSetupItemID: String? = nil
+    @ViewState private var locallyReadyItemIDs: Set<String> = []
+    @ViewState private var overriddenEndpoints: [String: String] = [:]
+    @ViewState private var isSubmitting: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.popoverShotStatic) private var shotStatic
