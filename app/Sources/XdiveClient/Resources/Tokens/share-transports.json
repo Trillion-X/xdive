@@ -226,5 +226,55 @@
       "label": "This Mac only",
       "description": "Local-only diagnostics; refused for remote sharing."
     }
+  ],
+  "wake_mechanisms": [
+    {
+      "id": "lan_awake_peer_wol",
+      "priority": 10,
+      "enabled": true,
+      "kind": "wol_udp_broadcast_via_peer",
+      "owner_tool": "tool-registry/tools/wake-a-computer-through-an-awake-one",
+      "requires_awake_peer": true,
+      "stores_host_password": false,
+      "udp_port": 9,
+      "supports_wifi_macbook": false,
+      "license_spdx": "Apache-2.0"
+    },
+    {
+      "id": "always_on_headless_pmset",
+      "priority": 20,
+      "enabled": true,
+      "kind": "prevent_system_sleep",
+      "owner_tool": "xdive-daemon/MacPowerMonitor",
+      "requires_awake_peer": false,
+      "stores_host_password": false,
+      "udp_port": null,
+      "supports_wifi_macbook": true,
+      "license_spdx": "MIT"
+    },
+    {
+      "id": "ble_hid_wake_only_dongle",
+      "priority": 30,
+      "enabled": false,
+      "kind": "ble_hid_shift_key_only",
+      "owner_tool": null,
+      "requires_awake_peer": true,
+      "stores_host_password": false,
+      "udp_port": null,
+      "supports_wifi_macbook": true,
+      "license_spdx": "clean-room-MIT-required"
+    }
+  ],
+  "push_relays": [
+    {
+      "id": "xdive_sealed_apns_relay",
+      "enabled": true,
+      "origin": "https://push.goxdive.com",
+      "origin_env": "XDIVE_PUSH_RELAY_URL",
+      "seal_format": "x25519_hkdf_sha256_chacha20poly1305_v1",
+      "auth_mode": "capability_bearer_sha256_at_rest",
+      "live_activity_supported": true,
+      "license_spdx": "Apache-2.0"
+    }
   ]
 }

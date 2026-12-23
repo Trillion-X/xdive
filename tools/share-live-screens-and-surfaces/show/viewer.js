@@ -89,6 +89,7 @@ function initViewer() {
   const statusBadge = document.getElementById('statusBadge');
   const aclBadge = document.getElementById('aclBadge');
   const securityBadge = document.getElementById('securityBadge');
+  const peerPresenceStrip = document.getElementById('peerPresenceStrip');
   const surfaceSwitcher = document.getElementById('surfaceSwitcher');
   const stage = document.getElementById('stage');
   const videoEl = document.getElementById('remoteVideo');
@@ -98,10 +99,20 @@ function initViewer() {
   const emptyTitle = document.getElementById('emptyTitle');
   const emptySub = document.getElementById('emptySub');
   const btnConnectAi = document.getElementById('btnConnectAi');
+  const btnPullCursorDesktop = document.getElementById('btnPullCursorDesktop');
   const btnShareSurface = document.getElementById('btnShareSurface');
   const btnCopyDrawLink = document.getElementById('btnCopyDrawLink');
   const btnCopyViewLink = document.getElementById('btnCopyViewLink');
   const btnStopShare = document.getElementById('btnStopShare');
+  const btnDockVoice = document.getElementById('btnDockVoice');
+  const btnDockDraw = document.getElementById('btnDockDraw');
+  const btnDockPullCursor = document.getElementById('btnDockPullCursor');
+  const btnDockMore = document.getElementById('btnDockMore');
+  const handoffPortal = document.getElementById('handoffPortal');
+  const handoffTrailSvg = document.getElementById('handoffTrailSvg');
+  const handoffTrailPath = document.getElementById('handoffTrailPath');
+  const handoffCursor = document.getElementById('handoffCursor');
+  const handoffCursorLabel = document.getElementById('handoffCursorLabel');
   const toastEl = document.getElementById('toast');
 
   // Bring your AI sheet elements
@@ -145,9 +156,328 @@ function initViewer() {
   let lastFallbackBlobUrl = null;
   let aiTokenRevealed = false;
   let copyResetTimer = null;
+  let voiceActive = false;
+  let mobileDrawOpen = false;
+  let activeHandoffAnimations = [];
+  const seenHandoffIds = new Set();
+  const roomPeers = new Map();
 
   const peerConnections = new Map();
   const localStreams = new Map();
+
+  function peerInitials(peer) {
+    const raw = String(peer?.display_name || peer?.actor_id || '?').trim();
+    return raw.slice(0, 1).toUpperCase();
+  }
+
+  function peerToneClass(peer) {
+    if (selfPeer && peer.actor_id === selfPeer.actor_id) return 'is-accent';
+    let h = 0;
+    const s = String(peer?.actor_id || '');
+    for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return h % 3 === 0 ? 'is-ink' : h % 3 === 1 ? 'is-accent' : '';
+  }
+
+  function renderPeerPresenceStrip() {
+    if (!peerPresenceStrip) return;
+    peerPresenceStrip.innerHTML = '';
+    const list = [...roomPeers.values()];
+    if (list.length === 0) {
+      peerPresenceStrip.setAttribute('aria-label', 'No active peers');
+      return;
+    }
+    const maxVisible = 3;
+    const visible = list.slice(0, maxVisible);
+    for (const peer of visible) {
+      const av = document.createElement('span');
+      av.className = `peer-avatar ${peerToneClass(peer)}`.trim();
+      av.textContent = peerInitials(peer);
+      const label = peer.display_name || peer.actor_id;
+      const role = peer.actor_kind || 'participant';
+      av.title = `${label} (${role})`;
+      av.setAttribute('aria-label', `${label}, ${role}`);
+      av.dataset.peerId = peer.actor_id;
+      peerPresenceStrip.appendChild(av);
+    }
+    const overflow = list.length - maxVisible;
+    if (overflow > 0) {
+      const more = document.createElement('span');
+      more.className = 'peer-avatar is-overflow';
+      more.textContent = `+${overflow}`;
+      more.title = `${overflow} more in room`;
+      more.setAttribute('aria-label', `${overflow} more active peers`);
+      peerPresenceStrip.appendChild(more);
+    }
+    peerPresenceStrip.setAttribute('aria-label', `${list.length} active room peers`);
+  }
+
+  function rememberHandoffId(id) {
+    if (!id) return true;
+    if (seenHandoffIds.has(id)) return false;
+    if (seenHandoffIds.size >= 64) {
+      const oldest = seenHandoffIds.values().next().value;
+      seenHandoffIds.delete(oldest);
+    }
+    seenHandoffIds.add(id);
+    return true;
+  }
+
+  function cancelHandoffAnimations() {
+    for (const anim of activeHandoffAnimations) {
+      try { anim.cancel(); } catch {}
+    }
+    activeHandoffAnimations = [];
+  }
+
+  function vibrateArrival() {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate([12, 22, 18]);
+      }
+    } catch {}
+  }
+
+  function playCursorHandoff(event = {}) {
+    if (!handoffPortal || !handoffCursor || !handoffTrailSvg || !handoffTrailPath) return;
+    if (event.handoff_id && !rememberHandoffId(event.handoff_id)) return;
+
+    cancelHandoffAnimations();
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 844;
+    const validEdges = new Set(['left', 'right', 'top', 'bottom']);
+    const edge = validEdges.has(event.to_edge) ? event.to_edge : validEdges.has(event.from_edge) ? event.from_edge : 'left';
+    const frac = Math.max(0.14, Math.min(0.84, Number.isFinite(Number(event.normalized_y)) ? Number(event.normalized_y) : 0.44));
+    const velocity = Number.isFinite(Number(event.velocity_pt_s)) ? Number(event.velocity_pt_s) : 1180;
+    const stretch = velocity > 900 ? Math.min(1.34, 1 + (velocity - 900) / 3600) : 1.08;
+    const squash = velocity > 900 ? Math.max(0.84, 1 - (velocity - 900) / 9000) : 0.96;
+
+    const label = String(event.label || event.peer_id || event.actor_id || 'Cursor').slice(0, 18);
+    if (handoffCursorLabel) handoffCursorLabel.textContent = label;
+
+    let startX = 0;
+    let startY = Math.round(vh * frac);
+    let endX = Math.round(vw * 0.56);
+    let endY = Math.round(vh * Math.min(0.68, Math.max(0.26, frac)));
+    let angleDeg = 0;
+
+    if (edge === 'right') {
+      startX = vw;
+      endX = Math.round(vw * 0.42);
+      angleDeg = 180;
+    } else if (edge === 'top') {
+      startX = Math.round(vw * frac);
+      startY = 0;
+      endX = Math.round(vw * 0.5);
+      endY = Math.round(vh * 0.42);
+      angleDeg = 90;
+    } else if (edge === 'bottom') {
+      startX = Math.round(vw * frac);
+      startY = vh;
+      endX = Math.round(vw * 0.5);
+      endY = Math.round(vh * 0.52);
+      angleDeg = -90;
+    }
+
+    const reducedMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) {
+      handoffPortal.style.opacity = '0';
+      handoffTrailPath.setAttribute('opacity', '0');
+      handoffCursor.style.transform = `translate3d(${endX - 7}px, ${endY - 7}px, 0)`;
+      if (typeof handoffCursor.animate === 'function') {
+        const fade = handoffCursor.animate(
+          [
+            { opacity: 0 },
+            { opacity: 1, offset: 0.28 },
+            { opacity: 1, offset: 0.72 },
+            { opacity: 0 },
+          ],
+          { duration: 220, easing: 'ease-out', fill: 'forwards' },
+        );
+        activeHandoffAnimations.push(fade);
+      }
+      vibrateArrival();
+      return;
+    }
+
+    // Position the 44 px glowing edge portal slit on the arrival bezel
+    const isHoriz = edge === 'top' || edge === 'bottom';
+    handoffPortal.classList.toggle('is-horizontal', isHoriz);
+    if (edge === 'left') {
+      handoffPortal.style.left = '0px';
+      handoffPortal.style.top = `${Math.max(16, startY - 22)}px`;
+      handoffPortal.style.right = 'auto';
+      handoffPortal.style.bottom = 'auto';
+    } else if (edge === 'right') {
+      handoffPortal.style.left = 'auto';
+      handoffPortal.style.right = '0px';
+      handoffPortal.style.top = `${Math.max(16, startY - 22)}px`;
+      handoffPortal.style.bottom = 'auto';
+    } else if (edge === 'top') {
+      handoffPortal.style.top = '0px';
+      handoffPortal.style.left = `${Math.max(16, startX - 22)}px`;
+      handoffPortal.style.right = 'auto';
+      handoffPortal.style.bottom = 'auto';
+    } else {
+      handoffPortal.style.top = 'auto';
+      handoffPortal.style.bottom = '0px';
+      handoffPortal.style.left = `${Math.max(16, startX - 22)}px`;
+      handoffPortal.style.right = 'auto';
+    }
+
+    // Tapered comet trail SVG path spanning from portal slit to arrival coordinate
+    handoffTrailSvg.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
+    const grad = handoffTrailSvg.querySelector('#handoffTrailGrad');
+    if (grad) {
+      grad.setAttribute('x1', String(startX));
+      grad.setAttribute('y1', String(startY));
+      grad.setAttribute('x2', String(endX));
+      grad.setAttribute('y2', String(endY));
+    }
+    const ctrlX = startX + (endX - startX) * 0.46;
+    const ctrlY = startY + (endY - startY) * 0.34 - (isHoriz ? 0 : 18);
+    handoffTrailPath.setAttribute('d', `M ${startX} ${startY} Q ${ctrlX} ${ctrlY} ${endX} ${endY}`);
+
+    if (typeof handoffPortal.animate === 'function') {
+      const portalAnim = handoffPortal.animate(
+        [
+          { opacity: 0, transform: isHoriz ? 'scaleX(0.35)' : 'scaleY(0.35)' },
+          { opacity: 1, transform: isHoriz ? 'scaleX(1.15)' : 'scaleY(1.15)', offset: 0.1 },
+          { opacity: 1, transform: isHoriz ? 'scaleX(1.04)' : 'scaleY(1.04)', offset: 0.65 },
+          { opacity: 0, transform: isHoriz ? 'scaleX(0.4)' : 'scaleY(0.4)' },
+        ],
+        { duration: 520, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+      );
+      activeHandoffAnimations.push(portalAnim);
+    }
+
+    if (typeof handoffTrailPath.animate === 'function') {
+      const trailAnim = handoffTrailPath.animate(
+        [
+          { opacity: 0, strokeWidth: 3 },
+          { opacity: 1, strokeWidth: 9, offset: 0.36 },
+          { opacity: 0.62, strokeWidth: 5, offset: 0.72 },
+          { opacity: 0, strokeWidth: 1.5 },
+        ],
+        { duration: 520, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+      );
+      activeHandoffAnimations.push(trailAnim);
+    }
+
+    const dx0 = startX - 7;
+    const dy0 = startY - 7;
+    const dxMid = Math.round(startX + (endX - startX) * 0.52) - 7;
+    const dyMid = Math.round(startY + (endY - startY) * 0.46) - 7;
+    const dx1 = endX - 7;
+    const dy1 = endY - 7;
+
+    if (typeof handoffCursor.animate === 'function') {
+      const flightAnim = handoffCursor.animate(
+        [
+          {
+            opacity: 0,
+            transform: `translate3d(${dx0}px, ${dy0}px, 0) scale(0.75)`,
+          },
+          {
+            opacity: 1,
+            transform: `translate3d(${dx0}px, ${dy0}px, 0) scale(1.02)`,
+            offset: 0.1,
+          },
+          {
+            opacity: 1,
+            transform: `translate3d(${dxMid}px, ${dyMid}px, 0) rotate(${angleDeg * 0.04}deg) scale(${stretch}, ${squash})`,
+            offset: 0.46,
+          },
+          {
+            opacity: 1,
+            transform: `translate3d(${dx1}px, ${dy1}px, 0) scale(1.12, 0.94)`,
+            offset: 0.8,
+          },
+          {
+            opacity: 1,
+            transform: `translate3d(${dx1}px, ${dy1}px, 0) scale(1)`,
+            offset: 0.92,
+          },
+          {
+            opacity: 0,
+            transform: `translate3d(${dx1}px, ${dy1}px, 0) scale(0.96)`,
+          },
+        ],
+        {
+          duration: 520,
+          easing: 'ease-out',
+          fill: 'forwards',
+        },
+      );
+      activeHandoffAnimations.push(flightAnim);
+      flightAnim.onfinish = () => {
+        if (bridge && !ended) {
+          withRemoteGuard(() => {
+            bridge.pushCursor({
+              actor_id: event.peer_id || event.actor_id || 'handoff-cursor',
+              x: endX,
+              y: endY,
+              label,
+              poking: true,
+              updated_at: Date.now(),
+            });
+          });
+        }
+      };
+    }
+
+    setTimeout(() => {
+      if (!ended) vibrateArrival();
+    }, 360);
+  }
+
+  // Deterministic hook for visual QA / automated browser proofs
+  window.__xdivePlayCursorHandoff = (opts = {}) => playCursorHandoff(opts);
+
+  async function triggerPullCursor() {
+    const handoffId = `hoff-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`;
+    const payload = {
+      handoff_id: handoffId,
+      surface_id: activeSurfaceId,
+      from_device_id: 'remote-host',
+      to_device_id: selfPeer?.computer_id || 'mobile-web',
+      from_edge: 'right',
+      to_edge: 'left',
+      normalized_y: 0.44,
+      velocity_pt_s: 1280,
+      sent_mono_ms: Math.round(performance.now()),
+      cursor_skin_id: 'default',
+      peer_id: selfPeer?.actor_id || 'you',
+    };
+
+    if (btnDockPullCursor) {
+      btnDockPullCursor.classList.add('is-active');
+      setTimeout(() => btnDockPullCursor.classList.remove('is-active'), 560);
+    }
+
+    // Play immediately for responsive 0-ms tactile feedback
+    playCursorHandoff(payload);
+
+    if (roomId && token && !ended) {
+      if (selfPeer?.acl_mode === 'view') {
+        toast('Ask the host for draw access to share your cursor');
+        return;
+      }
+      const wire = await sealChannelMessage({ type: 'cursor_handoff', handoff: payload });
+      for (const conn of peerConnections.values()) {
+        if (conn.controlDc && conn.controlDc.readyState === 'open') {
+          try { conn.controlDc.send(wire); } catch {}
+        }
+      }
+      try {
+        await api(`/rooms/${encodeURIComponent(roomId)}/handoff`, payload);
+        toast('Cursor pulled to this screen');
+      } catch (err) {
+        toast(err.message);
+      }
+    } else {
+      toast('Cursor handoff preview');
+    }
+  }
 
   function setStatus(state, label) {
     statusDot.className = state === 'live' ? 'status-dot live' : state === 'ended' ? 'status-dot ended' : 'status-dot';
@@ -437,10 +767,16 @@ function initViewer() {
     fallbackImg.removeAttribute('src');
     fallbackImg.style.display = 'none';
     surfaces.clear();
+    roomPeers.clear();
+    seenHandoffIds.clear();
+    cancelHandoffAnimations();
+    renderPeerPresenceStrip();
     if (surfaceSwitcher) {
       surfaceSwitcher.innerHTML = '';
       surfaceSwitcher.dataset.single = 'true';
     }
+    if (btnDockPullCursor) btnDockPullCursor.disabled = true;
+    if (btnPullCursorDesktop) btnPullCursorDesktop.disabled = true;
     token = '';
     e2eeKey = '';
     roomKeys = null;
@@ -622,12 +958,13 @@ function initViewer() {
 
     withRemoteGuard(() => {
       if (kind === 'cursor' || kind === 'pointer') {
+        if (selfPeer && ev.actor_id === selfPeer.actor_id && ev.source !== 'handoff') return;
         const pt = normalizedToViewport(m.u ?? 0.5, m.v ?? 0.5);
         bridge.pushCursor({
           actor_id: ev.actor_id,
           x: pt.x,
           y: pt.y,
-          label: ev.actor_id,
+          label: ev.label || ev.actor_id,
           updated_at: Date.now(),
         });
         return;
@@ -845,6 +1182,8 @@ function initViewer() {
         const parsed = await openChannelMessage(msg.data);
         if (parsed?.channel === 'sl') {
           applyRemoteSlEvent(parsed);
+        } else if (parsed?.type === 'cursor_handoff' && parsed.handoff) {
+          playCursorHandoff(parsed.handoff);
         } else if (parsed?.type === 'overlay.event' && parsed.event) {
           applyStandardOverlayToBridge({ ...parsed.event, actor_id: parsed.event.actor_id || peerId });
         }
@@ -1042,7 +1381,29 @@ function initViewer() {
 
   // Bring your AI sheet wiring
   if (btnConnectAi) btnConnectAi.onclick = () => openAiPanel();
+  if (btnDockMore) btnDockMore.onclick = () => openAiPanel();
   if (btnCloseAi) btnCloseAi.onclick = () => closeAiPanel();
+  if (btnPullCursorDesktop) btnPullCursorDesktop.onclick = () => triggerPullCursor().catch(() => {});
+  if (btnDockPullCursor) btnDockPullCursor.onclick = () => triggerPullCursor().catch(() => {});
+  if (btnDockVoice) {
+    btnDockVoice.onclick = () => {
+      voiceActive = !voiceActive;
+      btnDockVoice.classList.toggle('is-active', voiceActive);
+      btnDockVoice.setAttribute('aria-pressed', voiceActive ? 'true' : 'false');
+      toast(voiceActive ? 'Voice steer active' : 'Voice muted');
+    };
+  }
+  if (btnDockDraw) {
+    btnDockDraw.onclick = () => {
+      mobileDrawOpen = !mobileDrawOpen;
+      document.body.classList.toggle('mobile-draw-open', mobileDrawOpen);
+      btnDockDraw.classList.toggle('is-active', mobileDrawOpen);
+      btnDockDraw.setAttribute('aria-pressed', mobileDrawOpen ? 'true' : 'false');
+      if (bridge && selfPeer?.acl_mode !== 'view') {
+        bridge.setInteractive(mobileDrawOpen);
+      }
+    };
+  }
   if (aiModal) {
     aiModal.addEventListener('click', (e) => {
       if (e.target === aiModal) closeAiPanel();
@@ -1183,10 +1544,20 @@ function initViewer() {
     const joined = await api(`/rooms/${encodeURIComponent(roomId)}/join`, {});
     selfPeer = joined.peer;
     dataChannelCfg = joined.snapshot.transport?.data_channels || dataChannelCfg;
+    roomPeers.clear();
+    for (const p of joined.snapshot.peers || []) {
+      if (p && p.actor_id) roomPeers.set(p.actor_id, p);
+    }
+    if (selfPeer?.actor_id) roomPeers.set(selfPeer.actor_id, selfPeer);
+    renderPeerPresenceStrip();
 
     if (bridge) {
       bridge.setState({ actor: selfPeer.actor_id });
-      bridge.setInteractive(selfPeer.acl_mode !== 'view');
+      const canInteract = selfPeer.acl_mode !== 'view';
+      bridge.setInteractive(canInteract);
+      if (btnDockDraw) btnDockDraw.disabled = !canInteract;
+      if (btnDockPullCursor) btnDockPullCursor.disabled = !canInteract;
+      if (btnPullCursorDesktop) btnPullCursorDesktop.disabled = !canInteract;
     }
 
     try {
@@ -1231,10 +1602,33 @@ function initViewer() {
         surfaces.delete(data.surface_id);
         renderSurfaceSwitcher();
         if (aiModal && !aiModal.hidden) renderAiPanel();
+      } else if (eventName === 'room.snapshot') {
+        if (Array.isArray(data?.peers)) {
+          roomPeers.clear();
+          for (const p of data.peers) {
+            if (p && p.actor_id) roomPeers.set(p.actor_id, p);
+          }
+          renderPeerPresenceStrip();
+        }
       } else if (eventName === 'peer.joined') {
+        if (data?.peer?.actor_id) {
+          roomPeers.set(data.peer.actor_id, data.peer);
+          renderPeerPresenceStrip();
+        }
         if (selfPeer.is_host && localStreams.size > 0) {
           await callPeer(data.peer.actor_id);
         }
+      } else if (eventName === 'acl.updated') {
+        if (data?.actor_id) {
+          if (data.revoked) {
+            roomPeers.delete(data.actor_id);
+          } else if (roomPeers.has(data.actor_id) && data.acl_mode) {
+            roomPeers.set(data.actor_id, { ...roomPeers.get(data.actor_id), acl_mode: data.acl_mode });
+          }
+          renderPeerPresenceStrip();
+        }
+      } else if (eventName === 'cursor_handoff') {
+        playCursorHandoff(data);
       } else if (eventName === 'webrtc.offer') {
         if (roomKeys) {
           // Gate H5: Verify DTLS fingerprint MAC BEFORE setRemoteDescription

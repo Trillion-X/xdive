@@ -29,9 +29,34 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-pub const DEFAULT_PUBLIC_WORKSPACE_ORIGIN: &str = "https://app.trillionxpursuits.com";
+pub const DEFAULT_PUBLIC_WORKSPACE_ORIGIN: &str = "https://join.goxdive.com";
+pub const DEFAULT_URL_SCHEME: &str = "xdive";
+pub const WATCH_PAIR_DEFAULT_TTL_S: i64 = 120;
+pub const WATCH_ROOM_SCOPES: &[&str] = &[
+    "room:read",
+    "room:steer",
+    "room:approve:low",
+    "audio:attention",
+    "haptic:recv",
+];
 pub const IPHONE_MIRRORING_APP_NAME: &str = "iPhone Mirroring";
 pub const IPHONE_MIRRORING_BUNDLE_ID: &str = "com.apple.ScreenContinuity";
+
+pub fn default_join_origin() -> String {
+    std::env::var("XDIVE_JOIN_ORIGIN")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_PUBLIC_WORKSPACE_ORIGIN.to_string())
+}
+
+pub fn default_url_scheme() -> String {
+    std::env::var("XDIVE_URL_SCHEME")
+        .ok()
+        .map(|s| s.trim().trim_end_matches(':').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_URL_SCHEME.to_string())
+}
 
 // ============================================================================
 // 1. Open-DATA Policy Loading (Zero Hardcoded Closed Enums)
@@ -813,15 +838,15 @@ fn percent_encode(input: &str) -> String {
     out
 }
 
-/// **`ledger:item:036`** — Generates a real scannable ISO/IEC 18004 SVG QR code + iPhone-compatible
-/// deep links that open any placed item (or layer) directly on iPhone.
+/// **`ledger:item:036`** — Generates a real scannable ISO/IEC 18004 SVG QR code + mobile-compatible
+/// deep links that open any placed item (or layer) directly on iPhone without leaking secrets in query strings.
 ///
-/// Deep-link compatibility with `trillion-apps/ios/App/WorkspaceLink.swift`:
-/// - `universal_url`: `<base_url>/pages/screen-item?item_id=<id>[&layer=<layer>][&token=<tok>]`
-///   (matches `WorkspaceLink.path` line 30: `percentEncodedPath.hasPrefix("/pages/")`)
-/// - `app_deep_link`: `trillion-share://open?path=<encoded_path>`
-///   (matches `trillion-apps/ios/App/Info.plist` `CFBundleURLSchemes = ["trillion-share"]`)
-/// - `trillion_deep_link`: `trillion://open?item_id=<id>[&layer=<layer>][&token=<tok>]`
+/// Fragment-only zero-knowledge E2EE format (passes `signal_server.mjs` Gate H4):
+/// - `universal_url`: `<base_url>/pages/screen-item?item_id=<id>[&layer=<layer>][#t=<tok>&k=<e2ee_key>&e=<origin>]`
+/// - `app_deep_link`: `<scheme>://open?path=<encoded_path>[#t=<tok>&k=<e2ee_key>&e=<origin>]`
+/// - `trillion_deep_link`: `<scheme>://open?item_id=<id>[&layer=<layer>][#t=<tok>&k=<e2ee_key>&e=<origin>]`
+///
+/// NEVER places `token` or `k` in the query string (`?token=`, `&token=`, `?k=`).
 pub fn build_item_qr_svg(
     item_id: &str,
     base_url: Option<&str>,
@@ -836,32 +861,69 @@ pub fn build_item_qr_svg_with_layer(
     base_url: Option<&str>,
     token: Option<&str>,
 ) -> Result<Value, String> {
+    build_item_qr_svg_with_options(item_id, layer_path, base_url, token, None, None, None)
+}
+
+pub fn build_item_qr_svg_with_options(
+    item_id: &str,
+    layer_path: Option<&str>,
+    base_url: Option<&str>,
+    token: Option<&str>,
+    e2ee_key: Option<&str>,
+    origin_hint: Option<&str>,
+    url_scheme: Option<&str>,
+) -> Result<Value, String> {
     let started = Instant::now();
     let clean_item = item_id.trim();
     if clean_item.is_empty() {
         return Err("item_id cannot be empty".to_string());
     }
 
+    let resolved_default_origin = default_join_origin();
     let origin = base_url
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_PUBLIC_WORKSPACE_ORIGIN)
+        .unwrap_or(&resolved_default_origin)
         .trim_end_matches('/');
 
+    let resolved_default_scheme = default_url_scheme();
+    let scheme = url_scheme
+        .map(str::trim)
+        .map(|s| s.trim_end_matches(':'))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&resolved_default_scheme);
+
+    // Non-secret routing query params ONLY.
     let mut qs = format!("item_id={}", percent_encode(clean_item));
     if let Some(layer) = layer_path.map(str::trim).filter(|s| !s.is_empty()) {
         qs.push_str("&layer=");
         qs.push_str(&percent_encode(layer));
     }
+
+    // Secret capability token, E2EE key, and optional origin hint strictly in #fragment (Gate H4).
+    let mut frag_parts: Vec<String> = Vec::with_capacity(3);
     if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
-        qs.push_str("&token=");
-        qs.push_str(&percent_encode(tok));
+        frag_parts.push(format!("t={}", percent_encode(tok)));
     }
+    if let Some(key) = e2ee_key.map(str::trim).filter(|s| !s.is_empty()) {
+        frag_parts.push(format!("k={}", percent_encode(key)));
+    }
+    if let Some(orig) = origin_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        frag_parts.push(format!("e={}", percent_encode(orig)));
+    }
+    let fragment = if frag_parts.is_empty() {
+        String::new()
+    } else {
+        format!("#{}", frag_parts.join("&"))
+    };
 
     let workspace_path = format!("/pages/screen-item?{qs}");
-    let universal_url = format!("{origin}{workspace_path}");
-    let app_deep_link = format!("trillion-share://open?path={}", percent_encode(&workspace_path));
-    let trillion_deep_link = format!("trillion://open?{qs}");
+    let universal_url = format!("{origin}{workspace_path}{fragment}");
+    let app_deep_link = format!(
+        "{scheme}://open?path={}{fragment}",
+        percent_encode(&workspace_path)
+    );
+    let trillion_deep_link = format!("{scheme}://open?{qs}{fragment}");
 
     let qr = QrMatrix::encode_bytes(universal_url.as_bytes())?;
     let svg = qr.to_svg(4);
@@ -872,6 +934,9 @@ pub fn build_item_qr_svg_with_layer(
         "ledger_item": "ledger:item:036",
         "item_id": clean_item,
         "layer_path": layer_path.map(str::trim).filter(|s| !s.is_empty()),
+        "join_origin": origin,
+        "url_scheme": scheme,
+        "fragment_only_secrets": true,
         "deep_link": universal_url,
         "universal_url": universal_url,
         "app_deep_link": app_deep_link,
@@ -1778,10 +1843,11 @@ pub fn canonical_layer_sync_snapshot(
         ));
     }
 
+    let default_origin = default_join_origin();
     let origin = base_url
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_PUBLIC_WORKSPACE_ORIGIN);
+        .unwrap_or(&default_origin);
 
     let filtered_items: Vec<&Value> = match since_rev {
         Some(min_rev) => items
@@ -2303,6 +2369,68 @@ pub fn iphone_mirror_target_spec(
 // 8. Thread-Safe DeviceSyncStore + Daemon HTTP / Socket Handlers
 // ============================================================================
 
+#[derive(Debug, Clone)]
+struct WatchPairCodeRecord {
+    room_id: String,
+    room_url: String,
+    e2ee_key: String,
+    join_origin: String,
+    watch_room_token: String,
+    expires_at_ms: i64,
+    consumed: bool,
+    revoked: bool,
+}
+
+#[derive(Debug, Clone)]
+struct WatchRoomTokenRecord {
+    room_id: String,
+    room_url: String,
+    join_origin: String,
+    device_name: Option<String>,
+    minted_at_ms: i64,
+    redeemed_at_ms: Option<i64>,
+    revoked: bool,
+}
+
+fn watch_random_bytes(len: usize) -> Vec<u8> {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WATCH_SEQ: AtomicU64 = AtomicU64::new(1);
+    let mut buf = vec![0u8; len];
+    if let Ok(mut f) = fs::File::open("/dev/urandom") {
+        if f.read_exact(&mut buf).is_ok() {
+            return buf;
+        }
+    }
+    let mut s = (now_epoch_ms() as u64)
+        ^ ((std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        ^ WATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    for b in buf.iter_mut() {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *b = (s >> 33) as u8;
+    }
+    buf
+}
+
+fn generate_watch_pair_code() -> String {
+    const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let bytes = watch_random_bytes(6);
+    bytes
+        .into_iter()
+        .map(|b| ALPHABET[(b as usize) % ALPHABET.len()] as char)
+        .collect()
+}
+
+fn generate_watch_room_token() -> String {
+    let bytes = watch_random_bytes(16);
+    let mut hex = String::with_capacity(36);
+    hex.push_str("wrt_");
+    for b in bytes {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    hex
+}
+
 #[derive(Debug)]
 struct DeviceSyncInner {
     router: RemoteComputerRouter,
@@ -2311,6 +2439,9 @@ struct DeviceSyncInner {
     sync_rev: u64,
     audit_log: Vec<LayerDeltaAuditRow>,
     iphone_mirror_binding: Option<Value>,
+    watch_pair_codes: BTreeMap<String, WatchPairCodeRecord>,
+    watch_room_tokens: BTreeMap<String, WatchRoomTokenRecord>,
+    revoked_watch_rooms: BTreeSet<String>,
 }
 
 pub struct DeviceSyncStore {
@@ -2333,6 +2464,9 @@ impl DeviceSyncStore {
                 sync_rev: 0,
                 audit_log: Vec::new(),
                 iphone_mirror_binding: None,
+                watch_pair_codes: BTreeMap::new(),
+                watch_room_tokens: BTreeMap::new(),
+                revoked_watch_rooms: BTreeSet::new(),
             }),
         }
     }
@@ -2553,6 +2687,206 @@ impl DeviceSyncStore {
         guard.sync_rev += 1;
         guard.sync_rev
     }
+
+    pub fn watch_pair_mint(
+        &self,
+        room_id: &str,
+        room_url: Option<&str>,
+        e2ee_key: Option<&str>,
+        ttl_s: Option<i64>,
+        now_ms: Option<i64>,
+    ) -> Result<Value, (u16, Value)> {
+        let clean_room = room_id.trim();
+        if clean_room.is_empty() {
+            return Err((400, json!({ "ok": false, "error": "room_id is required" })));
+        }
+        let join_origin = default_join_origin();
+        let resolved_room_url = room_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("{join_origin}/r/{clean_room}"));
+        let resolved_key = e2ee_key.map(str::trim).unwrap_or("").to_string();
+        let clamped_ttl_s = ttl_s.unwrap_or(WATCH_PAIR_DEFAULT_TTL_S).clamp(10, 600);
+        let now = now_ms.unwrap_or_else(now_epoch_ms);
+        let expires_at_ms = now + clamped_ttl_s * 1000;
+
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // Fresh mint re-opens pairing for this room without reviving previously revoked tokens.
+        guard.revoked_watch_rooms.remove(clean_room);
+
+        let mut pair_code = generate_watch_pair_code();
+        for _ in 0..8 {
+            if !guard.watch_pair_codes.contains_key(&pair_code) {
+                break;
+            }
+            pair_code = generate_watch_pair_code();
+        }
+        let watch_room_token = generate_watch_room_token();
+
+        guard.watch_pair_codes.insert(
+            pair_code.clone(),
+            WatchPairCodeRecord {
+                room_id: clean_room.to_string(),
+                room_url: resolved_room_url.clone(),
+                e2ee_key: resolved_key.clone(),
+                join_origin: join_origin.clone(),
+                watch_room_token: watch_room_token.clone(),
+                expires_at_ms,
+                consumed: false,
+                revoked: false,
+            },
+        );
+        guard.watch_room_tokens.insert(
+            watch_room_token.clone(),
+            WatchRoomTokenRecord {
+                room_id: clean_room.to_string(),
+                room_url: resolved_room_url.clone(),
+                join_origin: join_origin.clone(),
+                device_name: None,
+                minted_at_ms: now,
+                redeemed_at_ms: None,
+                revoked: false,
+            },
+        );
+
+        Ok(json!({
+            "ok": true,
+            "action": "mint",
+            "pair_code": pair_code,
+            "expires_at_ms": expires_at_ms,
+            "ttl_s": clamped_ttl_s,
+            "room_id": clean_room,
+            "room_url": resolved_room_url,
+            "join_origin": join_origin,
+            "watch_room_token": watch_room_token,
+            "token_kind": "room_bearer",
+            "scopes": WATCH_ROOM_SCOPES,
+        }))
+    }
+
+    pub fn watch_pair_redeem(
+        &self,
+        pair_code: &str,
+        device_name: Option<&str>,
+        now_ms: Option<i64>,
+    ) -> Result<Value, (u16, Value)> {
+        let code = pair_code.trim().to_ascii_uppercase();
+        if code.is_empty() {
+            return Err((400, json!({ "ok": false, "error": "pair_code is required" })));
+        }
+        let dev = device_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Apple Watch")
+            .to_string();
+        let now = now_ms.unwrap_or_else(now_epoch_ms);
+
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (is_revoked_flag, room_id_check, is_consumed, expires_at_ms) = {
+            let Some(rec) = guard.watch_pair_codes.get(&code) else {
+                return Err((404, json!({ "ok": false, "error": "PAIR_CODE_NOT_FOUND" })));
+            };
+            (rec.revoked, rec.room_id.clone(), rec.consumed, rec.expires_at_ms)
+        };
+        if is_revoked_flag || guard.revoked_watch_rooms.contains(&room_id_check) {
+            return Err((410, json!({ "ok": false, "error": "ROOM_REVOKED" })));
+        }
+        if is_consumed {
+            return Err((410, json!({ "ok": false, "error": "PAIR_CODE_CONSUMED" })));
+        }
+        if now >= expires_at_ms {
+            return Err((410, json!({ "ok": false, "error": "PAIR_CODE_EXPIRED" })));
+        }
+
+        let (out_token, out_room_id, out_room_url, out_e2ee_key, out_origin) = {
+            let rec = guard.watch_pair_codes.get_mut(&code).expect("code checked above");
+            rec.consumed = true;
+            (
+                rec.watch_room_token.clone(),
+                rec.room_id.clone(),
+                rec.room_url.clone(),
+                rec.e2ee_key.clone(),
+                rec.join_origin.clone(),
+            )
+        };
+
+        if let Some(tok_rec) = guard.watch_room_tokens.get_mut(&out_token) {
+            tok_rec.device_name = Some(dev.clone());
+            tok_rec.redeemed_at_ms = Some(now);
+        }
+
+        Ok(json!({
+            "ok": true,
+            "action": "redeem",
+            "watch_room_token": out_token,
+            "room_id": out_room_id,
+            "room_url": out_room_url,
+            "e2ee_key": out_e2ee_key,
+            "join_origin": out_origin,
+            "device_name": dev,
+            "token_kind": "room_bearer",
+            "scopes": WATCH_ROOM_SCOPES,
+        }))
+    }
+
+    pub fn revoke_watch_room(&self, room_id: &str) -> Value {
+        let clean_room = room_id.trim();
+        let now = now_epoch_ms();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !clean_room.is_empty() {
+            guard.revoked_watch_rooms.insert(clean_room.to_string());
+        }
+        let mut revoked_codes = 0usize;
+        for rec in guard.watch_pair_codes.values_mut() {
+            if rec.room_id == clean_room && !rec.revoked {
+                rec.revoked = true;
+                revoked_codes += 1;
+            }
+        }
+        let mut revoked_tokens = 0usize;
+        for tok in guard.watch_room_tokens.values_mut() {
+            if tok.room_id == clean_room && !tok.revoked {
+                tok.revoked = true;
+                revoked_tokens += 1;
+            }
+        }
+        json!({
+            "ok": true,
+            "action": "revoke",
+            "room_id": clean_room,
+            "revoked_codes": revoked_codes,
+            "revoked_tokens": revoked_tokens,
+            "revoked_at_ms": now,
+        })
+    }
+
+    pub fn watch_pair_verify(&self, token: &str) -> Result<Value, (u16, Value)> {
+        let clean = token.trim();
+        if clean.is_empty() {
+            return Err((400, json!({ "ok": false, "error": "watch_room_token is required" })));
+        }
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(rec) = guard.watch_room_tokens.get(clean) else {
+            return Err((404, json!({ "ok": false, "error": "WATCH_TOKEN_NOT_FOUND" })));
+        };
+        if rec.revoked || guard.revoked_watch_rooms.contains(&rec.room_id) {
+            return Err((410, json!({ "ok": false, "error": "ROOM_REVOKED" })));
+        }
+        Ok(json!({
+            "ok": true,
+            "action": "verify",
+            "valid": true,
+            "room_id": rec.room_id,
+            "room_url": rec.room_url,
+            "join_origin": rec.join_origin,
+            "device_name": rec.device_name,
+            "minted_at_ms": rec.minted_at_ms,
+            "redeemed_at_ms": rec.redeemed_at_ms,
+            "token_kind": "room_bearer",
+            "scopes": WATCH_ROOM_SCOPES,
+        }))
+    }
 }
 
 // ============================================================================
@@ -2629,9 +2963,26 @@ pub fn handle_get_devices_qr(state: &DaemonState, query: &str) -> RawHttpRespons
         });
     let base_url = q.get("base_url").map(String::as_str);
     let token = q.get("token").map(String::as_str);
+    let e2ee_key = q
+        .get("k")
+        .or_else(|| q.get("e2ee_key"))
+        .map(String::as_str);
+    let origin_hint = q
+        .get("e")
+        .or_else(|| q.get("origin"))
+        .map(String::as_str);
+    let url_scheme = q.get("scheme").map(String::as_str);
     let want_svg = q.get("format").map(|s| s.eq_ignore_ascii_case("svg")).unwrap_or(false);
 
-    match build_item_qr_svg_with_layer(item_id, layer.as_deref(), base_url, token) {
+    match build_item_qr_svg_with_options(
+        item_id,
+        layer.as_deref(),
+        base_url,
+        token,
+        e2ee_key,
+        origin_hint,
+        url_scheme,
+    ) {
         Ok(payload) => {
             if want_svg {
                 let svg = payload.get("svg").and_then(|v| v.as_str()).unwrap_or("");
@@ -2898,6 +3249,93 @@ pub fn handle_post_devices_reply_follow(store: &DeviceSyncStore, body: &[u8]) ->
     (status, resp)
 }
 
+/// `POST /api/devices/watch-pair` & `POST /v1/devices/watch-pair`
+/// Actions: `mint`, `redeem`, `revoke`, `verify`. Decoupled `room_bearer` token.
+pub fn handle_post_devices_watch_pair(
+    store: &DeviceSyncStore,
+    state: &DaemonState,
+    auth_header: Option<&str>,
+    body: &[u8],
+) -> (u16, Value) {
+    let obj = match parse_body_obj(body) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    let action = obj
+        .get("action")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let now_ms = obj.get("now_ms").and_then(|v| v.as_i64());
+
+    match action {
+        "mint" => {
+            let room_id = obj.get("room_id").and_then(|v| v.as_str()).unwrap_or("");
+            let room_url = obj.get("room_url").and_then(|v| v.as_str());
+            let e2ee_key = obj.get("e2ee_key").and_then(|v| v.as_str());
+            let ttl_s = obj.get("ttl_s").and_then(|v| v.as_i64());
+            match store.watch_pair_mint(room_id, room_url, e2ee_key, ttl_s, now_ms) {
+                Ok(v) => (200, v),
+                Err(e) => e,
+            }
+        }
+        "redeem" => {
+            let pair_code = obj.get("pair_code").and_then(|v| v.as_str()).unwrap_or("");
+            let device_name = obj.get("device_name").and_then(|v| v.as_str());
+            match store.watch_pair_redeem(pair_code, device_name, now_ms) {
+                Ok(v) => {
+                    state.broadcast_ws(&json!({
+                        "type": "devices.watch_paired",
+                        "payload": {
+                            "room_id": v["room_id"],
+                            "device_name": v["device_name"],
+                            "token_kind": v["token_kind"],
+                        },
+                    }));
+                    (200, v)
+                }
+                Err(e) => e,
+            }
+        }
+        "revoke" => {
+            let room_id = obj.get("room_id").and_then(|v| v.as_str()).unwrap_or("");
+            if room_id.trim().is_empty() {
+                return (400, json!({ "ok": false, "error": "room_id is required" }));
+            }
+            let resp = store.revoke_watch_room(room_id);
+            state.broadcast_ws(&json!({
+                "type": "devices.watch_revoked",
+                "payload": resp,
+            }));
+            (200, resp)
+        }
+        "verify" => {
+            let bearer = auth_header.and_then(|h| {
+                h.strip_prefix("Bearer ")
+                    .or_else(|| h.strip_prefix("bearer "))
+                    .map(str::trim)
+            });
+            let token = obj
+                .get("watch_room_token")
+                .or_else(|| obj.get("token"))
+                .and_then(|v| v.as_str())
+                .or(bearer)
+                .unwrap_or("");
+            match store.watch_pair_verify(token) {
+                Ok(v) => (200, v),
+                Err(e) => e,
+            }
+        }
+        _ => (
+            400,
+            json!({
+                "ok": false,
+                "error": format!("unsupported watch-pair action '{}'; expected mint, redeem, revoke, or verify", action),
+            }),
+        ),
+    }
+}
+
 /// Unified Unix-socket control op dispatcher for Wave 3 `socket.rs` integration.
 pub fn handle_socket_op(
     store: &DeviceSyncStore,
@@ -3000,19 +3438,28 @@ mod tests {
         assert_eq!(payload["ok"], true);
         assert_eq!(payload["ledger_item"], "ledger:item:036");
         let deep_link = payload["deep_link"].as_str().unwrap();
-        // Must satisfy trillion-apps/ios/App/WorkspaceLink.swift line 30 (/pages/ prefix)
+        // Zero-knowledge fragment format (passes signal_server.mjs Gate H4): NEVER ?token= or &token=
         assert!(deep_link.starts_with("https://app.trillionxpursuits.com/pages/screen-item?"));
         assert!(deep_link.contains("item_id=item%3Acard-42"));
-        assert!(deep_link.contains("token=tok_abc123"));
-        // Must also emit Info.plist registered trillion-share:// scheme
+        assert!(deep_link.contains("#t=tok_abc123"));
+        assert!(!deep_link.contains("?token="));
+        assert!(!deep_link.contains("&token="));
+        assert!(!deep_link.contains("?k="));
+        // Default URL scheme is parameterized `xdive://` (zero forced Trillion-X lock-in)
+        assert_eq!(payload["url_scheme"], "xdive");
+        assert_eq!(payload["fragment_only_secrets"], true);
         assert!(payload["app_deep_link"]
             .as_str()
             .unwrap()
-            .starts_with("trillion-share://open?path=%2Fpages%2Fscreen-item%3F"));
+            .starts_with("xdive://open?path=%2Fpages%2Fscreen-item%3F"));
+        assert!(payload["app_deep_link"]
+            .as_str()
+            .unwrap()
+            .ends_with("#t=tok_abc123"));
         assert!(payload["trillion_deep_link"]
             .as_str()
             .unwrap()
-            .starts_with("trillion://open?item_id=item%3Acard-42"));
+            .starts_with("xdive://open?item_id=item%3Acard-42#t=tok_abc123"));
 
         let svg = payload["svg"].as_str().unwrap();
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
@@ -3439,5 +3886,189 @@ mod tests {
 
         // Invalid orientation refused
         assert!(iphone_mirror_target_spec(Some("upside-down"), None, None, &policy).is_err());
+    }
+
+    #[test]
+    fn qr_fragment_only_default_join_origin_and_custom_scheme() {
+        assert_eq!(DEFAULT_PUBLIC_WORKSPACE_ORIGIN, "https://join.goxdive.com");
+        assert_eq!(DEFAULT_URL_SCHEME, "xdive");
+
+        let payload = build_item_qr_svg_with_options(
+            "room:alpha",
+            Some("/workspace/live"),
+            None,
+            Some("tok_secret_1"),
+            Some("k_e2ee_xyz"),
+            Some("https://relay.example.com"),
+            None,
+        )
+        .expect("QR options build should succeed");
+
+        let u = payload["universal_url"].as_str().unwrap();
+        assert!(u.starts_with("https://join.goxdive.com/pages/screen-item?item_id=room%3Aalpha&layer=%2Fworkspace%2Flive#"));
+        assert!(u.contains("t=tok_secret_1"));
+        assert!(u.contains("k=k_e2ee_xyz"));
+        assert!(u.contains("e=https%3A%2F%2Frelay.example.com"));
+        let query_part = u.split('#').next().unwrap();
+        let frag_part = u.split('#').nth(1).unwrap();
+        assert!(!u.contains("?token="));
+        assert!(!u.contains("&token="));
+        assert!(!u.contains("?k="));
+        assert!(!query_part.contains("&k="));
+        assert!(frag_part.contains("t=tok_secret_1"));
+        assert!(frag_part.contains("k=k_e2ee_xyz"));
+        assert!(frag_part.contains("e=https%3A%2F%2Frelay.example.com"));
+        // Query portion before `#` must contain zero secret keys
+        assert!(!query_part.contains("tok_secret_1"));
+        assert!(!query_part.contains("k_e2ee_xyz"));
+
+        let custom = build_item_qr_svg_with_options(
+            "room:beta",
+            None,
+            Some("https://custom.goxdive.com"),
+            Some("tok2"),
+            Some("key2"),
+            None,
+            Some("myhost"),
+        )
+        .unwrap();
+        assert_eq!(custom["url_scheme"], "myhost");
+        assert!(custom["app_deep_link"]
+            .as_str()
+            .unwrap()
+            .starts_with("myhost://open?path="));
+        assert!(custom["app_deep_link"]
+            .as_str()
+            .unwrap()
+            .ends_with("#t=tok2&k=key2"));
+    }
+
+    #[test]
+    fn watch_pair_mint_redeem_single_use_expiry_and_revoke() {
+        let store = DeviceSyncStore::new(None);
+
+        // Mint room bearer pair code
+        let minted = store
+            .watch_pair_mint(
+                "room_watch_1",
+                Some("https://join.goxdive.com/r/room_watch_1"),
+                Some("e2ee_key_abc"),
+                Some(120),
+                Some(1_000_000),
+            )
+            .unwrap();
+        let code = minted["pair_code"].as_str().unwrap().to_string();
+        assert_eq!(code.len(), 6);
+        assert!(code.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()));
+        assert_eq!(minted["expires_at_ms"], 1_120_000);
+        assert_eq!(minted["token_kind"], "room_bearer");
+        let tok = minted["watch_room_token"].as_str().unwrap().to_string();
+
+        // Unknown code -> 404
+        let (st404, _) = store.watch_pair_redeem("ZZZZZZ", None, Some(1_001_000)).unwrap_err();
+        assert_eq!(st404, 404);
+
+        // Redeem once (case-insensitive) -> 200
+        let redeemed = store
+            .watch_pair_redeem(&code.to_ascii_lowercase(), Some("Apple Watch Ultra"), Some(1_010_000))
+            .unwrap();
+        assert_eq!(redeemed["watch_room_token"], tok);
+        assert_eq!(redeemed["room_id"], "room_watch_1");
+        assert_eq!(redeemed["e2ee_key"], "e2ee_key_abc");
+        assert_eq!(redeemed["token_kind"], "room_bearer");
+        assert_eq!(redeemed["device_name"], "Apple Watch Ultra");
+
+        // Replay consumed code -> 410
+        let (st_reused, err_reused) = store
+            .watch_pair_redeem(&code, Some("Replay"), Some(1_020_000))
+            .unwrap_err();
+        assert_eq!(st_reused, 410);
+        assert_eq!(err_reused["error"], "PAIR_CODE_CONSUMED");
+
+        // Verify valid token -> 200
+        let ok_ver = store.watch_pair_verify(&tok).unwrap();
+        assert_eq!(ok_ver["valid"], true);
+
+        // Expired pending code -> 410
+        let minted_exp = store
+            .watch_pair_mint("room_watch_2", None, None, Some(60), Some(1_000_000))
+            .unwrap();
+        let exp_code = minted_exp["pair_code"].as_str().unwrap();
+        let (st_exp, err_exp) = store
+            .watch_pair_redeem(exp_code, None, Some(1_060_000))
+            .unwrap_err();
+        assert_eq!(st_exp, 410);
+        assert_eq!(err_exp["error"], "PAIR_CODE_EXPIRED");
+
+        // Mint second pending code for room_watch_1, then revoke room_watch_1
+        let minted_pending = store
+            .watch_pair_mint("room_watch_1", None, None, Some(120), Some(1_020_000))
+            .unwrap();
+        let pending_code = minted_pending["pair_code"].as_str().unwrap();
+        let revoked = store.revoke_watch_room("room_watch_1");
+        assert_eq!(revoked["ok"], true);
+        assert!(revoked["revoked_tokens"].as_u64().unwrap() >= 2);
+        assert!(revoked["revoked_codes"].as_u64().unwrap() >= 1);
+
+        // Subsequent verify and redeem return 410 ROOM_REVOKED
+        let (st_rev_tok, _) = store.watch_pair_verify(&tok).unwrap_err();
+        assert_eq!(st_rev_tok, 410);
+        let (st_rev_code, err_rev_code) = store
+            .watch_pair_redeem(pending_code, None, Some(1_025_000))
+            .unwrap_err();
+        assert_eq!(st_rev_code, 410);
+        assert_eq!(err_rev_code["error"], "ROOM_REVOKED");
+    }
+
+    #[test]
+    fn watch_haptic_all_nine_moments_and_debounce() {
+        let policy = DeviceMirrorsAndSyncPolicy::default().watch_haptic_feel_moments;
+        assert_eq!(policy.moments.len(), 9);
+        assert_eq!(policy.repeat_gap_ms, 1500);
+        let mut debounce = WatchHapticDebounceState::default();
+
+        let cases: &[(&str, &str, Option<(&str, &str)>, &str)] = &[
+            ("ai_needs_you", "normal", None, "ai-needs-you-notice"),
+            ("ai_needs_you", "approval", None, "ai-needs-approval"),
+            ("ai_needs_you", "urgent", None, "ai-urgent-handoff"),
+            ("xdive_confirm_pill", "", Some(("state", "confirmed")), "xdive-confirm-pill-ok"),
+            ("xdive_room_peer", "", Some(("state", "joined")), "xdive-peer-arrived"),
+            ("xdive_silent_speech", "", Some(("state", "matched")), "xdive-silent-cue-ack"),
+            ("xdive_voice_steer", "", Some(("state", "queued_offline")), "xdive-voice-queued"),
+            ("xdive_attention", "", Some(("state", "paused")), "xdive-barge-in-paused"),
+            ("xdive_room_error", "error", None, "xdive-room-error"),
+        ];
+
+        for (i, (event_kind, urgency, extra_kv, expected_id)) in cases.iter().enumerate() {
+            let mut extra = BTreeMap::new();
+            if let Some((k, v)) = extra_kv {
+                extra.insert((*k).to_string(), (*v).to_string());
+            }
+            let t = 50_000 + (i as i64) * 10;
+            let res = build_watch_haptic_payload(
+                event_kind,
+                urgency,
+                Some(&extra),
+                t,
+                &mut debounce,
+                &policy,
+            )
+            .expect(expected_id);
+            assert_eq!(res["dispatched"], true, "{expected_id} should dispatch");
+            assert_eq!(res["moment_id"], *expected_id);
+
+            // Within 1500ms repeat_gap_ms, identical moment must debounce
+            let dup = build_watch_haptic_payload(
+                event_kind,
+                urgency,
+                Some(&extra),
+                t + 400,
+                &mut debounce,
+                &policy,
+            )
+            .unwrap();
+            assert_eq!(dup["dispatched"], false, "{expected_id} should debounce");
+            assert_eq!(dup["debounced"], true);
+        }
     }
 }

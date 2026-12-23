@@ -648,6 +648,222 @@
       transform: translate(-50%, 0);
     }
 
+    /* Open-DATA PeerPresenceStrip (max 3 overlapping avatars + +N) */
+    .peer-strip {
+      display: inline-flex;
+      align-items: center;
+      flex: 0 0 auto;
+      padding-left: 2px;
+      padding-right: 2px;
+    }
+
+    .peer-strip:empty {
+      display: none;
+    }
+
+    .peer-avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0;
+      line-height: 1;
+      color: var(--text-primary);
+      background: var(--surface-elevated);
+      border: 2px solid var(--bg-surface);
+      box-shadow: 0 0 0 1px var(--border-subtle);
+      margin-left: -6px;
+      position: relative;
+      user-select: none;
+    }
+
+    .peer-avatar:first-child {
+      margin-left: 0;
+    }
+
+    .peer-avatar.is-accent {
+      background: var(--accent-primary);
+      color: var(--button-primary-text);
+    }
+
+    .peer-avatar.is-ink {
+      background: var(--text-primary);
+      color: var(--bg-primary);
+    }
+
+    .peer-avatar.is-overflow {
+      width: auto;
+      min-width: 22px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--surface-active);
+      color: var(--text-primary);
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    /* 520 ms Mac <-> Phone cursor_handoff edge-portal choreography layer */
+    .handoff-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 65;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .handoff-portal {
+      position: fixed;
+      width: 5px;
+      height: 44px;
+      border-radius: 999px;
+      background: var(--accent-primary);
+      box-shadow:
+        0 0 0 1.5px rgba(255, 255, 255, 0.55),
+        0 0 14px 4px rgba(255, 29, 29, 0.85),
+        0 0 34px 10px rgba(255, 29, 29, 0.45);
+      opacity: 0;
+      transform-origin: center;
+      will-change: transform, opacity;
+    }
+
+    .handoff-portal.is-horizontal {
+      width: 44px;
+      height: 5px;
+    }
+
+    .handoff-trail {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: visible;
+    }
+
+    .handoff-cursor {
+      position: fixed;
+      left: 0;
+      top: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      opacity: 0;
+      transform-origin: 6px 6px;
+      will-change: transform, opacity;
+      filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.35));
+    }
+
+    .handoff-cursor-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--accent-primary);
+      border: 2.5px solid var(--bg-surface);
+      box-shadow: 0 0 0 4px rgba(255, 29, 29, 0.22);
+      flex: 0 0 auto;
+    }
+
+    .handoff-cursor-chip {
+      padding: 3px 9px;
+      border-radius: 8px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+    }
+
+    /* L083 Thumb-Zone Mobile Dock (shown on <= 640px) */
+    .mobile-dock {
+      display: none;
+      position: fixed;
+      left: 50%;
+      bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      z-index: 75;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 16px;
+      max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+      background: var(--surface-panel);
+      border: 1px solid var(--border-subtle);
+      box-shadow: var(--shadow-floating);
+      backdrop-filter: blur(20px) saturate(160%);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+    }
+
+    .dock-btn {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      min-width: 66px;
+      height: 48px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-radius: 12px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      cursor: pointer;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms var(--ease-out);
+    }
+
+    .dock-btn svg {
+      width: 17px;
+      height: 17px;
+      flex: 0 0 auto;
+    }
+
+    .dock-btn:active {
+      transform: scale(0.95);
+    }
+
+    .dock-btn.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent-primary);
+    }
+
+    .dock-btn.is-primary-pull {
+      color: var(--text-primary);
+      background: var(--surface-elevated);
+      border-color: var(--border-subtle);
+    }
+
+    .dock-btn.is-primary-pull.is-active,
+    .dock-btn.is-primary-pull:active {
+      background: var(--accent-primary);
+      border-color: var(--accent-primary);
+      color: var(--button-primary-text);
+    }
+
+    .dock-btn:disabled {
+      opacity: 0.46;
+      cursor: default;
+    }
+
+    .dock-btn:focus-visible {
+      outline: 2px solid var(--accent-primary);
+      outline-offset: 2px;
+    }
+
     @media (hover: hover) and (pointer: fine) {
       .surface-btn:hover { color: var(--text-primary); background: var(--surface-hover); }
       .surface-btn.active:hover { background: var(--surface-active); }
@@ -662,18 +878,42 @@
     }
 
     @media (max-width: 640px) {
-      /* On narrow mobile viewports keep top-left bar compact and hide desktop zoom readout inside HUD bar
-       * (touch pinch-zoom works natively) so [X · +AI] and [Interactive | Layers | Sessions] never collide. */
+      /* On narrow mobile viewports keep top-left bar compact and show the L083 thumb-zone dock */
       .room-bar {
-        max-width: calc(100vw - 24px);
+        max-width: 142px;
+        gap: 5px;
+        padding: 3px 5px 3px 8px;
+      }
+
+      .peer-avatar {
+        width: 21px;
+        height: 21px;
+        font-size: 9.5px;
+        margin-left: -5px;
+      }
+
+      .peer-avatar.is-overflow {
+        min-width: 21px;
+        padding: 0 4px;
+        font-size: 9px;
+      }
+
+      .room-bar .bar-btn.ai-trigger,
+      .room-bar .bar-btn.pull-cursor-desktop {
+        display: none;
       }
 
       .surface-switcher {
-        max-width: 112px;
+        max-width: 72px;
       }
 
       #screen-layer-root .sl-layers-hud {
-        max-width: calc(100vw - 128px - env(safe-area-inset-right, 0px));
+        max-width: calc(100vw - 170px - env(safe-area-inset-right, 0px));
+      }
+
+      #screen-layer-root .sl-hud-bar {
+        gap: 2px;
+        padding: 0 4px;
       }
 
       #screen-layer-root .sl-hud-bar > .sl-hud-btn.is-icon,
@@ -684,12 +924,21 @@
 
       #screen-layer-root .sl-hud-bar > .sl-hud-btn,
       #screen-layer-root .sl-hud-bar > .sl-mode-pill {
-        padding: 0 7px;
-        font-size: 11.5px;
+        padding: 0 6px;
+        font-size: 11px;
+      }
+
+      /* Default clean L083 mobile stage: hide screen-layer-host bottom toolbar until Draw is tapped */
+      body:not(.mobile-draw-open) #screen-layer-root .sl-toolbar-shell[data-dock="bottom"] {
+        opacity: 0;
+        pointer-events: none;
+        transform: translateX(-50%) translateY(16px);
       }
 
       #screen-layer-root .sl-toolbar-shell[data-dock="bottom"] {
+        bottom: calc(74px + env(safe-area-inset-bottom, 0px));
         max-width: calc(100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+        transition: opacity 160ms var(--ease-out), transform 180ms var(--ease-out);
       }
 
       #screen-layer-root .sl-toolbar-pill {
@@ -701,6 +950,18 @@
 
       #screen-layer-root .sl-toolbar-pill::-webkit-scrollbar {
         display: none;
+      }
+
+      .mobile-dock {
+        display: flex;
+      }
+
+      .toast {
+        bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+      }
+
+      body.mobile-draw-open .toast {
+        bottom: calc(134px + env(safe-area-inset-bottom, 0px));
       }
 
       .modal-backdrop {
@@ -759,8 +1020,16 @@
     <span id="statusDot" class="status-dot" title="Connecting" aria-hidden="true"></span>
     <span id="statusBadge" class="sr-only">Connecting</span>
     <span id="aclBadge" class="sr-only">Joining</span>
+    <div id="peerPresenceStrip" class="peer-strip" role="group" aria-label="Active room peers"></div>
     <div id="surfaceSwitcher" class="surface-switcher" data-single="true" aria-label="Shared screens"></div>
     <div class="bar-actions">
+      <button id="btnPullCursorDesktop" class="bar-btn pull-cursor-desktop" type="button" title="Pull cursor to this screen">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12h12" />
+          <path d="m13 6 6 6-6 6" />
+        </svg>
+        <span>Pull cursor</span>
+      </button>
       <button id="btnShareSurface" class="bar-btn primary" type="button" style="display:none">Share</button>
       <button id="btnCopyDrawLink" class="bar-btn" type="button" style="display:none">Invite</button>
       <button id="btnCopyViewLink" class="bar-btn" type="button" style="display:none">View link</button>
@@ -773,6 +1042,58 @@
       </button>
     </div>
   </header>
+
+  <!-- 520 ms Mac <-> Phone cursor_handoff edge-portal animation layer -->
+  <div id="handoffLayer" class="handoff-layer" aria-hidden="true">
+    <div id="handoffPortal" class="handoff-portal"></div>
+    <svg id="handoffTrailSvg" class="handoff-trail" viewBox="0 0 100 100" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="handoffTrailGrad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100" y2="0">
+          <stop offset="0%" stop-color="#ff1d1d" stop-opacity="0.08" />
+          <stop offset="55%" stop-color="#ff1d1d" stop-opacity="0.52" />
+          <stop offset="100%" stop-color="#ff1d1d" stop-opacity="0.98" />
+        </linearGradient>
+      </defs>
+      <path id="handoffTrailPath" d="" fill="none" stroke="url(#handoffTrailGrad)" stroke-width="6" stroke-linecap="round" opacity="0" />
+    </svg>
+    <div id="handoffCursor" class="handoff-cursor">
+      <span class="handoff-cursor-dot"></span>
+      <span id="handoffCursorLabel" class="handoff-cursor-chip">Cursor</span>
+    </div>
+  </div>
+
+  <!-- L083 Thumb-Zone Mobile Dock (Voice / Draw / Pull Cursor / More) -->
+  <nav id="mobileDock" class="mobile-dock" aria-label="Room actions">
+    <button id="btnDockVoice" class="dock-btn" type="button" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8" />
+      </svg>
+      <span>Voice</span>
+    </button>
+    <button id="btnDockDraw" class="dock-btn" type="button" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 20h9" />
+        <path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z" />
+      </svg>
+      <span>Draw</span>
+    </button>
+    <button id="btnDockPullCursor" class="dock-btn is-primary-pull" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 12h13" />
+        <path d="m12 6 6 6-6 6" />
+      </svg>
+      <span>Pull Cursor</span>
+    </button>
+    <button id="btnDockMore" class="dock-btn" type="button" aria-haspopup="dialog" aria-controls="aiModal">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="5" cy="12" r="1.4" />
+        <circle cx="12" cy="12" r="1.4" />
+        <circle cx="19" cy="12" r="1.4" />
+      </svg>
+      <span>More</span>
+    </button>
+  </nav>
 
   <!-- Consumer-first Bring your AI Sheet -->
   <div id="aiModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle" hidden>
@@ -787,7 +1108,7 @@
         </button>
       </div>
 
-      <p class="modal-sub">Paste this into Claude, ChatGPT, Codex, or any AI so it joins this screen on its own layer.</p>
+      <p class="modal-sub">Paste this into any AI so it joins this screen on its own layer.</p>
 
       <p id="aiEmptyMsg" class="ai-empty-msg" hidden>Open a share invite link first to get an AI invite for this room.</p>
 

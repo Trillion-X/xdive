@@ -1,0 +1,680 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		26EEA0568F91FD5B5A9BB7F1 /* XdiveTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 1B9466F61D42F38D123A30FB /* XdiveTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		321694AF0A12460BDE27193D /* XdiveRoomKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9C30FE84CD9D3DE638FC355F /* XdiveRoomKit */; };
+		4D406837315D7FAD05E13E14 /* LlamaVisionBridge in Frameworks */ = {isa = PBXBuildFile; productRef = EC1F90058B19129B4316BF5F /* LlamaVisionBridge */; };
+		5001BB05236FB2B2107D0F92 /* XdiveRoomKit in Frameworks */ = {isa = PBXBuildFile; productRef = 81F39EF734C3CC5B90DD9ED2 /* XdiveRoomKit */; };
+		64C71D4FAEC2E11536E7A74B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DDDF4775821E6DCE56967331 /* Assets.xcassets */; };
+		6948DA2B6AA226631B266ACA /* XdiveWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8705C06942A3F8F98721FB /* XdiveWatchApp.swift */; };
+		83DBDD5D6E2840677CFD5F82 /* DeviceHubFFI in Frameworks */ = {isa = PBXBuildFile; productRef = CC0A15F82CF28C27D3AAE1E0 /* DeviceHubFFI */; };
+		AEA847F44BCD336DAF8FD1D3 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65E5F961C28D51734E7FC6B0 /* PacketTunnelProvider.swift */; };
+		B54AFBA977DE7C6005F98E05 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DDDF4775821E6DCE56967331 /* Assets.xcassets */; };
+		BCA0FF4FE7D2EEB0EAEEC751 /* XdiveRoomKit in Frameworks */ = {isa = PBXBuildFile; productRef = 145BEE0EC0673B04598CA3B4 /* XdiveRoomKit */; };
+		C2B98B9BA1407CEEC09B3556 /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E138B9158B3B9BC6D4063E8C /* NetworkExtension.framework */; };
+		CE73439708658D8116E4BB17 /* XdiveWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 5DE4C4908065D5CAAD7EC1AC /* XdiveWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		EFC61BD78721A1ADDD91DFA7 /* XdiveMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73F8AEF4D92E5A85CB9F02AC /* XdiveMobileApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0F254B20BABB1794A293D5D6 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 45FF68C32C98F57FF2D10DE3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 548FBF26742BD2D84DAAA419;
+			remoteInfo = XdiveWatch;
+		};
+		D9D4377748131E3891CD1D68 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 45FF68C32C98F57FF2D10DE3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 755996A5C165A74C7F4DD3D0;
+			remoteInfo = XdiveTunnel;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		770010C237468F1614C71037 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				26EEA0568F91FD5B5A9BB7F1 /* XdiveTunnel.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8A0E7DB6192B7AF4033E30E8 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				CE73439708658D8116E4BB17 /* XdiveWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		1B9466F61D42F38D123A30FB /* XdiveTunnel.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = XdiveTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		3C5FF883E929D7813D91A7E6 /* Xdive.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Xdive.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		470B6923E2E74F3E13DA680E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		5DE4C4908065D5CAAD7EC1AC /* XdiveWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = XdiveWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		65E5F961C28D51734E7FC6B0 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
+		6B4EF4C88C9E35638EAE25F9 /* app */ = {isa = PBXFileReference; lastKnownFileType = folder; name = app; path = ../app; sourceTree = SOURCE_ROOT; };
+		73F8AEF4D92E5A85CB9F02AC /* XdiveMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XdiveMobileApp.swift; sourceTree = "<group>"; };
+		847512DD1EF7AB4869F7604B /* DeviceHubFFIPkg */ = {isa = PBXFileReference; lastKnownFileType = folder; name = DeviceHubFFIPkg; path = ../app/DeviceHubFFIPkg; sourceTree = SOURCE_ROOT; };
+		9A960EC43FD097913A23108E /* LlamaVisionPkg */ = {isa = PBXFileReference; lastKnownFileType = folder; name = LlamaVisionPkg; path = ../app/LlamaVisionPkg; sourceTree = SOURCE_ROOT; };
+		BF8705C06942A3F8F98721FB /* XdiveWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XdiveWatchApp.swift; sourceTree = "<group>"; };
+		DC64EB045E7D1F26EB5DBDDE /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		DDDF4775821E6DCE56967331 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		E138B9158B3B9BC6D4063E8C /* NetworkExtension.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = System/Library/Frameworks/NetworkExtension.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		75BC9B4083C9F8E7835D4BAA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				321694AF0A12460BDE27193D /* XdiveRoomKit in Frameworks */,
+				C2B98B9BA1407CEEC09B3556 /* NetworkExtension.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8ADE11C94E891D011E1FBE68 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BCA0FF4FE7D2EEB0EAEEC751 /* XdiveRoomKit in Frameworks */,
+				83DBDD5D6E2840677CFD5F82 /* DeviceHubFFI in Frameworks */,
+				4D406837315D7FAD05E13E14 /* LlamaVisionBridge in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A36AB227C32F5CE7E6C42B84 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5001BB05236FB2B2107D0F92 /* XdiveRoomKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0B004B92ED0638173C939ED9 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				3C5FF883E929D7813D91A7E6 /* Xdive.app */,
+				1B9466F61D42F38D123A30FB /* XdiveTunnel.appex */,
+				5DE4C4908065D5CAAD7EC1AC /* XdiveWatch.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		0E071D20687ADCF0F0603357 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				470B6923E2E74F3E13DA680E /* Info.plist */,
+				73F8AEF4D92E5A85CB9F02AC /* XdiveMobileApp.swift */,
+			);
+			path = iOS;
+			sourceTree = "<group>";
+		};
+		14695F376BD6FC3E51E9B253 = {
+			isa = PBXGroup;
+			children = (
+				0E071D20687ADCF0F0603357 /* iOS */,
+				3523BE75C81DCA05E7488A84 /* Packages */,
+				394F9E990A4CA032E0D0B399 /* Shared */,
+				742378A6BDB346F42198AB16 /* Tunnel */,
+				BDABC4685E10C738E4331E69 /* Watch */,
+				E96C0ED909206782390EC72D /* Frameworks */,
+				0B004B92ED0638173C939ED9 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3523BE75C81DCA05E7488A84 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				6B4EF4C88C9E35638EAE25F9 /* app */,
+				847512DD1EF7AB4869F7604B /* DeviceHubFFIPkg */,
+				9A960EC43FD097913A23108E /* LlamaVisionPkg */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		394F9E990A4CA032E0D0B399 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				DDDF4775821E6DCE56967331 /* Assets.xcassets */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		742378A6BDB346F42198AB16 /* Tunnel */ = {
+			isa = PBXGroup;
+			children = (
+				65E5F961C28D51734E7FC6B0 /* PacketTunnelProvider.swift */,
+			);
+			path = Tunnel;
+			sourceTree = "<group>";
+		};
+		BDABC4685E10C738E4331E69 /* Watch */ = {
+			isa = PBXGroup;
+			children = (
+				DC64EB045E7D1F26EB5DBDDE /* Info.plist */,
+				BF8705C06942A3F8F98721FB /* XdiveWatchApp.swift */,
+			);
+			path = Watch;
+			sourceTree = "<group>";
+		};
+		E96C0ED909206782390EC72D /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				E138B9158B3B9BC6D4063E8C /* NetworkExtension.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		548FBF26742BD2D84DAAA419 /* XdiveWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1A78F04B2A50070BB3CD2871 /* Build configuration list for PBXNativeTarget "XdiveWatch" */;
+			buildPhases = (
+				1DC7829A75E177673487E3A7 /* Sources */,
+				D72CFAA9010259644A12C853 /* Resources */,
+				A36AB227C32F5CE7E6C42B84 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = XdiveWatch;
+			packageProductDependencies = (
+				81F39EF734C3CC5B90DD9ED2 /* XdiveRoomKit */,
+			);
+			productName = XdiveWatch;
+			productReference = 5DE4C4908065D5CAAD7EC1AC /* XdiveWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
+		755996A5C165A74C7F4DD3D0 /* XdiveTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 682824632AF99CFF61B6AD2A /* Build configuration list for PBXNativeTarget "XdiveTunnel" */;
+			buildPhases = (
+				B55535047175CB8EB9E434A3 /* Sources */,
+				75BC9B4083C9F8E7835D4BAA /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = XdiveTunnel;
+			packageProductDependencies = (
+				9C30FE84CD9D3DE638FC355F /* XdiveRoomKit */,
+			);
+			productName = XdiveTunnel;
+			productReference = 1B9466F61D42F38D123A30FB /* XdiveTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		AEE02E206A5BFA8D5DC86BFE /* Xdive */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 63E5C336D8CE605146868D9B /* Build configuration list for PBXNativeTarget "Xdive" */;
+			buildPhases = (
+				8475E37F5F7B01C61A12978A /* Sources */,
+				C4BCF752424B757B44CBE733 /* Resources */,
+				8ADE11C94E891D011E1FBE68 /* Frameworks */,
+				770010C237468F1614C71037 /* Embed Foundation Extensions */,
+				8A0E7DB6192B7AF4033E30E8 /* Embed Watch Content */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				8282E9359247E328FA09BA2E /* PBXTargetDependency */,
+				50CE585784D8320C2ACC3391 /* PBXTargetDependency */,
+			);
+			name = Xdive;
+			packageProductDependencies = (
+				145BEE0EC0673B04598CA3B4 /* XdiveRoomKit */,
+				CC0A15F82CF28C27D3AAE1E0 /* DeviceHubFFI */,
+				EC1F90058B19129B4316BF5F /* LlamaVisionBridge */,
+			);
+			productName = Xdive;
+			productReference = 3C5FF883E929D7813D91A7E6 /* Xdive.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		45FF68C32C98F57FF2D10DE3 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					548FBF26742BD2D84DAAA419 = {
+						ProvisioningStyle = Automatic;
+					};
+					755996A5C165A74C7F4DD3D0 = {
+						ProvisioningStyle = Automatic;
+					};
+					AEE02E206A5BFA8D5DC86BFE = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = E9BB77FAD42544F2EA6EBBAF /* Build configuration list for PBXProject "XdiveMobile" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 14695F376BD6FC3E51E9B253;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E6D507E316C2A8055A29BBD4 /* XCLocalSwiftPackageReference "../app/DeviceHubFFIPkg" */,
+				F4ABAC47DBA73F0AFEB2FE09 /* XCLocalSwiftPackageReference "../app/LlamaVisionPkg" */,
+				5409298C39050CDF9186434C /* XCLocalSwiftPackageReference "../app" */,
+			);
+			preferredProjectObjectVersion = 77;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AEE02E206A5BFA8D5DC86BFE /* Xdive */,
+				755996A5C165A74C7F4DD3D0 /* XdiveTunnel */,
+				548FBF26742BD2D84DAAA419 /* XdiveWatch */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C4BCF752424B757B44CBE733 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B54AFBA977DE7C6005F98E05 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D72CFAA9010259644A12C853 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				64C71D4FAEC2E11536E7A74B /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1DC7829A75E177673487E3A7 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6948DA2B6AA226631B266ACA /* XdiveWatchApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8475E37F5F7B01C61A12978A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EFC61BD78721A1ADDD91DFA7 /* XdiveMobileApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B55535047175CB8EB9E434A3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AEA847F44BCD336DAF8FD1D3 /* PacketTunnelProvider.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		50CE585784D8320C2ACC3391 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 548FBF26742BD2D84DAAA419 /* XdiveWatch */;
+			targetProxy = 0F254B20BABB1794A293D5D6 /* PBXContainerItemProxy */;
+		};
+		8282E9359247E328FA09BA2E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 755996A5C165A74C7F4DD3D0 /* XdiveTunnel */;
+			targetProxy = D9D4377748131E3891CD1D68 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		36890CFA7B091FFF94E252C5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Tunnel/XdiveTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Tunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.goxdive.ios.tunnel;
+				PRODUCT_NAME = XdiveTunnel;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		82ACE5AD7865754CDDD70EEF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Watch/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.goxdive.ios.watchkitapp;
+				PRODUCT_NAME = XdiveWatch;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Release;
+		};
+		9479CEA0F52502B2277EF723 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = iOS/Xdive.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = iOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.goxdive.ios;
+				PRODUCT_NAME = Xdive;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		9FA13F61FFD79120D77F3A46 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Debug;
+		};
+		BB5A9C6BDDE772C9BF08D640 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = iOS/Xdive.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = iOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.goxdive.ios;
+				PRODUCT_NAME = Xdive;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D42FB83566E6416144BB9F0F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Release;
+		};
+		E5184BF510DC182C2772903F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Watch/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.goxdive.ios.watchkitapp;
+				PRODUCT_NAME = XdiveWatch;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Debug;
+		};
+		EEFBCE32ED87727AE2CDC750 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Tunnel/XdiveTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Tunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.goxdive.ios.tunnel;
+				PRODUCT_NAME = XdiveTunnel;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1A78F04B2A50070BB3CD2871 /* Build configuration list for PBXNativeTarget "XdiveWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E5184BF510DC182C2772903F /* Debug */,
+				82ACE5AD7865754CDDD70EEF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		63E5C336D8CE605146868D9B /* Build configuration list for PBXNativeTarget "Xdive" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9479CEA0F52502B2277EF723 /* Debug */,
+				BB5A9C6BDDE772C9BF08D640 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		682824632AF99CFF61B6AD2A /* Build configuration list for PBXNativeTarget "XdiveTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				36890CFA7B091FFF94E252C5 /* Debug */,
+				EEFBCE32ED87727AE2CDC750 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E9BB77FAD42544F2EA6EBBAF /* Build configuration list for PBXProject "XdiveMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9FA13F61FFD79120D77F3A46 /* Debug */,
+				D42FB83566E6416144BB9F0F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		5409298C39050CDF9186434C /* XCLocalSwiftPackageReference "../app" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../app;
+		};
+		E6D507E316C2A8055A29BBD4 /* XCLocalSwiftPackageReference "../app/DeviceHubFFIPkg" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../app/DeviceHubFFIPkg;
+		};
+		F4ABAC47DBA73F0AFEB2FE09 /* XCLocalSwiftPackageReference "../app/LlamaVisionPkg" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../app/LlamaVisionPkg;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		145BEE0EC0673B04598CA3B4 /* XdiveRoomKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = XdiveRoomKit;
+		};
+		81F39EF734C3CC5B90DD9ED2 /* XdiveRoomKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = XdiveRoomKit;
+		};
+		9C30FE84CD9D3DE638FC355F /* XdiveRoomKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = XdiveRoomKit;
+		};
+		CC0A15F82CF28C27D3AAE1E0 /* DeviceHubFFI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DeviceHubFFI;
+		};
+		EC1F90058B19129B4316BF5F /* LlamaVisionBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = LlamaVisionBridge;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 45FF68C32C98F57FF2D10DE3 /* Project object */;
+}

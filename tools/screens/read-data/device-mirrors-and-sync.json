@@ -1,5 +1,5 @@
 {
-  "about": "Open DATA rules for Screen Layer Final Batch Cluster 4: Window/Phone/Other-Mac Mirrors, Multi-Device Canonical Layer-Row Sync, Remote-Mac Layer Placement, Wall Projector Projection, Watch Haptics (WatchFeel.swift contract), and V80-19 Hybrid Sync & B2B Embed. Zero raw hex/rgba values.",
+  "about": "Open DATA rules for Screen Layer Final Batch Cluster 4: Window/Phone/Other-Mac Mirrors, Multi-Device Canonical Layer-Row Sync, Remote-Mac Layer Placement, Wall Projector Projection, Watch Haptics (WatchFeelCatalog contract), and V80-19 Hybrid Sync & B2B Embed. Zero raw hex/rgba values and zero closed vendor lock-in.",
   "mac_window_mirror_policy": {
     "min_scale": 0.15,
     "max_scale": 2.0,
@@ -20,7 +20,7 @@
     "global_input": false
   },
   "remote_layer_placement_policy": {
-    "transport": "trillion-mesh-sync",
+    "transport": "xdive-mesh-sync",
     "preserves_layer_rows": true,
     "origin_audit": true
   },
@@ -38,7 +38,7 @@
     "phone_layout": "responsive-touch-cards"
   },
   "watch_haptic_feel_moments": {
-    "contract_source": "trillion-apps/ios/Watch/WatchFeel.swift",
+    "contract_source": "xdive-room-kit/WatchFeelCatalog",
     "repeat_gap_ms": 1500,
     "moments": [
       {
@@ -68,11 +68,74 @@
             { "type": "notification", "intensity": 0.9, "sharpness": 0.8, "duration_ms": 140 }
           ]
         }
+      },
+      {
+        "id": "xdive-confirm-pill-ok",
+        "on": { "event_kind": "xdive_confirm_pill", "match": { "state": "confirmed" } },
+        "feel": "confirm-done",
+        "haptic": {
+          "events": [
+            { "type": "click", "intensity": 0.45, "sharpness": 0.8, "duration_ms": 80 },
+            { "type": "success", "intensity": 0.8, "sharpness": 0.7, "duration_ms": 90 }
+          ]
+        }
+      },
+      {
+        "id": "xdive-peer-arrived",
+        "on": { "event_kind": "xdive_room_peer", "match": { "state": "joined" } },
+        "feel": "peer-arrived",
+        "haptic": {
+          "events": [
+            { "type": "click", "intensity": 0.35, "sharpness": 0.75, "duration_ms": 60 }
+          ]
+        }
+      },
+      {
+        "id": "xdive-silent-cue-ack",
+        "on": { "event_kind": "xdive_silent_speech", "match": { "state": "matched" } },
+        "feel": "silent-cue-ack",
+        "haptic": {
+          "events": [
+            { "type": "click", "intensity": 0.4, "sharpness": 0.85, "duration_ms": 60 },
+            { "type": "click", "intensity": 0.4, "sharpness": 0.85, "duration_ms": 60 }
+          ]
+        }
+      },
+      {
+        "id": "xdive-voice-queued",
+        "on": { "event_kind": "xdive_voice_steer", "match": { "state": "queued_offline" } },
+        "feel": "voice-queued",
+        "haptic": {
+          "events": [
+            { "type": "notification", "intensity": 0.5, "sharpness": 0.4, "duration_ms": 110 }
+          ]
+        }
+      },
+      {
+        "id": "xdive-barge-in-paused",
+        "on": { "event_kind": "xdive_attention", "match": { "state": "paused" } },
+        "feel": "paused-ack",
+        "haptic": {
+          "events": [
+            { "type": "directionUp", "intensity": 0.6, "sharpness": 0.5, "duration_ms": 90 }
+          ]
+        }
+      },
+      {
+        "id": "xdive-room-error",
+        "on": { "event_kind": "xdive_room_error", "match": { "urgency": "error" } },
+        "feel": "press-failed",
+        "haptic": {
+          "events": [
+            { "type": "notification", "intensity": 0.95, "sharpness": 0.9, "duration_ms": 140 },
+            { "type": "notification", "intensity": 0.95, "sharpness": 0.9, "duration_ms": 140 }
+          ]
+        }
       }
     ]
   },
   "hybrid_sync_embed_policy": {
-    "embed_package": "@trillion/xdive-embed",
+    "embed_package": "@xdive/embed",
     "transports": ["tailscale-p2p", "elestio-cloud-relay", "local-only"],
     "heavy_compute_local_only": true,
     "cloud_heavy_compute_status_code": 422,

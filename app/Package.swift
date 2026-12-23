@@ -38,10 +38,11 @@ let testLink: [LinkerSetting] = hasCLTTesting ? [.unsafeFlags(["-F", cltFramewor
 
 let package = Package(
     name: "xdive",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v18), .watchOS(.v11)],
     products: [
         .library(name: "XdiveCore", targets: ["XdiveCore"]),
         .library(name: "XdiveClient", targets: ["XdiveClient"]),
+        .library(name: "XdiveRoomKit", targets: ["XdiveRoomKit"]),
         .executable(name: "XdiveApp", targets: ["XdiveApp"]),
         .executable(name: "xdive-client", targets: ["xdive-client"]),
         .executable(name: "FixtureApp", targets: ["FixtureApp"]),
@@ -53,6 +54,10 @@ let package = Package(
         .package(name: "SharedCameraBus", path: "../tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift"),
         // Canonical shared macOS menu-bar popover chrome, lossless dictation, and delivery receipts (synced from tool-registry tools/screen-look/do-work/swift; unique dir name avoids SwiftPM 6 identity clash with capture-the-screen/do-work/swift).
         .package(name: "ScreenLookMacChrome", path: "../tools/screen-look/do-work/screen-look-swift"),
+        // MIT Rust DeviceHub FFI static XCFramework for zero-overlay iOS on-device control over CellUseTunnel.
+        .package(name: "DeviceHubFFIPkg", path: "DeviceHubFFIPkg"),
+        // On-device Metal multimodal vision runtime (llama.cpp + libmtmd) for zero-API-key local iPhone models.
+        .package(name: "LlamaVisionPkg", path: "LlamaVisionPkg"),
     ],
     targets: [
         // Pure Foundation + LocalAuthentication biometric gate: protocol, parser, mapping, event planning, kill switch.
@@ -88,6 +93,15 @@ let package = Package(
                 .linkedFramework("CoreImage"),
             ]
         ),
+        .target(
+            name: "XdiveRoomKit",
+            dependencies: [
+                .product(name: "DeviceHubFFI", package: "DeviceHubFFIPkg", condition: .when(platforms: [.iOS])),
+                .product(name: "LlamaVisionBridge", package: "LlamaVisionPkg", condition: .when(platforms: [.iOS])),
+            ],
+            path: "Sources/XdiveRoomKit",
+            swiftSettings: v5
+        ),
         .executableTarget(
             name: "XdiveApp",
             dependencies: [
@@ -101,6 +115,13 @@ let package = Package(
         ),
         .executableTarget(name: "xdive-client", dependencies: ["XdiveCore", "XdiveClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),
+        .testTarget(
+            name: "XdiveRoomKitTests",
+            dependencies: ["XdiveRoomKit"],
+            path: "Tests/XdiveRoomKitTests",
+            swiftSettings: testSwift,
+            linkerSettings: testLink
+        ),
         .testTarget(
             name: "XdiveAppTests",
             dependencies: [

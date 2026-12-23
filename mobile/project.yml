@@ -1,0 +1,176 @@
+name: XdiveMobile
+options:
+  bundleIdPrefix: com.goxdive
+  deploymentTarget:
+    iOS: "18.0"
+    watchOS: "11.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+
+packages:
+  XdiveRoomKit:
+    path: ../app
+  DeviceHubFFIPkg:
+    path: ../app/DeviceHubFFIPkg
+  LlamaVisionPkg:
+    path: ../app/LlamaVisionPkg
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+targets:
+  Xdive:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: iOS
+        excludes:
+          - "*.entitlements"
+      - path: Shared/Assets.xcassets
+    entitlements:
+      path: iOS/Xdive.entitlements
+      properties:
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+    dependencies:
+      - package: XdiveRoomKit
+        product: XdiveRoomKit
+      - package: DeviceHubFFIPkg
+        product: DeviceHubFFI
+      - package: LlamaVisionPkg
+        product: LlamaVisionBridge
+      - target: XdiveTunnel
+        embed: true
+      - target: XdiveWatch
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.goxdive.ios
+        PRODUCT_NAME: Xdive
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: xdive
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleURLTypes:
+          - CFBundleURLName: com.goxdive.ios
+            CFBundleURLSchemes:
+              - xdive
+        NSMicrophoneUsageDescription: xdive uses your microphone so you can speak live with friends and peers in your shared room.
+        NSCameraUsageDescription: xdive uses your camera to scan room QR links and optionally share video inside a live room.
+        NSLocalNetworkUsageDescription: xdive discovers and connects directly to nearby room hosts on your local network for low-latency screen and voice collaboration.
+        NSBonjourServices:
+          - _remotepairing-pairable-host._tcp
+          - _remotepairing._tcp
+          - _remotepairing-manual-pairing._tcp
+        UIBackgroundModes:
+          - audio
+          - fetch
+
+  XdiveTunnel:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Tunnel
+        excludes:
+          - Info.plist
+          - XdiveTunnel.entitlements
+    dependencies:
+      - package: XdiveRoomKit
+        product: XdiveRoomKit
+      - sdk: NetworkExtension.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.goxdive.ios.tunnel
+        PRODUCT_NAME: XdiveTunnel
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
+    entitlements:
+      path: Tunnel/XdiveTunnel.entitlements
+      properties:
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+    info:
+      path: Tunnel/Info.plist
+      properties:
+        CFBundleDisplayName: xdive Local Tunnel
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
+
+  XdiveWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: Watch
+      - path: Shared/Assets.xcassets
+    dependencies:
+      - package: XdiveRoomKit
+        product: XdiveRoomKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.goxdive.ios.watchkitapp
+        PRODUCT_NAME: XdiveWatch
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: xdive
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.goxdive.ios
+        NSMicrophoneUsageDescription: xdive uses the Apple Watch microphone so you can send quick voice messages to your shared room.
+        NSBluetoothAlwaysUsageDescription: xdive uses Bluetooth to exchange scoped room pairing tokens with your paired iPhone and nearby accessories.
+
+schemes:
+  Xdive:
+    build:
+      targets:
+        Xdive: all
+        XdiveTunnel: all
+        XdiveWatch: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  XdiveWatch:
+    build:
+      targets:
+        XdiveWatch: all
+    run:
+      config: Debug
+    archive:
+      config: Release

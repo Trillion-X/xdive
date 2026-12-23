@@ -74,20 +74,81 @@ const REVOKED_HTML = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>xdive Live Share — Ended</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#f4f0e8" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)" />
+  <title>xdive Live Share - Ended</title>
   <style>
-    html, body { margin:0; height:100%; background:#0b0e14; color:#f4f7fb; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif; display:grid; place-items:center; }
-    .card { padding:28px 32px; border-radius:18px; background:rgba(20,25,36,.82); border:1px solid rgba(255,255,255,.14); text-align:center; max-width:420px; }
-    h1 { margin:0 0 8px; font-size:18px; font-weight:600; }
-    p { margin:0; font-size:13px; color:rgba(244,247,251,.68); }
+    :root {
+      color-scheme: light dark;
+      --bg-primary: #f4f0e8;
+      --bg-surface: #fffdf8;
+      --text-primary: #191919;
+      --text-muted: rgba(25, 25, 25, 0.62);
+      --border-subtle: rgba(25, 25, 25, 0.12);
+      --accent-primary: #ff1d1d;
+      --shadow-card: 0 2px 8px rgba(25, 25, 25, 0.06), 0 18px 48px -20px rgba(25, 25, 25, 0.16);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-primary: #0d0d0d;
+        --bg-surface: #141414;
+        --text-primary: #f4f0e8;
+        --text-muted: rgba(244, 240, 232, 0.62);
+        --border-subtle: rgba(244, 240, 232, 0.12);
+        --shadow-card: inset 0 1px 0 rgba(244, 240, 232, 0.06), 0 16px 48px rgba(0, 0, 0, 0.55);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      min-height: 100dvh;
+      padding: calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px));
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: "Instrument Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      display: grid;
+      place-items: center;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      padding: 28px 28px 26px;
+      border-radius: 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      box-shadow: var(--shadow-card);
+      text-align: center;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 16px;
+      color: var(--text-primary);
+    }
+    .brand svg { width: 22px; height: 22px; display: block; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-primary); }
+    h1 { margin: 0 0 8px; font-size: 19px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+    p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--text-muted); }
   </style>
 </head>
 <body>
-  <div class="card">
+  <main class="card" role="status">
+    <div class="brand" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none">
+        <polygon points="3.6,3.2 8.0,3.2 12.0,7.2 16.0,3.2 20.4,3.2 12.0,11.4" fill="currentColor" />
+        <polygon points="3.6,20.8 12.0,12.6 20.4,20.8 16.0,20.8 12.0,16.8 8.0,20.8" fill="currentColor" />
+      </svg>
+      <span class="dot"></span>
+    </div>
     <h1>This share has ended</h1>
     <p>The host stopped sharing or revoked this link.</p>
-  </div>
+  </main>
 </body>
 </html>`;
 
@@ -759,6 +820,76 @@ export function createSignalServer({
         const enriched = room.applyOverlayEvent(token, body);
         emitRoomEvent(roomId, 'overlay.event', enriched);
         sendJson(res, 200, { ok: true, event: enriched });
+        logFinish(200);
+        return;
+      }
+
+      // Cross-device cursor handoff relay: GET/POST /rooms/:id/handoff
+      if (req.method === 'GET' && subPath === 'handoff') {
+        const token = extractToken(req);
+        room.verifyToken(token);
+        sendJson(res, 200, {
+          ok: true,
+          last_cursor_handoff: room.last_cursor_handoff,
+          handoffs: [...room.recent_handoffs.values()],
+        });
+        logFinish(200);
+        return;
+      }
+
+      if (req.method === 'POST' && subPath === 'handoff') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const result = room.applyCursorHandoff(token, body);
+        const delivered = result.duplicate
+          ? 0
+          : emitRoomEvent(roomId, 'cursor_handoff', result.event);
+        sendJson(res, 200, {
+          ok: true,
+          duplicate: result.duplicate,
+          handoff: result.event,
+          delivered,
+        });
+        logFinish(200);
+        return;
+      }
+
+      // Generic room signal endpoint supporting cursor_handoff relay: POST /rooms/:id/signal
+      if (req.method === 'POST' && subPath === 'signal') {
+        const body = await readJson(req);
+        const token = extractToken(req, body);
+        const sigType = String(body.type || body.event || 'cursor_handoff').toLowerCase();
+        if (sigType === 'cursor_handoff') {
+          const payload = body.payload && typeof body.payload === 'object' ? body.payload : body;
+          const result = room.applyCursorHandoff(token, payload);
+          const delivered = result.duplicate
+            ? 0
+            : emitRoomEvent(roomId, 'cursor_handoff', result.event);
+          sendJson(res, 200, {
+            ok: true,
+            signal: 'cursor_handoff',
+            duplicate: result.duplicate,
+            handoff: result.event,
+            delivered,
+          });
+          logFinish(200);
+          return;
+        }
+        const claims = room.verifyToken(token);
+        const targetActorId = body.to_actor || null;
+        const relayPayload = {
+          room_id: roomId,
+          type: sigType,
+          from_actor: claims.actor_id,
+          to_actor: targetActorId,
+          payload: body.payload ?? null,
+          ts: Date.now(),
+        };
+        const delivered = emitRoomEvent(roomId, `room.signal.${sigType}`, relayPayload, {
+          targetActorId,
+          excludeActorId: targetActorId ? null : claims.actor_id,
+        });
+        sendJson(res, 200, { ok: true, signal: sigType, delivered });
         logFinish(200);
         return;
       }

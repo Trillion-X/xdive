@@ -465,6 +465,12 @@ export class SurfaceRoom {
     /** @type {Map<string, { content_type: string, bytes: Buffer, encrypted: boolean, envelope: object | null, seq: number, updated_at: number }>} */
     this.latest_frames = new Map();
 
+    // Bounded FIFO cache of recent cursor_handoff events for deduplication & readback
+    /** @type {Map<string, object>} */
+    this.recent_handoffs = new Map();
+    /** @type {object | null} */
+    this.last_cursor_handoff = null;
+
     // Register host as peer automatically
     this.peers.set(this.host_actor, {
       actor_id: this.host_actor,
@@ -487,6 +493,8 @@ export class SurfaceRoom {
     this.surfaces.clear();
     this.surface_layers.clear();
     this.latest_frames.clear();
+    this.recent_handoffs.clear();
+    this.last_cursor_handoff = null;
     this.peers.clear();
     this.control_approvals.clear();
     this.acl_overrides.clear();
@@ -1073,6 +1081,77 @@ export class SurfaceRoom {
     };
   }
 
+  /**
+   * Record and validate a cross-device `cursor_handoff` event (Mac <-> Phone <-> Browser).
+   * Idempotent by `handoff_id` so dual-path SSE + DataChannel delivery never duplicates.
+   */
+  applyCursorHandoff(token, payload = {}, { now_ms = Date.now() } = {}) {
+    if (!payload || typeof payload !== 'object') {
+      throw new SurfaceValidationError('cursor_handoff payload must be an object');
+    }
+    const claims = this.verifyToken(token, { now_ms });
+    const surfaceId = payload.surface_id || this.active_surface_id || null;
+    const surface = surfaceId ? this.surfaces.get(surfaceId) : null;
+    const peerAcl = this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode;
+    const isOwner = claims.is_host || (surface ? claims.actor_id === surface.owner_actor : false);
+
+    evaluateSurfaceAcl({
+      actor_id: claims.actor_id,
+      peer_acl_mode: peerAcl,
+      surface_acl_mode: surface ? surface.acl_mode : 'draw',
+      operation: 'cursor',
+      is_owner: isOwner,
+      control_approval: this.control_approvals.get(claims.actor_id) ?? null,
+      policy: this.policy,
+      now_ms,
+    });
+
+    const handoffId = String(payload.handoff_id || `hoff-${crypto.randomBytes(6).toString('hex')}`).trim().slice(0, 128);
+    if (this.recent_handoffs.has(handoffId)) {
+      return { duplicate: true, event: this.recent_handoffs.get(handoffId) };
+    }
+
+    const validEdges = new Set(['left', 'right', 'top', 'bottom']);
+    const rawFromEdge = String(payload.from_edge || 'left').toLowerCase();
+    const rawToEdge = String(payload.to_edge || rawFromEdge).toLowerCase();
+    const from_edge = validEdges.has(rawFromEdge) ? rawFromEdge : 'left';
+    const to_edge = validEdges.has(rawToEdge) ? rawToEdge : 'left';
+
+    const rawY = Number(payload.normalized_y);
+    const normalized_y = Number.isFinite(rawY) ? Math.max(0.05, Math.min(0.95, rawY)) : 0.45;
+    const rawVel = Number(payload.velocity_pt_s);
+    const velocity_pt_s = Number.isFinite(rawVel) ? Math.max(0, Math.min(8000, rawVel)) : 1180;
+    const rawSent = Number(payload.sent_mono_ms);
+    const sent_mono_ms = Number.isFinite(rawSent) ? rawSent : now_ms;
+
+    const event = {
+      type: 'cursor_handoff',
+      handoff_id: handoffId,
+      room_id: this.room_id,
+      surface_id: surfaceId,
+      from_device_id: String(payload.from_device_id || claims.computer_id || claims.actor_id).slice(0, 128),
+      to_device_id: String(payload.to_device_id || 'any').slice(0, 128),
+      from_edge,
+      to_edge,
+      normalized_y,
+      velocity_pt_s,
+      sent_mono_ms,
+      cursor_skin_id: String(payload.cursor_skin_id || 'default').slice(0, 64),
+      peer_id: String(payload.peer_id || claims.actor_id).slice(0, 128),
+      actor_id: claims.actor_id,
+      actor_kind: claims.actor_kind,
+      ts: now_ms,
+    };
+
+    if (this.recent_handoffs.size >= 64) {
+      const oldestKey = this.recent_handoffs.keys().next().value;
+      this.recent_handoffs.delete(oldestKey);
+    }
+    this.recent_handoffs.set(handoffId, event);
+    this.last_cursor_handoff = event;
+    return { duplicate: false, event };
+  }
+
   getSnapshotFor(claims) {
     const allowed = claims.allowed_surfaces ? new Set(claims.allowed_surfaces) : null;
     const surfaces = [...this.surfaces.values()]
@@ -1094,6 +1173,7 @@ export class SurfaceRoom {
       active_surface_id: this.active_surface_id,
       surfaces,
       peers: [...this.peers.values()],
+      last_cursor_handoff: this.last_cursor_handoff,
       transport: this.transport,
       layers: Object.fromEntries(surfaces.map((s) => [s.surface_id, this.getSurfaceLayers(s.surface_id)])),
     };

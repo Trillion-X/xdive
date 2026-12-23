@@ -1,0 +1,33 @@
+App Store Review Notes for xdive (iOS + watchOS)
+License: MITNC-1.0 (standalone open-source build)
+Bundle IDs: com.goxdive.ios (iPhone/iPad), com.goxdive.ios.watchkitapp (Apple Watch)
+
+1. ZERO-CREDENTIAL REVIEW ACCESS (Guideline 2.1)
+No account registration, subscription, invite code, developer laptop, or third-party AI API key is required to review xdive.
+
+How to test live end-to-end room collaboration in under 60 seconds:
+Step 1: Launch xdive on iPhone (or iPad). The app opens straight into the live room stage with an interactive preview room showing peer presence, spatial ink drawing, point-to-ping rings, and the push-to-talk voice orb.
+Step 2: Tap anywhere on the stage to send a live tap-to-ping ring. Toggle Draw in the bottom dock to sketch directly on the normalized spatial ink layer.
+Step 3: To test a live cross-device encrypted room session, open https://join.goxdive.com in a desktop or mobile browser tab and create or open a synthetic room link. The link uses the zero-knowledge fragment format:
+  https://join.goxdive.com/r/<room_id>#t=<token>&k=<key>
+The encryption key stays strictly in the URL fragment (#k=) and is never sent in query parameters or stored on relay servers.
+Step 4: Tap the top-left status pill in xdive and paste the room link (or open it directly via Safari universal link or xdive://room/<room_id>#t=<token>&k=<key>). No sign-in or paid key is required.
+Step 5: On Apple Watch, launch xdive to inspect the vertical page deck: Room Pulse and voice orb, Confirm-Pill approval card (with Apple Watch Double-Tap enabled only for non-destructive actions), digital-crown scrollable peer cards, Wrist Cursor gate (off by default), and standalone 6-character code pairing.
+
+2. PUBLIC-API-ONLY APP STORE COMPLIANCE (Guidelines 2.5.1, 2.5.2, 5.4)
+- This App Store build uses ONLY standard Apple public frameworks: SwiftUI, Foundation, CryptoKit, Network, Security, CoreHaptics, Metal, WatchConnectivity, and WatchKit.
+- Zero private APIs, zero undocumented selectors, zero XCUITest runner targets, and zero dynamic code execution are included in this binary.
+- Zero Network Extension or NEPacketTunnelProvider entitlements are included in this binary.
+- Zero hardcoded third-party AI vendor accounts, paid tokens, or proprietary cloud backends are bundled or required.
+- All peer catalogs and room endpoints are open data loaded from the user's chosen room origin (defaulting to https://join.goxdive.com).
+
+3. ENCRYPTION & EXPORT COMPLIANCE
+- ITSAppUsesNonExemptEncryption is set to false.
+- Room links use standard HTTPS/TLS plus Apple CryptoKit (AES-GCM and HKDF-SHA256) strictly for end-to-end encrypted peer room messaging.
+
+4. PRIVACY & MICROPHONE / CAMERA / LOCAL NETWORK USAGE
+- Microphone: Requested only when the user activates live voice or push-to-talk inside a room.
+- Camera: Requested only when scanning a room QR code or explicitly sharing video.
+- Local Network: Used only to connect directly to room hosts on the user's own Wi-Fi/LAN when available.
+- Bluetooth (watchOS): Used only for companion room token pairing and nearby accessory handoff.
+- Room data and encryption keys stay on the user's own devices; leaving or revoking a room immediately clears access.

@@ -30,3 +30,7 @@ crates/**/target/
 .build/
 **/.swiftpm/
 .swiftpm/
+
+# Built XCFramework binary archives (keep Package.swift clean)
+app/DeviceHubFFIPkg/DeviceHubFFI.xcframework/
+app/LlamaVisionPkg/llama.xcframework/
