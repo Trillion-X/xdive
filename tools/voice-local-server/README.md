@@ -18,7 +18,13 @@ in-process mic-engine playback — never hard-requiring blocking `/usr/bin/afpla
 - `POST /v1/audio/stop` stops the line playing, clears hold, bumps epoch `generation`, and drops the lines waiting.
 - `GET /v1/audio/speed?path=speech.seat.NAME` answers `{"path", "speed"}`: the speed that path has now. Each seat's speed is its nearest explicit row in `~/.config/xdive/speech-speed.json` (read-only compat fallback to legacy `~/.config/freefall/speech-speed.json`), else its voice row's speed, else 1 (`serve.mjs` `speedAt`). Any positive speed: no ceiling or floor. A line is made at its natural pace and stretched with the pitch kept (`ffmpeg atempo`, chained for any factor), never resampled.
 
-Voices are rows, never a list in code. `--rows` is a command that prints a JSON array of
+`do-work/xdive-voice` is the voice that ships inside xdive.app, for a Mac with no server of its own. It answers `voices`,
+`speech`, `say`, `volume` and `stop` on the same address, with Kokoro's 28 US and UK voices through FluidAudio
+(Apache-2.0, on the Neural Engine). The service starts it only when nothing else answers there and the voice was
+downloaded in Settings > Voice, and it gives its memory back after five quiet minutes. Test it without sound:
+`XDIVE_VOICE_PROGRAM=… XDIVE_VOICE_MODELS=… node --test test/xdive-voice.test.mjs`.
+
+For this server, voices are rows, never a list in code. `--rows` is a command that prints a JSON array of
 `{id, label, engine, speaker?, reference?, reference_text?, lang_code?, speed?, agents}`; only rows whose `agents` is
 `"default"` or `"offered"` are spoken, and exactly one is `"default"` (spoken when a request names no voice). Adding a
 voice is adding a row; rows are read again after 5 seconds. A client names its voice by id: an MCP client sets

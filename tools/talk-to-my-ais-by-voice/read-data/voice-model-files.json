@@ -1,8 +1,9 @@
 {
-  "about": "What `xdive-daemon speech-model install` downloads so a Mac can hear: each file pinned to one revision and checked against its SHA-256. They go to ~/Library/Application Support/xdive/models. `gives` is what a group is for; a group this Mac already has is not downloaded again.",
+  "about": "What `xdive-daemon speech-model install` downloads so a Mac can hear and speak: each file pinned to one revision and checked against its SHA-256. They go to ~/Library/Application Support/xdive/models. `gives` is what a group is for; a group this Mac already has is not downloaded again. `voice_bytes` is what the voice program then gets itself (tools/voice-local-server/do-work/xdive-voice), pinned and checked by FluidAudio.",
   "models": {
     "parakeet:v3": {
-      "remove": "parakeet-tdt-0.6b-v3-int8",
+      "remove": ["parakeet-tdt-0.6b-v3-int8", "kokoro-voice"],
+      "voice_bytes": 164000000,
       "groups": [
         {
           "gives": "speech to text",
@@ -37,6 +38,26 @@
           "from": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/",
           "to": "wespeaker-resnet34-onnx/",
           "files": [["voxceleb_resnet34_LM.onnx", 26530309, "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"]]
+        },
+        {
+          "gives": "speaking",
+          "licence": "Apache-2.0, Kokoro-82M by hexgrad, Core ML by FluidInference",
+          "from": "https://huggingface.co/FluidInference/kokoro-82m-coreml/resolve/2a6fab11d9a58509115c37b56a82a1b3357893b9/",
+          "to": "kokoro-voice/kokoro/",
+          "files": [
+            ["G2PDecoder.mlmodelc/analytics/coremldata.bin", 243, "dbf1767747fdc188222d467a45b04608b396c76c71db3abb18a5fb3680ef9827"],
+            ["G2PDecoder.mlmodelc/coremldata.bin", 545, "607e960f19b4d9a30317a5a11869fcce84b300a909fcab2cc756c0d98e2dacd9"],
+            ["G2PDecoder.mlmodelc/metadata.json", 3064, "e54e98484fd60d26f22fd3c4e7fe87b0d92a5d2de1f958cc3c4bb36d4ae06a44"],
+            ["G2PDecoder.mlmodelc/model.mil", 19737, "fe647c598e0d9454d360b8ee49a59ae57ca147fc5330863ba84ccb90dce482ad"],
+            ["G2PDecoder.mlmodelc/weights/weight.bin", 828030, "cbaeb4e743359f607ab161af0c6d8a817462fdaec622ee788ef8ef952c5f8214"],
+            ["G2PEncoder.mlmodelc/analytics/coremldata.bin", 243, "cf7fbd7e7a65529b2d2bf3941e458a0ab6dff7a298bf48e205a1727c81c26a99"],
+            ["G2PEncoder.mlmodelc/coremldata.bin", 398, "0f14d46ca9fd06c68b4717294575b2b99449e67d40b7a2c56f926bf05cd90b11"],
+            ["G2PEncoder.mlmodelc/metadata.json", 2034, "c8e0cfd7f494ac1b3662ff8f1914b2b45f79ffb2791724cdc0576981996732e1"],
+            ["G2PEncoder.mlmodelc/model.mil", 20392, "8c617e569f37286b056dad800d862dc145be9a95fa9ed43857bb646ba199d7da"],
+            ["G2PEncoder.mlmodelc/weights/weight.bin", 694592, "6926bcd2827d21fec82839487b987e06f85fd8a6a5bb896bc4f6062461d014ec"],
+            ["g2p_vocab.json", 1665, "295ed64b86c2820cd665b0602ae50c6947c0e82ac643082873e0be87dca282ce"],
+            ["us_lexicon_cache.json", 10444631, "6b36ba313202227d6914ad32cd684a0304bd2757e9ec4158ea7bc36ec40e224e"]
+          ]
         }
       ]
     }

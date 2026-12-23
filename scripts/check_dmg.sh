@@ -116,6 +116,8 @@ echo "   none"
 echo "== pure-Rust xdive-daemon --version (clean PATH, no audio/network/UI)"
 DAEMON_VER="$(env -i HOME="$HOME" PATH="$CLEAN_PATH" "$DAEMON_BIN" --version)"
 [ -n "$DAEMON_VER" ] || fail "xdive-daemon --version produced empty output"
+env -i PATH="$CLEAN_PATH" "$APP/Contents/MacOS/xdive-voice" voices | grep -q record:voice:kokoro-af_heart ||
+  fail "the app has no working voice at Contents/MacOS/xdive-voice"
 echo "   $DAEMON_VER"
 
 if [ "$RUN_SELF_TEST" = 1 ]; then

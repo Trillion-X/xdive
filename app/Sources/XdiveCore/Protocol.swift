@@ -261,8 +261,8 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
     public let note: String
 
     public static let all: [LocalSpeechModel] = [
-        .init(id: "parakeet:v3", name: "Parakeet v3", size: "700 MB",
-              note: "Recommended. Accurate and quick, 25 European languages."),
+        .init(id: "parakeet:v3", name: "Parakeet v3", size: "860 MB",
+              note: "Recommended. Accurate and quick, 25 European languages. Comes with a voice for replies."),
     ]
 
     /// The saved choice, or nil (cloud) when it names no model here.

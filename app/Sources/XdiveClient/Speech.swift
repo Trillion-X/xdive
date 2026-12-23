@@ -4,8 +4,8 @@ import XdiveCore
 
 /// Spoken replies: every `say` line is spoken as it arrives.
 ///
-/// The default engine is this Mac's voice server (tools/voice-local-server on 127.0.0.1:8179): it makes each line with the
-/// speech model on this Mac and plays it here, in order, at the seat's speed. A Mac built-in voice never speaks: when the
+/// The default engine is this Mac's voice server on 127.0.0.1:8179 (tools/voice-local-server, or the voice that ships in
+/// the app): it makes each line with the speech model on this Mac and plays it here, in order, at the seat's speed. A Mac built-in voice never speaks: when the
 /// server does not answer, the line is shown and not spoken. The optional cloud voice uses the OpenAI key the app already
 /// keeps for the brain and streams PCM; it is off by default and, without a key, the voice server speaks.
 /// `stop()` silences either engine at once (talk shortcut, Esc).
@@ -91,7 +91,7 @@ public final class VoiceServerSpeech: SpeechEngine {
         Self.order.async {
             URLSession.shared.dataTask(with: request) { _, response, error in
                 if error != nil {
-                    onError?("the voice server is not answering on 127.0.0.1:8179; the line is shown, not spoken")
+                    onError?("no voice on this Mac is answering; the line is shown, not spoken. Settings > Voice downloads one")
                 } else if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     onError?("the voice server refused the line: HTTP \(http.statusCode)")
                 }

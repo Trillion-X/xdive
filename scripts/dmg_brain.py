@@ -851,10 +851,8 @@ def sign(app: Path, identity: str | None, work: Path, local: bool = False) -> No
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-    daemon_bin = app / "Contents" / "MacOS" / "xdive-daemon"
-    all_exes = list(exes)
-    if daemon_bin.is_file() and is_macho(daemon_bin):
-        all_exes.append(daemon_bin)
+    programs = [app / "Contents" / "MacOS" / name for name in ("xdive-daemon", "xdive-voice")]
+    all_exes = exes + [p for p in programs if p.is_file() and is_macho(p)]
     if all_exes:
         subprocess.run(
             codesign_args(identity, ents, local) + [str(p) for p in all_exes], check=True, stderr=subprocess.DEVNULL

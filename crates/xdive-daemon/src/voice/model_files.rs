@@ -1,4 +1,4 @@
-//! `xdive-daemon speech-model status|install ID|remove ID`: the files this Mac needs to hear
+//! `xdive-daemon speech-model status|install ID|remove ID`: the files this Mac needs to hear and to speak
 //! (`voice-model-files.json`). The app runs it and reads one line at a time: `ID ready|missing` for status;
 //! `progress 0.42`, then `ready` or `error <plain words>` for install.
 
@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
+
+use super::own_voice;
 
 const FILES: &str = include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/voice-model-files.json");
 
@@ -27,6 +29,7 @@ fn have(gives: &str) -> bool {
         "when speech starts" => super::discover_silero_onnx().is_some(),
         "when a turn ends" => super::SmartTurnOnnxScorer::discover_model_path().is_some(),
         "who is speaking" => super::discover_wespeaker_path().is_some(),
+        "speaking" => own_voice::have(),
         _ => false,
     }
 }
@@ -106,7 +109,7 @@ fn install(files: &[File], mut progress: impl FnMut(f64)) -> Result<(), String> 
             Some(Err(e)) => {
                 let _ = fs::remove_file(&part);
                 return Err(match e.raw_os_error() {
-                    Some(28) => "There is not enough space on this Mac. The download needs about 700 MB.".into(),
+                    Some(28) => "There is not enough space on this Mac. The download needs about 1 GB.".into(),
                     _ => format!("Could not save {name}: {e}"),
                 });
             }
@@ -147,12 +150,21 @@ pub fn run(args: &[String]) -> i32 {
         }
         (Some("install"), Some(model)) => {
             let mut last = -1;
-            let result = install(&missing_files(model, &models_dir(), have), |p| {
+            let mut progress = |p: f64| {
                 let percent = (p * 100.0) as i32;
                 if percent > last {
                     last = percent;
                     say(format!("progress {p:.2}"));
                 }
+            };
+            // The voice program gets most of its own files, after the listed ones.
+            let files = missing_files(model, &models_dir(), have);
+            let listed = files.iter().map(|f| f.bytes).sum::<u64>() as f64;
+            let voice = if own_voice::have() { 0.0 } else { model["voice_bytes"].as_f64().expect("checked by a test") };
+            let part = listed / (listed + voice).max(1.0);
+            let result = install(&files, |p| progress(p * part)).and_then(|()| match voice {
+                0.0 => Ok(()),
+                _ => own_voice::install(|p| progress(part + p * (1.0 - part))),
             });
             match result {
                 Ok(()) => say("ready".into()),
@@ -164,15 +176,16 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         (Some("remove"), Some(model)) => {
-            let folder = models_dir().join(model["remove"].as_str().expect("checked by a test"));
-            match fs::remove_dir_all(&folder) {
-                Ok(()) => 0,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-                Err(e) => {
-                    say(format!("error Could not remove the model: {e}"));
-                    1
+            for folder in model["remove"].as_array().expect("checked by a test") {
+                match fs::remove_dir_all(models_dir().join(folder.as_str().expect("checked by a test"))) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        say(format!("error Could not remove the model: {e}"));
+                        return 1;
+                    }
+                    _ => {}
                 }
             }
+            0
         }
         (Some("install" | "remove"), None) => {
             say("error xdive does not know that model.".into());
@@ -201,14 +214,18 @@ mod tests {
         let all: Value = serde_json::from_str(FILES).unwrap();
         for (id, model) in all["models"].as_object().unwrap() {
             let files = missing_files(model, Path::new("/m"), |_| false);
-            assert_eq!(files.len(), 8, "{id}");
+            assert_eq!(files.len(), 20, "{id}");
+            assert!(model["voice_bytes"].as_f64().unwrap() > 0.0);
             for f in &files {
                 assert!(f.url.starts_with("https://huggingface.co/") && !f.url.contains("/main/"), "{}", f.url);
                 assert!(f.path.starts_with("/m") && !f.path.to_string_lossy().contains(".."), "{:?}", f.path);
                 assert!(f.bytes > 0 && f.sha256.len() == 64, "{}", f.url);
             }
-            let remove = model["remove"].as_str().unwrap();
-            assert!(!remove.is_empty() && files.iter().any(|f| f.path.starts_with(Path::new("/m").join(remove))));
+            let remove: Vec<_> = model["remove"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
+            assert!(remove.contains(&own_voice::FOLDER));
+            for folder in remove {
+                assert!(!folder.is_empty() && files.iter().any(|f| f.path.starts_with(Path::new("/m").join(folder))));
+            }
             // What this Mac already has is not fetched again.
             assert_eq!(missing_files(model, Path::new("/m"), |g| g != "when speech starts").len(), 1);
             assert!(missing_files(model, Path::new("/m"), |_| true).is_empty());

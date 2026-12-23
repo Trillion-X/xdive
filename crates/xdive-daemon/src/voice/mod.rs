@@ -18,6 +18,7 @@ pub mod clause_fsm;
 pub mod fast_reply;
 pub mod kaldi_fbank;
 pub mod model_files;
+pub mod own_voice;
 pub mod own_voice_echo;
 pub mod parakeet_stt;
 pub mod ring_buffer;

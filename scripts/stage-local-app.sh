@@ -53,6 +53,8 @@ mkdir -p "$APP/Contents/Frameworks"
 cp -f "$ANE_DYLIB" "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
 chmod u+w "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
 install_name_tool -id "@rpath/libxdive_parakeet_ane.dylib" "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
+echo "==> The voice (xdive-voice)..."
+"$ROOT/scripts/stage-voice.sh" "$APP"
 rm -rf "$APP/Contents/Resources/brain/python" "$APP/Contents/Resources/brain/src"
 find "$APP" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
 find "$APP" -name "*.pyc" -delete 2>/dev/null || true
@@ -78,7 +80,9 @@ BRAIN_ENT="$ROOT/build/dmg/Brain-adhoc.entitlements"
 for dylib in "$APP/Contents/Frameworks/"*.dylib; do
   codesign --keychain "$LOCAL_KC" --force --options runtime --timestamp=none --sign "$SIGN_ID" "$dylib"
 done
-codesign --keychain "$LOCAL_KC" --force --options runtime --timestamp=none --sign "$SIGN_ID" --entitlements "$BRAIN_ENT" "$APP/Contents/MacOS/xdive-daemon"
+for program in xdive-daemon xdive-voice; do
+  codesign --keychain "$LOCAL_KC" --force --options runtime --timestamp=none --sign "$SIGN_ID" --entitlements "$BRAIN_ENT" "$APP/Contents/MacOS/$program"
+done
 codesign --keychain "$LOCAL_KC" --force --options runtime --timestamp=none --sign "$SIGN_ID" --entitlements "$ROOT/app/Resources/xdive.entitlements" "$APP"
 
 codesign --verify --deep --strict "$APP"

@@ -52,7 +52,7 @@ paths:
       cost: "$0/mo"
     files: "Local filesystem (~/ or project folder)"
     models: "Any provider (OpenRouter, Anthropic, OpenAI, Gemini, DeepSeek, Vercel AI Gateway) or local (Ollama, LM Studio, vLLM) or offline fake:demo"
-    voice_stt: "On-device parakeet:v3 (670 MB, offline) or whisper-local (127.0.0.1:8178) or provider STT"
+    voice_stt: "On-device parakeet:v3 (860 MB with a voice, offline) or whisper-local (127.0.0.1:8178) or provider STT"
     lock_in: "None — 100% local files and open standards"
 
   - id: path-2-multi-device-sync
@@ -184,7 +184,7 @@ Run the MCP server directly over stdio (what each harness launches):
 
 ### 5A. On-Device Speech-to-Text (`$0`, Audio Never Leaves Your Mac)
 
-Pick and download a model in xdive, in Settings > Voice: `parakeet:v3` (recommended, 670 MB), `canary:180m-flash` (580 MB), `whisper:small` (250 MB) or `whisper:turbo` (1.1 GB).
+Download `parakeet:v3` in xdive, in Settings > Voice (860 MB). It comes with a voice for spoken replies (Kokoro, macOS 15 or newer), so xdive can hear and speak with nothing else installed.
 
 ### 5B. Your Voice
 
@@ -192,7 +192,7 @@ Record your voice in Profiles > Add voice, so xdive can tell you from other peop
 
 ### 5C. Optional: Local Spoken Replies & Multi-AI Voice Routing
 
-- **Local TTS server** (`tools/voice-local-server/serve.mjs`, Node 22+, listens on `127.0.0.1:8179`):
+- **Your own voice server** (`tools/voice-local-server/serve.mjs`, Node 22+, listens on `127.0.0.1:8179`). When it runs, xdive speaks through it and leaves its own voice off:
   ```bash
   node tools/voice-local-server/serve.mjs --speech <folder-holding-speak.mjs> --rows "<command-printing-voice-rows-json>" --port 8179
   ```

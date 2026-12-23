@@ -530,6 +530,8 @@ fn main() {
             });
     }
 
+    xdive_daemon::voice::own_voice::keep_running();
+
     let ready = serde_json::json!({
         "event": "ready",
         "daemon": DAEMON_NAME,

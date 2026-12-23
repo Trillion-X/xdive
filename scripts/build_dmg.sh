@@ -116,6 +116,8 @@ cp -f "$ANE_PKG/.build/release/libxdive_parakeet_ane.dylib" "$ANE_DYLIB"
 chmod u+w "$ANE_DYLIB"
 install_name_tool -id "@rpath/libxdive_parakeet_ane.dylib" "$ANE_DYLIB"
 strip -S "$ANE_DYLIB"
+step "The voice (xdive-voice)"
+"$ROOT/scripts/stage-voice.sh" "$APP"
 [ -f "$APP/Contents/Frameworks/libonnxruntime.dylib" ] ||
   echo "    note: ONNX Runtime was not found, so speech on this Mac stays off. brew install onnxruntime, then build again."
 
