@@ -726,6 +726,17 @@ pub fn dispatch_op(
             .sound_gestures()
             .handle_op(op, req)
             .map_err(DaemonError::BadRequest),
+        // A gesture or silently spoken word the app noticed: do what it is bound to, else its usual action.
+        "trigger_fire" => {
+            let word = |k: &str| req.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+            let operation = state
+                .sound_gestures()
+                .bound_operation(word("modality"), word("key"))
+                .unwrap_or_else(|| word("action").to_string());
+            let params = json!({ "modality": word("modality"), "key": word("key") });
+            let fired = crate::sound_gestures::dispatch_sound_gesture_operation(state, &operation, &params);
+            Ok(json!({ "ok": true, "fired": fired, "operation": operation }))
+        }
         // The app names the person; only tools that hold a whole profile pass it in.
         "profile_set_gesture" if !req.contains_key("profile") => state.profile_stateful_op("set_gesture", req, kind),
         "profile_validate" | "profile_tts_config" | "profile_update_calibration" | "profile_set_gesture" | "profile_list_setups" => {

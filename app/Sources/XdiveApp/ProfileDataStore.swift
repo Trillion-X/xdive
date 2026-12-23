@@ -72,44 +72,9 @@ struct ProfileTriggerBinding: Codable, Equatable, Identifiable, Sendable {
         self.custom = custom
     }
 
-    static let starterBindings: [ProfileTriggerBinding] = [
-        ProfileTriggerBinding(
-            id: "starter-undock",
-            label: "Float popover",
-            modality: "voice_phrase",
-            match_key: "undock",
-            operation: "undock",
-            enabled: true,
-            custom: false
-        ),
-        ProfileTriggerBinding(
-            id: "starter-dock",
-            label: "Dock popover to menu bar",
-            modality: "voice_phrase",
-            match_key: "dock",
-            operation: "dock",
-            enabled: true,
-            custom: false
-        ),
-        ProfileTriggerBinding(
-            id: "starter-show-everyone",
-            label: "Open all actor surfaces",
-            modality: "voice_phrase",
-            match_key: "show everyone",
-            operation: "show_everyone",
-            enabled: true,
-            custom: false
-        ),
-        ProfileTriggerBinding(
-            id: "starter-quiet-mode",
-            label: "Lock party & mute chimes",
-            modality: "voice_phrase",
-            match_key: "quiet mode",
-            operation: "party_set_mode:lock",
-            enabled: true,
-            custom: false
-        ),
-    ]
+    /// The service runs these same rows until someone changes a trigger.
+    static let starterBindings: [ProfileTriggerBinding] = ThemeTokens.loadBundledJSON(named: "starter-triggers")
+        .flatMap { try? JSONDecoder().decode([ProfileTriggerBinding].self, from: $0) } ?? []
 }
 
 /// Open N×N `(actor_scope × event_kind) -> sound` chime rule (zero closed enums).

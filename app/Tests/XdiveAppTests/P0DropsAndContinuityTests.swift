@@ -32,6 +32,12 @@ private func makeTestAppState() -> (AppState, UserDefaults, String) {
     return (state, store, suite)
 }
 
+/// Up to ten seconds, so a busy Mac doesn't fail the test.
+@MainActor
+private func wait(until done: () -> Bool) async throws {
+    for _ in 0..<500 where !done() { try await Task.sleep(for: .milliseconds(20)) }
+}
+
 @Suite("P0 Locket Drops Inbox, Image Attachment, Cross-Device Continuity & Multimodal Dispatch")
 struct P0DropsAndContinuityTests {
 
@@ -192,33 +198,47 @@ struct P0DropsAndContinuityTests {
         #expect(state.activeAttentionSeq == 4)
     }
 
-    @Test("Multimodal gesture and AirPods silent-speech matches dispatch over actor_steer with exact modality")
-    @MainActor
-    func multimodalAndSilentSpeechDispatch() async {
+    /// Sent as a message, a nod told every AI in the room "decision.confirm".
+    @Test @MainActor
+    func aGestureDoesWhatItIsBoundToAndIsNeverSentToTheRoom() async throws {
         let (state, store, suite) = makeTestAppState()
         defer { store.removePersistentDomain(forName: suite) }
-
         let recorder = DropSocketRecorder()
         state.controlSocketSend = { _, payload, _ in
             recorder.record(payload)
-            return ["ok": true]
+            return ["ok": true, "fired": payload["key"] as? String != "stop"]
         }
-
         state.handleMultimodalGesture(
             MultimodalGestureEvent(id: "blink_5x", modality: "eye", action: "decision.approve", confidence: 0.94, timestampMs: 1200, blinkCount: 5)
         )
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(recorder.last?["op"] as? String == "actor_steer")
-        #expect(recorder.last?["modality"] as? String == "eye")
-        #expect(recorder.last?["text"] as? String == "decision.approve")
-        #expect((recorder.last?["blink_count"] as? Int) == 5)
+        try await wait { recorder.requests.count == 1 }
+        #expect(recorder.requests.map { $0["op"] as? String } == ["trigger_fire"])
+        #expect(recorder.last?["action"] as? String == "decision.approve")
+        #expect(recorder.last?["key"] as? String == "blink_5x")
 
-        state.handleSilentSpeechMatch(
-            SilentSpeechMatch(word: "stop", confidence: 0.91, distance: 0.09)
-        )
-        try? await Task.sleep(for: .milliseconds(50))
+        state.handleSilentSpeechMatch(SilentSpeechMatch(word: "undock", confidence: 0.91, distance: 0.09))
+        try await wait { recorder.requests.count == 2 }
+        #expect(recorder.last?["op"] as? String == "trigger_fire")
+
+        // A word nothing is bound to is still said to the room.
+        state.handleSilentSpeechMatch(SilentSpeechMatch(word: "stop", confidence: 0.91, distance: 0.09))
+        try await wait { recorder.requests.count == 4 }
         #expect(recorder.last?["op"] as? String == "actor_steer")
-        #expect(recorder.last?["modality"] as? String == "silent_speech")
         #expect(recorder.last?["text"] as? String == "stop")
+    }
+
+    /// The service announces a trigger on the room's activity feed.
+    @Test @MainActor
+    func aTriggerFromTheServiceReachesTheApp() async throws {
+        let (state, store, suite) = makeTestAppState()
+        defer { store.removePersistentDomain(forName: suite) }
+        var ran: [String] = []
+        state.onChromeTrigger = { op, _ in ran.append(op) }
+        state.handleCoordinatorActivityEvent(type: "trigger.operation", payload: ["operation": "undock"])
+        state.handleCoordinatorActivityEvent(type: "trigger.operation", payload: ["operation": "pause_mic"])
+        try await wait { state.isMicMuted }
+        #expect(ran == ["undock"])
+        #expect(state.isMicMuted)
+        #expect(ProfileTriggerBinding.starterBindings.map(\.match_key) == ["undock", "dock", "show everyone", "quiet mode"])
     }
 }

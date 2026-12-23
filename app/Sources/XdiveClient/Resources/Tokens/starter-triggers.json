@@ -1,0 +1,6 @@
+[
+  {"id": "starter-undock", "label": "Float popover", "modality": "voice_phrase", "match_key": "undock", "operation": "undock", "enabled": true, "custom": false},
+  {"id": "starter-dock", "label": "Dock popover to menu bar", "modality": "voice_phrase", "match_key": "dock", "operation": "dock", "enabled": true, "custom": false},
+  {"id": "starter-show-everyone", "label": "Open all actor surfaces", "modality": "voice_phrase", "match_key": "show everyone", "operation": "show_everyone", "enabled": true, "custom": false},
+  {"id": "starter-quiet-mode", "label": "Lock party & mute chimes", "modality": "voice_phrase", "match_key": "quiet mode", "operation": "party_set_mode:lock", "enabled": true, "custom": false}
+]

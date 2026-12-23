@@ -511,6 +511,21 @@ fn execute_queued_turn(
         );
         return;
     }
+    // A phrase someone bound in Settings > Triggers does its job instead of being answered.
+    let spoken = job.user_transcript_to_emit.as_deref().unwrap_or(&job.text);
+    if let Some(operation) = state.sound_gestures().bound_operation("voice_phrase", spoken) {
+        if let Some(ref promoted) = job.promoted_speculative {
+            promoted.cancel_token.cancel("voice_trigger");
+        }
+        for (ep, rbs) in rollback_active_speculative_epochs(spec_ledger, job.utterance_epoch, "voice_trigger") {
+            emit_speculative_rollbacks(state, tx, &job.session_id, started, ep, &rbs);
+        }
+        crate::sound_gestures::dispatch_sound_gesture_operation(state, &operation, &json!({ "modality": "voice_phrase", "key": spoken }));
+        send_envelope(tx, "computer.label.updated", Some(&job.session_id), started, json!({ "label": "Listening" }));
+        state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "voice_trigger" }));
+        eprintln!("[voice] turn={} action=trigger operation={operation}", job.turn_id);
+        return;
+    }
     if let Some(promoted) = job.promoted_speculative {
         deliver_promoted_speculative_turn(
             state,
@@ -5121,6 +5136,36 @@ mod tests {
         );
         assert!(barge_in_cancel.load(Ordering::Acquire), "stale turn must NOT clear active barge_in_cancel");
         assert!(drain_envelopes(&rx).is_empty(), "stale turn must emit zero envelopes");
+    }
+
+    #[test]
+    fn a_bound_phrase_does_its_job_instead_of_being_answered() {
+        let state = test_daemon_state();
+        let (ws_id, ws_rx) = state.subscribe_ws();
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let (playing, cancel, paused) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
+        let queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+        queue.enqueue_immediate(QueuedTurn {
+            session_id: "s".into(), turn_event_id: "turn:s:1".into(), capture_mode: "live_duplex".into(),
+            voice_override: None, synthesize_only_tts: true, text: "Quiet mode.".into(),
+            user_transcript_to_emit: Some("Quiet mode.".into()), utterance_epoch: 1, queue_epoch: 0, turn_id: 1,
+            vad_end_ms: 0, stt_ms: 0.0, gate_ms: 0.0, gate_score: 1.0, speaker_similarity: None,
+            t_pipeline: Instant::now(), promoted_speculative: None,
+        });
+        queue.close();
+        let job = queue.pop_next_ready().unwrap();
+        execute_queued_turn(
+            &queue, job, &state, &playing, &Arc::new(AtomicU64::new(0)), &cancel, &paused, &ledger,
+            &Arc::new(Mutex::new(BTreeMap::new())), &tx, Instant::now(),
+        );
+        let room = crate::socket::dispatch_op(&state, "party_status", json!({ "actor_id": "actor:local" }).as_object().unwrap(), None, None).unwrap();
+        assert_eq!(room["configured_posture"], "lock");
+        let told: Vec<Value> = ws_rx.try_iter().filter_map(|m| serde_json::from_str(&m).ok()).collect();
+        assert!(told.iter().any(|m| m["type"] == "trigger.operation" && m["operation"] == "party_set_mode:lock"), "{told:?}");
+        let sent = drain_envelopes(&rx);
+        assert!(!sent.iter().any(|e| e["type"] == "say" || e["data"]["role"] == "agent"), "{sent:?}");
+        state.unsubscribe_ws(ws_id);
     }
 
     #[test]

@@ -2188,7 +2188,7 @@ impl DaemonState {
             &resolved_data_dir,
             &roots,
         ));
-        let sound_gestures = Arc::new(crate::sound_gestures::SoundGestureManager::new());
+        let sound_gestures = Arc::new(crate::sound_gestures::SoundGestureManager::in_dir(&resolved_data_dir));
         let device_sync = Arc::new(crate::device_sync::DeviceSyncStore::new(data_dir.as_deref()));
         let tts_echo = Arc::new(crate::voice::own_voice_echo::TtsEchoTracker::from_roots(&roots));
         let memory_store = Arc::new(

@@ -97,6 +97,7 @@ const SHARED_SURFACE_OPS: &[&str] = &[
     "surface_publish",
     "surface_join",
     "surface_acl",
+    "trigger_fire",
     "surface_list",
     "surface_routes",
     "surface_draw",

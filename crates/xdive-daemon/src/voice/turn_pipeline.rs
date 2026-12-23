@@ -416,7 +416,7 @@ impl Default for EndCallPolicy {
     }
 }
 
-fn normalize_command_phrase(text: &str) -> String {
+pub(crate) fn normalize_command_phrase(text: &str) -> String {
     text.trim()
         .to_lowercase()
         .replace('\u{2019}', "'")
