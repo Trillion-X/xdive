@@ -1099,9 +1099,6 @@ pub fn dispatch_op(
         }
         "kicked_actors" | "actors_kicked" => Ok(state.list_kicked_actors()),
         "capabilities_set_preferences" => Ok(state.save_capabilities_preferences(req)),
-        "profile_set_triggers" => Ok(state.save_profile_field("triggers", req)),
-        "profile_set_chimes" => Ok(state.save_profile_field("chimes", req)),
-        "profile_set_schedules" => Ok(state.save_profile_field("schedules", req)),
         "space_layer_publish"
         | "space_layer_grant"
         | "space_layer_revoke"
