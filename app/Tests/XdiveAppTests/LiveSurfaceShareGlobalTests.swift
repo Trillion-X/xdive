@@ -371,15 +371,16 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
 
         let started = await controller.startSharing()
         #expect(started)
+
+        // The link comes back first; access rules sync and capture starts after it.
+        // Wait up to 1.5s for that and the async JPEG encode + AES-256-GCM encrypt + upload.
+        for _ in 0..<30 {
+            if controller.isStreamingMedia, !uploader.uploads.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
         #expect(controller.isStreamingMedia)
         #expect(producer.isRunning)
         #expect(mockBackend.startedDisplayCalls == 1)
-
-        // Wait up to 1.5s for async JPEG encode + AES-256-GCM encrypt + upload
-        for _ in 0..<30 {
-            if !uploader.uploads.isEmpty { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
 
         let firstUpload = try #require(uploader.uploads.first, "Expected at least one encrypted frame upload")
         #expect(firstUpload.roomID == "room-e2ee-live")
