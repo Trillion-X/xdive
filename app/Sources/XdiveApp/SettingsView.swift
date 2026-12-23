@@ -88,7 +88,7 @@ enum SettingsHelpCatalog {
     static let dailyUpdates = SettingHelpContent(
         id: "settings.daily-updates",
         title: "Check for updates daily",
-        summary: "Checks GitHub once a day for a newer signed release and notifies you. Nothing downloads or installs without your OK."
+        summary: "Asks GitHub once a day whether a newer xdive is out, and tells you. Nothing downloads or installs until you do it."
     )
 
     static let confirmRisky = SettingHelpContent(

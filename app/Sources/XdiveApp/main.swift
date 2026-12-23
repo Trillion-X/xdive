@@ -140,7 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
-    /// Built-in updates (design: src/xdive/update.py): nothing is asked until the user clicks
+    /// Built-in updates: nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
     var updates: UpdateController?
     let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
@@ -1280,12 +1280,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             check.target = u
             check.isEnabled = u.menuEnabled
             m.addItem(check)
-            if let old = u.installer.rollbackVersion {
-                let back = NSMenuItem(title: "Go back to xdive \(old)…", action: #selector(UpdateController.rollbackAction),
-                                      keyEquivalent: "")
-                back.target = u
-                m.addItem(back)
-            }
             m.addItem(.separator())
         }
         m.addItem(talkModeMenu())
