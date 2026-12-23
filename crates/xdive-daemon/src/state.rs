@@ -4225,49 +4225,28 @@ impl DaemonState {
         PathBuf::from(raw)
     }
 
-    fn streaming_engine_is_ready(eng: &Value) -> bool {
-        if let Some(explicit) = eng.get("installed").and_then(|v| v.as_bool()) {
-            return explicit;
+    /// What a voice engine still needs before it can run on this Mac, in words for the person; `None` when it can.
+    pub(crate) fn voice_engine_missing(eng: &Value) -> Option<String> {
+        let text = |key: &str| eng.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let in_env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        match (eng.get("installed").and_then(Value::as_bool), text("status").unwrap_or("")) {
+            (Some(true), _) | (None, "installed_ready") => return None,
+            (Some(false), _) => return Some("Not installed".to_string()),
+            _ => {}
         }
-        let status = eng.get("status").and_then(|v| v.as_str()).unwrap_or("");
-        if status == "installed_ready" {
-            return true;
+        if let Some(key) = text("api_key_env") {
+            return in_env(key).is_none().then(|| format!("Needs a key ({key})"));
         }
-        if status == "installed_weights_ready" {
-            if let Some(hint) = eng.get("local_cache_hint").and_then(|v| v.as_str()) {
-                return Self::expand_tilde_path(hint).exists();
+        let endpoint = text("endpoint_env")
+            .and_then(in_env)
+            .or_else(|| text("base_url").or_else(|| text("default_endpoint")).map(String::from));
+        match endpoint {
+            Some(url) => {
+                let url = url.strip_prefix("ws").map(|rest| format!("http{rest}")).unwrap_or(url);
+                (!crate::voice::fast_reply::is_loopback_url_reachable(&url, 15)).then(|| "Its server is not running".to_string())
             }
-            return false;
+            None => Some("Not set up on this Mac".to_string()),
         }
-        if status == "available_cloud" {
-            if let Some(env_name) = eng.get("api_key_env").and_then(|v| v.as_str()) {
-                return std::env::var(env_name)
-                    .map(|v| !v.trim().is_empty())
-                    .unwrap_or(false);
-            }
-            if let Some(env_name) = eng.get("endpoint_env").and_then(|v| v.as_str()) {
-                return std::env::var(env_name)
-                    .map(|v| !v.trim().is_empty())
-                    .unwrap_or(false);
-            }
-            let adapter = eng
-                .get("transport_adapter_id")
-                .or_else(|| eng.get("id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let env_candidates: &[&str] = if adapter.contains("gemini") {
-                &["GEMINI_API_KEY", "GOOGLE_API_KEY"]
-            } else if adapter.contains("openai") || adapter.contains("gpt") {
-                &["OPENAI_API_KEY"]
-            } else {
-                &[]
-            };
-            return env_candidates
-                .iter()
-                .any(|k| std::env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false));
-        }
-        false
     }
 
     pub fn peer_catalog_payload(&self) -> Value {
@@ -4337,7 +4316,7 @@ impl DaemonState {
                     if !seen_keys.insert(key) {
                         continue;
                     }
-                    let installed = Self::streaming_engine_is_ready(eng);
+                    let installed = Self::voice_engine_missing(eng).is_none();
                     let caps = extract_string_list(eng.get("capabilities"))
                         .unwrap_or_else(|| vec!["realtime_stream".to_string()]);
                     let modalities = extract_string_list(eng.get("modalities"))

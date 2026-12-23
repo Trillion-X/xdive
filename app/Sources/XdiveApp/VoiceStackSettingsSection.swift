@@ -150,9 +150,12 @@ struct VoiceStackVoiceEngine: Codable, Equatable, Identifiable {
     let billingTier: String?
     let baseURL: String?
     let model: String?
+    /// What it still needs before it can run here; nil when it can.
+    let missing: String?
 
     enum CodingKeys: String, CodingKey {
         case id
+        case missing
         case label
         case displayName = "display_name"
         case wireDialect = "wire_dialect"
@@ -171,6 +174,7 @@ struct VoiceStackVoiceEngine: Codable, Equatable, Identifiable {
         billingTier = try c.decodeIfPresent(String.self, forKey: .billingTier)
         baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
         model = try c.decodeIfPresent(String.self, forKey: .model)
+        missing = try c.decodeIfPresent(String.self, forKey: .missing)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -181,6 +185,7 @@ struct VoiceStackVoiceEngine: Codable, Equatable, Identifiable {
         try c.encodeIfPresent(billingTier, forKey: .billingTier)
         try c.encodeIfPresent(baseURL, forKey: .baseURL)
         try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(missing, forKey: .missing)
     }
 
     var pickerLabel: String {
@@ -413,35 +418,35 @@ struct VoiceStackSettingsSection: View {
         return snap.aiInterruptionModes.first
     }
 
+    /// Engines that can run come first; the others say what they need and cannot be picked.
+    static func engineOptions(
+        _ engines: [(id: String, label: String, ready: String, missing: String?)]
+    ) -> [ScreenLookDropdownOption<String>] {
+        let usable = engines.filter { $0.missing == nil }, others = engines.filter { $0.missing != nil }
+        return (usable + others).map { eng in
+            ScreenLookDropdownOption(
+                value: eng.id,
+                label: eng.label,
+                subtitle: eng.missing ?? eng.ready,
+                statusDotColor: eng.missing == nil ? P.landed : P.ink3,
+                isDividerBefore: !usable.isEmpty && eng.id == others.first?.id,
+                isEnabled: eng.missing == nil
+            )
+        }
+    }
+
     var body: some View {
         SettingsSection(title: "Voice & Ears Stack") {
             if let snap = activeSnapshot {
-                let voiceEngineOptions: [ScreenLookDropdownOption<String>] = snap.voiceEngines.map { eng in
-                    ScreenLookDropdownOption(
-                        value: eng.id,
-                        label: eng.pickerLabel,
-                        subtitle: eng.wireDialect == "local_cascade_inproc" ? "Local on this Mac" : (eng.billingTier ?? "Streaming"),
-                        statusDotColor: eng.wireDialect == "local_cascade_inproc" ? P.landed : P.ink3
-                    )
-                }
-
-                let sttOptions: [ScreenLookDropdownOption<String>] = snap.sttEngines.map { eng in
-                    ScreenLookDropdownOption(
-                        value: eng.id,
-                        label: eng.pickerLabel,
-                        subtitle: eng.ready ? "Ready on this Mac" : (eng.installed ? "Installed" : "Not downloaded yet"),
-                        statusDotColor: eng.ready ? P.landed : P.ink3
-                    )
-                }
-
-                let ttsOptions: [ScreenLookDropdownOption<String>] = snap.ttsEngines.map { eng in
-                    ScreenLookDropdownOption(
-                        value: eng.id,
-                        label: eng.label,
-                        subtitle: eng.reachable ? "Ready" : "Starts automatically when needed",
-                        statusDotColor: eng.reachable ? P.landed : P.ink3
-                    )
-                }
+                let voiceEngineOptions = Self.engineOptions(snap.voiceEngines.map {
+                    ($0.id, $0.pickerLabel, $0.billingTier == "paid" ? "Cloud, paid" : "Ready on this Mac", $0.missing)
+                })
+                let sttOptions = Self.engineOptions(snap.sttEngines.map {
+                    ($0.id, $0.pickerLabel, "Ready on this Mac", $0.ready ? nil : ($0.installed ? "Not ready" : "Not downloaded"))
+                })
+                let ttsOptions = Self.engineOptions(snap.ttsEngines.map {
+                    ($0.id, $0.label, "Ready", $0.reachable ? nil : "Its server is not running")
+                })
 
                 let voices = selectedTtsEngine?.voices ?? []
                 let voiceOptions: [ScreenLookDropdownOption<String>] = voices.isEmpty

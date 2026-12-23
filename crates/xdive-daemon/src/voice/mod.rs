@@ -530,6 +530,7 @@ impl VoiceRuntime {
                             "model": e.get("model").or_else(|| e.get("default_model")).cloned().unwrap_or(Value::Null),
                             "reply_provider_order": e.get("reply_provider_order").cloned().unwrap_or(Value::Null),
                             "status": e.get("status").cloned().unwrap_or_else(|| json!("available")),
+                            "missing": crate::state::DaemonState::voice_engine_missing(e),
                         })
                     })
                     .collect()
@@ -625,6 +626,7 @@ impl VoiceRuntime {
                             "default_language": e.get("default_language").cloned().unwrap_or_else(|| json!("en")),
                             "status": e.get("status").cloned().unwrap_or_else(|| json!("available")),
                             "reachable": reachable,
+                            "missing": (!reachable).then_some("Its server is not running"),
                         })
                     })
                     .collect()

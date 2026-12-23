@@ -622,7 +622,7 @@
       "license": "LFM-1.0 (<$10M ARR) + Apache-2.0",
       "commercial_safe": true,
       "status": "planned_train_on_m5_max",
-      "enabled": true
+      "enabled": false
     },
     {
       "id": "minicpm_o_4_5_duplex",

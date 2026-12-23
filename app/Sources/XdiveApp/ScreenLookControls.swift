@@ -120,6 +120,7 @@ struct ScreenLookDropdownOption<Value: Hashable>: Identifiable {
     var symbol: String? = nil
     var statusDotColor: Color? = nil
     var isDividerBefore: Bool = false
+    var isEnabled: Bool = true
 
     var id: Value { value }
 }
@@ -307,8 +308,10 @@ struct ScreenLookDropdown<Selection: Hashable>: View {
                     .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .disabled(!option.isEnabled)
+                .opacity(option.isEnabled ? 1 : 0.5)
                 .onHover { over in
-                    hoveredValue = over ? option.value : (hoveredValue == option.value ? nil : hoveredValue)
+                    hoveredValue = over && option.isEnabled ? option.value : (hoveredValue == option.value ? nil : hoveredValue)
                 }
             }
         }

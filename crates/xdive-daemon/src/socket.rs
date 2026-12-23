@@ -1663,6 +1663,22 @@ mod tests {
     }
 
     #[test]
+    fn a_voice_engine_says_what_it_still_needs() {
+        let missing = |eng: Value| crate::state::DaemonState::voice_engine_missing(&eng);
+        assert_eq!(missing(json!({ "status": "installed_ready" })), None);
+        assert_eq!(
+            missing(json!({ "status": "available_cloud", "api_key_env": "XDIVE_TEST_NO_SUCH_KEY" })).as_deref(),
+            Some("Needs a key (XDIVE_TEST_NO_SUCH_KEY)")
+        );
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let eng = json!({ "status": "installed_weights_ready", "default_endpoint": format!("ws://{}/duplex", server.local_addr().unwrap()) });
+        assert_eq!(missing(eng.clone()), None);
+        drop(server);
+        assert_eq!(missing(eng).as_deref(), Some("Its server is not running"));
+        assert_eq!(missing(json!({ "status": "available_experimental" })).as_deref(), Some("Not set up on this Mac"));
+    }
+
+    #[test]
     fn the_volume_slider_sets_every_voice_and_each_agents_own() {
         let (state, dir) = temp_state("voice-volume");
         assert_eq!(state.voice_volume(Some("bot")), 1.0);
