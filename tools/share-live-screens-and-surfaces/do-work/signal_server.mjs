@@ -357,6 +357,7 @@ export function createSignalServer({
       signaling_origin: spec.signaling_origin || origin,
       turn_servers: [...turnServers, ...(spec.turn_servers || [])],
       extra_ice_servers: [...extraIceServers, ...(spec.extra_ice_servers || [])],
+      host_display_name: spec.display_name ?? null,
       policy,
     });
     revokedRooms.delete(room.room_id);
@@ -368,6 +369,7 @@ export function createSignalServer({
       computer_id: room.host_computer_id,
       acl_mode: 'control',
       is_host: true,
+      display_name: spec.display_name ?? null,
     });
     const hostJoin = safeJoinUrlForRoom(room, hostMint.token, {
       origin: room.transport.signaling_origin,
@@ -601,6 +603,11 @@ export function createSignalServer({
         };
         set.add(client);
         res.write(`event: room.snapshot\ndata: ${JSON.stringify(room.getSnapshotFor(claims))}\n\n`);
+        // Announce this page to everyone else now that its stream is open. A page that joined
+        // before its stream opened (or that reconnects) misses any offer sent in that gap; the
+        // others answer this announcement with a fresh offer, and this stream receives it.
+        const me = room.peers.get(claims.actor_id);
+        if (me) emitRoomEvent(roomId, 'peer.joined', { peer: me }, { excludeActorId: claims.actor_id });
         client.keepalive = setInterval(() => {
           try {
             res.write(': keepalive\n\n');
@@ -807,6 +814,7 @@ export function createSignalServer({
           sdp_mac: body.sdp_mac || null,
           e2ee_suite: body.e2ee_suite || null,
           candidate: body.candidate,
+          from_session: room.peers.get(claims.actor_id)?.session_id ?? null,
           ts: Date.now(),
         };
         const delivered = emitRoomEvent(roomId, `webrtc.${subPath}`, payload, {

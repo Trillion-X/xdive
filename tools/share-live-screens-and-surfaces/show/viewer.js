@@ -49,6 +49,44 @@ const SYNC_BRIDGE_EVENTS = new Set([
   'window:moved',
 ]);
 
+const PICTURE_SPACE = 'picture-norm-v1';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The signed room token carries the actor id in its payload. The viewer reads that id to pick the
+// polite side of each pair and to sign its own SDP; the server verifies the token itself.
+function tokenActorId(tok) {
+  try {
+    const part = String(tok || '').split('.')[1] || '';
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    return String(JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))).actor_id || '');
+  } catch {
+    return '';
+  }
+}
+
+// A reloaded page has no fragment (it is removed on first load), so the token and the room key
+// are kept for this tab only, in sessionStorage, until the room ends.
+function readRoomSession(roomId) {
+  try {
+    const v = JSON.parse(globalThis.sessionStorage.getItem(`xdive:room:${roomId}`) || 'null');
+    return v && typeof v.t === 'string' && v.t ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRoomSession(roomId, t, k) {
+  try {
+    globalThis.sessionStorage.setItem(`xdive:room:${roomId}`, JSON.stringify({ t, k: k || '' }));
+  } catch {}
+}
+
+function clearRoomSession(roomId) {
+  try {
+    globalThis.sessionStorage.removeItem(`xdive:room:${roomId}`);
+  } catch {}
+}
+
 export function extractRoomAndFragmentSecrets(loc = globalThis.location, hist = globalThis.history) {
   const pathname = String(loc?.pathname || '/');
   const match = pathname.match(/^\/r\/([^/]+)/) || pathname.match(/^\/rooms\/([^/]+)/);
@@ -77,6 +115,13 @@ function initViewer() {
   let e2eeKey = secrets.e2eeKey;
   const mode = secrets.mode;
   const origin = window.location.origin;
+  if (!token && roomId) {
+    const saved = readRoomSession(roomId);
+    if (saved) {
+      token = saved.t;
+      e2eeKey = saved.k || '';
+    }
+  }
 
   // Tell screen-layer-host's LiveBridgeTransport to stay offline until our room bridge connects,
   // avoiding dead /api/state and /ws requests on join.goxdive.com. Restored right after mount.
@@ -164,6 +209,14 @@ function initViewer() {
 
   const peerConnections = new Map();
   const localStreams = new Map();
+  const pendingRemote = [];
+  const appliedOpIds = new Set();
+  let selfId = tokenActorId(token);
+  let resolveIceReady = null;
+  const iceReady = new Promise((resolve) => {
+    resolveIceReady = resolve;
+  });
+  let camCache = { at: 0, value: null };
 
   function peerInitials(peer) {
     const raw = String(peer?.display_name || peer?.actor_id || '?').trim();
@@ -721,13 +774,95 @@ function initViewer() {
     };
   }
 
-  function normalizedToViewport(u, v) {
-    const rect = stage.getBoundingClientRect();
-    const { w: sw, h: sh } = currentStreamDims();
-    const fit = computeContainedRect(rect.width, rect.height, sw, sh);
-    return { x: fit.offsetX + u * fit.renderW, y: fit.offsetY + v * fit.renderH, fit };
+  // Strokes and pointers travel in picture space: (0, 0) to (1, 1) across the shared picture, so a
+  // phone and a computer draw them in the same place. The bridge keeps its own world coordinates
+  // (screen = pan + world * zoom); the camera is read from the bridge, cached for a quarter second.
+  function stageFit() {
+    const r = stage.getBoundingClientRect();
+    const { w, h } = currentStreamDims();
+    return { ...computeContainedRect(r.width, r.height, w, h), left: r.left, top: r.top };
   }
 
+  function cameraOf() {
+    const now = performance.now();
+    if (now - camCache.at < 250 && camCache.value) return camCache.value;
+    const cam = bridge?.getState?.()?.camera || {};
+    const zoom = Number(cam.zoom);
+    camCache = {
+      at: now,
+      value: { panX: Number(cam.pan_x) || 0, panY: Number(cam.pan_y) || 0, zoom: zoom > 0 ? zoom : 1 },
+    };
+    return camCache.value;
+  }
+
+  function worldToPicture(x, y, cam = cameraOf(), fit = stageFit()) {
+    const sx = cam.panX + x * cam.zoom;
+    const sy = cam.panY + y * cam.zoom;
+    return { u: (sx - fit.left - fit.offsetX) / fit.renderW, v: (sy - fit.top - fit.offsetY) / fit.renderH };
+  }
+
+  function pictureToWorld(u, v, cam = cameraOf(), fit = stageFit()) {
+    const sx = fit.left + fit.offsetX + u * fit.renderW;
+    const sy = fit.top + fit.offsetY + v * fit.renderH;
+    return { x: (sx - cam.panX) / cam.zoom, y: (sy - cam.panY) / cam.zoom, fit };
+  }
+
+  function mapPoint(p, toPoint) {
+    if (Array.isArray(p?.values)) {
+      const [a, b] = toPoint(Number(p.values[0]), Number(p.values[1]));
+      return { ...p, values: [a, b, ...p.values.slice(2)] };
+    }
+    if (typeof p?.x === 'number' && typeof p?.y === 'number') {
+      const [a, b] = toPoint(p.x, p.y);
+      return { ...p, x: a, y: b };
+    }
+    return p;
+  }
+
+  // Maps every coordinate set of an operation (camelCase, and the raw snake_case copy) without
+  // touching the original object.
+  function mapOpCoordinates(op, toPoint) {
+    const mapSets = (sets) => sets.map((set) => ({ ...set, points: (set.points || []).map((p) => mapPoint(p, toPoint)) }));
+    const body = { ...(op.body || {}) };
+    for (const key of ['coordinateSets', 'coordinate_sets']) {
+      if (Array.isArray(body[key])) body[key] = mapSets(body[key]);
+    }
+    if (body.raw && typeof body.raw === 'object') {
+      const raw = { ...body.raw };
+      for (const key of ['coordinateSets', 'coordinate_sets']) {
+        if (Array.isArray(raw[key])) raw[key] = mapSets(raw[key]);
+      }
+      body.raw = raw;
+    }
+    return { ...op, body };
+  }
+
+  function mapOpToPicture(op) {
+    const cam = cameraOf();
+    const fit = stageFit();
+    return mapOpCoordinates(op, (x, y) => {
+      const p = worldToPicture(x, y, cam, fit);
+      return [p.u, p.v];
+    });
+  }
+
+  function mapOpFromPicture(op) {
+    const cam = cameraOf();
+    const fit = stageFit();
+    return mapOpCoordinates(op, (u, v) => {
+      const w = pictureToWorld(u, v, cam, fit);
+      return [w.x, w.y];
+    });
+  }
+
+  // Strokes that arrived before the bridge was attached are applied as soon as it is.
+  function flushPendingRemote() {
+    while (bridge && pendingRemote.length) {
+      const item = pendingRemote.shift();
+      if (item.sl) applyRemoteSlEvent(item.sl);
+      else applyStandardOverlayToBridge(item.ov);
+    }
+  }
   function enterEndedState(detail = 'The host stopped sharing or revoked this link.') {
     if (ended) return;
     ended = true;
@@ -742,11 +877,7 @@ function initViewer() {
       try { sseAbort.abort(); } catch {}
       sseAbort = null;
     }
-    for (const conn of peerConnections.values()) {
-      try { conn.cursorDc?.close(); } catch {}
-      try { conn.controlDc?.close(); } catch {}
-      try { conn.pc.close(); } catch {}
-    }
+    for (const conn of [...peerConnections.values()]) closeEntry(conn);
     peerConnections.clear();
     for (const stream of localStreams.values()) {
       for (const t of stream.getTracks()) {
@@ -777,6 +908,7 @@ function initViewer() {
     }
     if (btnDockPullCursor) btnDockPullCursor.disabled = true;
     if (btnPullCursorDesktop) btnPullCursorDesktop.disabled = true;
+    clearRoomSession(roomId);
     token = '';
     e2eeKey = '';
     roomKeys = null;
@@ -839,10 +971,13 @@ function initViewer() {
     if (ended || !activeSurfaceId || !token || !selfPeer) return;
     if (selfPeer.acl_mode === 'view') return;
 
+    const outPayload = eventType === 'mark:operation' && payload?.operation
+      ? { ...payload, operation: mapOpToPicture(payload.operation), coord_space: PICTURE_SPACE }
+      : payload;
     const msg = {
       channel: 'sl',
       event_type: eventType,
-      payload,
+      payload: outPayload,
       actor_id: selfPeer.actor_id,
       surface_id: activeSurfaceId,
       ts: Date.now(),
@@ -914,9 +1049,23 @@ function initViewer() {
   }
 
   function applyRemoteSlEvent(msg) {
-    if (!bridge || !msg || msg.channel !== 'sl') return;
-    if (selfPeer && msg.actor_id === selfPeer.actor_id) return;
-    const { event_type: type, payload = {} } = msg;
+    if (!msg || msg.channel !== 'sl') return;
+    if (selfId && msg.actor_id === selfId) return;
+    if (!bridge) {
+      pendingRemote.push({ sl: msg });
+      return;
+    }
+    const { event_type: type } = msg;
+    let payload = msg.payload || {};
+    if (type === 'mark:operation' && payload.operation) {
+      const op = payload.coord_space === PICTURE_SPACE ? mapOpFromPicture(payload.operation) : payload.operation;
+      // The same stroke can arrive over the DataChannel and the relay, and again after a reconnect.
+      if (op.id) {
+        if (appliedOpIds.has(op.id)) return;
+        appliedOpIds.add(op.id);
+      }
+      payload = { ...payload, operation: op };
+    }
     withRemoteGuard(() => {
       if (type === 'mark:operation' && payload.operation) {
         bridge.pushOperation(payload.operation);
@@ -951,20 +1100,24 @@ function initViewer() {
   }
 
   function applyStandardOverlayToBridge(ev) {
-    if (!bridge || !ev || !ev.actor_id) return;
-    if (selfPeer && ev.actor_id === selfPeer.actor_id && ev.kind !== 'cursor') return;
+    if (!ev || !ev.actor_id) return;
+    if (!bridge) {
+      pendingRemote.push({ ov: ev });
+      return;
+    }
+    if (selfId && ev.actor_id === selfId && ev.kind !== 'cursor') return;
     const m = ev.mapped || ev;
     const kind = String(ev.kind || '').toLowerCase();
 
     withRemoteGuard(() => {
       if (kind === 'cursor' || kind === 'pointer') {
-        if (selfPeer && ev.actor_id === selfPeer.actor_id && ev.source !== 'handoff') return;
-        const pt = normalizedToViewport(m.u ?? 0.5, m.v ?? 0.5);
+        if (selfId && ev.actor_id === selfId && ev.source !== 'handoff') return;
+        const pt = pictureToWorld(m.u ?? 0.5, m.v ?? 0.5);
         bridge.pushCursor({
           actor_id: ev.actor_id,
           x: pt.x,
           y: pt.y,
-          label: ev.label || ev.actor_id,
+          label: ev.display_name || roomPeers.get(ev.actor_id)?.display_name || ev.label || ev.actor_id,
           updated_at: Date.now(),
         });
         return;
@@ -1013,16 +1166,16 @@ function initViewer() {
         points = rawPts.map((p) => {
           const u = Array.isArray(p) ? p[0] : p.u;
           const v = Array.isArray(p) ? p[1] : p.v;
-          const c = normalizedToViewport(u, v);
+          const c = pictureToWorld(u, v);
           return { values: [c.x, c.y] };
         });
       } else if (kind === 'arrow' || kind === 'line') {
-        const p1 = normalizedToViewport(ev.u1 ?? m.u1 ?? 0, ev.v1 ?? m.v1 ?? 0);
-        const p2 = normalizedToViewport(ev.u2 ?? m.u2 ?? 0, ev.v2 ?? m.v2 ?? 0);
+        const p1 = pictureToWorld(ev.u1 ?? m.u1 ?? 0, ev.v1 ?? m.v1 ?? 0);
+        const p2 = pictureToWorld(ev.u2 ?? m.u2 ?? 0, ev.v2 ?? m.v2 ?? 0);
         points = [{ values: [p1.x, p1.y] }, { values: [p2.x, p2.y] }];
         toolRef = kind === 'arrow' ? 'tool:arrow' : 'tool:line';
       } else if (kind === 'circle') {
-        const c = normalizedToViewport(m.u ?? 0.5, m.v ?? 0.5);
+        const c = pictureToWorld(m.u ?? 0.5, m.v ?? 0.5);
         const r = (ev.radius_norm || 0.04) * Math.min(c.fit.renderW, c.fit.renderH);
         for (let i = 0; i <= 24; i += 1) {
           const a = (i / 24) * Math.PI * 2;
@@ -1030,8 +1183,8 @@ function initViewer() {
         }
         closed = true;
       } else if (kind === 'box') {
-        const p1 = normalizedToViewport(m.u ?? 0, m.v ?? 0);
-        const p2 = normalizedToViewport((m.u ?? 0) + (ev.w_norm ?? 0.1), (m.v ?? 0) + (ev.h_norm ?? 0.1));
+        const p1 = pictureToWorld(m.u ?? 0, m.v ?? 0);
+        const p2 = pictureToWorld((m.u ?? 0) + (ev.w_norm ?? 0.1), (m.v ?? 0) + (ev.h_norm ?? 0.1));
         points = [
           { values: [p1.x, p1.y] },
           { values: [p2.x, p1.y] },
@@ -1079,7 +1232,8 @@ function initViewer() {
   }
 
   function attachScreenLayerBridge() {
-    if (!window.xdiveLayerBridge || bridge) return false;
+    if (bridge) return true;
+    if (!window.xdiveLayerBridge) return false;
     bridge = window.xdiveLayerBridge;
 
     // Restore clean URL once screen-layer-host has consumed ?offline=1
@@ -1107,6 +1261,7 @@ function initViewer() {
     } else {
       bridge.setInteractive(true);
     }
+    flushPendingRemote();
     return true;
   }
 
@@ -1145,10 +1300,31 @@ function initViewer() {
   function ensureMediaWorker() {
     if (!e2eeKey || typeof Worker === 'undefined') return null;
     if (!sframeWorker) {
-      sframeWorker = new Worker('/assets/sframe_worker.mjs', { type: 'module' });
-      sframeWorker.postMessage({ type: 'configure', room_id: roomId, root_key: e2eeKey, key_id: 0 });
+      const worker = new Worker('/assets/sframe_worker.mjs', { type: 'module' });
+      worker.postMessage({ type: 'configure', room_id: roomId, root_key: e2eeKey, key_id: 0 });
+      // A worker that dies (the page lost the network, for example) drops every frame sent to it,
+      // silently. Replace it and attach every media transform to the new one; the new worker loads
+      // from the relay, so the retry keeps going until the network is back.
+      worker.addEventListener('error', () => {
+        if (sframeWorker === worker) sframeWorker = null;
+        try { worker.terminate(); } catch {}
+        if (!ended) setTimeout(reattachMediaTransforms, 800);
+      });
+      sframeWorker = worker;
     }
     return sframeWorker;
+  }
+
+  function reattachMediaTransforms() {
+    if (ended || !ensureMediaWorker()) return;
+    for (const entry of peerConnections.values()) {
+      for (const sender of entry.pc.getSenders()) {
+        if (sender.track) attachMediaTransform(sender, 'encrypt');
+      }
+      for (const receiver of entry.pc.getReceivers()) {
+        if (receiver.track) attachMediaTransform(receiver, 'decrypt');
+      }
+    }
   }
 
   function attachMediaTransform(target, operation) {
@@ -1191,92 +1367,316 @@ function initViewer() {
     };
   }
 
-  function createPeerConnection(remoteActorId, isOfferer) {
+  // One RTCPeerConnection per remote page. For each pair of pages, the one with the lower actor id
+  // is the initiator: it creates the connection and the two DataChannels, and makes the first offer.
+  // The other side answers that offer and only then offers its own tracks, so the first negotiation
+  // never has two offers in flight (a rollback of an offer that carries the DataChannel transport
+  // cannot be completed). Later renegotiations (a screen added or stopped, a reconnect) use perfect
+  // negotiation: the polite side rolls back its own offer when they collide.
+  function makeEntry(remoteId, session) {
     const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy });
-    const entry = { pc, cursorDc: null, controlDc: null, restartedOnce: false };
-    peerConnections.set(remoteActorId, entry);
-
-    pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        api(`/rooms/${encodeURIComponent(roomId)}/ice`, {
-          to_actor: remoteActorId,
-          candidate: e.candidate,
-        }).catch(() => {});
-      }
+    const initiator = selfId < remoteId;
+    const entry = {
+      remoteId,
+      session,
+      pc,
+      initiator,
+      polite: !initiator,
+      makingOffer: false,
+      answering: false,
+      ignoreOffer: false,
+      pendingIce: [],
+      cursorDc: null,
+      controlDc: null,
+      disconnectTimer: null,
+      offerWatch: null,
     };
-
-    pc.onconnectionstatechange = () => {
-      if (ended) return;
-      if (pc.connectionState === 'connected') {
-        setStatus('live', 'Live');
-      } else if (pc.connectionState === 'disconnected') {
-        setStatus('warn', 'Reconnecting');
-        if (activeSurfaceId && !videoEl.srcObject) {
-          loadFallbackFrame(activeSurfaceId).catch(() => {});
-        }
-      } else if (pc.connectionState === 'failed') {
-        setStatus('warn', 'Fallback');
-        if (activeSurfaceId) {
-          loadFallbackFrame(activeSurfaceId).catch(() => {});
-        }
-        if (isOfferer && !entry.restartedOnce && typeof pc.restartIce === 'function') {
-          entry.restartedOnce = true;
-          try { pc.restartIce(); } catch {}
-        }
-      }
-    };
-
-    pc.ontrack = (e) => {
-      if (e.receiver) attachMediaTransform(e.receiver, 'decrypt');
-      const stream = (e.streams && e.streams[0]) || (e.track ? new MediaStream([e.track]) : null);
-      if (stream) {
-        videoEl.srcObject = stream;
-        fallbackImg.style.display = 'none';
-        emptyState.style.display = 'none';
-        ensureVideoPlaying();
-      }
-    };
-
-    pc.ondatachannel = (e) => {
-      if (e.channel.label === dataChannelCfg.cursors.label) entry.cursorDc = e.channel;
-      else entry.controlDc = e.channel;
-      wireDataChannel(e.channel, remoteActorId);
-    };
-
-    if (isOfferer) {
+    peerConnections.set(remoteId, entry);
+    if (initiator) {
       entry.cursorDc = pc.createDataChannel(dataChannelCfg.cursors.label, {
         ordered: Boolean(dataChannelCfg.cursors.ordered),
         maxRetransmits: dataChannelCfg.cursors.maxRetransmits ?? 0,
       });
-      entry.controlDc = pc.createDataChannel(dataChannelCfg.control.label, {
-        ordered: true,
-      });
-      wireDataChannel(entry.cursorDc, remoteActorId);
-      wireDataChannel(entry.controlDc, remoteActorId);
-      for (const stream of localStreams.values()) {
-        for (const track of stream.getTracks()) {
-          const sender = pc.addTrack(track, stream);
-          attachMediaTransform(sender, 'encrypt');
-        }
-      }
+      entry.controlDc = pc.createDataChannel(dataChannelCfg.control.label, { ordered: true });
+      wireDataChannel(entry.cursorDc, remoteId);
+      wireDataChannel(entry.controlDc, remoteId);
     }
+    pc.ondatachannel = (e) => {
+      if (e.channel.label === dataChannelCfg.cursors.label) entry.cursorDc = e.channel;
+      else entry.controlDc = e.channel;
+      wireDataChannel(e.channel, remoteId);
+    };
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        api(`/rooms/${encodeURIComponent(roomId)}/ice`, { to_actor: remoteId, candidate: e.candidate }).catch(() => {});
+      }
+    };
+    pc.onnegotiationneeded = () => {
+      if (!entry.answering) negotiate(entry);
+    };
+    pc.ontrack = (e) => onRemoteTrack(e);
+    pc.onconnectionstatechange = () => onConnectionState(entry);
+    if (initiator) syncTracks(entry);
     return entry;
   }
 
-  async function callPeer(remoteActorId) {
-    const entry = createPeerConnection(remoteActorId, true);
-    const offer = await entry.pc.createOffer();
-    await entry.pc.setLocalDescription(offer);
-    const mac = roomKeys
-      ? (await signSdpOfferOrAnswer({ keys: roomKeys, roomId, fromActor: selfPeer.actor_id, sdp: offer })).sdp_mac
-      : null;
-    await api(`/rooms/${encodeURIComponent(roomId)}/offer`, {
-      to_actor: remoteActorId,
-      surface_id: activeSurfaceId,
-      sdp: offer,
-      sdp_mac: mac,
-      e2ee_suite: roomKeys ? E2EE_SUITE : null,
-    });
+  function closeEntry(entry) {
+    clearTimeout(entry.disconnectTimer);
+    clearTimeout(entry.offerWatch);
+    try { entry.cursorDc?.close(); } catch {}
+    try { entry.controlDc?.close(); } catch {}
+    try { entry.pc.close(); } catch {}
+    if (peerConnections.get(entry.remoteId) === entry) peerConnections.delete(entry.remoteId);
+  }
+
+  // The connection for this remote page. A page that reloaded has a new session id, so its old
+  // connection is closed and replaced rather than renegotiated.
+  function entryFor(remoteId, session) {
+    const sid = session ?? null;
+    const cur = peerConnections.get(remoteId);
+    if (cur && cur.session === sid && cur.pc.connectionState !== 'closed') return cur;
+    if (cur) closeEntry(cur);
+    return makeEntry(remoteId, sid);
+  }
+
+  // Make the RTCRtpSenders of this connection match the local streams: every live track is sent
+  // (encrypted with the room key), and every track that was stopped is removed.
+  // Reads the connection's own senders each time: a rolled-back offer removes its transceivers, so a
+  // cached list would keep a track that is no longer sent.
+  function syncTracks(entry) {
+    if (ended) return;
+    const wanted = new Set();
+    for (const stream of localStreams.values()) {
+      for (const track of stream.getTracks()) wanted.add(track);
+    }
+    const sending = new Set();
+    for (const sender of entry.pc.getSenders()) {
+      if (!sender.track) continue;
+      if (wanted.has(sender.track)) sending.add(sender.track);
+      else {
+        try { entry.pc.removeTrack(sender); } catch {}
+      }
+    }
+    for (const stream of localStreams.values()) {
+      for (const track of stream.getTracks()) {
+        if (sending.has(track)) continue;
+        try {
+          const sender = entry.pc.addTrack(track, stream);
+          attachMediaTransform(sender, 'encrypt');
+        } catch {}
+      }
+    }
+  }
+
+  function syncTracksAll() {
+    for (const entry of [...peerConnections.values()]) syncTracks(entry);
+  }
+
+  // Sends this side's offer (setLocalDescription with no argument) with its DTLS MAC. If the offer
+  // cannot be delivered, or no answer comes back, it is rolled back and sent again.
+  async function negotiate(entry) {
+    if (ended || entry.pc.connectionState === 'closed') return;
+    try {
+      entry.makingOffer = true;
+      await entry.pc.setLocalDescription();
+      const desc = entry.pc.localDescription;
+      const mac = roomKeys
+        ? (await signSdpOfferOrAnswer({ keys: roomKeys, roomId, fromActor: selfId, sdp: desc })).sdp_mac
+        : null;
+      await api(`/rooms/${encodeURIComponent(roomId)}/offer`, {
+        to_actor: entry.remoteId,
+        surface_id: activeSurfaceId,
+        sdp: desc,
+        sdp_mac: mac,
+        e2ee_suite: roomKeys ? E2EE_SUITE : null,
+      });
+      armOfferWatch(entry, 6000);
+    } catch (err) {
+      console.warn('xdive offer not sent', err?.message || err);
+      armOfferWatch(entry, 1500);
+    } finally {
+      entry.makingOffer = false;
+    }
+  }
+
+  // No answer in time (or the offer never left): offer again. A second offer replaces the first in
+  // have-local-offer without a rollback, so the DataChannel transport is never torn down.
+  function armOfferWatch(entry, ms) {
+    clearTimeout(entry.offerWatch);
+    entry.offerWatch = setTimeout(() => {
+      if (ended || peerConnections.get(entry.remoteId) !== entry) return;
+      if (entry.pc.signalingState === 'have-local-offer' || entry.pc.signalingState === 'stable') negotiate(entry);
+    }, ms);
+  }
+
+  async function flushIce(entry) {
+    while (entry.pendingIce.length) {
+      await entry.pc.addIceCandidate(entry.pendingIce.shift()).catch(() => {});
+    }
+  }
+
+  async function onRemoteOffer(data) {
+    if (roomKeys) {
+      // Gate H5: the DTLS fingerprint MAC is checked before setRemoteDescription, as before.
+      await verifySdpOfferOrAnswer({
+        keys: roomKeys,
+        roomId,
+        fromActor: data.from_actor,
+        sdp: data.sdp,
+        sdpMac: data.sdp_mac,
+      });
+    }
+    const entry = entryFor(data.from_actor, data.from_session);
+    entry.answering = true;
+    try {
+      const collision = entry.makingOffer || entry.pc.signalingState !== 'stable';
+      entry.ignoreOffer = !entry.polite && collision;
+      if (entry.ignoreOffer) return;
+      clearTimeout(entry.offerWatch);
+      await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+      await flushIce(entry);
+      await entry.pc.setLocalDescription();
+      const desc = entry.pc.localDescription;
+      const mac = roomKeys
+        ? (await signSdpOfferOrAnswer({ keys: roomKeys, roomId, fromActor: selfId, sdp: desc })).sdp_mac
+        : null;
+      try {
+        await api(`/rooms/${encodeURIComponent(roomId)}/answer`, {
+          to_actor: data.from_actor,
+          sdp: desc,
+          sdp_mac: mac,
+          e2ee_suite: roomKeys ? E2EE_SUITE : null,
+        });
+      } catch {
+        // The offering side's watch rolls its offer back and sends it again.
+      }
+    } finally {
+      entry.answering = false;
+    }
+    // Tracks this side adds now are not in the answer just sent; they need their own offer. A track
+    // whose sending direction did not survive a collision (the polite side's offer was rolled back)
+    // gets one too, so no screen is left silently receive-only.
+    syncTracks(entry);
+    if (localTrackNotNegotiated(entry)) negotiate(entry);
+  }
+
+  function localTrackNotNegotiated(entry) {
+    for (const stream of localStreams.values()) {
+      for (const track of stream.getTracks()) {
+        const sent = entry.pc.getTransceivers().some((t) => t.sender.track === track
+          && !t.stopped
+          && (t.currentDirection === 'sendonly' || t.currentDirection === 'sendrecv'));
+        if (!sent) return true;
+      }
+    }
+    return false;
+  }
+
+  async function onRemoteAnswer(data) {
+    if (roomKeys) {
+      await verifySdpOfferOrAnswer({
+        keys: roomKeys,
+        roomId,
+        fromActor: data.from_actor,
+        sdp: data.sdp,
+        sdpMac: data.sdp_mac,
+      });
+    }
+    const entry = peerConnections.get(data.from_actor);
+    if (!entry || entry.session !== (data.from_session ?? null)) return;
+    if (entry.pc.signalingState !== 'have-local-offer') return;
+    clearTimeout(entry.offerWatch);
+    await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+    await flushIce(entry);
+  }
+
+  async function onRemoteIce(data) {
+    const entry = peerConnections.get(data.from_actor);
+    if (!entry || !data.candidate || entry.session !== (data.from_session ?? null)) return;
+    const candidate = new RTCIceCandidate(data.candidate);
+    if (!entry.pc.remoteDescription) {
+      entry.pendingIce.push(candidate);
+      return;
+    }
+    await entry.pc.addIceCandidate(candidate).catch(() => {});
+  }
+
+  function onConnectionState(entry) {
+    if (ended) return;
+    const st = entry.pc.connectionState;
+    if (st === 'connected') {
+      clearTimeout(entry.disconnectTimer);
+      setStatus('live', 'Live');
+    } else if (st === 'disconnected') {
+      setStatus('warn', 'Reconnecting');
+      clearTimeout(entry.disconnectTimer);
+      entry.disconnectTimer = setTimeout(() => {
+        if (entry.pc.connectionState === 'disconnected') {
+          try { entry.pc.restartIce(); } catch {}
+        }
+      }, 3000);
+    } else if (st === 'failed') {
+      setStatus('warn', 'Reconnecting');
+      try { entry.pc.restartIce(); } catch {}
+    }
+  }
+
+  function onRemoteTrack(e) {
+    if (e.receiver) attachMediaTransform(e.receiver, 'decrypt');
+    const stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+    showPicture(stream);
+    stream.addEventListener('removetrack', refreshPicture);
+    e.track.addEventListener('ended', refreshPicture);
+  }
+
+  function showPicture(stream) {
+    videoEl.srcObject = stream;
+    fallbackImg.style.display = 'none';
+    emptyState.style.display = 'none';
+    ensureVideoPlaying();
+  }
+
+  // Keep the picture on a live stream: this side's own share, else any remote track still sending.
+  function refreshPicture() {
+    const cur = videoEl.srcObject;
+    if (cur && cur.getVideoTracks().some((t) => t.readyState === 'live')) return;
+    for (const stream of localStreams.values()) {
+      if (stream.getVideoTracks().some((t) => t.readyState === 'live')) {
+        showPicture(stream);
+        return;
+      }
+    }
+    for (const entry of peerConnections.values()) {
+      for (const receiver of entry.pc.getReceivers()) {
+        const t = receiver.track;
+        if (t && t.kind === 'video' && t.readyState === 'live' && !t.muted) {
+          showPicture(new MediaStream([t]));
+          return;
+        }
+      }
+    }
+    videoEl.srcObject = null;
+    emptyState.style.display = '';
+  }
+
+  // Someone else is in the room (or came back). Connect to a new page; for a known page, only
+  // restart a connection that has failed.
+  function announcePeer(peer) {
+    if (!peer || !peer.actor_id || peer.actor_id === selfId || ended) return;
+    const sid = peer.session_id ?? null;
+    const initiator = selfId < peer.actor_id;
+    const cur = peerConnections.get(peer.actor_id);
+    if (cur && cur.session === sid && cur.pc.connectionState !== 'closed') {
+      if (cur.pc.connectionState === 'failed' || cur.pc.connectionState === 'disconnected') {
+        try { cur.pc.restartIce(); } catch {}
+      } else if (cur.initiator && cur.pc.signalingState === 'have-local-offer') {
+        // The other page announced itself again, so it may have missed our offer: offer again now.
+        armOfferWatch(cur, 300);
+      }
+      return;
+    }
+    // Only the initiator of a pair starts it; the other page waits for the offer.
+    if (initiator) entryFor(peer.actor_id, sid);
   }
 
   async function loadFallbackFrame(surfaceId) {
@@ -1331,6 +1731,10 @@ function initViewer() {
       enterEndedState();
       return;
     }
+    if (res.status === 403 || res.status === 404) {
+      enterEndedState('This share is no longer available.');
+      return;
+    }
     if (!res.ok || !res.body) {
       throw new Error(`Unable to connect (${res.status})`);
     }
@@ -1354,7 +1758,9 @@ function initViewer() {
         if (dataStr) {
           try {
             await onEvent(name, JSON.parse(dataStr));
-          } catch {}
+          } catch (err) {
+            console.warn('xdive room event failed', name, err?.message || err);
+          }
         }
       }
     }
@@ -1451,11 +1857,14 @@ function initViewer() {
       copyText(buildAiData().bridgeJson).then(() => toast('Copied config')).catch((e) => toast(e.message));
   }
 
+  // Anyone who may share (not view-only) presses Share. The room key exists before the first
+  // track is added, so the picture and the offer are encrypted and signed from the start.
   btnShareSurface.onclick = async () => {
     try {
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
         throw new Error('Screen sharing is not supported in this browser');
       }
+      await ensureRoomKeys();
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 60, max: 60 } },
         audio: false,
@@ -1463,7 +1872,6 @@ function initViewer() {
       const track = stream.getVideoTracks()[0];
       const settings = track.getSettings();
       const surfaceId = `surf-${Math.random().toString(16).slice(2, 8)}`;
-      localStreams.set(surfaceId, stream);
       const pub = await api(`/rooms/${encodeURIComponent(roomId)}/surfaces`, {
         surface_id: surfaceId,
         kind: settings.displaySurface === 'window' ? 'window' : 'display',
@@ -1473,16 +1881,17 @@ function initViewer() {
         fps: settings.frameRate || 30,
         acl_mode: 'draw',
       });
+      localStreams.set(surfaceId, stream);
+      track.addEventListener('ended', () => {
+        stopLocalSurface(surfaceId);
+      });
       surfaces.set(pub.surface.surface_id, pub.surface);
       activeSurfaceId = pub.surface.surface_id;
-      videoEl.srcObject = stream;
-      emptyState.style.display = 'none';
-      ensureVideoPlaying();
+      showPicture(stream);
       renderSurfaceSwitcher();
       if (aiModal && !aiModal.hidden) renderAiPanel();
-      for (const [peerId] of peerConnections.entries()) {
-        await callPeer(peerId);
-      }
+      syncTracksAll();
+      for (const peer of roomPeers.values()) announcePeer(peer);
       toast(`Sharing ${pub.surface.title}`);
     } catch (err) {
       toast(err.message);
@@ -1493,15 +1902,17 @@ function initViewer() {
     const rawName = prompt('Participant name:', 'guest');
     if (rawName === null) return;
     const peerName = rawName.trim() || 'guest';
+    // The room key must exist before the invite leaves, so this page can sign and encrypt for the guest.
+    await ensureRoomKeys();
+    const slug = peerName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'guest';
+    const actorId = `${slug}-${Math.random().toString(36).slice(2, 8)}`;
     const inv = await api(`/rooms/${encodeURIComponent(roomId)}/invite`, {
-      actor_id: peerName,
+      actor_id: actorId,
+      display_name: peerName,
       acl_mode: aclMode,
     });
-    const shareKey = e2eeKey || generateE2eeRootKey();
-    e2eeKey = shareKey;
-    const url = inv.join_url.includes('#')
-      ? `${inv.join_url}&k=${encodeURIComponent(shareKey)}`
-      : `${inv.join_url}#t=${encodeURIComponent(inv.token)}&k=${encodeURIComponent(shareKey)}`;
+    if (!inv.join_url) throw new Error(inv.guidance || 'Invite links need a public relay');
+    const url = `${inv.join_url}&k=${encodeURIComponent(e2eeKey)}`;
     await copyText(url);
     toast(`Copied invite for ${peerName}`);
   }
@@ -1516,16 +1927,160 @@ function initViewer() {
     }
   };
 
-  async function boot() {
-    if (!attachScreenLayerBridge()) {
-      await new Promise((resolve) => {
-        if (document.readyState === 'complete') return resolve();
-        document.addEventListener('DOMContentLoaded', resolve, { once: true });
-        setTimeout(resolve, 120);
-      });
-      attachScreenLayerBridge();
-    }
+  // The screen-layer bundle loads after this script; until it attaches, incoming strokes wait here.
+  function waitForBridge() {
+    return new Promise((resolve) => {
+      const deadline = Date.now() + 20000;
+      const tick = () => {
+        if (attachScreenLayerBridge() || Date.now() > deadline) {
+          resolve();
+          return;
+        }
+        setTimeout(tick, 40);
+      };
+      tick();
+    });
+  }
 
+  // Creates the room key on first need (sharing or inviting). The key then stays for this tab.
+  async function ensureRoomKeys() {
+    if (roomKeys) return roomKeys;
+    if (!e2eeKey) e2eeKey = generateE2eeRootKey();
+    roomKeys = await deriveRoomKeys(e2eeKey, roomId);
+    writeRoomSession(roomId, token, e2eeKey);
+    if (securityBadge) securityBadge.textContent = 'End-to-end encrypted';
+    return roomKeys;
+  }
+
+  function removeRemoteSurface(surfaceId) {
+    surfaces.delete(surfaceId);
+    if (localStreams.has(surfaceId)) stopLocalTracks(surfaceId);
+    if (activeSurfaceId === surfaceId) activeSurfaceId = surfaces.keys().next().value ?? null;
+    renderSurfaceSwitcher();
+    if (aiModal && !aiModal.hidden) renderAiPanel();
+    refreshPicture();
+  }
+
+  function stopLocalTracks(surfaceId) {
+    const stream = localStreams.get(surfaceId);
+    if (!stream) return;
+    localStreams.delete(surfaceId);
+    for (const t of stream.getTracks()) {
+      try { t.stop(); } catch {}
+    }
+    syncTracksAll();
+  }
+
+  // This side's share ended (the browser's Stop sharing, or a remote removal): remove its tracks
+  // from every connection, then tell the room so every page drops the screen.
+  async function stopLocalSurface(surfaceId) {
+    if (!localStreams.has(surfaceId)) return;
+    stopLocalTracks(surfaceId);
+    surfaces.delete(surfaceId);
+    if (activeSurfaceId === surfaceId) activeSurfaceId = surfaces.keys().next().value ?? null;
+    renderSurfaceSwitcher();
+    refreshPicture();
+    try {
+      await api(`/rooms/${encodeURIComponent(roomId)}/surfaces/${encodeURIComponent(surfaceId)}`, null, 'DELETE');
+    } catch {}
+  }
+
+  // Everything the room knows right now: people, screens, and the drawings already on them.
+  // Used on join and after every reconnect, so a page catches up without anyone doing anything.
+  function applySnapshot(snap) {
+    if (!snap || ended) return;
+    roomPeers.clear();
+    for (const p of snap.peers || []) {
+      if (p && p.actor_id) roomPeers.set(p.actor_id, p);
+    }
+    if (selfPeer?.actor_id) roomPeers.set(selfPeer.actor_id, selfPeer);
+    renderPeerPresenceStrip();
+    surfaces.clear();
+    for (const s of snap.surfaces || []) surfaces.set(s.surface_id, s);
+    if (!activeSurfaceId || !surfaces.has(activeSurfaceId)) {
+      activeSurfaceId = surfaces.has(snap.active_surface_id) ? snap.active_surface_id : (surfaces.keys().next().value ?? null);
+    }
+    renderSurfaceSwitcher();
+    for (const layers of Object.values(snap.layers || {})) {
+      for (const layer of layers || []) {
+        for (const item of layer.items || []) {
+          handleIncomingOverlay({ ...item, actor_id: item.actor_id || layer.actor_id });
+        }
+      }
+    }
+    for (const p of snap.peers || []) announcePeer(p);
+    refreshPicture();
+  }
+
+  async function handleRoomEvent(eventName, data) {
+    if (eventName === 'room.revoked') {
+      enterEndedState();
+      return;
+    }
+    if (eventName === 'room.snapshot') {
+      await iceReady;
+      applySnapshot(data);
+      return;
+    }
+    await iceReady;
+    if (eventName === 'surface.published') {
+      const { surface } = data;
+      surfaces.set(surface.surface_id, surface);
+      activeSurfaceId = surface.surface_id;
+      renderSurfaceSwitcher();
+      if (aiModal && !aiModal.hidden) renderAiPanel();
+    } else if (eventName === 'surface.removed') {
+      removeRemoteSurface(data.surface_id);
+    } else if (eventName === 'peer.joined') {
+      if (data?.peer?.actor_id) {
+        roomPeers.set(data.peer.actor_id, data.peer);
+        renderPeerPresenceStrip();
+        announcePeer(data.peer);
+      }
+    } else if (eventName === 'acl.updated') {
+      if (data?.actor_id) {
+        if (data.revoked) {
+          roomPeers.delete(data.actor_id);
+        } else if (roomPeers.has(data.actor_id) && data.acl_mode) {
+          roomPeers.set(data.actor_id, { ...roomPeers.get(data.actor_id), acl_mode: data.acl_mode });
+        }
+        renderPeerPresenceStrip();
+      }
+    } else if (eventName === 'cursor_handoff') {
+      playCursorHandoff(data);
+    } else if (eventName === 'webrtc.offer') {
+      await onRemoteOffer(data);
+    } else if (eventName === 'webrtc.answer') {
+      await onRemoteAnswer(data);
+    } else if (eventName === 'webrtc.ice') {
+      await onRemoteIce(data);
+    } else if (eventName === 'overlay.event') {
+      await handleIncomingOverlay(data);
+    } else if (eventName === 'frame.updated') {
+      if (data.surface_id === activeSurfaceId && !videoEl.srcObject) {
+        await loadFallbackFrame(data.surface_id);
+      }
+    }
+  }
+
+  // Keeps the room's event stream open. A dropped network or a restart on the relay reconnects
+  // with a short back-off; the new stream starts with a snapshot that brings the page up to date.
+  async function runRoomEvents() {
+    let wait = 250;
+    while (!ended) {
+      try {
+        await connectBearerEventStream(handleRoomEvent);
+      } catch {
+        // Network lost or relay restarting: reconnect below.
+      }
+      if (ended) return;
+      await sleep(wait);
+      wait = Math.min(wait * 2, 4000);
+    }
+  }
+
+  async function boot() {
+    waitForBridge();
     if (!roomId || !token) {
       emptyTitle.textContent = 'Open an invite link to join';
       emptySub.textContent = 'Ask the host for a live share link.';
@@ -1534,22 +2089,30 @@ function initViewer() {
       return;
     }
 
+    selfId = tokenActorId(token);
     if (e2eeKey) {
-      roomKeys = await deriveRoomKeys(e2eeKey, roomId);
-      if (securityBadge) securityBadge.textContent = 'End-to-end encrypted';
+      await ensureRoomKeys();
     } else if (securityBadge) {
       securityBadge.textContent = 'Encrypted in transit';
     }
+    writeRoomSession(roomId, token, e2eeKey);
+
+    // The event stream opens before the join, so nothing announced during the join is missed.
+    runRoomEvents();
 
     const joined = await api(`/rooms/${encodeURIComponent(roomId)}/join`, {});
     selfPeer = joined.peer;
+    selfId = selfPeer.actor_id || selfId;
     dataChannelCfg = joined.snapshot.transport?.data_channels || dataChannelCfg;
-    roomPeers.clear();
-    for (const p of joined.snapshot.peers || []) {
-      if (p && p.actor_id) roomPeers.set(p.actor_id, p);
+    try {
+      const creds = await api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET');
+      iceServers = creds.ice_servers || joined.snapshot.transport?.ice_servers || [];
+      iceTransportPolicy = creds.ice_transport_policy || 'all';
+    } catch {
+      iceServers = joined.snapshot.transport?.ice_servers || [];
+      iceTransportPolicy = 'all';
     }
-    if (selfPeer?.actor_id) roomPeers.set(selfPeer.actor_id, selfPeer);
-    renderPeerPresenceStrip();
+    resolveIceReady();
 
     if (bridge) {
       bridge.setState({ actor: selfPeer.actor_id });
@@ -1560,124 +2123,21 @@ function initViewer() {
       if (btnPullCursorDesktop) btnPullCursorDesktop.disabled = !canInteract;
     }
 
-    try {
-      const creds = await api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET');
-      iceServers = creds.ice_servers || joined.snapshot.transport?.ice_servers || [];
-      iceTransportPolicy = creds.ice_transport_policy || 'all';
-    } catch {
-      iceServers = joined.snapshot.transport?.ice_servers || [];
-      iceTransportPolicy = 'all';
-    }
-
     setStatus('live', 'Live');
-    aclBadge.textContent = `${selfPeer.actor_id} · ${selfPeer.acl_mode}`;
-    if (selfPeer.is_host || mode === 'host') {
-      btnShareSurface.style.display = '';
+    aclBadge.textContent = `${selfPeer.display_name || selfPeer.actor_id} · ${selfPeer.acl_mode}`;
+    const isHost = Boolean(selfPeer.is_host || mode === 'host');
+    btnShareSurface.style.display = selfPeer.acl_mode !== 'view' ? '' : 'none';
+    if (isHost) {
       btnCopyDrawLink.style.display = '';
       btnCopyViewLink.style.display = '';
       btnStopShare.style.display = '';
     }
 
-    for (const s of joined.snapshot.surfaces || []) surfaces.set(s.surface_id, s);
-    activeSurfaceId = joined.snapshot.active_surface_id || surfaces.keys().next().value || null;
-    renderSurfaceSwitcher();
-    if (aiModal && !aiModal.hidden) renderAiPanel();
-
+    applySnapshot(joined.snapshot);
     if (activeSurfaceId && !videoEl.srcObject) {
       loadFallbackFrame(activeSurfaceId).catch(() => {});
     }
-
-    await connectBearerEventStream(async (eventName, data) => {
-      if (eventName === 'room.revoked') {
-        enterEndedState();
-        return;
-      }
-      if (eventName === 'surface.published') {
-        const { surface } = data;
-        surfaces.set(surface.surface_id, surface);
-        if (!activeSurfaceId) activeSurfaceId = surface.surface_id;
-        renderSurfaceSwitcher();
-        if (aiModal && !aiModal.hidden) renderAiPanel();
-      } else if (eventName === 'surface.removed') {
-        surfaces.delete(data.surface_id);
-        renderSurfaceSwitcher();
-        if (aiModal && !aiModal.hidden) renderAiPanel();
-      } else if (eventName === 'room.snapshot') {
-        if (Array.isArray(data?.peers)) {
-          roomPeers.clear();
-          for (const p of data.peers) {
-            if (p && p.actor_id) roomPeers.set(p.actor_id, p);
-          }
-          renderPeerPresenceStrip();
-        }
-      } else if (eventName === 'peer.joined') {
-        if (data?.peer?.actor_id) {
-          roomPeers.set(data.peer.actor_id, data.peer);
-          renderPeerPresenceStrip();
-        }
-        if (selfPeer.is_host && localStreams.size > 0) {
-          await callPeer(data.peer.actor_id);
-        }
-      } else if (eventName === 'acl.updated') {
-        if (data?.actor_id) {
-          if (data.revoked) {
-            roomPeers.delete(data.actor_id);
-          } else if (roomPeers.has(data.actor_id) && data.acl_mode) {
-            roomPeers.set(data.actor_id, { ...roomPeers.get(data.actor_id), acl_mode: data.acl_mode });
-          }
-          renderPeerPresenceStrip();
-        }
-      } else if (eventName === 'cursor_handoff') {
-        playCursorHandoff(data);
-      } else if (eventName === 'webrtc.offer') {
-        if (roomKeys) {
-          // Gate H5: Verify DTLS fingerprint MAC BEFORE setRemoteDescription
-          await verifySdpOfferOrAnswer({
-            keys: roomKeys,
-            roomId,
-            fromActor: data.from_actor,
-            sdp: data.sdp,
-            sdpMac: data.sdp_mac,
-          });
-        }
-        const entry = createPeerConnection(data.from_actor, false);
-        await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-        const answer = await entry.pc.createAnswer();
-        await entry.pc.setLocalDescription(answer);
-        const mac = roomKeys
-          ? (await signSdpOfferOrAnswer({ keys: roomKeys, roomId, fromActor: selfPeer.actor_id, sdp: answer })).sdp_mac
-          : null;
-        await api(`/rooms/${encodeURIComponent(roomId)}/answer`, {
-          to_actor: data.from_actor,
-          sdp: answer,
-          sdp_mac: mac,
-          e2ee_suite: roomKeys ? E2EE_SUITE : null,
-        });
-      } else if (eventName === 'webrtc.answer') {
-        if (roomKeys) {
-          await verifySdpOfferOrAnswer({
-            keys: roomKeys,
-            roomId,
-            fromActor: data.from_actor,
-            sdp: data.sdp,
-            sdpMac: data.sdp_mac,
-          });
-        }
-        const entry = peerConnections.get(data.from_actor);
-        if (entry) await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-      } else if (eventName === 'webrtc.ice') {
-        const entry = peerConnections.get(data.from_actor);
-        if (entry && data.candidate) {
-          await entry.pc.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(() => {});
-        }
-      } else if (eventName === 'overlay.event') {
-        await handleIncomingOverlay(data);
-      } else if (eventName === 'frame.updated') {
-        if (data.surface_id === activeSurfaceId && !videoEl.srcObject) {
-          await loadFallbackFrame(data.surface_id);
-        }
-      }
-    });
+    if (aiModal && !aiModal.hidden) renderAiPanel();
   }
 
   boot().catch((err) => {
