@@ -527,6 +527,8 @@ public protocol MicrophoneStreaming: AnyObject {
     func startAsync(_ completion: @escaping @Sendable (Error?) -> Void)
     /// Non-blocking stop (dispatches Core Audio / VPIO teardown off the main thread on real `MicStreamer`).
     func stopAsync()
+    /// Closes and reopens a microphone that says it is running but has gone silent.
+    func restartAsync(_ completion: @escaping @Sendable (Error?) -> Void)
 }
 
 public extension MicrophoneStreaming {
@@ -554,6 +556,11 @@ public extension MicrophoneStreaming {
     func stopAsync() {
         stop()
     }
+
+    func restartAsync(_ completion: @escaping @Sendable (Error?) -> Void) {
+        stop()
+        startAsync(completion)
+    }
 }
 
 /// Microphone -> 24 kHz mono PCM16 chunks with Apple VoiceProcessingIO hardware AEC and safe fallback.
@@ -571,6 +578,8 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     private var _running = false
     private var _vqeBackend: String = VoiceProcessingPolicy.softwareDuckingBackend
     private var _opGeneration: UInt64 = 0
+    /// The device the running engine was opened on. Touched only on `engineQueue`.
+    private var openDeviceID: UInt32?
     public var running: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -590,20 +599,27 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
     public func startAsync(_ completion: @escaping @Sendable (Error?) -> Void) {
+        openAsync(reopen: false, completion)
+    }
+
+    public func restartAsync(_ completion: @escaping @Sendable (Error?) -> Void) {
+        openAsync(reopen: true, completion)
+    }
+
+    private func openAsync(reopen: Bool, _ completion: @escaping @Sendable (Error?) -> Void) {
         stateLock.lock()
         _opGeneration &+= 1
         let gen = _opGeneration
         let targetDeviceID = deviceID
         stateLock.unlock()
-        engineQueue.async { [weak self] in
-            guard let self else {
-                DispatchQueue.main.async { completion(nil) }
-                return
+        if reopen {
+            engineQueue.async { [weak self] in
+                if let self, self.isLatest(gen) { self.stopOnEngineQueue() }
             }
-            self.stateLock.lock()
-            let stale = (self._opGeneration != gen)
-            self.stateLock.unlock()
-            if stale {
+        }
+        // A reopen waits a moment: macOS can refuse a microphone opened the instant it closed.
+        engineQueue.asyncAfter(deadline: .now() + (reopen ? 0.3 : 0)) { [weak self] in
+            guard let self, self.isLatest(gen) else {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
@@ -616,13 +632,24 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
         }
     }
 
+    /// The last request wins: when a start follows this stop at once (push to talk or dictation
+    /// into Live), the open microphone is handed over instead of closed and reopened. macOS can
+    /// refuse that instant reopen, which left Live on with a dead microphone.
     public func stopAsync() {
         stateLock.lock()
         _opGeneration &+= 1
+        let gen = _opGeneration
         stateLock.unlock()
         engineQueue.async { [weak self] in
-            self?.stopOnEngineQueue()
+            if let self, self.isLatest(gen) { self.stopOnEngineQueue() }
         }
+    }
+
+    /// True while no newer start or stop has been asked for.
+    private func isLatest(_ gen: UInt64) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _opGeneration == gen
     }
 
     public func start() throws {
@@ -636,7 +663,10 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     }
 
     private func startOnEngineQueue(deviceID targetDeviceID: UInt32?) throws {
-        guard !running else { return }
+        if running {
+            if engine.isRunning && openDeviceID == targetDeviceID { return }
+            stopOnEngineQueue()  // another device was picked, or macOS stopped the engine itself
+        }
         let isBT = Self.isBluetoothAudioRoute(inputDeviceID: targetDeviceID)
         let isVirtual = Self.isVirtualOrBroadcastAudioRoute(inputDeviceID: targetDeviceID)
         let rungs = voiceProcessingPolicy.attempts(
@@ -650,6 +680,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
                 try startRung(rung, deviceID: targetDeviceID)
                 stateLock.lock()
                 _running = true
+                openDeviceID = targetDeviceID
                 let nextBackend = rung.backendName
                 let changed = (_vqeBackend != nextBackend)
                 if changed { _vqeBackend = nextBackend }

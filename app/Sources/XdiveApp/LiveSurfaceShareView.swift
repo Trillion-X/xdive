@@ -1558,10 +1558,6 @@ struct LiveSurfaceShareView: View {
             RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
                 .fill(isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.045))
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                .strokeBorder(P.glassBorder, lineWidth: 0.5)
-        )
     }
 }
 
@@ -1614,10 +1610,6 @@ private struct CapabilityToggleCell: View {
             .background(
                 RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                     .fill(isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.025))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
-                    .strokeBorder(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.06), lineWidth: 0.5)
             )
             .contentShape(RoundedRectangle(cornerRadius: outerRadius, style: .continuous))
         }

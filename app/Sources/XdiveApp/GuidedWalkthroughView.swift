@@ -71,10 +71,6 @@ struct GuidedWalkthroughView: View {
                         RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
                             .fill(P.glassWell)
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                            .strokeBorder(P.glassBorder, lineWidth: 0.5)
-                    )
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Guided tour · Step \(index + 1) of \(steps.count)")
                         .font(T.caption)

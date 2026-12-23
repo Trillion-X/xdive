@@ -391,7 +391,6 @@ struct ScreenLookAudioMixerPanel: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
         let voiceSliderBinding = Binding<Double>(
             get: { voiceEffectivelyMuted ? 0 : voiceVolume },
             set: { next in
@@ -560,7 +559,6 @@ struct ScreenLookAudioMixerPanel: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
         .glassControlFace(elevated: false, cornerRadius: Theme.Radius.card)
-        .overlay(shape.strokeBorder(P.glassBorder, lineWidth: 0.5))
     }
 }
 

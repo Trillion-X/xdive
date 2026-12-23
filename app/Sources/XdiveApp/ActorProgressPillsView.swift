@@ -106,10 +106,6 @@ struct ActorProgressPillsView: View {
                                     RoundedRectangle(cornerRadius: ScreenLookMetrics.nestedCornerRadius, style: .continuous)
                                         .fill(expanded ? P.surfaceRaised : P.glassWell)
                                 )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: ScreenLookMetrics.nestedCornerRadius, style: .continuous)
-                                        .strokeBorder(P.glassBorder, lineWidth: 0.75)
-                                )
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("\(item.actor.name), \(item.statusLabel)")
@@ -189,10 +185,6 @@ struct ActorProgressPillsView: View {
                     .background(
                         RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
                             .fill(P.surfaceRaised)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
-                            .strokeBorder(P.glassBorder, lineWidth: 0.75)
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }

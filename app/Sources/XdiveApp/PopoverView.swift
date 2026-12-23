@@ -2975,36 +2975,8 @@ struct PopoverLiveWaveView: View {
     let onTap: () -> Void
 
     var body: some View {
-        let rawMic = LivingSignalMath.clamp01(meter.level)
-        let hasLiveVoice = rawMic > 0.001
-        let paused = reduceMotion || shotStatic || !hasLiveVoice
-
-        return Button(action: onTap) {
-            TimelineView(.animation(paused: paused)) { ctx in
-                let t = reduceMotion ? 0.0 : (shotStatic ? 1.45 : (hasLiveVoice ? ctx.date.timeIntervalSinceReferenceDate : 0.0))
-                let bands: [Double] = {
-                    if shotStatic && active && rawMic < LivingSignalTokens.silenceThreshold {
-                        let fixtureLevel = 0.45
-                        return (0..<12).map { i in
-                            let spread = 1.0 - abs(Double(i) - 5.5) / 6.5
-                            return LivingSignalMath.clamp01(fixtureLevel * (0.65 + 0.35 * spread))
-                        }
-                    }
-                    return hasLiveVoice ? meter.bands : Array(repeating: 0.0, count: AudioSignalMeter.bandCount)
-                }()
-
-                CenterWaveView(
-                    signal: bands,
-                    colors: LivingSignalPalette.screenLookPrism,
-                    active: active,
-                    compact: height <= 32,
-                    time: t,
-                    ribbonCount: 14,
-                    reduceMotion: reduceMotion,
-                    preSmoothed: !shotStatic
-                )
-                .frame(maxWidth: .infinity)
-            }
+        Button(action: onTap) {
+            VoiceWaveView(level: meter.level, bands: meter.bands, active: active, compact: height <= 32, frozen: shotStatic)
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .contentShape(Rectangle())

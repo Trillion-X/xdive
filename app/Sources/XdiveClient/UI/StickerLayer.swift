@@ -1972,10 +1972,6 @@ public struct StickerGifMemePickerView: View {
                 RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
                     .fill(Theme.Palette.glassWell)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                    .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
-            )
 
             // Content grid
             ScrollView(.vertical, showsIndicators: true) {
@@ -2017,10 +2013,6 @@ public struct StickerGifMemePickerView: View {
                                         RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
                                             .fill(Theme.Palette.glassWell)
                                     )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                                            .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
-                                    )
                                 }
                                 .buttonStyle(.plain)
                                 .xdiveTooltip("Drop \"\(item.title)\" onto active layer")
@@ -2053,10 +2045,6 @@ public struct StickerGifMemePickerView: View {
                                 .background(
                                     RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
                                         .fill(Theme.Palette.glassWell)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                                        .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -2114,10 +2102,6 @@ public struct StarterStickerStrip: View {
                         .background(
                             RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
                                 .fill(Theme.Palette.glassWell)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                                .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
                         )
                     }
                     .buttonStyle(.plain)

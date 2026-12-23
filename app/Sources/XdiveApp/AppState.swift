@@ -3709,12 +3709,12 @@ final class AppState: ObservableObject {
             let current = self.audioGeneration
             self.audioWatchLock.unlock()
             guard current == gen else { return }
+            self.noteAudio(gen, at: self.audioClock())  // a muted microphone still works: never a stall
             if self.isMicMuted { return }
             if requiresLive && !self.live { return }
             self.audioSeq &+= 1
             self.recovery.append(c)
             self.session?.sendAudio(c, seq: self.audioSeq)
-            self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()
         stopAudioWatch = startAudioWatch { [weak self] in self?.checkMicrophoneAudio() }
@@ -3832,7 +3832,10 @@ final class AppState: ObservableObject {
         // The first warning too waits for a free pill: over Waiting it would
         // answer the pending confirmation no. Once the pill is free, the next
         // check shows it (audioWarningShowing is set either way).
-        if stalled { audioWarningShowing = true }
+        if stalled {
+            audioWarningShowing = true
+            mic.restartAsync { _ in }  // still silent at `micStopAfter`: the branch above ends it and says so
+        }
         if audioWarningShowing, stalledFor != nil, pillShowsMicState, overlay.model.labelText != Self.noAudioWarning {
             overlay.model.showError(Self.noAudioWarning)
         }

@@ -1942,7 +1942,6 @@ public struct ActorHoverGlanceCard: View {
                 }
                 .frame(width: Self.previewWidth, height: Self.previewHeight)
                 .clipShape(previewShape)
-                .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
                 .contentShape(previewShape)
                 .onTapGesture {
                     onViewSurface?(actor)
@@ -1965,7 +1964,6 @@ public struct ActorHoverGlanceCard: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(previewShape.fill(Theme.Palette.glassWell))
-                .overlay(previewShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
                 .contentShape(previewShape)
                 .onTapGesture {
                     onViewSurface?(actor)
@@ -2276,7 +2274,6 @@ public struct ActorHoverGlanceCard: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
         .background(shape.fill(Theme.Palette.glassWell))
-        .overlay(shape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
     }
 
     private func appendHoverDictatedText(_ spoken: String) {
@@ -2434,12 +2431,14 @@ public struct ActorHoverGlanceCard: View {
                         )
 
                         // Center: Live glowing silk-thread wave ribbon (tap to insert into draft)
-                        HoverComposerVoiceWaveRibbon(
+                        VoiceWaveView(
                             level: voiceDictation.audioLevel,
                             bands: voiceDictation.audioBands,
-                            height: ScreenLookControlMetrics.height,
-                            shotStatic: avatarStatic || reduceMotion
+                            frozen: avatarStatic
                         )
+                        .frame(maxWidth: .infinity)
+                        .frame(height: ScreenLookControlMetrics.height)
+                        .contentShape(Rectangle())
                         .onTapGesture {
                             let spoken = voiceDictation.finishAndCommit()
                             appendHoverDictatedText(spoken)
@@ -3308,77 +3307,5 @@ public struct ActorHoverAnchorRepresentable: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSView, context: Context) {
         box.view = nsView
-    }
-}
-
-/// Compact GPU-accelerated silk-thread glowing voice ribbon inside the hover card composer tray
-/// (1:1 visual parity with `PopoverLiveWaveView` & `ScreenLookVoiceWaveRibbon`).
-private struct HoverComposerVoiceWaveRibbon: View {
-    let level: Double
-    let bands: [Double]
-    var height: CGFloat = 28
-    var shotStatic: Bool = false
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Group {
-            if shotStatic {
-                waveCanvas(phase: 1.4)
-            } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
-                    waveCanvas(phase: tl.date.timeIntervalSinceReferenceDate * 3.1)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
-        .contentShape(Rectangle())
-    }
-
-    private func waveCanvas(phase: Double) -> some View {
-        Canvas { ctx, size in
-            let w = size.width
-            let h = size.height
-            let midY = h * 0.5
-            let amp = max(0.14, min(1.0, level * 1.15 + 0.14))
-            let maxSwing = h * 0.38 * amp
-
-            let colors: [Color] = colorScheme == .dark
-                ? [
-                    Color(red: 0.96, green: 0.36, blue: 0.38).opacity(0.95),
-                    Color(red: 0.42, green: 0.68, blue: 1.00).opacity(0.90),
-                    Color(red: 0.30, green: 0.88, blue: 0.66).opacity(0.85),
-                ]
-                : [
-                    Color(red: 0.85, green: 0.18, blue: 0.22).opacity(0.90),
-                    Color(red: 0.20, green: 0.46, blue: 0.92).opacity(0.85),
-                    Color(red: 0.12, green: 0.66, blue: 0.48).opacity(0.80),
-                ]
-
-            for (idx, strokeColor) in colors.enumerated() {
-                var path = Path()
-                let freq = 2.2 + Double(idx) * 0.75
-                let speed = phase * (1.0 + Double(idx) * 0.28)
-                let steps = 44
-                for s in 0...steps {
-                    let t = Double(s) / Double(steps)
-                    let x = CGFloat(t) * w
-                    let env = sin(t * .pi)
-                    let bandIdx = min(max(0, Int(t * Double(max(1, bands.count - 1)))), max(0, bands.count - 1))
-                    let bandBoost = bands.isEmpty ? 0.3 : max(0.18, bands[bandIdx])
-                    let yOff = sin(t * .pi * freq + speed + Double(idx) * 1.1)
-                        * maxSwing
-                        * CGFloat(env * (0.55 + bandBoost * 0.7))
-                    let pt = CGPoint(x: x, y: midY + yOff)
-                    if s == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-                }
-                ctx.stroke(
-                    path,
-                    with: .color(strokeColor),
-                    style: StrokeStyle(lineWidth: idx == 0 ? 1.8 : 1.2, lineCap: .round, lineJoin: .round)
-                )
-            }
-        }
     }
 }

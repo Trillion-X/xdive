@@ -183,37 +183,60 @@ private struct LiquidOverlaySurface<S: InsettableShape>: ViewModifier {
     }
 }
 
-/// Isolated leaf view for the floating screen pill's live voice wave.
-/// Subscribes directly to `AudioSignalMeter` so the floating pill snaps instantaneously
-/// to real live voice + 12-band frequency spectrum, stays dead-still (0% CPU) when silent,
-/// and never forces outer overlay or drag-gesture re-evaluation.
-public struct FloatingListeningWaveView: View {
-    @ObservedObject public var meter: AudioSignalMeter
-    public var reduceMotionOverride: Bool?
+/// The one xdive voice wave, drawn from a real microphone level and its 12 bands: the menu,
+/// the floating pill and the hover card all show this. Dead still when silent, and paused then.
+public struct VoiceWaveView: View {
+    public var level: Double
+    public var bands: [Double]
+    public var active: Bool
+    public var compact: Bool
+    /// Draws a fixed mid-speech frame, for pictures and Reduce Motion.
+    public var frozen: Bool
 
-    public init(meter: AudioSignalMeter, reduceMotion: Bool? = nil) {
-        self.meter = meter
-        self.reduceMotionOverride = reduceMotion
+    public init(level: Double, bands: [Double], active: Bool = true, compact: Bool = true, frozen: Bool = false) {
+        self.level = level
+        self.bands = bands
+        self.active = active
+        self.compact = compact
+        self.frozen = frozen
     }
 
     public var body: some View {
-        let reduce = reduceMotionOverride ?? Theme.Motion.reduce
-        let hasVoice = meter.level > 0.001
-        let paused = reduce || !hasVoice
-        TimelineView(.animation(paused: paused)) { ctx in
-            let t = (reduce || !hasVoice) ? 0.0 : ctx.date.timeIntervalSinceReferenceDate
-            let bands = hasVoice ? meter.bands : Array(repeating: 0.0, count: AudioSignalMeter.bandCount)
+        let heard = level > 0.001
+        let still = Theme.Motion.reduce
+        TimelineView(.animation(paused: still || frozen || !heard)) { ctx in
             CenterWaveView(
-                signal: bands,
-                accent: Theme.Palette.canopy,
-                active: true,
-                compact: true,
-                time: t,
-                reduceMotion: reduce,
-                preSmoothed: true
+                signal: signal(heard: heard),
+                colors: LivingSignalPalette.screenLookPrism,
+                active: active,
+                compact: compact,
+                time: still ? 0 : (frozen ? 1.45 : (heard ? ctx.date.timeIntervalSinceReferenceDate : 0)),
+                reduceMotion: still,
+                preSmoothed: !frozen
             )
-            .frame(width: 84, height: 22)
         }
+    }
+
+    private func signal(heard: Bool) -> [Double] {
+        if frozen && active && level < LivingSignalTokens.silenceThreshold {
+            return BuddyModel.fallbackBands(for: 0.45)
+        }
+        return heard ? bands : Array(repeating: 0, count: AudioSignalMeter.bandCount)
+    }
+}
+
+/// The floating pill's wave. Subscribes to `AudioSignalMeter` itself so voice updates never
+/// re-evaluate the outer overlay or its drag gesture.
+public struct FloatingListeningWaveView: View {
+    @ObservedObject public var meter: AudioSignalMeter
+
+    public init(meter: AudioSignalMeter) {
+        self.meter = meter
+    }
+
+    public var body: some View {
+        VoiceWaveView(level: meter.level, bands: meter.bands)
+            .frame(width: 84, height: 22)
     }
 }
 

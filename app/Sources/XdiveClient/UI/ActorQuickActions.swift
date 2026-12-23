@@ -1762,10 +1762,6 @@ public struct FocusedActorDetailStrip: View {
                         RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
                             .fill(inputFieldFill)
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
-                    )
 
                     ScreenLookTactileButton(
                         title: sending ? "…" : (sentNotice ? "Sent" : "Send"),
@@ -1794,10 +1790,6 @@ public struct FocusedActorDetailStrip: View {
                     .background(
                         RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
                             .fill(stripWellFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
                     )
             }
         }
@@ -1973,10 +1965,6 @@ public struct MultiTargetActorDetailStrip: View {
                         RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
                             .fill(inputFieldFill)
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
-                    )
 
                     ScreenLookTactileButton(
                         title: sending ? "…" : (sentNotice ? "Sent" : "Send"),
@@ -1999,10 +1987,6 @@ public struct MultiTargetActorDetailStrip: View {
         .background(
             RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
                 .fill(stripWellFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
         )
         .transition(.opacity.combined(with: .move(edge: .top)))
     }

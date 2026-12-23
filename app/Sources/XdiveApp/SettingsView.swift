@@ -4208,10 +4208,6 @@ struct SettingsHarnessesPane: View {
                         RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
                             .fill(P.glassWell)
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
-                            .strokeBorder(P.glassBorder, lineWidth: 0.5)
-                    )
                     .overlay(alignment: .topLeading) {
                         if importJSONDraft.isEmpty {
                             Text("Or paste catalog pack JSON here…")

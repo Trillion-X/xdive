@@ -13,6 +13,7 @@ private final class FakeMic: MicrophoneStreaming {
     var startError: Error?
     private(set) var starts = 0
     private(set) var stops = 0
+    private(set) var restarts = 0
 
     func start() throws {
         starts += 1
@@ -20,6 +21,8 @@ private final class FakeMic: MicrophoneStreaming {
     }
 
     func stop() { stops += 1 }
+
+    func restartAsync(_ completion: @escaping @Sendable (Error?) -> Void) { restarts += 1 }
 
     func emit(_ data: Data = Data([0, 0])) { onChunk?(data) }
 }
@@ -167,6 +170,42 @@ private func watchState(_ mic: FakeMic) -> AppState {
 }
 
 // MARK: - Live
+
+@MainActor @Test func aSilentMicrophoneIsReopenedOncePerStall() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    var now: TimeInterval = 50
+    state.audioClock = { now }
+    state.setLive(true)
+
+    now += 2.1
+    state.checkMicrophoneAudio()
+    state.checkMicrophoneAudio()
+    #expect(mic.restarts == 1, "one reopen per stall, not one per check")
+    #expect(state.live, "Live stays on while the microphone reopens")
+
+    mic.emit()
+    now += 2.1
+    state.checkMicrophoneAudio()
+    #expect(mic.restarts == 2, "a new stall reopens it again")
+    state.endLive(notify: false)
+}
+
+@MainActor @Test func aMutedMicrophoneThatStillDeliversAudioIsNotAStall() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    var now: TimeInterval = 50
+    state.audioClock = { now }
+    state.setLive(true)
+    state.isMicMuted = true
+    now += 1.9
+    mic.emit()
+    now += 1
+    state.checkMicrophoneAudio()
+    #expect(mic.restarts == 0)
+    state.isMicMuted = false
+    state.endLive(notify: false)
+}
 
 @MainActor @Test func liveWarnsRecoversAndWarnsAgainOnANewStall() {
     let mic = FakeMic()
