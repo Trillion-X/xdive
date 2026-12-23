@@ -112,6 +112,9 @@ if [ -f "$ANE_DYLIB" ]; then
   echo "    staged optional libxdive_parakeet_ane.dylib into Contents/Frameworks"
 fi
 
+step "Tool data the app reads at runtime"
+"$ROOT/scripts/stage-tool-data.sh" "$APP"
+
 # ---------------------------------------------------------------- step 2 helper app (translocation-safe pure Swift)
 step "Step 2 helper: Copy AI Setup Prompt.app (pure Swift, translocation-safe)"
 HELPER_APP="$STAGE/Copy AI Setup Prompt.app"

@@ -39,43 +39,7 @@ if [ -d "$ROOT/app/.build/release/xdive_XdiveApp.bundle" ]; then
   rm -rf "$APP/Contents/Resources/xdive_XdiveApp.bundle"
   cp -R "$ROOT/app/.build/release/xdive_XdiveApp.bundle" "$APP/Contents/Resources/xdive_XdiveApp.bundle"
 fi
-mkdir -p "$APP/Contents/Resources/brain/tools/screens/show/built" \
-         "$APP/Contents/Resources/brain/tools/screens/read-data/screen-flows" \
-         "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/models" \
-         "$APP/Contents/Resources/brain/tools/share-cursors-between-people-and-computers/read-data" \
-         "$APP/Contents/Resources/brain/tools/operate-a-computer-screen/read-data" \
-         "$APP/Contents/Resources/brain/tools/let-an-ai-write-a-guided-tour-for-the-moment/read-data" \
-         "$APP/Contents/Resources/brain/tools/place-stickers-and-gifs-on-a-layer/read-data" \
-         "$APP/Contents/Resources/brain/tools/tell-our-own-voice-from-what-was-heard/read-data" \
-         "$APP/Contents/Resources/brain/tools/route-model-calls/read-data"
-cp -f "$ROOT/tools/screens/what-this-tool-does-and-how-to-run-it.json" "$APP/Contents/Resources/brain/tools/screens/"
-cp -f "$ROOT/tools/screens/read-data/provider-icons.json" "$APP/Contents/Resources/brain/tools/screens/read-data/" 2>/dev/null || true
-cp -f "$ROOT/tools/screens/read-data/device-mirrors-and-sync.json" "$APP/Contents/Resources/brain/tools/screens/read-data/" 2>/dev/null || true
-cp -f "$ROOT/tools/screens/read-data/screen-flows/"*.json "$APP/Contents/Resources/brain/tools/screens/read-data/screen-flows/"
-cp -f "$ROOT/tools/screens/show/"*.mjs "$APP/Contents/Resources/brain/tools/screens/show/"
-cp -f "$ROOT/tools/screens/show/"*.ts "$APP/Contents/Resources/brain/tools/screens/show/" 2>/dev/null || true
-cp -f "$ROOT/tools/screens/show/built/screen-layer-host."{html,js,css} "$APP/Contents/Resources/brain/tools/screens/show/built/"
-cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/turn-routing.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
-cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/voice-engines.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
-cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/tts-engines.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
-cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/standing-rule-triggers.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/" 2>/dev/null || true
-cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/transport-adapters.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/"
-cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/models/"* "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/models/"
-cp -f "$ROOT/tools/route-model-calls/read-data/action-execution-ladder.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
-cp -f "$ROOT/tools/route-model-calls/read-data/target-resolver-policy.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
-cp -f "$ROOT/tools/route-model-calls/read-data/check-verifier-policy.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
-cp -f "$ROOT/tools/route-model-calls/read-data/multimodal-endpoints.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
-cp -f "$ROOT/tools/route-model-calls/read-data/byo-providers.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
-cp -f "$ROOT/tools/route-model-calls/read-data/vendors.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
-cp -f "$ROOT/tools/route-model-calls/read-data/model-picks.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
-cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/peer-presets.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/" 2>/dev/null || true
-cp -f "$ROOT/tools/share-cursors-between-people-and-computers/read-data/default-gestures.json" "$APP/Contents/Resources/brain/tools/share-cursors-between-people-and-computers/read-data/" 2>/dev/null || true
-cp -f "$ROOT/tools/operate-a-computer-screen/read-data/escalation-policy.json" "$APP/Contents/Resources/brain/tools/operate-a-computer-screen/read-data/" 2>/dev/null || true
-cp -f "$ROOT/tools/let-an-ai-write-a-guided-tour-for-the-moment/read-data/tutor-preset.json" "$APP/Contents/Resources/brain/tools/let-an-ai-write-a-guided-tour-for-the-moment/read-data/" 2>/dev/null || true
-cp -f "$ROOT/tools/tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json" "$APP/Contents/Resources/brain/tools/tell-our-own-voice-from-what-was-heard/read-data/" 2>/dev/null || true
-cp -f "$ROOT/tools/tell-our-own-voice-from-what-was-heard/read-data/heard-echo.mjs" "$APP/Contents/Resources/brain/tools/tell-our-own-voice-from-what-was-heard/read-data/" 2>/dev/null || true
-rm -rf "$APP/Contents/Resources/brain/tools/place-stickers-and-gifs-on-a-layer/read-data"
-cp -R "$ROOT/tools/place-stickers-and-gifs-on-a-layer/read-data" "$APP/Contents/Resources/brain/tools/place-stickers-and-gifs-on-a-layer/read-data"
+"$ROOT/scripts/stage-tool-data.sh" "$APP"
 python3 "$ROOT/scripts/dmg_brain.py" stage-native --app "$APP"
 ANE_DYLIB="$ANE_PKG/.build/release/libxdive_parakeet_ane.dylib"
 if [ ! -f "$ANE_DYLIB" ]; then
