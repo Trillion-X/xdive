@@ -216,7 +216,7 @@ struct CoordinatorPopoverDecisionsTests {
         // 1. 0-peer idle state stays compact under 260pt
         let emptyHost = PopoverView(state: state, maximumHeight: 937).makeController()
         emptyHost.view.layoutSubtreeIfNeeded()
-        #expect(emptyHost.preferredContentSize.width == 360)
+        #expect(emptyHost.preferredContentSize.width == 548)
         #expect(emptyHost.preferredContentSize.height <= 260,
                 "0-peer popover must stay <= 260pt, got \(emptyHost.preferredContentSize.height)")
 
@@ -240,7 +240,7 @@ struct CoordinatorPopoverDecisionsTests {
 
         let pendingHost = PopoverView(state: state, maximumHeight: 937).makeController()
         pendingHost.view.layoutSubtreeIfNeeded()
-        #expect(pendingHost.preferredContentSize.width == 360)
+        #expect(pendingHost.preferredContentSize.width == 548)
         #expect(pendingHost.preferredContentSize.height > emptyHost.preferredContentSize.height + 40,
                 "peer decision card should render visibly inside PopoverView")
         #expect(pendingHost.preferredContentSize.height <= PopoverView.maxCompactHeight,
@@ -267,11 +267,11 @@ struct CoordinatorPopoverDecisionsTests {
         let (state, store, suite) = try makeIsolatedState(suiteSuffix: "resize-persist")
         defer { store.removePersistentDomain(forName: suite) }
 
-        // Bounds checks: width 340...640, height 260...840
-        #expect(PopoverView.clampedWidth(200) == 340)
-        #expect(PopoverView.clampedWidth(340) == 340)
+        // Bounds checks: width 480...700, height 260...840
+        #expect(PopoverView.clampedWidth(200) == 480)
         #expect(PopoverView.clampedWidth(480) == 480)
-        #expect(PopoverView.clampedWidth(999) == 640)
+        #expect(PopoverView.clampedWidth(560) == 560)
+        #expect(PopoverView.clampedWidth(999) == 700)
 
         #expect(PopoverView.clampedHeight(100) == 260)
         #expect(PopoverView.clampedHeight(260) == 260)
@@ -279,35 +279,35 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(PopoverView.clampedHeight(1200) == 840)
         #expect(PopoverView.clampedHeight(780, screenLimit: 700) == 700)
 
-        // Default before user resize: nil custom dimensions -> 360pt default width
+        // Default before user resize: nil custom dimensions -> 548pt default width
         #expect(state.popoverCustomWidth == nil)
         #expect(state.popoverCustomHeight == nil)
         let defaultView = PopoverView(state: state)
-        #expect(defaultView.activeWidth == 360)
+        #expect(defaultView.activeWidth == 548)
         #expect(defaultView.activeCustomHeight == nil)
 
         // Persist user-resized dimensions and verify fresh AppState reload restores them
-        state.setPopoverCustomSize(width: 460, height: 580)
-        #expect(state.popoverCustomWidth == 460)
+        state.setPopoverCustomSize(width: 620, height: 580)
+        #expect(state.popoverCustomWidth == 620)
         #expect(state.popoverCustomHeight == 580)
 
         let reloaded = AppState(store: store)
-        #expect(reloaded.popoverCustomWidth == 460)
+        #expect(reloaded.popoverCustomWidth == 620)
         #expect(reloaded.popoverCustomHeight == 580)
 
         let resizedView = PopoverView(state: reloaded, maximumHeight: 900, initialRoomChatExpanded: true)
-        #expect(resizedView.activeWidth == 460)
+        #expect(resizedView.activeWidth == 620)
         #expect(resizedView.activeCustomHeight == 580)
 
         // Caret stays anchored directly beneath the menu-bar icon after resizing wider & taller
         let visible = CGRect(x: 0, y: 60, width: 1512, height: 890)
         let statusIcon = CGRect(x: 1320, y: 950, width: 28, height: 32) // midX = 1334
         let placement = PopoverPlacement.compute(
-            bubbleSize: CGSize(width: 460, height: 580),
+            bubbleSize: CGSize(width: 620, height: 580),
             buttonFrame: statusIcon,
             visibleFrame: visible
         )
-        #expect(placement.bubbleFrame.width == 460)
+        #expect(placement.bubbleFrame.width == 620)
         #expect(placement.bubbleFrame.height == 580)
         #expect(placement.bubbleFrame.maxY == 950)
         #expect(abs((placement.bubbleFrame.minX + placement.arrowOffsetX) - statusIcon.midX) < 0.5)

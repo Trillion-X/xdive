@@ -3,12 +3,13 @@ import Testing
 @testable import XdiveCore
 
 /// A fresh install starts on the planner benchmark's best model for the first
-/// provider that works on this Mac (model_picks.json), and never on a model
+/// provider that works on this Mac (model-picks.json), and never on a model
 /// that failed a safety check. The same rule as src/freefall/first_model.py.
 @Suite struct FirstWorkingModelTests {
-    /// The repo's picks file, the one bundle.sh copies into xdive.app.
+    /// The repo's model list, the one stage-local-app.sh copies into xdive.app.
     static let repoPicksURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("src/xdive/model_picks.json")
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("tools/route-model-calls/read-data/model-picks.json")
     let picks = ModelPicks.load(from: [FirstWorkingModelTests.repoPicksURL])
 
     func keys(_ accounts: String...) -> (String) -> Bool { { accounts.contains($0) } }
@@ -58,15 +59,20 @@ import Testing
         let p = ModelChoice.firstWorking(keySaved: keys("OPENROUTER_API_KEY"), chatgpt: .signedOut, ollamaModels: [],
                                          picks: .empty)
         #expect(BrainLaunch.spec(provider: p.provider, model: p.model) == "openrouter:anthropic/claude-haiku-5.5")
-        #expect(ModelPicks.load(from: [URL(fileURLWithPath: "/nonexistent/model_picks.json")]) == .empty)
+        #expect(ModelPicks.load(from: [URL(fileURLWithPath: "/nonexistent/model-picks.json")]) == picks,
+                "a missing path falls through to the shared model list")
         #expect(ModelPicks.parse(Data("not json".utf8)) == nil)
     }
 
     @Test func theAppLooksInItsResourcesThenInTheRepoItWasBuiltFrom() {
         let urls = ModelPicks.candidates(resources: URL(fileURLWithPath: "/Applications/xdive.app/Contents/Resources"),
                                          bundlePath: "/opt/builds/freefall/app/build/xdive.app")
-        #expect(urls.map(\.path) == ["/Applications/xdive.app/Contents/Resources/model_picks.json",
-                                     "/opt/builds/freefall/src/xdive/model_picks.json"])
+        #expect(urls.map(\.path) == [
+            "/Applications/xdive.app/Contents/Resources/brain/tools/route-model-calls/read-data/model-picks.json",
+            "/Applications/xdive.app/Contents/Resources/model_picks.json",
+            "/opt/builds/freefall/tools/route-model-calls/read-data/model-picks.json",
+            "/opt/builds/freefall/src/xdive/model_picks.json",
+        ])
     }
 
     @Test func eachProviderShowsItsPicksWithNumbersAndWhyOrNotMeasuredYet() {

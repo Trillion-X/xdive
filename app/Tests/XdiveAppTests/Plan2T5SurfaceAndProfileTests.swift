@@ -279,7 +279,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
     // MARK: - 5. Popover Docked & Floating Render + Width/Height Invariant
 
     @MainActor
-    @Test func popoverDockedAndFloatingModesStayWithin360WidthAnd260IdleHeight() throws {
+    @Test func popoverDockedAndFloatingModesStayWithin548WidthAnd260IdleHeight() throws {
         _ = NSApplication.shared
         let (state, store, suite) = makeIsolatedAppState()
         defer { store.removePersistentDomain(forName: suite) }
@@ -300,7 +300,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
                 onOpenSurfaceViewer: { _ in }
             ).makeController()
             host.view.layoutSubtreeIfNeeded()
-            #expect(host.preferredContentSize.width == 360, "floating=\(floating) overflowed 360pt: \(host.preferredContentSize.width)")
+            #expect(host.preferredContentSize.width == 548, "floating=\(floating) is not 548pt wide: \(host.preferredContentSize.width)")
             #expect(host.preferredContentSize.height <= 260, "floating=\(floating) exceeded 260pt idle cap: \(host.preferredContentSize.height)")
         }
     }
