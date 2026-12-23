@@ -36,6 +36,19 @@ struct SoundCueEventID: RawRepresentable, Hashable, Identifiable, Codable, Senda
     static let voiceSent = SoundCueEventID("voice.sent")
     static let stickerPlaced = SoundCueEventID("sticker.placed")
     static let handoffBetweenAIs = SoundCueEventID("handoff.between_ais")
+    static let partyKnock = SoundCueEventID("party.knock")
+    static let dropArrived = SoundCueEventID("drop.arrived")
+
+    /// The name a chime rule gives this event.
+    var chimeKind: String {
+        switch self {
+        case .agentFinished: return "task_finished"
+        case .decisionNeedsYou: return "needs_approval"
+        case .partyKnock: return "party_knock"
+        case .dropArrived: return "locket_drop"
+        default: return rawValue
+        }
+    }
 
     /// Dynamic list of catalog-declared sound cue event IDs.
     static var allCases: [SoundCueEventID] {
@@ -318,6 +331,7 @@ enum SoundCueResolvedSource: Equatable, Sendable {
     case dropInFile(URL)
     case packFile(packID: String, url: URL)
     case proceduralFallback(packID: String)
+    case chime(ChimePresetDescriptor)
     case silent
 
     var displayLabel: String {
@@ -330,6 +344,8 @@ enum SoundCueResolvedSource: Equatable, Sendable {
             return SoundFeedbackEngine.humanPackLabel(for: packID)
         case .proceduralFallback(let packID):
             return SoundFeedbackEngine.humanPackLabel(for: packID)
+        case .chime(let preset):
+            return preset.label
         case .silent:
             return "Silent"
         }
@@ -1275,15 +1291,16 @@ final class SoundFeedbackEngine: ObservableObject {
                 if let data = try? Data(contentsOf: url), !data.isEmpty {
                     preloadedFileData[url] = data
                 }
-            case .proceduralFallback, .silent:
+            case .proceduralFallback, .chime, .silent:
                 break
             }
         }
     }
 
     /// Triggers a live sound cue respecting master enable, volume, active pack, per-event rule, and UI/DND context.
+    /// A `chime` rule replaces the pack's sound; one that is off or silent plays nothing.
     @discardableResult
-    func trigger(_ event: SoundCueEventID, contextOverride: SoundCueContext? = nil) -> Bool {
+    func trigger(_ event: SoundCueEventID, chime: ChimeRuleItem? = nil, contextOverride: SoundCueContext? = nil) -> Bool {
         let activeContext = contextOverride ?? context
         let rule = effectiveRule(for: event)
         guard Self.shouldPlay(
@@ -1296,7 +1313,7 @@ final class SoundFeedbackEngine: ObservableObject {
         ) else {
             return false
         }
-        let source = resolveSource(for: event)
+        let source = chime.map { $0.enabled ? Self.source(of: $0) : .silent } ?? resolveSource(for: event)
         guard source != .silent else { return false }
         return play(event: event, source: source, gain: Float(volume))
     }
@@ -1316,42 +1333,24 @@ final class SoundFeedbackEngine: ObservableObject {
         return play(event: event, source: source, gain: gain)
     }
 
-    /// Plays a `ChimeRuleItem` immediately: local file if `custom_file`, or synthesized PCM WAV from unified catalog.
+    /// Plays a chime from Settings, even while sounds are gated.
     @discardableResult
-    func preview(rule: ChimeRuleItem, presets: [ChimePresetDescriptor] = ChimeAudioCatalog.loadPresets()) -> Bool {
-        guard rule.sound_mode != "silent" else { return false }
-
-        if rule.sound_mode == "custom_file" || rule.sound_asset.hasPrefix("/") || rule.sound_asset.hasPrefix("file://") {
-            let cleanPath = rule.sound_asset.hasPrefix("file://")
-                ? (URL(string: rule.sound_asset)?.path ?? rule.sound_asset)
-                : rule.sound_asset
-            if FileManager.default.fileExists(atPath: cleanPath) {
-                return playFile(atPath: cleanPath)
-            }
-        }
-
-        let canonical = ChimeAudioCatalog.canonicalPresetID(for: rule.sound_asset)
-        let preset = presets.first(where: { $0.id == canonical }) ?? presets.first ?? ChimeAudioCatalog.fallbackPresets[0]
-        return playProceduralPreset(preset)
+    func preview(rule: ChimeRuleItem) -> Bool {
+        let source = Self.source(of: rule)
+        guard source != .silent else { return false }
+        return play(event: SoundCueEventID(rule.event_kind), source: source, gain: Float(max(0.25, volume)))
     }
 
-    @discardableResult
-    func playFile(atPath path: String) -> Bool {
-        playAudioURL(URL(fileURLWithPath: path), gain: Float(max(0.25, volume)))
-    }
-
-    @discardableResult
-    func playProceduralPreset(_ preset: ChimePresetDescriptor) -> Bool {
-        let wav = Self.synthesizeWAV(notes: preset.notes, sampleRate: 24_000, volume: 0.55)
-        if !wav.isEmpty && playWAVData(wav, gain: Float(max(0.25, volume))) {
-            return true
+    /// The sound a chime names: its file while that exists, else its preset.
+    static func source(of rule: ChimeRuleItem) -> SoundCueResolvedSource {
+        guard rule.sound_mode != "silent" else { return .silent }
+        let path = rule.sound_asset.hasPrefix("file://") ? (URL(string: rule.sound_asset)?.path ?? "") : rule.sound_asset
+        if path.hasPrefix("/"), FileManager.default.fileExists(atPath: path) {
+            return .customFile(URL(fileURLWithPath: path))
         }
-        if let fallback = NSSound(named: NSSound.Name("Glass")) {
-            fallback.volume = Float(max(0.2, volume * 0.65))
-            retainAndPlay(fallback)
-            return true
-        }
-        return false
+        let presets = ChimeAudioCatalog.loadPresets()
+        let id = ChimeAudioCatalog.canonicalPresetID(for: rule.sound_asset)
+        return (presets.first { $0.id == id } ?? presets.first).map { .chime($0) } ?? .silent
     }
 
     private func play(event: SoundCueEventID, source: SoundCueResolvedSource, gain: Float) -> Bool {
@@ -1364,6 +1363,8 @@ final class SoundFeedbackEngine: ObservableObject {
             return false
         case .customFile(let url), .dropInFile(let url), .packFile(_, let url):
             return playAudioURL(url, gain: gain)
+        case .chime(let preset):
+            return playWAVData(Self.synthesizeWAV(notes: preset.notes, sampleRate: 24_000, volume: 0.55), gain: gain)
         case .proceduralFallback(let fallbackPackID):
             let key = "\(fallbackPackID):\(event.rawValue)"
             let wav: Data

@@ -860,7 +860,7 @@ struct ChimesAndSchedulesSettingsSection: View {
 
     private func previewChime(_ rule: ChimeRuleItem) {
         guard rule.sound_mode != "silent" else { return }
-        _ = engine.preview(rule: rule, presets: presets)
+        _ = engine.preview(rule: rule)
         withAnimation(Theme.Motion.snappy) {
             previewingRuleID = rule.id
         }
@@ -1176,7 +1176,11 @@ struct ChimesAndSchedulesSettingsSection: View {
                                 schedLabelDraft = ""
                                 showingAddSchedule = false
                             }
-                            .disabled(schedLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(
+                                schedLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    || AvailabilityScheduleWindow.minutes(schedStartDraft) == nil
+                                    || AvailabilityScheduleWindow.minutes(schedEndDraft) == nil
+                            )
                         }
                     }
                     .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
@@ -1271,7 +1275,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                             .buttonStyle(.plain)
 
                             ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, accessibilityLabelText: "Preview \(preset.label)") {
-                                _ = engine.playProceduralPreset(preset)
+                                _ = engine.preview(rule: ChimeRuleItem(event_kind: "preview", sound_asset: preset.id))
                             }
                         }
                     }
@@ -1291,7 +1295,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                     updated.sound_mode = "custom_file"
                                     updated.sound_asset = file.path
                                     store.updateChime(updated)
-                                    _ = engine.playFile(atPath: file.path)
+                                    _ = engine.preview(rule: ChimeRuleItem(event_kind: "preview", sound_asset: file.path))
                                 } label: {
                                     HStack(spacing: 6) {
                                         Image(systemName: "waveform")
@@ -1323,7 +1327,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                 .buttonStyle(.plain)
 
                                 ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, accessibilityLabelText: "Preview \(file.name)") {
-                                    _ = engine.playFile(atPath: file.path)
+                                    _ = engine.preview(rule: ChimeRuleItem(event_kind: "preview", sound_asset: file.path))
                                 }
                             }
                         }

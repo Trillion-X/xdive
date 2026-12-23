@@ -2758,12 +2758,22 @@ impl SurfacesPartyStore {
         match op {
             "party_status" => self.op_party_status(req),
             "party_set_mode" => self.op_party_set_mode(req, client),
-            "party_knock" => self.op_party_knock(req, client),
+            "party_knock" => {
+                let reply = self.op_party_knock(req, client)?;
+                if reply["knock"]["status"] == "pending" {
+                    announce_to_owner(state, "party:knock", &reply["knock"]);
+                }
+                Ok(reply)
+            }
             "party_respond" => self.op_party_respond(req, client),
             "roster_list" => self.op_roster_list(req),
             "roster_upsert" => self.op_roster_upsert(req, client),
             "roster_presence" => self.op_roster_presence(req, client),
-            "drop_send" => self.op_drop_send(state, req, client),
+            "drop_send" => {
+                let reply = self.op_drop_send(state, req, client)?;
+                announce_to_owner(state, "drop:arrived", &reply["drop"]);
+                Ok(reply)
+            }
             "drop_list" => self.op_drop_list(req, client),
             "drop_ack" => self.op_drop_ack(req, client),
             _ => Err(DaemonError::BadRequest(format!(
@@ -2856,8 +2866,6 @@ impl SurfacesPartyStore {
             .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
         let configured = normalize_posture_token(&g.party_policies, raw_posture);
         let sched = req.get("schedule_availability").cloned();
-        let effective = resolve_effective_posture(&g.party_policies, &configured, sched.as_ref());
-        let policy = posture_policy_of(&g.party_policies, &effective);
         let ts = req
             .get("now")
             .and_then(|v| v.as_str())
@@ -2868,10 +2876,10 @@ impl SurfacesPartyStore {
             "actor_id": actor_id,
             "posture": configured,
             "schedule_availability": sched,
-            "effective_posture": effective,
             "updated_at": ts,
         });
         g.party.rooms.insert(actor_id.clone(), record);
+        let (_, effective, policy, _) = resolve_actor_posture_locked(&g, &actor_id, None);
         if let Some(Value::Object(roster_row)) = g.party.roster.get_mut(&actor_id) {
             roster_row.insert("posture".to_string(), Value::String(configured.clone()));
             roster_row.insert(
@@ -3982,13 +3990,72 @@ fn resolve_actor_posture_locked(
         .unwrap_or(default_posture)
         .to_string();
     let sched = explicit_sched.or_else(|| room.and_then(|r| r.get("schedule_availability")));
-    let effective = resolve_effective_posture(&g.party_policies, &configured, sched);
+    let mut effective = resolve_effective_posture(&g.party_policies, &configured, sched);
+    if actor_id == OWNER {
+        let now = Value::Array(owner_windows_now(&g.party_path.with_file_name("chimes-schedules.json"), local_now()));
+        effective = resolve_effective_posture(&g.party_policies, &effective, Some(&now));
+    }
     let policy = posture_policy_of(&g.party_policies, &effective);
     let updated_at = room
         .and_then(|r| r.get("updated_at"))
         .and_then(|v| v.as_str())
         .map(String::from);
     (configured, effective, policy, updated_at)
+}
+
+/// Tells the app that something came for the owner. The content stays in the inbox.
+fn announce_to_owner(state: &DaemonState, kind: &str, item: &Value) {
+    if item["to_actor_id"] == OWNER {
+        state.broadcast_ws(&json!({ "type": kind, "from_actor_id": item["from_actor_id"], "note": item["note"] }));
+    }
+}
+
+/// The person whose Mac this is.
+const OWNER: &str = "actor:local";
+
+/// Weekday (0 is Sunday) and minutes after midnight, on this Mac's clock.
+fn local_now() -> (usize, i64) {
+    #[repr(C)]
+    struct Tm {
+        sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32,
+        gmtoff: i64,
+        zone: *const std::ffi::c_char,
+    }
+    extern "C" {
+        fn localtime_r(clock: *const i64, result: *mut Tm) -> *mut Tm;
+    }
+    let clock = now_epoch_ms() / 1000;
+    let mut tm = std::mem::MaybeUninit::<Tm>::zeroed();
+    // SAFETY: `Tm` has the layout of the system's `struct tm`, and an all-zero one is valid.
+    let tm = unsafe {
+        localtime_r(&clock, tm.as_mut_ptr());
+        tm.assume_init()
+    };
+    (tm.wday as usize % 7, i64::from(tm.hour * 60 + tm.min))
+}
+
+/// Postures of the owner's schedules that are on now, from the file the app's Settings saves.
+/// A window that runs past midnight belongs to the day it started.
+fn owner_windows_now(file: &Path, (weekday, minute): (usize, i64)) -> Vec<Value> {
+    const DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+    let saved: Value = fs::read_to_string(file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let at = |w: &Value, key: &str| -> Option<i64> {
+        let (h, m) = w.get(key)?.as_str()?.split_once(':')?;
+        Some(h.trim().parse::<i64>().ok()? * 60 + m.trim().parse::<i64>().ok()?)
+    };
+    let is_on = |w: &Value| {
+        let on = |day: &str| w["days"].as_array().is_some_and(|d| d.iter().any(|v| v.as_str() == Some(day)));
+        let (Some(start), Some(end)) = (at(w, "start_hhmm"), at(w, "end_hhmm")) else { return false };
+        let (today, yesterday) = (on(DAYS[weekday]), on(DAYS[(weekday + 6) % 7]));
+        w["enabled"] == true
+            && if start < end {
+                today && (start..end).contains(&minute)
+            } else {
+                (today && minute >= start) || (yesterday && minute < end)
+            }
+    };
+    let windows = saved["schedules"].as_array().map(Vec::as_slice).unwrap_or_default();
+    windows.iter().filter(|w| is_on(w)).map(|w| w["posture"].clone()).collect()
 }
 
 fn normalize_posture_token(policies: &Value, raw: &str) -> String {
@@ -4310,25 +4377,12 @@ fn default_surface_policies() -> Value {
     })
 }
 
+/// The rules the app shows, so both use the same ones.
 fn default_party_policies() -> Value {
-    json!({
-        "default_posture": "knock",
-        "posture_priority": { "lock": 400, "dnd": 300, "knock": 200, "open": 100 },
-        "schedule_aliases": {
-            "locked": "lock", "private": "lock", "busy": "dnd", "focus": "dnd", "meeting": "dnd", "available": "open", "free": "open"
-        },
-        "postures": {
-            "open": { "priority": 100, "auto_join_with_grant": true, "allow_knock": true, "allow_screen_drop": true, "allow_screen_drop_in_live_session": true, "offer_inbox": true },
-            "knock": { "priority": 200, "auto_join_with_grant": false, "allow_knock": true, "allow_screen_drop": false, "allow_screen_drop_in_live_session": true, "divert_drop_to_channel": "inbox", "offer_inbox": true },
-            "dnd": { "priority": 300, "auto_join_with_grant": false, "allow_knock": false, "allow_screen_drop": false, "allow_screen_drop_in_live_session": false, "divert_drop_to_channel": "inbox", "offer_inbox": true, "refusal_message": "Recipient is in Do Not Disturb; please leave an inbox drop instead." },
-            "lock": { "priority": 400, "auto_join_with_grant": false, "allow_knock": false, "allow_screen_drop": false, "allow_screen_drop_in_live_session": false, "divert_drop_to_channel": "inbox", "offer_inbox": true, "refusal_message": "Room is locked right now; you can leave an inbox drop instead." }
-        },
-        "grant_scopes": {
-            "view": ["view", "inbox"],
-            "view_draw": ["view", "draw", "cursor", "drop", "inbox"],
-            "control": ["view", "draw", "cursor", "control", "drop", "inbox"]
-        }
-    })
+    serde_json::from_str(include_str!(
+        "../../../app/Sources/XdiveClient/Resources/Tokens/party-policies.json"
+    ))
+    .expect("party-policies.json is valid")
 }
 
 fn default_drop_channels() -> Value {
@@ -4721,6 +4775,55 @@ mod tests {
         assert_eq!(list2["active"], true);
         assert_eq!(list2["room_id"], "room-beta");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_quiet_schedule_applies_to_the_owners_room_only() {
+        let dir = temp_test_dir("quiet");
+        let state = DaemonState::new(DaemonConfig { enable_native_engines: false, ..Default::default() });
+        let store = SurfacesPartyStore::new(&dir, &[]);
+        let ask = |op: &str, req: Value| {
+            store.dispatch_party_or_drop_op(&state, op, req.as_object().unwrap(), None).unwrap()
+        };
+        ask("party_set_mode", json!({ "actor_id": OWNER, "mode": "open" }));
+        let status = json!({ "actor_id": OWNER });
+        assert_eq!(ask("party_status", status.clone())["effective_posture"], "open");
+
+        let all = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+        let save = |enabled: bool| {
+            let window = json!({ "days": all, "start_hhmm": "00:00", "end_hhmm": "00:00", "posture": "out_of_office", "enabled": enabled });
+            fs::write(dir.join("chimes-schedules.json"), json!({ "schedules": [window] }).to_string()).unwrap();
+        };
+        save(true);
+        let now = ask("party_status", status.clone());
+        assert_eq!(now["configured_posture"], "open");
+        assert_eq!(now["effective_posture"], "dnd");
+        assert_eq!(ask("party_set_mode", json!({ "actor_id": OWNER, "mode": "open" }))["effective_posture"], "dnd");
+        let knock = json!({ "from_actor_id": "actor:guest", "to_actor_id": OWNER });
+        assert_eq!(ask("party_knock", knock.clone())["knock"]["status"], "refused");
+        assert_eq!(ask("party_status", json!({ "actor_id": "actor:guest" }))["effective_posture"], "knock");
+        save(false);
+        assert_eq!(ask("party_status", status)["effective_posture"], "open", "it ends with the window");
+        assert_eq!(ask("party_knock", knock)["knock"]["status"], "pending");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_window_past_midnight_belongs_to_the_day_it_started() {
+        let dir = temp_test_dir("window");
+        let file = dir.join("chimes-schedules.json");
+        let friday = json!({ "days": ["fri"], "start_hhmm": "22:00", "end_hhmm": "08:00", "posture": "dnd", "enabled": true });
+        fs::write(&file, json!({ "schedules": [friday] }).to_string()).unwrap();
+        let on = |weekday, hour: i64| !owner_windows_now(&file, (weekday, hour * 60)).is_empty();
+        assert!(on(5, 23) && on(6, 7));
+        assert!(!on(6, 8) && !on(6, 23) && !on(5, 7));
+        assert!(owner_windows_now(&dir.join("missing.json"), (5, 1400)).is_empty());
+        let (weekday, minute) = local_now();
+        let clock = Command::new("/bin/date").arg("+%w %H %M").output().unwrap();
+        let clock: Vec<i64> = String::from_utf8_lossy(&clock.stdout).split_whitespace().map(|n| n.parse().unwrap()).collect();
+        assert_eq!(weekday as i64, clock[0]);
+        assert!((clock[1] * 60 + clock[2] - minute).abs() <= 1 || minute == 1439, "{minute} is not {clock:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

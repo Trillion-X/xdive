@@ -44,28 +44,6 @@ struct PartyModeDescriptor: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-struct PartyPresenceDocument: Codable, Equatable, Sendable {
-    var mode: String
-    var effective_mode: String?
-    var dnd_active: Bool
-    var room_label: String?
-    var updated_at: String?
-
-    init(
-        mode: String = "knock",
-        effective_mode: String? = nil,
-        dnd_active: Bool = false,
-        room_label: String? = nil,
-        updated_at: String? = nil
-    ) {
-        self.mode = mode
-        self.effective_mode = effective_mode
-        self.dnd_active = dnd_active
-        self.room_label = room_label
-        self.updated_at = updated_at
-    }
-}
-
 /// Open `Trigger -> Operation` binding stored as pure JSON (infinite modalities & operations).
 struct ProfileTriggerBinding: Codable, Equatable, Identifiable, Sendable {
     var id: String
@@ -217,6 +195,34 @@ struct AvailabilityScheduleWindow: Codable, Equatable, Identifiable, Sendable {
     ]
 }
 
+extension AvailabilityScheduleWindow {
+    /// Minutes after midnight for "22:00", or nil.
+    static func minutes(_ hhmm: String) -> Int? {
+        let parts = hhmm.split(separator: ":").map { Int($0) }
+        guard parts.count == 2, let hour = parts[0], let minute = parts[1],
+              (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
+        return hour * 60 + minute
+    }
+
+    var asksForQuiet: Bool {
+        !["open", "available", "free", "knock", "ask", "request"].contains(posture.lowercased())
+    }
+
+    /// A window that runs past midnight belongs to the day it started.
+    func isActive(at date: Date, calendar: Calendar) -> Bool {
+        let now = calendar.dateComponents([.weekday, .hour, .minute], from: date)
+        guard enabled, let start = Self.minutes(start_hhmm), let end = Self.minutes(end_hhmm),
+              let weekday = now.weekday, let hour = now.hour, let minute = now.minute else { return false }
+        let names = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+        let minutes = hour * 60 + minute
+        let today = days.contains(names[weekday - 1])
+        let yesterday = days.contains(names[(weekday + 5) % 7])
+        return start < end
+            ? today && minutes >= start && minutes < end
+            : (today && minutes >= start) || (yesterday && minutes < end)
+    }
+}
+
 struct ChimesAndSchedulesDocument: Codable, Equatable, Sendable {
     var chimes: [ChimeRuleItem]
     var schedules: [AvailabilityScheduleWindow]
@@ -346,31 +352,17 @@ final class PartyPresenceController: ObservableObject {
     @Published var availableModes: [PartyModeDescriptor]
     @Published var mode: String
     @Published var effectiveMode: String
-    @Published var dndActive: Bool = false
-    @Published var roomLabel: String?
     @Published var statusNote: String?
 
-    let fileURL: URL
+    /// The owner's own room in the service.
+    static let owner = "actor:local"
     private let transport: ControlTransport
 
-    nonisolated static var defaultFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".xdive/party-state.json")
-    }
-
-    init(
-        fileURL: URL = PartyPresenceController.defaultFileURL,
-        transport: @escaping ControlTransport
-    ) {
-        self.fileURL = fileURL
+    init(transport: @escaping ControlTransport) {
         self.transport = transport
-        let modes = Self.loadModeDescriptors()
-        self.availableModes = modes
-        let saved = Self.loadDocument(from: fileURL) ?? PartyPresenceDocument()
-        self.mode = saved.mode
-        self.effectiveMode = saved.effective_mode ?? saved.mode
-        self.dndActive = saved.dnd_active
-        self.roomLabel = saved.room_label
+        self.availableModes = Self.loadModeDescriptors()
+        self.mode = "knock"
+        self.effectiveMode = "knock"
     }
 
     var currentDescriptor: PartyModeDescriptor {
@@ -379,89 +371,28 @@ final class PartyPresenceController: ObservableObject {
     }
 
     func refresh() async {
-        do {
-            let reply = try await transport(["op": "party_status"])
-            applyReply(reply)
-            statusNote = nil
-        } catch {
-            // Graceful fallback when backend has not restarted with party_status yet.
-            if let saved = Self.loadDocument(from: fileURL) {
-                mode = saved.mode
-                effectiveMode = saved.effective_mode ?? saved.mode
-                dndActive = saved.dnd_active
-                roomLabel = saved.room_label
-            }
-        }
+        if let reply = try? await transport(["op": "party_status", "actor_id": Self.owner]) { apply(reply) }
     }
 
     func setMode(_ nextMode: String) async {
         let cleaned = nextMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleaned.isEmpty else { return }
+        let before = (mode, effectiveMode)
         mode = cleaned
-        if !dndActive { effectiveMode = cleaned }
-        persistLocal()
-        do {
-            let reply = try await transport(["op": "party_set_mode", "mode": cleaned])
-            applyReply(reply)
+        effectiveMode = cleaned
+        let reply = try? await transport(["op": "party_set_mode", "actor_id": Self.owner, "mode": cleaned])
+        if let reply, reply["ok"] as? Bool != false {
+            apply(reply)
             statusNote = nil
-        } catch {
-            // Graceful local persistence fallback if backend returns unknown op before restart.
-            statusNote = "Saved locally"
-        }
-    }
-
-    private func applyReply(_ reply: [String: Any]) {
-        if let m = (reply["mode"] as? String) ?? (reply["presence_mode"] as? String), !m.isEmpty {
-            mode = m.lowercased()
-        }
-        if let eff = reply["effective_mode"] as? String, !eff.isEmpty {
-            effectiveMode = eff.lowercased()
         } else {
-            effectiveMode = mode
-        }
-        if let dnd = reply["dnd_active"] as? Bool {
-            dndActive = dnd
-        }
-        if let label = reply["room_label"] as? String, !label.isEmpty {
-            roomLabel = label
-        }
-        if let rawModes = reply["modes"] as? [[String: Any]], !rawModes.isEmpty {
-            let parsed: [PartyModeDescriptor] = rawModes.compactMap { row in
-                guard let id = row["id"] as? String, !id.isEmpty else { return nil }
-                return PartyModeDescriptor(
-                    id: id,
-                    label: (row["label"] as? String) ?? id.capitalized,
-                    symbol: (row["symbol"] as? String) ?? "circle.fill",
-                    summary: (row["summary"] as? String) ?? (row["description"] as? String) ?? ""
-                )
-            }
-            if !parsed.isEmpty {
-                availableModes = parsed
-            }
-        }
-        persistLocal()
-    }
-
-    private func persistLocal() {
-        let doc = PartyPresenceDocument(
-            mode: mode,
-            effective_mode: effectiveMode,
-            dnd_active: dndActive,
-            room_label: roomLabel,
-            updated_at: ISO8601DateFormatter().string(from: Date())
-        )
-        let dir = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(doc) {
-            try? data.write(to: fileURL, options: .atomic)
+            (mode, effectiveMode) = before
+            statusNote = "Not changed. xdive's service didn't answer."
         }
     }
 
-    private static func loadDocument(from url: URL) -> PartyPresenceDocument? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(PartyPresenceDocument.self, from: data)
+    private func apply(_ reply: [String: Any]) {
+        if let posture = reply["configured_posture"] as? String, !posture.isEmpty { mode = posture }
+        effectiveMode = (reply["effective_posture"] as? String) ?? mode
     }
 
     private static func loadModeDescriptors() -> [PartyModeDescriptor] {
@@ -490,42 +421,19 @@ final class PartyPresenceController: ObservableObject {
 
 @MainActor
 final class ProfileTriggersStore: ObservableObject {
-    typealias ControlTransport = @Sendable ([String: Any]) async throws -> [String: Any]
-
     @Published var bindings: [ProfileTriggerBinding]
     @Published var statusNote: String?
 
     let fileURL: URL
-    private let transport: ControlTransport
 
     nonisolated static var defaultFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".xdive/profile-triggers.json")
     }
 
-    init(
-        fileURL: URL = ProfileTriggersStore.defaultFileURL,
-        transport: @escaping ControlTransport
-    ) {
+    init(fileURL: URL = ProfileTriggersStore.defaultFileURL) {
         self.fileURL = fileURL
-        self.transport = transport
         self.bindings = Self.load(from: fileURL) ?? ProfileTriggerBinding.starterBindings
-    }
-
-    func refresh() async {
-        do {
-            let reply = try await transport(["op": "profile_get"])
-            if let profile = reply["profile"] as? [String: Any],
-               let raw = profile["trigger_bindings"] ?? profile["triggers"],
-               let data = try? JSONSerialization.data(withJSONObject: raw),
-               let decoded = try? JSONDecoder().decode([ProfileTriggerBinding].self, from: data),
-               !decoded.isEmpty {
-                bindings = decoded
-                saveLocal()
-            }
-        } catch {
-            // Keep local JSON data intact if brain offline or op unsupported.
-        }
     }
 
     func add(label: String, modality: String, matchKey: String, operation: String) {
@@ -544,40 +452,28 @@ final class ProfileTriggersStore: ObservableObject {
             custom: true
         )
         bindings.append(item)
-        saveAndSync()
+        save()
     }
 
     func update(_ item: ProfileTriggerBinding) {
         guard let idx = bindings.firstIndex(where: { $0.id == item.id }) else { return }
         bindings[idx] = item
-        saveAndSync()
+        save()
     }
 
     func setEnabled(_ id: String, enabled: Bool) {
         guard let idx = bindings.firstIndex(where: { $0.id == id }) else { return }
         bindings[idx].enabled = enabled
-        saveAndSync()
+        save()
     }
 
     func remove(id: String) {
         bindings.removeAll { $0.id == id }
-        saveAndSync()
+        save()
     }
 
-    private func saveAndSync() {
-        saveLocal()
-        let snapshot = bindings
-        Task {
-            guard let data = try? JSONEncoder().encode(snapshot),
-                  let raw = try? JSONSerialization.jsonObject(with: data) else { return }
-            _ = try? await transport([
-                "op": "profile_set_triggers",
-                "trigger_bindings": raw,
-            ])
-        }
-    }
-
-    private func saveLocal() {
+    /// The service reads this same file.
+    private func save() {
         let dir = fileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
@@ -589,7 +485,11 @@ final class ProfileTriggersStore: ObservableObject {
 
     private static func load(from url: URL) -> [ProfileTriggerBinding]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode([ProfileTriggerBinding].self, from: data)
+        let decoder = JSONDecoder()
+        if let bindings = try? decoder.decode([ProfileTriggerBinding].self, from: data) { return bindings }
+        // Until Dec 2026 the service wrapped the same list in its own request.
+        struct Wrapped: Decodable { var trigger_bindings: [ProfileTriggerBinding] }
+        return (try? decoder.decode(Wrapped.self, from: data))?.trigger_bindings
     }
 }
 
@@ -597,25 +497,18 @@ final class ProfileTriggersStore: ObservableObject {
 
 @MainActor
 final class ChimesAndSchedulesStore: ObservableObject {
-    typealias ControlTransport = @Sendable ([String: Any]) async throws -> [String: Any]
-
     @Published var chimes: [ChimeRuleItem]
     @Published var schedules: [AvailabilityScheduleWindow]
 
     let fileURL: URL
-    private let transport: ControlTransport
 
     nonisolated static var defaultFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".xdive/chimes-schedules.json")
     }
 
-    init(
-        fileURL: URL = ChimesAndSchedulesStore.defaultFileURL,
-        transport: @escaping ControlTransport
-    ) {
+    init(fileURL: URL = ChimesAndSchedulesStore.defaultFileURL) {
         self.fileURL = fileURL
-        self.transport = transport
         let loaded = Self.load(from: fileURL) ?? .starter
         self.chimes = loaded.chimes
         self.schedules = loaded.schedules
@@ -635,18 +528,18 @@ final class ChimesAndSchedulesStore: ObservableObject {
             enabled: true
         )
         chimes.append(item)
-        saveAndSync()
+        save()
     }
 
     func updateChime(_ item: ChimeRuleItem) {
         guard let idx = chimes.firstIndex(where: { $0.id == item.id }) else { return }
         chimes[idx] = item
-        saveAndSync()
+        save()
     }
 
     func removeChime(id: String) {
         chimes.removeAll { $0.id == id }
-        saveAndSync()
+        save()
     }
 
     func addSchedule(label: String, days: [String], startHHMM: String, endHHMM: String, posture: String) {
@@ -665,21 +558,22 @@ final class ChimesAndSchedulesStore: ObservableObject {
             enabled: true
         )
         schedules.append(window)
-        saveAndSync()
+        save()
     }
 
     func updateSchedule(_ item: AvailabilityScheduleWindow) {
         guard let idx = schedules.firstIndex(where: { $0.id == item.id }) else { return }
         schedules[idx] = item
-        saveAndSync()
+        save()
     }
 
     func removeSchedule(id: String) {
         schedules.removeAll { $0.id == id }
-        saveAndSync()
+        save()
     }
 
-    private func saveAndSync() {
+    /// The service reads the schedules from this same file.
+    private func save() {
         let doc = ChimesAndSchedulesDocument(chimes: chimes, schedules: schedules)
         let dir = fileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -688,16 +582,19 @@ final class ChimesAndSchedulesStore: ObservableObject {
         if let data = try? enc.encode(doc) {
             try? data.write(to: fileURL, options: .atomic)
         }
-        Task {
-            if let chimeData = try? JSONEncoder().encode(doc.chimes),
-               let rawChimes = try? JSONSerialization.jsonObject(with: chimeData) {
-                _ = try? await transport(["op": "profile_set_chimes", "chimes": rawChimes])
-            }
-            if let schedData = try? JSONEncoder().encode(doc.schedules),
-               let rawScheds = try? JSONSerialization.jsonObject(with: schedData) {
-                _ = try? await transport(["op": "profile_set_schedules", "schedules": rawScheds])
-            }
-        }
+    }
+
+    /// True inside a schedule that asks for quiet. The service applies the same windows to the owner's room.
+    func isQuiet(at date: Date = Date(), calendar: Calendar = .current) -> Bool {
+        schedules.contains { $0.asksForQuiet && $0.isActive(at: date, calendar: calendar) }
+    }
+
+    /// The chime chosen for an event: one for this actor first, then one for everyone. The newest wins.
+    func chime(for event: SoundCueEventID, actor: [String] = []) -> ChimeRuleItem? {
+        let forEvent = chimes.filter { [event.rawValue, event.chimeKind].contains($0.event_kind.lowercased()) }
+        let names = Set(actor.map { $0.lowercased() })
+        return forEvent.last { names.contains($0.actor_scope.lowercased()) }
+            ?? forEvent.last { ["*", "all"].contains($0.actor_scope.lowercased()) }
     }
 
     private static func load(from url: URL) -> ChimesAndSchedulesDocument? {

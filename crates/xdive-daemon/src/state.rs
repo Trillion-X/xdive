@@ -5216,17 +5216,6 @@ impl DaemonState {
         json!({ "ok": true, "preferences": Value::Object(doc) })
     }
 
-    pub fn save_profile_field(&self, field: &str, req: &Map<String, Value>) -> Value {
-        let dir = self.data_dir_resolved();
-        let path = dir.join(format!("profile-{field}.json"));
-        let _ = fs::create_dir_all(&dir);
-        let payload = Value::Object(req.clone());
-        if let Ok(text) = serde_json::to_string_pretty(&payload) {
-            let _ = fs::write(&path, text);
-        }
-        json!({ "ok": true, "field": field, "saved": true })
-    }
-
     pub fn space_layer_control_op(&self, op: &str, req: &Map<String, Value>) -> Value {
         let dir = self.data_dir_resolved();
         let _ = fs::create_dir_all(&dir);

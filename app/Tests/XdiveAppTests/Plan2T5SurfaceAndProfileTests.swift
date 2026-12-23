@@ -186,41 +186,95 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
 
     // MARK: - 3. Party Presence (`Open / Knock / Lock`) Socket + Graceful Fallback
 
+    /// The replies are what the service sends for the owner's room.
     @MainActor
-    @Test func partyPresenceWiresSocketOpsAndDegradesGracefullyWhenBackendReturnsUnknownOp() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-party-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-        let fileURL = tempDir.appendingPathComponent("party-state.json")
-
+    @Test func theRoomSwitchFollowsTheServiceAndGoesBackWhenItDoesNotAnswer() async throws {
         let recorder = OpRecorder()
-        let controller = PartyPresenceController(fileURL: fileURL) { payload in
+        let controller = PartyPresenceController { payload in
             recorder.record(payload)
-            let op = payload["op"] as? String ?? ""
-            if op == "party_status" {
-                return ["ok": true, "mode": "open", "effective_mode": "open", "dnd_active": false]
+            if payload["op"] as? String == "party_status" {
+                return ["ok": true, "configured_posture": "open", "effective_posture": "dnd"]
             }
-            if op == "party_set_mode" {
-                let m = payload["mode"] as? String ?? "knock"
-                return ["ok": true, "mode": m, "effective_mode": m, "dnd_active": false]
-            }
-            return ["ok": true]
+            let mode = payload["mode"] as? String ?? ""
+            return ["ok": true, "configured_posture": mode, "effective_posture": mode]
         }
-
         await controller.refresh()
         #expect(controller.mode == "open")
+        #expect(controller.effectiveMode == "dnd", "a quiet schedule is on")
         await controller.setMode("lock")
         #expect(controller.mode == "lock")
-        #expect(recorder.ops.contains { ($0["op"] as? String) == "party_set_mode" && ($0["mode"] as? String) == "lock" })
+        #expect(recorder.ops.allSatisfy { $0["actor_id"] as? String == "actor:local" })
 
-        // Unknown-op fallback keeps local JSON persistence cleanly without crashing
-        let fallbackController = PartyPresenceController(fileURL: fileURL) { _ in
-            throw BrainControlSocketError.serverError("unknown op")
+        let offline = PartyPresenceController { _ in throw BrainControlSocketError.serverError("offline") }
+        await offline.setMode("lock")
+        #expect(offline.mode == "knock")
+        #expect(offline.statusNote != nil)
+    }
+
+    @MainActor
+    @Test func gesturesSurviveARestartEvenInTheShapeTheServiceOnceWrote() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("triggers-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = ProfileTriggersStore(fileURL: file)
+        store.add(label: "Snap", modality: "sound", matchKey: "snap", operation: "dock")
+        #expect(ProfileTriggersStore(fileURL: file).bindings.last?.match_key == "snap")
+
+        let list = try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+        try JSONSerialization.data(withJSONObject: ["op": "profile_set_triggers", "trigger_bindings": list]).write(to: file)
+        #expect(ProfileTriggersStore(fileURL: file).bindings.last?.match_key == "snap")
+    }
+
+    @MainActor
+    @Test func aScheduleIsQuietOnlyInsideItsWindow() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("quiet-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = ChimesAndSchedulesStore(fileURL: file)
+        store.addSchedule(label: "Friday night", days: ["fri"], startHHMM: "22:00", endHHMM: "08:00", posture: "dnd")
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try #require(TimeZone(identifier: "UTC"))
+        func at(_ day: Int, _ hour: Int) throws -> Date {
+            try #require(utc.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour)))
         }
-        #expect(fallbackController.mode == "lock")
-        await fallbackController.setMode("knock")
-        #expect(fallbackController.mode == "knock")
-        #expect(fallbackController.statusNote == "Saved locally")
+        #expect(store.isQuiet(at: try at(25, 23), calendar: utc))  // Friday
+        #expect(store.isQuiet(at: try at(26, 7), calendar: utc), "it runs into Saturday morning")
+        #expect(!store.isQuiet(at: try at(26, 8), calendar: utc))
+        #expect(!store.isQuiet(at: try at(26, 23), calendar: utc))
+        #expect(!store.isQuiet(at: try at(25, 7), calendar: utc), "Thursday night is not in it")
+        store.addSchedule(label: "Open house", days: ["sat"], startHHMM: "09:00", endHHMM: "17:00", posture: "open")
+        #expect(!store.isQuiet(at: try at(26, 12), calendar: utc), "an open window is not quiet")
+    }
+
+    @MainActor
+    @Test func aChimeYouPickIsTheSoundThatPlays() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("chimes-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = ChimesAndSchedulesStore(fileURL: file)
+        var done = try #require(store.chimes.first { $0.event_kind == "task_finished" })
+        done.sound_asset = "chime:water-drop"
+        store.updateChime(done)
+        store.addChime(eventKind: "task_finished", actorScope: "Builder", soundMode: "silent", soundAsset: "")
+
+        let suite = "chime-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let engine = SoundFeedbackEngine(defaults: defaults)
+        engine.globalPlayRule = "always"
+        var played: [SoundCueResolvedSource] = []
+        engine.playbackHook = { _, source, _ in played.append(source); return true }
+
+        #expect(engine.trigger(.agentFinished, chime: store.chime(for: .agentFinished, actor: ["Tester"])))
+        guard case .chime(let preset)? = played.last else { Issue.record("played \(played)"); return }
+        #expect(preset.id == "chime:water-drop")
+        #expect(!engine.trigger(.agentFinished, chime: store.chime(for: .agentFinished, actor: ["builder"])), "silent for Builder")
+        done.enabled = false
+        store.updateChime(done)
+        #expect(!engine.trigger(.agentFinished, chime: store.chime(for: .agentFinished)), "switched off")
+        #expect(store.chime(for: .coordinatorReply) == nil, "no rule leaves the sound pack's sound")
+        var quiet = SoundCueContext()
+        quiet.dndActive = true
+        let knock = store.chime(for: .partyKnock)
+        #expect(engine.trigger(.partyKnock, chime: knock))
+        #expect(!engine.trigger(.partyKnock, chime: knock, contextOverride: quiet), "quiet time")
     }
 
     // MARK: - 4. Open-DATA Profile Triggers, Chimes & Schedules, and 3-State Gate & Spend
@@ -232,13 +286,13 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let triggers = ProfileTriggersStore(fileURL: tempDir.appendingPathComponent("triggers.json")) { _ in ["ok": true] }
+        let triggers = ProfileTriggersStore(fileURL: tempDir.appendingPathComponent("triggers.json"))
         let initialTriggerCount = triggers.bindings.count
         triggers.add(label: "Snap to focus", modality: "custom_biometric_snap", matchKey: "double_snap", operation: "focus_active_tile")
         #expect(triggers.bindings.count == initialTriggerCount + 1)
         #expect(triggers.bindings.last?.modality == "custom_biometric_snap")
 
-        let chimes = ChimesAndSchedulesStore(fileURL: tempDir.appendingPathComponent("chimes.json")) { _ in ["ok": true] }
+        let chimes = ChimesAndSchedulesStore(fileURL: tempDir.appendingPathComponent("chimes.json"))
         chimes.addChime(eventKind: "deploy_green", actorScope: "Frontend Engineer", soundMode: "custom_file", soundAsset: "/tmp/victory.wav")
         chimes.addSchedule(label: "Cafe deep work", days: ["sat", "sun"], startHHMM: "13:00", endHHMM: "17:00", posture: "cafe_silent")
         #expect(chimes.chimes.contains { $0.event_kind == "deploy_green" && $0.sound_asset == "/tmp/victory.wav" })

@@ -933,14 +933,8 @@ final class AppState: ObservableObject {
         guard let self else { return [:] }
         return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
     }
-    @MainActor lazy var profileTriggers: ProfileTriggersStore = ProfileTriggersStore { [weak self] payload in
-        guard let self else { return [:] }
-        return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
-    }
-    @MainActor lazy var chimesAndSchedules: ChimesAndSchedulesStore = ChimesAndSchedulesStore { [weak self] payload in
-        guard let self else { return [:] }
-        return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
-    }
+    @MainActor lazy var profileTriggers = ProfileTriggersStore()
+    @MainActor lazy var chimesAndSchedules = ChimesAndSchedulesStore()
     @MainActor lazy var permissionsAndSpend: PermissionsAndSpendStore = PermissionsAndSpendStore { [weak self] payload in
         guard let self else { return [:] }
         return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
@@ -2194,6 +2188,8 @@ final class AppState: ObservableObject {
             Task { @MainActor [weak self] in
                 await self?.refreshPendingDecisions()
                 await self?.refreshActors()
+                await self?.partyPresence.refresh()
+                _ = await self?.refreshDropsInbox()
             }
             self.startDaemonActivityWebSocketIfNeeded()
         }
@@ -2486,13 +2482,18 @@ final class AppState: ObservableObject {
             hook(event)
             return
         }
-        let ctx = SoundCueContext(
+        var ctx = SoundCueContext(
             popoverIsOpen: popoverIsOpen,
             coordinatorChatExpanded: coordinatorChatExpanded,
             deskWindowVisible: false,
             appIsActive: NSApp?.isActive ?? false
         )
+        let names = [actorID, actors.first { $0.id == actorID }?.name].compactMap { $0 }
         Task { @MainActor in
+            ctx.dndActive = chimesAndSchedules.isQuiet()
+            let chime = chimesAndSchedules.chime(for: event, actor: names)
+            // Sound packs have nothing for these two; only a chime does.
+            if chime == nil, [.partyKnock, .dropArrived].contains(event) { return }
             SoundCuePlayer.shared.context = ctx
             if let actorID, !actorID.isEmpty {
                 let actorAudio = ActorAudioPreferencesStore.shared.levels(for: actorID)
@@ -2501,12 +2502,12 @@ final class AppState: ObservableObject {
                 let scaled = max(0.0, min(1.0, priorVol * actorAudio.sfxVolume))
                 if abs(scaled - priorVol) > 0.005 {
                     SoundCuePlayer.shared.volume = scaled
-                    _ = SoundCuePlayer.shared.trigger(event, contextOverride: ctx)
+                    _ = SoundCuePlayer.shared.trigger(event, chime: chime, contextOverride: ctx)
                     SoundCuePlayer.shared.volume = priorVol
                     return
                 }
             }
-            _ = SoundCuePlayer.shared.trigger(event, contextOverride: ctx)
+            _ = SoundCuePlayer.shared.trigger(event, chime: chime, contextOverride: ctx)
         }
     }
 
@@ -2651,6 +2652,18 @@ final class AppState: ObservableObject {
             let hm = matchedActor.map { ActiveActors.harnessAndModel(for: $0) }
             let sessionTitle = matchedActor.flatMap { ActiveActors.cleanedSessionTitle(for: $0) }
             onPeerMessageToast?(speakerId, displayName, provider, hm?.harness, hm?.model, sessionTitle, text)
+
+        case "party:knock":
+            let from = (payload["from_actor_id"] as? String) ?? ""
+            let actor = actors.first { $0.id == from }
+            let note = (payload["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            triggerSoundCue(.partyKnock, forActorID: from)
+            let text = note.isEmpty ? "Wants to join your room" : "Wants to join your room: \(note)"
+            onPeerMessageToast?(from, actor?.name ?? from, actor?.provider, nil, nil, nil, text)
+
+        case "drop:arrived":
+            triggerSoundCue(.dropArrived, forActorID: payload["from_actor_id"] as? String)
+            Task { @MainActor in await refreshDropsInbox() }
 
         case "desk:event":
             let ev = (payload["event"] as? [String: Any]) ?? payload

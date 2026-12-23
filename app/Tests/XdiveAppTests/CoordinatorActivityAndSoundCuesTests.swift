@@ -418,14 +418,18 @@ struct CoordinatorActivityAndSoundCuesTests {
         let bot = ActorSeen(id: "agent:test-failed-mute", name: "Bo", voice: nil, working_on: nil, speaking: false)
         state.toggleMute(for: bot)
         #expect(state.mutedActorIDs.contains(bot.id))
-        try await Task.sleep(for: .milliseconds(100))  // a test's state cannot reach the daemon
+        // A test's state cannot reach the daemon. The answer can take a while on a busy Mac.
+        for _ in 0..<500 where state.openInToast == nil { try await Task.sleep(for: .milliseconds(20)) }
         #expect(!state.mutedActorIDs.contains(bot.id))
         #expect(state.openInToast == "Couldn't mute Bo. Try again.")
 
-        state.controlSocketSend = { _, _, _ in ["ok": true] }
+        final class Sent: @unchecked Sendable { var count = 0 }
+        let asked = Sent()
+        state.controlSocketSend = { _, _, _ in asked.count += 1; return ["ok": true] }
         state.showOpenInToast(nil)
         state.toggleMute(for: bot)
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<500 where asked.count == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await Task.sleep(for: .milliseconds(50))
         #expect(state.mutedActorIDs.contains(bot.id) && state.openInToast == nil)
     }
 

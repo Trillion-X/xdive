@@ -1429,7 +1429,11 @@ impl IdentityStore {
         };
         let mut out = Vec::new();
         while let Ok(true) = stmt.step() {
-            if let Ok(v) = serde_json::from_str::<Value>(&stmt.col_text(0)) {
+            if let Ok(mut v) = serde_json::from_str::<Value>(&stmt.col_text(0)) {
+                // The name this Mac's own voice was saved under until Dec 2026.
+                if v["provider"] == "local" && v["name"] == "Cascaded Local" {
+                    v["name"] = "Local voice".into();
+                }
                 out.push(v);
             }
         }
@@ -1585,5 +1589,14 @@ mod tests {
             assigned.voice_id
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_voice_saved_under_its_old_name_shows_the_current_one() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        store.save_spawned_peer("a", &json!({ "name": "Cascaded Local", "provider": "local" })).unwrap();
+        store.save_spawned_peer("b", &json!({ "name": "Maya", "provider": "local" })).unwrap();
+        let names: Vec<Value> = store.load_spawned_peers().iter().map(|p| p["name"].clone()).collect();
+        assert!(names.contains(&json!("Local voice")) && names.contains(&json!("Maya")), "{names:?}");
     }
 }
