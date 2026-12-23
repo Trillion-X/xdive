@@ -93,6 +93,17 @@ struct P0DropsAndContinuityTests {
         #expect(text.contains("Fix this"))
         #expect(text.contains(saved.resolvingSymlinksInPath().path) || text.contains(saved.path))
 
+        // Photos dropped over a month ago go when the next one is saved; newer ones and other files stay.
+        let old = folder.appendingPathComponent("11111111-2222-3333-4444-555555555555.png")
+        let mine = folder.appendingPathComponent("kept by hand.png")
+        for file in [old, mine] {
+            try photo.write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -31 * 86_400)], ofItemAtPath: file.path)
+        }
+        #expect(await state.sendQuickDrop(to: ada, text: "And this", imageData: photo))
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        #expect(FileManager.default.fileExists(atPath: mine.path) && FileManager.default.fileExists(atPath: saved.path))
+
         // A photo that can't be saved is a failed drop, not a message about a photo nobody can see.
         state.droppedPhotosFolder = URL(fileURLWithPath: "/dev/null/photos")
         #expect(await state.sendQuickDrop(to: ada, text: "Fix this", imageData: photo) == false)

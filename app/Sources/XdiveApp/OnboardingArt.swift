@@ -133,9 +133,9 @@ struct LayeredSpacesArt: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.onboardingStatic) private var isStatic
     @Environment(\.colorScheme) private var colorScheme
-    @State private var cycleEpoch: Date = Date()
-    @State private var hoveredPlane: LayeredSpacePlane?
-    @State private var selectedPlane: LayeredSpacePlane?
+    @ViewState private var cycleEpoch: Date = Date()
+    @ViewState private var hoveredPlane: LayeredSpacePlane?
+    @ViewState private var selectedPlane: LayeredSpacePlane?
 
     private var focusedPlane: LayeredSpacePlane? {
         hoveredPlane ?? selectedPlane
@@ -524,8 +524,8 @@ struct LayeredSpacesArt: View {
 struct LightspeedProofView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.onboardingStatic) private var isStatic
-    @State private var cycleEpoch: Date = Date()
-    @State private var replayHover = false
+    @ViewState private var cycleEpoch: Date = Date()
+    @ViewState private var replayHover = false
 
     private let cycleDuration: Double = 4.6
 
@@ -931,7 +931,7 @@ struct PermissionsArt: View {
     let granted: [Bool]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.onboardingStatic) private var isStatic
-    @State private var cycleEpoch: Date = Date()
+    @ViewState private var cycleEpoch: Date = Date()
 
     private let cycleDuration: Double = 3.2
     /// Snapshot moment right as the vibrant cursor clicks the toggle / Allow button ON.

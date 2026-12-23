@@ -46,7 +46,7 @@ struct GuidedWalkthroughView: View {
 
     let steps: [GuidedWalkthroughStep]
     var onClose: () -> Void
-    @State private var index: Int = 0
+    @ViewState private var index: Int = 0
 
     init(
         steps: [GuidedWalkthroughStep] = GuidedWalkthroughView.defaultSteps,

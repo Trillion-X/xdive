@@ -36,6 +36,21 @@ let testSwift: [SwiftSetting] = v5 + (hasCLTTesting
     ? [.unsafeFlags(["-F", cltFrameworks, "-Xfrontend", "-disable-cross-import-overlays"])] : [])
 let testLink: [LinkerSetting] = hasCLTTesting ? [.unsafeFlags(["-F", cltFrameworks, "-Xlinker", "-rpath", "-Xlinker", cltFrameworks])] : []
 
+// Two iPhone-only libraries that are too big for git. Without them the Mac app builds and tests as usual.
+let hasPhoneLibraries = ["DeviceHubFFIPkg/DeviceHubFFI.xcframework", "LlamaVisionPkg/llama.xcframework"].allSatisfy {
+    FileManager.default.fileExists(atPath: Context.packageDirectory + "/" + $0)
+}
+let phonePackages: [Package.Dependency] = hasPhoneLibraries ? [
+    // MIT Rust DeviceHub FFI static XCFramework for zero-overlay iOS on-device control over CellUseTunnel.
+    .package(name: "DeviceHubFFIPkg", path: "DeviceHubFFIPkg"),
+    // On-device Metal multimodal vision runtime (llama.cpp + libmtmd) for zero-API-key local iPhone models.
+    .package(name: "LlamaVisionPkg", path: "LlamaVisionPkg"),
+] : []
+let phoneLibraries: [Target.Dependency] = hasPhoneLibraries ? [
+    .product(name: "DeviceHubFFI", package: "DeviceHubFFIPkg", condition: .when(platforms: [.iOS])),
+    .product(name: "LlamaVisionBridge", package: "LlamaVisionPkg", condition: .when(platforms: [.iOS])),
+] : []
+
 let package = Package(
     name: "xdive",
     platforms: [.macOS(.v14), .iOS(.v18), .watchOS(.v11)],
@@ -54,11 +69,7 @@ let package = Package(
         .package(name: "SharedCameraBus", path: "../tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift"),
         // Canonical shared macOS menu-bar popover chrome, lossless dictation, and delivery receipts (synced from tool-registry tools/screen-look/do-work/swift; unique dir name avoids SwiftPM 6 identity clash with capture-the-screen/do-work/swift).
         .package(name: "ScreenLookMacChrome", path: "../tools/screen-look/do-work/screen-look-swift"),
-        // MIT Rust DeviceHub FFI static XCFramework for zero-overlay iOS on-device control over CellUseTunnel.
-        .package(name: "DeviceHubFFIPkg", path: "DeviceHubFFIPkg"),
-        // On-device Metal multimodal vision runtime (llama.cpp + libmtmd) for zero-API-key local iPhone models.
-        .package(name: "LlamaVisionPkg", path: "LlamaVisionPkg"),
-    ],
+    ] + phonePackages,
     targets: [
         // Pure Foundation + LocalAuthentication biometric gate: protocol, parser, mapping, event planning, kill switch.
         .target(
@@ -95,10 +106,7 @@ let package = Package(
         ),
         .target(
             name: "XdiveRoomKit",
-            dependencies: [
-                .product(name: "DeviceHubFFI", package: "DeviceHubFFIPkg", condition: .when(platforms: [.iOS])),
-                .product(name: "LlamaVisionBridge", package: "LlamaVisionPkg", condition: .when(platforms: [.iOS])),
-            ],
+            dependencies: phoneLibraries,
             path: "Sources/XdiveRoomKit",
             swiftSettings: v5
         ),

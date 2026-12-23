@@ -59,7 +59,7 @@ struct ActorProgressPillsView: View {
     var onFocusActor: (ActorSeen) -> Void
     var onOpenSurface: (ActorSeen) -> Void
 
-    @State private var expanded: Bool = false
+    @ViewState private var expanded: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var items: [ActorProgressItem] {

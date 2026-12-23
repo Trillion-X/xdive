@@ -14,11 +14,11 @@ public struct WatchRoomDeckView: View {
     public let vault: WatchRoomTokenVault
     public let wristGate = WristCursorSessionGate()
 
-    @State private var selectedPage: Int = 0
-    @State private var wristCursorEnabled = false
-    @State private var crownPeerIndex: Double = 0.0
-    @State private var pairCodeInput = ""
-    @State private var pairStatusText: String?
+    @ViewState private var selectedPage: Int = 0
+    @ViewState private var wristCursorEnabled = false
+    @ViewState private var crownPeerIndex: Double = 0.0
+    @ViewState private var pairCodeInput = ""
+    @ViewState private var pairStatusText: String?
 
     public init(
         transport: RoomTransportClient,

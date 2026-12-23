@@ -387,12 +387,12 @@ final class VoiceStackStore: ObservableObject {
 struct VoiceStackSettingsSection: View {
     @ObservedObject var state: AppState
     @StateObject private var store = VoiceStackStore()
-    @State private var showAddCustomEngine = false
-    @State private var customKind = "voice_engine"
-    @State private var customID = ""
-    @State private var customLabel = ""
-    @State private var customBaseURL = ""
-    @State private var customModel = ""
+    @ViewState private var showAddCustomEngine = false
+    @ViewState private var customKind = "voice_engine"
+    @ViewState private var customID = ""
+    @ViewState private var customLabel = ""
+    @ViewState private var customBaseURL = ""
+    @ViewState private var customModel = ""
 
     private var daemonAuthToken: String? {
         state.brain.ownerToken(for: ScreenLayerHostController.daemonURL())

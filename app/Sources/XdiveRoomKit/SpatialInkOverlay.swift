@@ -16,7 +16,7 @@ public struct SpatialInkOverlay: View {
     public var onCommitStroke: (SpatialStroke) -> Void
     public var onPing: (PointPing) -> Void
 
-    @State private var draftPoints: [SpatialPoint] = []
+    @ViewState private var draftPoints: [SpatialPoint] = []
 
     public init(
         strokes: [SpatialStroke],

@@ -144,22 +144,22 @@ public struct LiveRoomStageView: View {
     public var customRemoteSurface: AnyView?
 
     @StateObject private var voiceCapture = VoiceCaptureEngine()
-    @State private var stageMode: StageMode = .thisPhone
-    @State private var isDrawingEnabled = false
-    @State private var isInkPinned = false
-    @State private var showMoreSheet = false
-    @State private var showJoinSheet = false
-    @State private var showPeersSheet = false
-    @State private var showQRScanner = false
-    @State private var showPhoneSetupSheet = false
-    @State private var activeHandoff: CursorHandoffEvent?
-    @State private var activeHandoffStart: Date?
-    @State private var joinLinkInput = ""
-    @State private var pairCodeInput = ""
-    @State private var joinErrorText: String?
-    @State private var localNotice: String?
-    @State private var voiceSteerDraft = ""
-    @State private var mintedPairCode: String?
+    @ViewState private var stageMode: StageMode = .thisPhone
+    @ViewState private var isDrawingEnabled = false
+    @ViewState private var isInkPinned = false
+    @ViewState private var showMoreSheet = false
+    @ViewState private var showJoinSheet = false
+    @ViewState private var showPeersSheet = false
+    @ViewState private var showQRScanner = false
+    @ViewState private var showPhoneSetupSheet = false
+    @ViewState private var activeHandoff: CursorHandoffEvent?
+    @ViewState private var activeHandoffStart: Date?
+    @ViewState private var joinLinkInput = ""
+    @ViewState private var pairCodeInput = ""
+    @ViewState private var joinErrorText: String?
+    @ViewState private var localNotice: String?
+    @ViewState private var voiceSteerDraft = ""
+    @ViewState private var mintedPairCode: String?
 
     public init(
         transport: RoomTransportClient,

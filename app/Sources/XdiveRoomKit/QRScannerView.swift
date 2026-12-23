@@ -15,7 +15,7 @@ public struct QRScannerView: View {
     public var onCancel: (() -> Void)?
 
     #if os(iOS)
-    @State private var cameraState: QRScannerAvailability = .checking
+    @ViewState private var cameraState: QRScannerAvailability = .checking
     #endif
 
     public init(onScanned: @escaping (String) -> Void, onCancel: (() -> Void)? = nil) {

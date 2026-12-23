@@ -4765,6 +4765,16 @@ final class AppState: ObservableObject {
         return (reply?["ok"] as? Bool) ?? false
     }
 
+    /// Only the copies saved here (named by a UUID), a month after they were dropped.
+    private func removeOldDroppedPhotos() {
+        let monthAgo = Date(timeIntervalSinceNow: -30 * 86_400)
+        let files = (try? FileManager.default.contentsOfDirectory(at: droppedPhotosFolder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files where UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil {
+            let saved = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let saved, saved < monthAgo { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
     private func saveDroppedPhoto(_ data: Data, mimeType: String) -> String? {
         let ext = mimeType == "image/jpeg" ? "jpg" : (mimeType.split(separator: "/").last.map(String.init) ?? "png")
         let file = droppedPhotosFolder.appendingPathComponent("\(UUID().uuidString.lowercased()).\(ext)")
@@ -4773,6 +4783,7 @@ final class AppState: ObservableObject {
                 at: droppedPhotosFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
             )
             try data.write(to: file, options: .atomic)
+            removeOldDroppedPhotos()
             return file.path
         } catch {
             return nil

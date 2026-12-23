@@ -11,14 +11,14 @@ public struct PhoneControlSetupSheet: View {
     @ObservedObject public var session: PhoneControlSession
     public var onDismiss: () -> Void
 
-    @State private var endpointURL: String = ""
-    @State private var modelID: String = ""
-    @State private var coordinateMode: String = "normalized1000"
-    @State private var requiresAPIKey: Bool = false
-    @State private var apiKeyDraft: String = ""
-    @State private var testStatusText: String?
-    @State private var testStatusIsError: Bool = false
-    @State private var isTestingModel: Bool = false
+    @ViewState private var endpointURL: String = ""
+    @ViewState private var modelID: String = ""
+    @ViewState private var coordinateMode: String = "normalized1000"
+    @ViewState private var requiresAPIKey: Bool = false
+    @ViewState private var apiKeyDraft: String = ""
+    @ViewState private var testStatusText: String?
+    @ViewState private var testStatusIsError: Bool = false
+    @ViewState private var isTestingModel: Bool = false
 
     public init(session: PhoneControlSession, onDismiss: @escaping () -> Void) {
         self.session = session

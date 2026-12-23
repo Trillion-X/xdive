@@ -992,7 +992,7 @@ struct LiveSurfaceShareView: View {
         }
     }
 
-    @State private var showQRPopover = false
+    @ViewState private var showQRPopover = false
 
     @ViewBuilder
     private var sectionsContent: some View {

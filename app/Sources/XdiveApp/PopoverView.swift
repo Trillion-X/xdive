@@ -3420,7 +3420,7 @@ struct ChatStreamScrollFadeModifier: ViewModifier {
     var staticTopProgress: Double? = nil
     var staticBottomProgress: Double? = nil
 
-    @State private var dynamicProgress = ChatStreamScrollEdgeProgress()
+    @ViewState private var dynamicProgress = ChatStreamScrollEdgeProgress()
 
     private var activeTop: Double {
         min(1.0, max(0.0, staticTopProgress ?? dynamicProgress.top))
@@ -3576,7 +3576,7 @@ private struct FluidBlurWordTokenView: View {
     let duration: Double
     let delay: Double
 
-    @State private var revealed: Bool
+    @ViewState private var revealed: Bool
 
     init(
         word: String,
