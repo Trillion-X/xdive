@@ -8,7 +8,25 @@ import { deriveRoomKeys, sframeEncryptFrame, sframeDecryptFrame } from './e2ee_c
 
 let activeKeys = null;
 let keyId = 0;
-let frameCounter = 0;
+
+// One SFrame counter for this whole worker: every encrypt transform and legacy pipe in the page shares
+// it, and all of them use the same room key, so the counter must never repeat. It starts at a random
+// value when the worker loads (exact as a Number), then only goes up. configure() and revoke() never
+// set it back, so a new track or a new key cannot reuse counters.
+//
+// The start is between 2^48 and 2^52, so the counter always takes 7 bytes in the SFrame header. That
+// matters: the header is the first byte of the encrypted frame, and a VP8 receiver reads that byte's
+// lowest bit as "not a keyframe". The bit is the counter's length minus one, so with 2, 4 or 6 bytes
+// no frame ever reads as a keyframe and the picture never starts.
+function randomCounterStart() {
+  const b = new Uint32Array(2);
+  for (;;) {
+    crypto.getRandomValues(b);
+    const start = b[0] * 2 ** 20 + (b[1] >>> 12); // 0 .. 2^52 - 1
+    if (start >= 2 ** 48) return start;
+  }
+}
+let frameCounter = randomCounterStart();
 
 async function configure({ room_id, root_key, key_id = 0 }) {
   if (!room_id || !root_key) {
@@ -17,7 +35,6 @@ async function configure({ room_id, root_key, key_id = 0 }) {
   }
   activeKeys = await deriveRoomKeys(root_key, room_id);
   keyId = Number(key_id) || 0;
-  frameCounter = 0;
 }
 
 function createTransformStream(operation) {
@@ -92,7 +109,6 @@ self.onmessage = async (event) => {
     }
   } else if (msg.type === 'revoke') {
     activeKeys = null;
-    frameCounter = 0;
   } else if (msg.type === 'pipe' && msg.readable && msg.writable) {
     const operation = msg.operation === 'encrypt' ? 'encrypt' : 'decrypt';
     const transform = createTransformStream(operation);
