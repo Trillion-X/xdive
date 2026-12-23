@@ -2811,9 +2811,19 @@ final class AppState: ObservableObject {
     }
 
     private func applyHydratedActors(_ parsed: [ActorSeen]) {
-        observeActorWorkTransitions(parsed)
-        if self.actors != parsed {
-            self.actors = parsed
+        let snapshot = HarnessSessionMetadataResolver.shared.currentSnapshotAndRefreshIfNeeded { [weak self] fresh in
+            Task { @MainActor [weak self] in
+                guard let self, !self.actors.isEmpty else { return }
+                let updated = HarnessSessionMetadataResolver.enrich(self.actors, using: fresh)
+                if self.actors != updated {
+                    self.actors = updated
+                }
+            }
+        }
+        let enriched = HarnessSessionMetadataResolver.enrich(parsed, using: snapshot)
+        observeActorWorkTransitions(enriched)
+        if self.actors != enriched {
+            self.actors = enriched
         }
     }
 

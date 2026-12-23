@@ -344,6 +344,13 @@ struct TeammatesView: View {
                 if let currentID = hoverGlance.state.actor?.id,
                    let updated = next.first(where: { $0.id == currentID }) {
                     hoverGlance.state.actor = updated
+                    let ordered = isLiveDuplex
+                        ? strip.visible.filter { ActorCapabilities.supportsLiveStream($0) } + strip.visible.filter { !ActorCapabilities.supportsLiveStream($0) }
+                        : strip.visible
+                    let keys = PopoverView.distinctAvatarKeys(for: ordered)
+                    if let stableKey = keys[currentID] {
+                        hoverGlance.state.avatarKey = stableKey
+                    }
                 }
             }
             .onDisappear {
@@ -421,11 +428,16 @@ struct TeammatesScrollStripView: View, Equatable {
         }
     }
 
+    private var stripHeight: CGFloat {
+        visible.contains { ActiveActors.cleanedSessionTitle(for: $0) != nil } ? 44 : 28
+    }
+
     private var chipRow: some View {
         let ordered = isLiveDuplex
             ? visible.filter { ActorCapabilities.supportsLiveStream($0) } + visible.filter { !ActorCapabilities.supportsLiveStream($0) }
             : visible
         let avatarKeys = PopoverView.distinctAvatarKeys(for: ordered)
+        let rowHeight = stripHeight
         return HStack(spacing: 5) {
             ForEach(ordered, id: \.id) { actor in
                 let isOnCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
@@ -441,6 +453,7 @@ struct TeammatesScrollStripView: View, Equatable {
                     selected: !turnOnlyDisabled && (isTargeted || focusedActorID == actor.id),
                     targeted: !turnOnlyDisabled && isTargeted,
                     hasAnyTargets: !targetedActorIDs.isEmpty,
+                    tallTile: rowHeight > 30,
                     shotStatic: shotStatic,
                     onTap: {
                         guard !turnOnlyDisabled else { return }
@@ -468,23 +481,24 @@ struct TeammatesScrollStripView: View, Equatable {
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(P.ink2)
                     .padding(.horizontal, 7)
-                    .frame(height: 28)
+                    .frame(height: rowHeight)
                     .glassControlFace(elevated: false, cornerRadius: Theme.Radius.button)
                     .xdiveTooltip("\(overflowCount) more active agents", visibleTriggerLabel: "+\(overflowCount)")
             }
         }
         .padding(.trailing, 14)
-        .frame(height: 28)
+        .frame(height: rowHeight)
     }
 
     var body: some View {
+        let rowHeight = stripHeight
         Group {
             if shotStatic {
                 // ImageRenderer skips AppKit-backed NSScrollView; mirror the exact
                 // horizontal scroll viewport so static PNG captures show every chip & fade.
                 Color.clear
                     .frame(maxWidth: .infinity)
-                    .frame(height: 28)
+                    .frame(height: rowHeight)
                     .overlay(alignment: .leading) {
                         chipRow
                             .fixedSize(horizontal: true, vertical: false)
@@ -497,14 +511,13 @@ struct TeammatesScrollStripView: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(height: 28)
+        .frame(height: rowHeight)
         .mask(trailingFadeMask)
     }
 }
 
-/// One live agent chip: horizontally level equal-size `[Avatar(statusRing)]⫘[ModelLogo]` stack
-/// with optional custom name on a restrained concentric glass chip (zero floating status dots
-/// and zero redundant provider text on unnamed harness chips).
+/// One live agent tile: 3-icon `[Avatar(statusRing)]⫘[Harness]⫘[Model]` + Agent Name on line 1,
+/// with Session Thread Name cleanly left-aligned below the icons on line 2 so tiles stay compact.
 private struct ActorChip: View {
     let actor: ActorSeen
     var avatarKey: String? = nil
@@ -514,6 +527,7 @@ private struct ActorChip: View {
     var selected = false
     var targeted = false
     var hasAnyTargets = false
+    var tallTile = false
     var shotStatic = false
     var onTap: () -> Void = {}
     var onHoverChange: ((Bool, CGRect?) -> Void)? = nil
@@ -548,9 +562,42 @@ private struct ActorChip: View {
         let isRaised = selected || actor.speaking || needsAttention || isOnCall
         let hm = ActiveActors.harnessAndModel(for: actor)
         let sessionTitle = ActiveActors.cleanedSessionTitle(for: actor)
+        let tileHeight: CGFloat = tallTile ? 44 : 28
         return Button(action: onTap) {
             Group {
-                if let label = chipLabel {
+                if tallTile {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(spacing: 6) {
+                            AmbientActorIdentityStack(
+                                actorId: resolvedAvatarKey,
+                                size: 20,
+                                status: actorStatus,
+                                speechLevel: actor.speaking ? speechLevel : 0,
+                                provider: resolvedProvider,
+                                harness: hm.harness,
+                                model: hm.model
+                            )
+                            if let label = chipLabel {
+                                Text(label)
+                                    .font(.system(size: 11.5, weight: isRaised ? .semibold : .medium))
+                                    .foregroundStyle(isRaised ? P.ink : P.ink2)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+
+                        if let sessionTitle {
+                            Text(sessionTitle)
+                                .font(.system(size: 10, weight: .regular))
+                                .foregroundStyle(P.ink2)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .frame(minWidth: 104, maxWidth: 164, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                } else if let label = chipLabel {
                     HStack(spacing: 6) {
                         AmbientActorIdentityStack(
                             actorId: resolvedAvatarKey,
@@ -562,22 +609,12 @@ private struct ActorChip: View {
                             model: hm.model
                         )
 
-                        HStack(spacing: 4) {
-                            Text(label)
-                                .font(.system(size: 11.5, weight: isRaised ? .semibold : .medium))
-                                .foregroundStyle(isRaised ? P.ink : P.ink2)
-                                .lineLimit(1)
-                                .layoutPriority(2)
-                            if let sessionTitle {
-                                Text("· \(sessionTitle)")
-                                    .font(.system(size: 10.5, weight: .regular))
-                                    .foregroundStyle(P.ink3)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .layoutPriority(1)
-                            }
-                        }
-                        .frame(maxWidth: sessionTitle != nil ? 196 : 110, alignment: .leading)
+                        Text(label)
+                            .font(.system(size: 11.5, weight: isRaised ? .semibold : .medium))
+                            .foregroundStyle(isRaised ? P.ink : P.ink2)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 110, alignment: .leading)
                     }
                     // Equal leading & vertical inset around the 22pt avatar inside the 28pt chip (`(28 - 22) / 2 == 3pt`).
                     .padding(.leading, 3)
@@ -595,11 +632,11 @@ private struct ActorChip: View {
                     .padding(.horizontal, 3)
                 }
             }
-            .frame(height: 28)
-            .glassControlFace(elevated: isRaised, hovered: hovered, cornerRadius: Theme.Radius.button)
+            .frame(height: tileHeight)
+            .glassControlFace(elevated: isRaised, hovered: hovered, cornerRadius: tallTile ? Theme.Radius.card : Theme.Radius.button)
             .overlay {
                 if targeted {
-                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+                    RoundedRectangle(cornerRadius: tallTile ? Theme.Radius.card : Theme.Radius.button, style: .continuous)
                         .strokeBorder(Theme.Palette.canopy.opacity(0.65), lineWidth: 1)
                 }
             }

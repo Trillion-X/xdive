@@ -1050,7 +1050,8 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
         registry: ActorSurfaceProviderRegistry = .shared
     ) -> ActorHoverGlanceProjection {
         let spoken = ActiveActors.shortName(for: actor.name)
-        let slug = ActiveActors.provider(for: actor)
+        let hm = ActiveActors.harnessAndModel(for: actor)
+        let slug = hm.harness ?? ActiveActors.provider(for: actor)
         let brandName = slug.flatMap { ProviderBrand.resolve($0) }.flatMap { $0 == .custom ? nil : $0.displayName }
         let onCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
         let status = ActiveActors.status(for: actor, needsAttention: needsAttention)

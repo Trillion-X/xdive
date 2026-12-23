@@ -223,7 +223,8 @@
       "kind": "sqlite_ro",
       "db_path": "{home}/.t3/userdata/statev2.sqlite",
       "priority": 100,
-      "query": "SELECT pt.provider_thread_id, pt.thread_id, t.title, t.updated_at, pt.status FROM orchestration_v2_projection_provider_threads pt JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id WHERE t.deleted_at IS NULL AND t.archived_at IS NULL ORDER BY t.updated_at DESC LIMIT 200"
+      "harness_id": "t3-code",
+      "query": "SELECT json_extract(a.payload_json, '$.nativeThreadId') AS provider_thread_id, t.thread_id AS thread_id, t.title AS title, t.updated_at AS updated_at, a.status AS status, 't3-code' AS harness_id, COALESCE(json_extract(t.payload_json, '$.modelSelection.model'), t.default_provider) AS model FROM orchestration_v2_projection_run_attempts a JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL GROUP BY json_extract(a.payload_json, '$.nativeThreadId') ORDER BY t.updated_at DESC LIMIT 250"
     },
     {
       "id": "antigravity-summaries-sqlite",
