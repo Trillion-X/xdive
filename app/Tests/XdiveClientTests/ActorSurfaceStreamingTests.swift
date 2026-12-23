@@ -328,7 +328,9 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
         #expect(hub.feedStates[virtualActor.id]?.badgeText == "Isolated Display")
         #expect(hub.feedStates[windowActor.id]?.isLiveStreaming == true)
         #expect(hub.feedStates[windowActor.id]?.badgeText == "Live Window")
-        #expect(hub.latestSnapshot(for: virtualActor.id)?.providerID == "virtual_display")
+        // Not about freshness: on a busy Mac more than the usual two seconds can pass since the picture.
+        #expect(hub.latestSnapshot(for: virtualActor.id, maxAgeSeconds: 600)?.providerID == "virtual_display")
+        #expect(hub.latestSnapshot(for: virtualActor.id, maxAgeSeconds: -1) == nil, "An old picture is not handed out")
 
         // Projection accurately reports virtual_display when hasVirtualDisplay == true
         let proj = ActorHoverGlanceProjection.make(
