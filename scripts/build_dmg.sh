@@ -7,10 +7,10 @@
 #
 #   scripts/build_dmg.sh             build, sign, and notarize when credentials are set
 #   scripts/build_dmg.sh --check     then run scripts/check_dmg.sh on the result
+#   scripts/build_dmg.sh --app       stop at the signed app, in app/build/xdive.app (`make app`)
 #
-# The build machine needs what `make app` needs (Command Line Tools with
-# Swift 6, Python 3.11+ to run the helper) plus network for the pinned runtime
-# and the pinned wheels. Signing and notarization are driven by environment
+# The build machine needs Rust and the Command Line Tools with Swift 6 (their Python
+# runs the helper). Signing and notarization are driven by environment
 # variables (names only below, values never printed):
 #
 #   XDIVE_SIGN_ID             "Developer ID Application: Name (TEAMID)", in the login keychain
@@ -28,9 +28,11 @@ WORK="${XDIVE_DMG_WORK:-$ROOT/build/dmg}"
 DIST="${XDIVE_DMG_DIST:-$ROOT/dist}"
 DMG="$DIST/xdive.dmg"
 CHECK=0
+APP_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK=1 ;;
+    --app) APP_ONLY=1 ;;
     -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
@@ -43,18 +45,19 @@ START=$(date +%s)
 [ "$(uname -s)" = Darwin ] || fail "the DMG is built on macOS"
 [ "$(uname -m)" = arm64 ] || fail "the bundled runtime is Apple silicon only for now; build on an Apple silicon Mac"
 command -v swift >/dev/null 2>&1 || fail "Swift is missing on this build machine: xcode-select --install"
+command -v cargo >/dev/null 2>&1 || fail "Rust is missing on this build machine: https://rustup.rs"
 
 pick_python() {
   for p in "$ROOT/.venv/bin/python" "$(command -v python3.13 || true)" "$(command -v python3.12 || true)" \
            "$(command -v python3.11 || true)" "$(command -v python3 || true)"; do
     [ -n "$p" ] && [ -x "$p" ] || continue
-    if "$p" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    if "$p" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; then
       echo "$p"; return 0
     fi
   done
   return 1
 }
-HOST_PY="$(pick_python)" || fail "the build helper needs Python 3.11+ on the build machine (make brain-only, or brew install python)"
+HOST_PY="$(pick_python)" || fail "the build helper needs the Python in the Command Line Tools: xcode-select --install"
 HELPER="$ROOT/scripts/dmg_brain.py"
 BOOTSTRAP_TOOL="$ROOT/tools/bootstrap-a-workspace-in-one-step"
 MANIFEST_JSON="$BOOTSTRAP_TOOL/read-data/bootstrap-manifest.json"
@@ -84,9 +87,12 @@ step "Release plan: $MODE ($WHY)"
 [ "$MODE" != error ] || fail "$WHY"
 
 # ---------------------------------------------------------------- app
-step "xdive.app (release build)"
+# Only `make app-debug` asks for a debug build. A DMG is always a release build.
+CONFIG=release
+[ "$APP_ONLY" = 0 ] || CONFIG="${XDIVE_CONFIG:-release}"
+step "xdive.app ($CONFIG build)"
 # Built ad hoc here; the signing step below signs everything with the planned identity.
-XDIVE_CONFIG=release XDIVE_SIGNING=adhoc "$ROOT/app/scripts/bundle.sh"
+XDIVE_CONFIG="$CONFIG" XDIVE_SIGNING=adhoc "$ROOT/app/scripts/bundle.sh"
 mkdir -p "$WORK" "$DIST"
 STAGE="$WORK/stage"
 rm -rf "$STAGE"
@@ -102,18 +108,34 @@ step "Native Rust engines (Contents/Frameworks + xdive-daemon; no bundled Python
 rm -rf "$APP/Contents/Resources/brain/python" "$APP/Contents/Resources/brain/src"
 "$HOST_PY" "$HELPER" stage-native --app "$APP"
 [ ! -f "$APP/Contents/MacOS/xdive-daemon" ] || strip -S "$APP/Contents/MacOS/xdive-daemon"
-ANE_DYLIB="$ROOT/tools/talk-to-my-ais-by-voice/do-work/coreml-ane/.build/release/libxdive_parakeet_ane.dylib"
-if [ -f "$ANE_DYLIB" ]; then
-  mkdir -p "$APP/Contents/Frameworks"
-  cp -f "$ANE_DYLIB" "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
-  chmod u+w "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
-  install_name_tool -id "@rpath/libxdive_parakeet_ane.dylib" "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
-  strip -S "$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
-  echo "    staged optional libxdive_parakeet_ane.dylib into Contents/Frameworks"
-fi
+# Built every time, so the app never carries an old copy.
+ANE_PKG="$ROOT/tools/talk-to-my-ais-by-voice/do-work/coreml-ane"
+swift build -c release --package-path "$ANE_PKG" --product xdive_parakeet_ane
+ANE_DYLIB="$APP/Contents/Frameworks/libxdive_parakeet_ane.dylib"
+cp -f "$ANE_PKG/.build/release/libxdive_parakeet_ane.dylib" "$ANE_DYLIB"
+chmod u+w "$ANE_DYLIB"
+install_name_tool -id "@rpath/libxdive_parakeet_ane.dylib" "$ANE_DYLIB"
+strip -S "$ANE_DYLIB"
+[ -f "$APP/Contents/Frameworks/libonnxruntime.dylib" ] ||
+  echo "    note: ONNX Runtime was not found, so speech on this Mac stays off. brew install onnxruntime, then build again."
 
 step "Tool data the app reads at runtime"
 "$ROOT/scripts/stage-tool-data.sh" "$APP"
+
+step "Signature (xdive.app)"
+LOCAL_FLAG=""
+[ "$MODE" = local ] && LOCAL_FLAG="--local"
+# shellcheck disable=SC2086
+"$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK" $LOCAL_FLAG
+
+if [ "$APP_ONLY" = 1 ]; then
+  BUILT="$ROOT/app/build/xdive.app"
+  chmod -R u+w "$BUILT"
+  rm -rf "$BUILT"
+  ditto "$APP" "$BUILT"
+  step "Built app/build/xdive.app in $(($(date +%s) - START)) s"
+  exit 0
+fi
 
 # ---------------------------------------------------------------- step 2 helper app (translocation-safe pure Swift)
 step "Step 2 helper: Copy AI Setup Prompt.app (pure Swift, translocation-safe)"
@@ -154,12 +176,7 @@ Path(sys.argv[2]).write_text(body, encoding="utf-8")
 PYEOF
 
 # ---------------------------------------------------------------- signing
-step "Signature (xdive.app + Copy AI Setup Prompt.app)"
-LOCAL_FLAG=""
-[ "$MODE" = local ] && LOCAL_FLAG="--local"
-# shellcheck disable=SC2086
-"$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK" $LOCAL_FLAG
-
+step "Signature (Copy AI Setup Prompt.app)"
 if [ -n "$IDENTITY" ]; then
   if [ "$MODE" = local ]; then
     codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$HELPER_APP"

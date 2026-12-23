@@ -1,19 +1,17 @@
 # xdive: one-word entry points. Everything stays inside this folder (.venv, app/build).
 PY := .venv/bin/python
-CLI := $(PY) -m xdive.cli
 
-.PHONY: app app-debug app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
+.PHONY: app app-debug app-adhoc forget-signing open brain doctor dmg dmg-check test test-python test-swift clean help
 
 help:
-	@echo "make app         Python brain + xdive.app in one go (scripts/install.sh), signed with a"
+	@echo "make app         xdive.app with its service inside (scripts/install.sh), signed with a"
 	@echo "                 stable identity so rebuilds keep macOS permissions (the build says which)"
 	@echo "make app-debug   same, with a faster debug build of the app"
 	@echo "make app-adhoc   same as make app, ad-hoc signed (permissions drop on each rebuild)"
 	@echo "make forget-signing  delete the local signing identity make app created (its own keychain)"
 	@echo "make open        open app/build/xdive.app"
-	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
-	@echo "make demo        safe dry run in the terminal with the scripted demo model (no key)"
-	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts one by itself)"
+	@echo "make doctor      say whether xdive runs and which permissions it has"
+	@echo "make brain       run the service by hand on 127.0.0.1:8765 (the app starts one by itself)"
 	@echo "make dmg         dist/xdive.dmg with the brain inside (scripts/build_dmg.sh)"
 	@echo "make dmg-check   mount it and prove the app runs its bundled brain (scripts/check_dmg.sh)"
 	@echo "make bench-speed end of speech to feedback, first action and written answer, offline (scripts/bench_speed.py)"
@@ -39,23 +37,16 @@ forget-signing:
 	. app/scripts/local-identity.sh && forget_local_identity
 	@echo "Removed the local signing identity. The next make app creates a new one, or use make app-adhoc."
 
-brain-only:
-	scripts/install.sh --brain
-
 open:
 	open app/build/xdive.app
 
-$(PY):
-	scripts/install.sh --brain
+brain:
+	app/build/xdive.app/Contents/MacOS/xdive-daemon serve --port 8765
 
-brain: $(PY)
-	$(CLI) serve
-
-doctor: $(PY)
-	$(CLI) doctor
-
-demo: $(PY)
-	$(CLI) run --provider fake:demo --decider local --text "show me a dry run"
+# The app writes readiness.json: each permission, and a plain line for each problem.
+doctor:
+	@curl -fsS -m 5 -o /dev/null http://127.0.0.1:8765/health && echo "xdive is running." || { echo "xdive is not running. Start it with: make open"; exit 1; }
+	@cat "$(HOME)/Library/Application Support/xdive/readiness.json"
 
 dmg:
 	scripts/build_dmg.sh
@@ -65,8 +56,7 @@ dmg-check:
 
 test: test-python test-swift
 
-test-python: $(PY)
-	$(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]' 2>/dev/null || uv pip install --quiet --python $(PY) -e '.[dev]'
+test-python: venv
 	$(PY) -m pytest -p no:cacheprovider
 
 test-swift:
