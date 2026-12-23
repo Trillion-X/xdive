@@ -15,6 +15,7 @@ public final class RecoveryAudio {
     private var bytes = 0
     private var isOpen = false
     private var isEnded = false
+    private var dictation = false
 
     public init() {}
 
@@ -28,8 +29,14 @@ public final class RecoveryAudio {
         lock.withLock { isEnded }
     }
 
-    public func begin() {
+    /// Dictation ends only when the person says so and may go to the message box, so its replay says which it is.
+    public var isDictation: Bool {
+        lock.withLock { dictation }
+    }
+
+    public func begin(dictation: Bool = false) {
         lock.withLock {
+            self.dictation = dictation
             frames.removeAll()
             bytes = 0
             isOpen = true

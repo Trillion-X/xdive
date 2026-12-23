@@ -491,7 +491,7 @@
   "engines": [
     {
       "id": "cascaded_local_splash_kokoro",
-      "display_name": "Cascaded Local (Parakeet + Local NPU + Kokoro)",
+      "display_name": "Local voice (Parakeet + Local NPU + Kokoro)",
       "provider": "local",
       "harness_kind": "stream",
       "family": "cascaded_duplex",
@@ -523,7 +523,7 @@
     },
     {
       "id": "cascaded_local_neuralsplice",
-      "display_name": "Cascaded Local via NeuralSplice (:18092 Cross-OS)",
+      "display_name": "Local voice via NeuralSplice (:18092 Cross-OS)",
       "provider": "local",
       "harness_kind": "stream",
       "family": "cascaded_duplex",

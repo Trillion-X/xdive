@@ -3929,6 +3929,7 @@ final class AppState: ObservableObject {
         session?.resumeInput()
         handsFreeEndpointTracker.reset()
         dictationAutoSendRequested = false
+        dictationDraftText = ""
         liveVoicePartialText = ""
         voiceCaptureMode = .turnDictate
         sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("turn_dictate")]))
@@ -3936,7 +3937,7 @@ final class AppState: ObservableObject {
         if status != .connected && session == nil {
             connect()
         }
-        recovery.begin()
+        recovery.begin(dictation: true)
         beginAudioCapture(requiresLive: false)
         audioTransitionGeneration &+= 1
         let gen = audioTransitionGeneration
@@ -3971,22 +3972,22 @@ final class AppState: ObservableObject {
         overlay.model.setMicBands([])
         overlay.model.set(state: autoSend ? .thinking : .idle)
         if session != nil, status == .connected {
-            sendSessionEnvelope(
-                EventType.inputAudioEnd,
-                data: .object([
-                    "mode": .string("turn_dictate"),
-                    "auto_send": .bool(autoSend),
-                ])
-            )
-            recovery.finish()
+            endDictationAudio()
         } else {
-            recovery.finish()
-            let draft = dictationDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !draft.isEmpty {
-                dictationAutoSendRequested = false
-                dictationFinalEvent = DictationFinalEvent(id: UUID(), text: draft, autoSend: autoSend)
-            }
+            recovery.end()  // its words go to the next brain (replayUtterance)
+            if status != .connecting { connect() }
         }
+    }
+
+    private func endDictationAudio() {
+        sendSessionEnvelope(
+            EventType.inputAudioEnd,
+            data: .object([
+                "mode": .string("turn_dictate"),
+                "auto_send": .bool(dictationAutoSendRequested),
+            ])
+        )
+        recovery.finish()
     }
 
     /// Aborts `.turnDictate` without dispatching any turn (`input.audio.cancel`).
@@ -4205,12 +4206,17 @@ final class AppState: ObservableObject {
     /// first sample, then its end if the key was let go meanwhile, so the words said in the gap arrive exactly once.
     func replayUtterance(to s: ClientSession) {
         guard recovery.open else { return }
+        if recovery.isDictation {  // before the audio, so a pause in it never ends the dictation
+            sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("turn_dictate")]))
+        }
         let audio = recovery.snapshot()
         if !audio.isEmpty {
             audioSeq &+= 1
             s.sendAudio(audio, seq: audioSeq)
         }
-        if recovery.ended {
+        if recovery.ended, recovery.isDictation {
+            endDictationAudio()
+        } else if recovery.ended {
             s.endAudio()
             recovery.finish()
         }

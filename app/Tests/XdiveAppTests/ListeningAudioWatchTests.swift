@@ -1,6 +1,6 @@
 import Foundation
-import XdiveClient
-import XdiveCore
+@testable import XdiveClient
+@testable import XdiveCore
 import Testing
 @testable import XdiveApp
 
@@ -465,4 +465,39 @@ private func runOverlayErrorReset(_ state: AppState) {
         state.overlay.model.advance(pointer: .zero, now: 200.0 + Double(step) / 60.0)
     }
     #expect(state.overlay.model.micLevel < 0.02, "endLive must decay micLevel back to silence, got \(state.overlay.model.micLevel)")
+}
+
+// MARK: - Dictation without a brain
+
+/// Words dictated while the brain is not connected reach the next one whole, as dictation, and words from an earlier
+/// dictation are never sent in their place.
+@MainActor
+@Test func dictationSpokenBeforeTheBrainConnectsIsDeliveredOnce() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.autoStartBrain = true
+    state.ensureBrain = { _, _ in }  // still starting
+    state.session = nil
+    state.status = .off
+    state.dictationDraftText = "yesterday's message"
+
+    state.startTurnDictation()
+    mic.emit(Data([1, 0, 2, 0]))
+    state.finishTurnDictation(autoSend: true)
+    #expect(state.dictationFinalEvent == nil)
+
+    let brain = ClientSession(config: SessionConfig())
+    var sent: [Envelope] = []
+    brain.connection.sentTap = { sent.append($0) }
+    state.session = brain
+    state.wire(brain)
+    brain.events.connected(SessionCreated(session: "s1"))
+
+    let types = sent.map(\.type)
+    let mode = try #require(types.firstIndex(of: "audio.mode.set"))
+    let end = try #require(types.firstIndex(of: EventType.inputAudioEnd))
+    #expect(mode < end && types.filter { $0 == EventType.inputAudioEnd }.count == 1)
+    #expect(brain.connection.sentFrames == 1)
+    guard case .object(let data)? = sent[end].data as JSONValue? else { Issue.record("no data"); return }
+    #expect(data["mode"]?.string == "turn_dictate" && data["auto_send"]?.bool == true)
 }

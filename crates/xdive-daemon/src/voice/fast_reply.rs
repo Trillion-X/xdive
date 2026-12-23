@@ -818,7 +818,7 @@ impl FastReplyClient {
                             .get("label")
                             .or_else(|| entry.get("display_name"))
                             .and_then(|v| v.as_str())
-                            .unwrap_or("Cascaded Local")
+                            .unwrap_or("Local voice")
                             .to_string()
                     });
 
