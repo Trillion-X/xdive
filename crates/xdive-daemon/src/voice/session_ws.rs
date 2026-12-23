@@ -3669,6 +3669,7 @@ fn deliver_promoted_speculative_turn(
                         &trimmed,
                         effective_voice,
                         tts_rate,
+                        state.voice_volume(None),
                         synthesize_only_tts,
                     );
                     if !ok
@@ -3680,6 +3681,7 @@ fn deliver_promoted_speculative_turn(
                             &trimmed,
                             effective_voice,
                             tts_rate,
+                            state.voice_volume(None),
                             false,
                         );
                         ok = retry.0;

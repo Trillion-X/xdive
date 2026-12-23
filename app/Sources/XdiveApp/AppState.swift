@@ -741,7 +741,7 @@ final class AppState: ObservableObject {
             defaults.set(voiceMuted, forKey: "audio.voiceMuted")
             if voiceMuted { stopSpeakingNow() }
             speechChanged()
-            syncVoiceVolumeToBackends()
+            syncVoiceVolume()
         }
     }
     /// Global AI voice playback volume `0.0...1.0` (persisted in `defaults`, synced to daemon & Kokoro `:8179`).
@@ -755,7 +755,7 @@ final class AppState: ObservableObject {
             defaults.set(clamped, forKey: "audio.voiceVolume")
             if clamped <= 0.001 { stopSpeakingNow() }
             speechChanged()
-            syncVoiceVolumeToBackends()
+            syncVoiceVolume()
         }
     }
 
@@ -1005,8 +1005,11 @@ final class AppState: ObservableObject {
     @Published var actors: [ActorSeen] = [] {
         didSet { syncOverlayActors() }
     }
-    /// Injectable local brain control socket transport (defaults to `BrainControlSocketClient.send`).
+    /// How the app talks to its daemon. Only the app's own state may: one built on other settings
+    /// (a test) must never change the person's real rooms, voices or volume.
     var controlSocketSend: (_ socketPath: String, _ payload: [String: Any], _ timeoutSeconds: Double) async throws -> [String: Any] = BrainControlSocketClient.send
+
+    private let reachesDaemon: Bool
 
     var connectedActorNames: Set<String> {
         Set(agentNames).union(seatsByAgent.keys)
@@ -1235,6 +1238,8 @@ final class AppState: ObservableObject {
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
          mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
+        self.reachesDaemon = store === AppState.store
+        if !reachesDaemon { controlSocketSend = { _, _, _ in throw URLError(.cannotConnectToHost) } }
         self.overlay = OverlayController(model: BuddyModel(defaults: store))
         self.memory = memory
         self.loginItem = loginItem
@@ -2140,6 +2145,7 @@ final class AppState: ObservableObject {
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
+            self.syncVoiceVolume()
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
@@ -3531,7 +3537,7 @@ final class AppState: ObservableObject {
     /// Immediately silences both local Swift speech and Kokoro TTS on `:8179`.
     func stopSpeakingNow() {
         session?.stopSpeaking()
-        if let url = URL(string: "http://127.0.0.1:8179/v1/audio/stop") {
+        if reachesDaemon, let url = URL(string: "http://127.0.0.1:8179/v1/audio/stop") {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.httpBody = Data("{}".utf8)
@@ -3555,46 +3561,20 @@ final class AppState: ObservableObject {
         setMicMuted(!isMicMuted)
     }
 
-    private static var audioMixerFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/audio-mixer.json")
-    }
+    private var voiceVolumeSync: Task<Void, Never>?
 
-    /// Persists global AI voice + per-actor mixer levels to `~/.xdive/audio-mixer.json`
-    /// and forwards gain updates non-blockingly to daemon control socket & Kokoro `:8179`.
-    func syncVoiceVolumeToBackends() {
-        let gain = effectiveVoiceGain
-        let muted = voiceMuted
-        let perActor = ActorAudioPreferencesStore.shared.levelsByActorID.mapValues { levels in
-            [
-                "voice_muted": levels.voiceMuted,
-                "voice_volume": levels.voiceVolume,
-                "sfx_muted": levels.sfxMuted,
-                "sfx_volume": levels.sfxVolume,
-            ] as [String: Any]
-        }
-        let doc: [String: Any] = [
-            "voice_muted": muted,
-            "voice_volume": voiceVolume,
-            "effective_voice_gain": gain,
-            "actors": perActor,
+    /// Tells the daemon how loud every voice is, and each agent's own. The last of a drag's many values wins.
+    func syncVoiceVolume() {
+        let payload: [String: Any] = [
+            "op": "voice_volume_set",
+            "volume": effectiveVoiceGain,
+            "actors": ActorAudioPreferencesStore.shared.levelsByActorID.mapValues(\.effectiveVoiceGain),
         ]
-        if let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys]) {
-            let url = Self.audioMixerFileURL
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
-        }
-        let socketPath = controlSocketPath
-        let send = controlSocketSend
-        Task {
-            _ = try? await send(socketPath, ["op": "audio_volume", "volume": gain, "muted": muted], 2.0)
-        }
-        if let url = URL(string: "http://127.0.0.1:8179/v1/audio/volume") {
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.httpBody = try? JSONSerialization.data(withJSONObject: ["volume": gain, "muted": muted])
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.timeoutInterval = 1.0
-            URLSession.shared.dataTask(with: req).resume()
+        voiceVolumeSync?.cancel()
+        voiceVolumeSync = Task { [controlSocketPath, controlSocketSend] in
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled else { return }
+            _ = try? await controlSocketSend(controlSocketPath, payload, 2.0)
         }
     }
 
@@ -3617,23 +3597,7 @@ final class AppState: ObservableObject {
                 _ = try? await send(socketPath, ["op": op, "actor_id": key], 4.0)
             }
         }
-        let socketPath = controlSocketPath
-        let send = controlSocketSend
-        Task {
-            _ = try? await send(
-                socketPath,
-                [
-                    "op": "actor_audio_set",
-                    "actor_id": key,
-                    "voice_muted": levels.voiceMuted,
-                    "voice_volume": levels.voiceVolume,
-                    "sfx_muted": levels.sfxMuted,
-                    "sfx_volume": levels.sfxVolume,
-                ],
-                2.0
-            )
-        }
-        syncVoiceVolumeToBackends()
+        syncVoiceVolume()
     }
 
     /// Ends a first look that did not finish (Stop, a mode change).

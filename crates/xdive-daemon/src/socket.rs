@@ -1022,7 +1022,7 @@ pub fn dispatch_op(
                 state
                     .voice_runtime()
                     .fast_reply()
-                    .speak_kokoro(text, resolved_voice.as_deref(), synthesize_only);
+                    .speak_kokoro(text, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
             if ok && !synthesize_only {
                 let speaker_id = req
                     .get("actor_id")
@@ -1083,6 +1083,7 @@ pub fn dispatch_op(
                 "engine": "rust:kokoro",
             }))
         }
+        "voice_volume_set" => state.set_voice_volume(req).map_err(DaemonError::BadRequest),
         "actor_mute" | "actor_unmute" => {
             let actor_id = req
                 .get("actor_id")
@@ -1658,6 +1659,22 @@ mod tests {
             .register_present("bot-bad", json!({ "name": "BadBot" }).as_object().unwrap())
             .is_ok());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_volume_slider_sets_every_voice_and_each_agents_own() {
+        let (state, dir) = temp_state("voice-volume");
+        assert_eq!(state.voice_volume(Some("bot")), 1.0);
+        let set = |req: Value| dispatch_op(&state, "voice_volume_set", req.as_object().unwrap(), Some("person"), None);
+        set(json!({ "volume": 0.5, "actors": { "Bot-One": 0.5 } })).unwrap();
+        assert_eq!(state.voice_volume(None), 0.5);
+        assert_eq!(state.voice_volume(Some("bot-one")), 0.25);
+        assert_eq!(state.voice_volume(Some("bot-two")), 0.5);
+        for bad in [json!({}), json!({ "volume": 2 }), json!({ "volume": 1, "actors": { "x": "loud" } })] {
+            assert!(set(bad).is_err());
+        }
+        assert_eq!(state.voice_volume(None), 0.5, "a refused change keeps the last one");
         let _ = fs::remove_dir_all(&dir);
     }
 

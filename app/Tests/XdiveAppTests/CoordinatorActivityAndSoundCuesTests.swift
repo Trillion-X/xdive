@@ -410,7 +410,7 @@ struct CoordinatorActivityAndSoundCuesTests {
     // MARK: - 4. Separate Mic Mute vs AI Voice+SFX Mixer & Non-Jargon Live Tooltip (Phase 2.4)
 
     @MainActor
-    @Test func micMuteSpeakerMixerSeparationAndNonJargonLiveTooltipWorkCleanly() throws {
+    @Test func micMuteSpeakerMixerSeparationAndNonJargonLiveTooltipWorkCleanly() async throws {
         let suiteName = "ai.xdive.test.audio-mixer.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
@@ -464,6 +464,13 @@ struct CoordinatorActivityAndSoundCuesTests {
         // 5. Per-agent SFX mute suppresses cues for that agent only without silencing other agents.
         var fired: [SoundCueEvent] = []
         state.onSoundCue = { fired.append($0) }
+        var sent: [[String: Any]] = []
+        state.controlSocketSend = { _, payload, _ in sent.append(payload); return ["ok": true] }
+        for volume in [0.9, 0.3, 0.5] { state.voiceVolume = volume }  // one drag: only its end is sent
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sent.map { $0["op"] as? String } == ["voice_volume_set"])
+        #expect(sent.first?["volume"] as? Double == 0.5)
+
         let priorLevels = ActorAudioPreferencesStore.shared.levels(for: "agent:test-sfx-muted")
         defer { ActorAudioPreferencesStore.shared.setLevels(priorLevels, for: "agent:test-sfx-muted") }
         ActorAudioPreferencesStore.shared.setLevels(

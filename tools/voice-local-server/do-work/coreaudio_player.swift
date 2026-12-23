@@ -5,7 +5,8 @@
 // AVAudioPlayerNode daemon controlled over newline-delimited JSON on stdin/stdout:
 //
 //   stdin:
-//     {"op":"play","id":1,"file":"/path/to/line.wav"}
+//     {"op":"play","id":1,"file":"/path/to/line.wav","volume":0.5}
+//     {"op":"volume","volume":0.5}
 //     {"op":"hold"}
 //     {"op":"resume"}
 //     {"op":"stop"}
@@ -192,7 +193,10 @@ final class CoreAudioPlayerDaemon {
                 emit(["event": "error", "error": "play requires numeric id and file path"])
                 return
             }
+            player.volume = (msg["volume"] as? NSNumber)?.floatValue ?? 1
             play(id: id, path: path)
+        case "volume":
+            player.volume = (msg["volume"] as? NSNumber)?.floatValue ?? 1
         case "hold":
             held = true
             if player.isPlaying { player.pause() }

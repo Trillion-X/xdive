@@ -510,11 +510,21 @@ impl FastReplyClient {
         .unwrap_or(false)
     }
 
+    /// Change how loud the line playing now is.
+    pub fn set_playing_volume(&self, volume: f64) {
+        let url = format!("{}/audio/volume", self.config.kokoro_url.trim_end_matches('/'));
+        if let Some(parsed) = parse_http_url(&url) {
+            let body = json!({ "volume": volume }).to_string();
+            let _ = http_request_bytes(&parsed, "POST", body.as_bytes(), Duration::from_millis(250));
+        }
+    }
+
     fn speak_native_macos_say(
         &self,
         text: &str,
         voice: Option<&str>,
         speed: Option<f64>,
+        volume: f64,
         synthesize_only: bool,
     ) -> (bool, f64, usize) {
         let t0 = Instant::now();
@@ -537,8 +547,10 @@ impl FastReplyClient {
             let wpm = (175.0 * rate).round().clamp(90.0, 420.0) as u32;
             cmd.arg("-r").arg(wpm.to_string());
         }
+        // `say` has no volume option; this is its own command for the text that follows.
+        let spoken = if volume < 1.0 { format!("[[volm {volume:.2}]] {text}") } else { text.to_string() };
         cmd.arg("--")
-            .arg(text)
+            .arg(spoken)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -582,9 +594,10 @@ impl FastReplyClient {
         &self,
         text: &str,
         voice: Option<&str>,
+        volume: f64,
         synthesize_only: bool,
     ) -> (bool, f64, usize) {
-        self.speak_kokoro_with_rate(text, voice, None, synthesize_only)
+        self.speak_kokoro_with_rate(text, voice, None, volume, synthesize_only)
     }
 
     pub fn speak_kokoro_with_rate(
@@ -592,6 +605,7 @@ impl FastReplyClient {
         text: &str,
         voice: Option<&str>,
         speed: Option<f64>,
+        volume: f64,
         synthesize_only: bool,
     ) -> (bool, f64, usize) {
         let t0 = Instant::now();
@@ -607,6 +621,7 @@ impl FastReplyClient {
                 trimmed,
                 Some(chosen_voice),
                 speed,
+                volume,
                 synthesize_only || !self.config.play_audio_on_kokoro,
             );
         }
@@ -623,6 +638,7 @@ impl FastReplyClient {
             let mut payload = json!({
                 "input": trimmed,
                 "voice": voice_id,
+                "volume": volume,
             });
             if !self.config.tts_tone.trim().is_empty() {
                 payload["tone"] = json!(self.config.tts_tone.trim());
@@ -832,7 +848,12 @@ impl FastReplyClient {
                         && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen
                     {
                         tts_playing.store(true, Ordering::Release);
-                        let res = self.speak_kokoro(&reply_text, voice_override, synthesize_only_tts);
+                        let res = self.speak_kokoro(
+                            &reply_text,
+                            voice_override,
+                            state.voice_volume(None),
+                            synthesize_only_tts,
+                        );
                         tts_playing.store(false, Ordering::Release);
                         res
                     } else {
@@ -1429,7 +1450,7 @@ mod tests {
                         "200 OK",
                         r#"{"voices":[{"id":"record:voice:clive","default":true},{"id":"record:voice:kokoro-af_heart","default":false}]}"#,
                     )
-                } else if req.contains("record:voice:kokoro-af_heart") {
+                } else if req.contains("record:voice:kokoro-af_heart") && req.contains(r#""volume":0.5"#) {
                     ("200 OK", r#"{"ok":true,"voice":"record:voice:kokoro-af_heart"}"#)
                 } else {
                     ("400 Bad Request", r#"{"error":"no voice af_heart"}"#)
@@ -1453,7 +1474,7 @@ mod tests {
             timeout_ms: 2000,
         });
 
-        let (ok, _ms, bytes) = client.speak_kokoro("Hello out loud.", None, false);
+        let (ok, _ms, bytes) = client.speak_kokoro("Hello out loud.", None, 0.5, false);
         assert!(ok, "short voice id should resolve to offered record:voice:kokoro-af_heart");
         assert!(bytes > 0);
         let _ = server.join();

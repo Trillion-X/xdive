@@ -12,6 +12,7 @@
 //   POST /v1/audio/speech         { input, voice?, response_format?: "wav"|"pcm", stream?: bool } -> audio/wav or audio/pcm
 //   POST /v1/audio/speech/stream  { input, voice?, response_format?: "pcm"|"wav" } -> chunked non-blocking audio stream
 //   POST /v1/audio/say            { input, voice? } -> plays via native CoreAudio (or configured backend), returns timing
+//   POST /v1/audio/volume         { volume: 0..1 } -> changes the line playing now; `say` takes { volume } for its own line
 //   POST /v1/audio/hold           pauses active playback at the current frame/sentence (PR #40 V4.1) -> { held: true }
 //   POST /v1/audio/resume         resumes held playback from where it paused (PR #40 V4.1) -> { held: false }
 //   POST /v1/audio/stop           stops active playback, clears hold, and drops queued lines -> { stopped: true }
@@ -260,7 +261,7 @@ function createCoreAudioBridge(cacheDir) {
   }
 
   return {
-    play(file, isHeld) {
+    play(file, isHeld, volume) {
       const proc = ensureChild();
       const id = nextId++;
       if (isHeld) send({ op: 'hold' });
@@ -270,9 +271,10 @@ function createCoreAudioBridge(cacheDir) {
           pending.delete(id);
           return resolve({ stopped: true });
         }
-        proc.stdin.write(`${JSON.stringify({ op: 'play', id, file })}\n`);
+        proc.stdin.write(`${JSON.stringify({ op: 'play', id, file, volume })}\n`);
       });
     },
+    setVolume(volume) { send({ op: 'volume', volume }); },
     hold() { send({ op: 'hold' }); },
     resume() { send({ op: 'resume' }); },
     stop() { send({ op: 'stop' }); },
@@ -286,11 +288,19 @@ function createCoreAudioBridge(cacheDir) {
   };
 }
 
+// How loud a line plays, from silent (0) to full (1, when not given).
+export function volumeOf(value = 1) {
+  const volume = value === null || value === '' ? NaN : Number(value);
+  if (!Number.isFinite(volume)) throw Object.assign(new Error('volume must be a number from 0 to 1'), { status: 400 });
+  return Math.min(1, Math.max(0, volume));
+}
+
 // Playback controller owning queue epoch (`generation`), PR #40 V4.1 `hold`/`resume`, and backend dispatch.
 export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdir(), coreAudio = null } = {}) {
   let queue = Promise.resolve();
   let generation = 0;
   let held = false;
+  let volume = 1;
   let activeTimer = null;
   const holdWaiters = new Set();
   const bridge = backend === 'coreaudio' ? (coreAudio ?? createCoreAudioBridge(cacheDir)) : null;
@@ -359,14 +369,23 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
       return playSimulated(seconds, mine);
     }
     if (backend === 'coreaudio') {
-      return bridge.play(file, held);
+      return bridge.play(file, held, volume);
     }
     return { stopped: true };
   }
 
-  function enqueue(workFn) {
+  function setVolume(next) {
+    volume = volumeOf(next);
+    bridge?.setVolume(volume);
+    return { volume };
+  }
+
+  function enqueue(workFn, lineVolume = 1) {
     const mine = generation;
-    const turn = queue.then(() => workFn(mine));
+    const turn = queue.then(() => {
+      if (mine === generation) volume = lineVolume;
+      return workFn(mine);
+    });
     queue = turn.catch(() => {});
     return turn;
   }
@@ -403,6 +422,7 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
       backend,
       held,
       generation,
+      volume,
       output_latency_ms: bridge?.latencyMs() ?? null,
       output_route: bridge?.outputRoute?.() ?? null,
       hold_resume: true,
@@ -420,6 +440,7 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
     hold,
     resume,
     stop,
+    setVolume,
     status,
     close,
     waitWhileHeld,
@@ -564,7 +585,7 @@ function startServer() {
       return { out: played, voice: answer.voice, seconds: answer.seconds == null ? undefined : answer.seconds / rest, took_seconds: answer.took_seconds, speed };
     }
 
-    function sayAloud(text, asked) {
+    function sayAloud(text, asked, volume) {
       return playback.enqueue(async mine => {
         if (mine !== playback.generation) return { stopped: true, backend: playback.backend };
         const started = Date.now();
@@ -596,7 +617,7 @@ function startServer() {
           output_latency_ms: playback.status().output_latency_ms,
           output_route: playback.status().output_route,
         };
-      });
+      }, volume);
     }
 
     // Stream synthesized audio in non-blocking chunks (`pcm` or `wav`) so callers (AVAudioEngine / mic engine)
@@ -725,12 +746,13 @@ function startServer() {
           const list = await currentRows();
           return reply(response, 200, { voices: list.map(row => ({ id: row.id, name: row.label, engine: engineFor(row, settings).id, paid: false, default: row.agents === 'default', sex: sexOf(row) })) });
         }
+        if (route === 'POST /v1/audio/volume') return reply(response, 200, playback.setVolume((await body(request)).volume ?? NaN));
         if (route === 'POST /v1/audio/hold') return reply(response, 200, playback.hold());
         if (route === 'POST /v1/audio/resume') return reply(response, 200, playback.resume());
         if (route === 'POST /v1/audio/stop') return reply(response, 200, playback.stop());
         if (route === 'POST /v1/audio/say') {
           const input = await body(request);
-          return reply(response, 200, await sayAloud(words(input), input.voice || null));
+          return reply(response, 200, await sayAloud(words(input), input.voice || null, volumeOf(input.volume)));
         }
         if (route === 'POST /v1/audio/speech/stream') {
           const input = await body(request);

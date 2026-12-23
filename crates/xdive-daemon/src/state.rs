@@ -2105,6 +2105,7 @@ pub struct DaemonState {
     screen_safety: RwLock<crate::screen_safety_a11y::SafetyA11yStore>,
     screen_audio: RwLock<crate::screen_audio_share::AudioShareStore>,
     discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
+    voice_line_actor: Mutex<Option<String>>,
 }
 
 impl Drop for DaemonState {
@@ -2280,6 +2281,7 @@ impl DaemonState {
             screen_safety: RwLock::new(crate::screen_safety_a11y::SafetyA11yStore::default()),
             screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
             discovered_actors_cache: Mutex::new((None, Vec::new())),
+            voice_line_actor: Mutex::new(None),
         };
         let initial_rules = state.list_auto_approve_rules();
         if !initial_rules.is_empty() {
@@ -4911,6 +4913,38 @@ impl DaemonState {
         json!({ "ok": true, "actor_id": trimmed, "muted": muted, "all_muted": set })
     }
 
+    fn voice_volume_path(&self) -> PathBuf {
+        self.data_dir_resolved().join("voice-volume.json")
+    }
+
+    /// The person's volume for every voice (`volume`) and for one agent's (`actors`), each 0 to 1.
+    /// The app sends them all on each change; a line playing now changes with them.
+    pub fn set_voice_volume(&self, req: &Map<String, Value>) -> Result<Value, String> {
+        let level = |v: &Value| v.as_f64().filter(|v| (0.0..=1.0).contains(v)).ok_or("a volume is a number from 0 to 1");
+        let volume = level(req.get("volume").unwrap_or(&Value::Null))?;
+        let mut actors = Map::new();
+        for (id, v) in req.get("actors").and_then(Value::as_object).into_iter().flatten() {
+            actors.insert(id.to_lowercase(), json!(level(v)?));
+        }
+        let doc = json!({ "volume": volume, "actors": actors });
+        fs::write(self.voice_volume_path(), doc.to_string()).map_err(|e| format!("cannot save the volume: {e}"))?;
+        let speaking = self.voice_line_actor.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.voice_runtime().fast_reply().set_playing_volume(self.voice_volume(speaking.as_deref()));
+        Ok(json!({ "ok": true, "volume": volume, "actors": doc["actors"] }))
+    }
+
+    /// How loud the line about to play for `actor` is (`None`: xdive's own voice).
+    pub fn voice_volume(&self, actor: Option<&str>) -> f64 {
+        *self.voice_line_actor.lock().unwrap_or_else(|e| e.into_inner()) = actor.map(String::from);
+        let doc: Value = fs::read(self.voice_volume_path())
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or(Value::Null);
+        let level = |v: Option<&Value>| v.and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
+        let own = actor.and_then(|id| doc.get("actors")?.get(id.to_lowercase()));
+        level(doc.get("volume")) * level(own)
+    }
+
     pub fn is_actor_muted(&self, actor_id: Option<&str>) -> bool {
         let Some(target) = actor_id.map(str::trim).filter(|s| !s.is_empty()) else {
             return false;
@@ -6130,6 +6164,7 @@ impl DaemonState {
 
                     if let Some((argv, uses_stdin)) = cli_plan {
                         let peer_id_bg = peer.id.clone();
+                        let volume_bg = self.voice_volume(Some(&peer.id));
                         let peer_name_bg = peer.name.clone();
                         let provider_bg = peer.provider.clone();
                         let workdir_bg = peer.workdir.clone();
@@ -6240,7 +6275,7 @@ impl DaemonState {
                                         let _ = stream.write_all(req.as_bytes());
                                     }
                                 }
-                                let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, None, false);
+                                let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, None, volume_bg, false);
                             });
                         receipts.push(json!({
                             "actor_id": peer.id,

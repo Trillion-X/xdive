@@ -50,7 +50,7 @@ fn temp_config(name: &str, owner_token: Option<&str>) -> (PathBuf, DaemonConfig)
 fn ws_connect(addr: std::net::SocketAddr, path: &str) -> TcpStream {
     let mut stream = TcpStream::connect(addr).expect("connect daemon http");
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(90)));  // a first answer loads the on-device model
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let key = "dGhlIHNhbXBsZSBub25jZQ==";
     let req = format!(
