@@ -420,13 +420,34 @@ public enum ActiveActors {
     /// `[Avatar] ⫘ [Harness] ⫘ [Model]` using explicit actor metadata first and safe
     /// non-fabricated token inference only when distinct.
     public static func harnessAndModel(for actor: ActorSeen) -> (harness: String?, model: String?) {
-        let harnessRaw: String? = [actor.harnessId, actor.provider]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty })
+        let explicitHarness = actor.harnessId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isNativeXdivePeer: Bool = {
+            if actor.id.lowercased().hasPrefix("peer:") || actor.id.lowercased().hasPrefix("stream:") {
+                return true
+            }
+            if actor.harnessKind?.lowercased() == "stream" && (explicitHarness == nil || explicitHarness?.isEmpty == true) {
+                return true
+            }
+            return false
+        }()
+
         let harnessSlug: String? = {
-            if let raw = harnessRaw,
-               let brand = ProviderBrand.infer(actorId: actor.id, actorName: actor.name, explicitProvider: raw),
+            if let raw = explicitHarness, !raw.isEmpty,
+               let brand = ProviderBrand.resolve(raw),
+               brand != .custom,
+               brand.assetName != nil {
+                return brand.rawValue
+            }
+            if isNativeXdivePeer {
+                return "xdive"
+            }
+            if let raw = explicitHarness, !raw.isEmpty,
+               let brand = ProviderBrand.resolve(raw),
                brand != .custom {
+                return brand.rawValue
+            }
+            if let rawProv = actor.provider?.trimmingCharacters(in: .whitespacesAndNewlines), !rawProv.isEmpty,
+               let brand = ProviderBrand.resolve(rawProv), brand != .custom {
                 return brand.rawValue
             }
             return provider(for: actor)
@@ -438,9 +459,13 @@ public enum ActiveActors {
             if let supp = SupplementalProviderBadgeBrand.resolve(actorId: "", explicitProvider: explicitModel) {
                 return supp.rawValue
             }
-            if let brand = ProviderBrand.infer(actorId: "", actorName: nil, explicitProvider: explicitModel),
-               brand != .custom {
+            if let brand = ProviderBrand.resolve(explicitModel),
+               brand != .custom,
+               brand.assetName != nil {
                 return brand.rawValue
+            }
+            if explicitModel.lowercased().contains("local") {
+                return "local"
             }
             return explicitModel
         }()
@@ -452,7 +477,7 @@ public enum ActiveActors {
                    supp.rawValue != harnessSlug {
                     return supp.rawValue
                 }
-                if let brand = ProviderBrand.infer(actorId: "", actorName: nil, explicitProvider: explicitProv),
+                if let brand = ProviderBrand.resolve(explicitProv),
                    brand != .custom,
                    brand.rawValue != harnessSlug {
                     return brand.rawValue
@@ -473,6 +498,8 @@ public enum ActiveActors {
                     if harnessSlug != "qwen" { return "qwen" }
                 } else if combined.contains("deepseek") {
                     if harnessSlug != "deepseek" { return "deepseek" }
+                } else if isNativeXdivePeer && combined.contains("local") {
+                    if harnessSlug != "local" { return "local" }
                 }
             }
             return nil

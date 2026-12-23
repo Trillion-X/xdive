@@ -1189,7 +1189,11 @@ final class AppState: ObservableObject {
         }
     }
     /// Writes what the app found for `xdive-client doctor`; replaced in tests so no file is written.
-    var recordReadiness: (InputReadiness.Status) -> Void = { InputReadiness.write($0) }
+    var recordReadiness: (InputReadiness.Status) -> Void = { status in
+        DispatchQueue.global(qos: .utility).async {
+            InputReadiness.write(status)
+        }
+    }
     /// `--self-test` sessions: no screen capture (plain gray frames instead),
     /// no input tap, no Drop flight and no voice, so its dry run asks for no
     /// permission, records nothing, draws nothing on screen and stays silent.
@@ -2281,10 +2285,7 @@ final class AppState: ObservableObject {
         }
         s.events.actors = { [weak self, weak s] actors in
             guard let self, let s, self.session === s else { return }
-            self.observeActorWorkTransitions(actors)
-            if self.actors != actors {
-                self.actors = actors
-            }
+            self.applyHydratedActors(actors)
         }
         // The brain ended an utterance on silence: disarm the client safety net, and either keep
         // the mic open for the next hands-free turn or close it for one-shot modes.
@@ -3793,6 +3794,9 @@ final class AppState: ObservableObject {
 
     // MARK: - Live
 
+    /// Monotonic token guarding async `mic.startAsync` / `mic.stopAsync` transitions against rapid clicks.
+    private var audioTransitionGeneration: UInt64 = 0
+
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
@@ -3841,15 +3845,14 @@ final class AppState: ObservableObject {
             recovery.begin()
         }
         beginAudioCapture(requiresLive: true)
-        do { try mic.start() } catch {
-            endAudioCapture()
-            overlay.model.showError("Microphone unavailable")
-            return
-        }
-        session?.updateVqeBackend(mic.vqeBackend)
+        audioTransitionGeneration &+= 1
+        let gen = audioTransitionGeneration
+        // Flip UI state immediately (0 ms) so clicking Talk feels instant; Core Audio / VPIO
+        // setup runs off the main thread on `MicStreamer.engineQueue`.
         live = true
         voiceCaptureMode = .liveDuplex
         liveDetail = localCascaded ? "Cascaded Duplex" : "Starting"
+        overlay.model.set(state: .listening)
         let provider: String? = localCascaded ? nil : LiveProviders.forApp(liveProvider)
         if let session, status == .connected {
             sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live_duplex")]))
@@ -3857,7 +3860,23 @@ final class AppState: ObservableObject {
         } else if status != .connecting {
             connect()
         }
-        overlay.model.set(state: .listening)
+        mic.startAsync { [weak self] error in
+            guard let self else { return }
+            guard self.audioTransitionGeneration == gen, self.live else { return }
+            if error != nil {
+                self.live = false
+                if self.voiceCaptureMode == .liveDuplex {
+                    self.voiceCaptureMode = .idle
+                }
+                self.liveDetail = nil
+                self.endAudioCapture()
+                self.sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("idle")]))
+                self.session?.stopLive()
+                self.overlay.model.showError("Microphone unavailable")
+                return
+            }
+            self.session?.updateVqeBackend(self.mic.vqeBackend)
+        }
     }
 
     /// Starts lossless single-turn dictation (`VoiceCaptureMode.turnDictate`) from the composer Mic button.
@@ -3889,15 +3908,21 @@ final class AppState: ObservableObject {
         }
         recovery.begin()
         beginAudioCapture(requiresLive: false)
-        do {
-            try mic.start()
-            session?.updateVqeBackend(mic.vqeBackend)
-            listening = true
-            overlay.model.set(state: .listening)
-        } catch {
-            endAudioCapture()
-            voiceCaptureMode = .idle
-            overlay.model.showError("Microphone unavailable")
+        audioTransitionGeneration &+= 1
+        let gen = audioTransitionGeneration
+        listening = true
+        overlay.model.set(state: .listening)
+        mic.startAsync { [weak self] error in
+            guard let self else { return }
+            guard self.audioTransitionGeneration == gen, self.voiceCaptureMode == .turnDictate else { return }
+            if error != nil {
+                self.endAudioCapture()
+                self.listening = false
+                self.voiceCaptureMode = .idle
+                self.overlay.model.showError("Microphone unavailable")
+                return
+            }
+            self.session?.updateVqeBackend(self.mic.vqeBackend)
         }
     }
 
@@ -3905,8 +3930,9 @@ final class AppState: ObservableObject {
     /// closes the mic, and keeps the transcript in `inlineChatDraft` (`autoSend: false`) or sends it (`autoSend: true`).
     func finishTurnDictation(autoSend: Bool) {
         guard voiceCaptureMode == .turnDictate || listening else { return }
+        audioTransitionGeneration &+= 1
         dictationAutoSendRequested = autoSend
-        mic.stop()
+        mic.stopAsync()
         endAudioCapture()
         listening = false
         voiceCaptureMode = .idle
@@ -3935,11 +3961,12 @@ final class AppState: ObservableObject {
 
     /// Aborts `.turnDictate` without dispatching any turn (`input.audio.cancel`).
     func cancelTurnDictation() {
+        audioTransitionGeneration &+= 1
         dictationAutoSendRequested = false
         handsFreeEndpointTracker.reset()
         liveVoicePartialText = ""
         if listening {
-            mic.stop()
+            mic.stopAsync()
             endAudioCapture()
             listening = false
         }
@@ -4065,6 +4092,7 @@ final class AppState: ObservableObject {
     }
 
     func endLive(notify: Bool) {
+        audioTransitionGeneration &+= 1
         let wasLive = live || voiceCaptureMode == .liveDuplex
         live = false
         if voiceCaptureMode == .liveDuplex {
@@ -4073,7 +4101,7 @@ final class AppState: ObservableObject {
         liveVoicePartialText = ""
         guard wasLive else { return }
         liveDetail = nil
-        mic.stop()
+        mic.stopAsync()
         endAudioCapture()
         if notify {
             sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("idle")]))
@@ -4103,14 +4131,20 @@ final class AppState: ObservableObject {
         mic.deviceID = chosenMicrophone
         recovery.begin()
         beginAudioCapture(requiresLive: false)
-        do {
-            try mic.start()
-            session?.updateVqeBackend(mic.vqeBackend)
-            listening = true
-            overlay.model.set(state: .listening)
-        } catch {
-            endAudioCapture()
-            overlay.model.showError("Microphone unavailable")
+        audioTransitionGeneration &+= 1
+        let gen = audioTransitionGeneration
+        listening = true
+        overlay.model.set(state: .listening)
+        mic.startAsync { [weak self] error in
+            guard let self else { return }
+            guard self.audioTransitionGeneration == gen, self.listening else { return }
+            if error != nil {
+                self.endAudioCapture()
+                self.listening = false
+                self.overlay.model.showError("Microphone unavailable")
+                return
+            }
+            self.session?.updateVqeBackend(self.mic.vqeBackend)
         }
     }
 
@@ -4130,7 +4164,8 @@ final class AppState: ObservableObject {
     /// chord like ⌃⌥ immediately turns into a window-snapping shortcut such as ⌃⌥←).
     func cancelListening() {
         guard listening, !live else { return }
-        mic.stop()
+        audioTransitionGeneration &+= 1
+        mic.stopAsync()
         endAudioCapture()
         listening = false
         recovery.finish()
@@ -4156,7 +4191,8 @@ final class AppState: ObservableObject {
 
     /// The microphone stops; the utterance already went to the brain (talk keys or its silence ending).
     func closeMicrophone() {
-        mic.stop()
+        audioTransitionGeneration &+= 1
+        mic.stopAsync()
         endAudioCapture()
         listening = false
         overlay.model.set(state: .thinking)

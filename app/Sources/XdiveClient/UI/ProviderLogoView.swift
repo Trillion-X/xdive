@@ -119,6 +119,8 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         "t3-code": "t3-code",
         "t3 code": "t3-code",
         "t3code": "t3-code",
+        "xdive": "xdive",
+        "x-dive": "xdive",
         "windsurf": "windsurf",
         "codeium": "windsurf",
         "aider": "aider",
@@ -186,6 +188,7 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         "hermes": "Hermes",
         "cursor": "Cursor",
         "t3-code": "T3 Code",
+        "xdive": "xdive",
         "windsurf": "Windsurf",
         "aider": "Aider",
         "goose": "Goose",
@@ -210,7 +213,7 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
     ]
 
     private static let originalColorAppIconIds: Set<String> = [
-        "t3-code", "aider",
+        "t3-code", "aider", "xdive",
     ]
 
     /// Multi-provider container IDE/harnesses that host arbitrary AI model providers.

@@ -1311,7 +1311,7 @@ public struct ActorIdentityStack: View {
             if let supp = SupplementalProviderBadgeBrand.resolve(actorId: "", explicitProvider: trimmed) {
                 return .supplemental(supp)
             }
-            if let brand = ProviderBrand.infer(actorId: "", actorName: nil, explicitProvider: trimmed),
+            if let brand = ProviderBrand.resolve(trimmed),
                brand != .custom,
                brand.assetName != nil {
                 return .brand(brand)
