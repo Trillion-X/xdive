@@ -1939,6 +1939,10 @@ final class AppState: ObservableObject {
     /// Starts the brain we own (or finds one running), then calls `done` on
     /// the main queue; replaced in tests so no real brain starts.
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
+        guard self.reachesDaemon else {
+            DispatchQueue.main.async { done(.failed("Only the app starts the service.")) }
+            return
+        }
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
