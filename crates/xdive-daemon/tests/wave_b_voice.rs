@@ -440,8 +440,12 @@ fn wave_b_potion32m_onnx_turn_router_sub1ms_and_snappy_defaults() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// One test below points `XDIVE_VOICE_LOCAL_URL` at its own server for the whole process, so tests that speak take turns.
+static VOICE_SERVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
+    let _turn = VOICE_SERVER.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, cfg) = temp_config("live-e2e", None);
     let mut handle = DaemonHandle::start(cfg).expect("start daemon");
     let state = Arc::clone(handle.state());
@@ -590,6 +594,7 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
 
 #[test]
 fn l101_vad_start_during_active_tts_never_kills_kokoro_and_session_sets_vqe_backend() {
+    let _turn = VOICE_SERVER.lock().unwrap_or_else(|e| e.into_inner());
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
