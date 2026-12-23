@@ -300,3 +300,7 @@ test('H1+H4: SurfaceRoom.buildJoinUrl and signal_server refuse 127.0.0.1:8765 as
     await signal.close();
   }
 });
+
+test('no route promises a link that browsers refuse: a plain Wi-Fi address has no encryption', () => {
+  assert.deepEqual(DEFAULT_SHARE_TRANSPORTS.routes.filter((r) => r.reach_scope === 'lan').map((r) => r.id), []);
+});

@@ -380,20 +380,6 @@ public final class SharingPolicyRegistry: @unchecked Sendable {
                 description: "Connect to your own self-hosted HTTPS relay."
             ),
             ShareTransportRouteDefinition(
-                id: "lan_local_network",
-                priority: 80,
-                enabled: true,
-                defaultVisible: false,
-                userEditableOrigin: false,
-                reachScope: "lan",
-                kind: "local_lan",
-                origin: nil,
-                originEnv: "XDIVE_LAN_SIGNAL_URL",
-                iceProfile: "lan_host_only_ice",
-                label: "Same Wi-Fi network",
-                description: "Local Wi-Fi sharing when no internet relay is reachable."
-            ),
-            ShareTransportRouteDefinition(
                 id: "loopback_this_mac_only",
                 priority: 99,
                 enabled: true,

@@ -587,32 +587,13 @@ fn locate_signal_server_script(roots: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
-fn detect_local_lan_ipv4() -> Option<String> {
-    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                if let std::net::IpAddr::V4(v4) = addr.ip() {
-                    if classify_ipv4(v4) == "lan" {
-                        return Some(v4.to_string());
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn spawn_ephemeral_signal_server(
-    roots: &[PathBuf],
-    bind_host: &str,
-    public_origin_host: Option<&str>,
-) -> Result<(Child, String), String> {
+fn spawn_ephemeral_signal_server(roots: &[PathBuf]) -> Result<(Child, String), String> {
     let script = locate_signal_server_script(roots)
         .ok_or_else(|| "tools/share-live-screens-and-surfaces/do-work/signal_server.mjs not found".to_string())?;
     let mut cmd = Command::new("node");
     cmd.arg(&script)
         .arg("--host")
-        .arg(bind_host)
+        .arg("127.0.0.1")
         .arg("--port")
         .arg("0")
         .stdin(Stdio::null())
@@ -662,12 +643,7 @@ fn spawn_ephemeral_signal_server(
             let _ = child.wait();
             "signal_server.mjs did not report an ephemeral listening port".to_string()
         })?;
-    let effective_host = public_origin_host
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("127.0.0.1");
-    let url = format!("http://{effective_host}:{port}");
-    Ok((child, url))
+    Ok((child, format!("http://127.0.0.1:{port}")))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -1417,10 +1393,7 @@ impl SurfacesPartyStore {
             .get("spawn_local_signal")
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
-            || matches!(
-                preferred_route_id,
-                Some("lan_local_network") | Some("loopback_this_mac_only")
-            );
+            || preferred_route_id == Some("loopback_this_mac_only");
 
         // The relay gives passes for a day at most, and for two hours when nobody says.
         let ttl_seconds = req.get("ttl_seconds").and_then(|v| v.as_u64()).unwrap_or(MAX_SHARE_SECONDS).clamp(60, MAX_SHARE_SECONDS);
@@ -1482,33 +1455,18 @@ impl SurfacesPartyStore {
                     verdict.plain_status.clone(),
                 )
             } else if spawn_local_requested {
-                let is_lan = preferred_route_id == Some("lan_local_network");
-                let lan_ip = if is_lan { detect_local_lan_ipv4() } else { None };
-                let (bind_host, pub_host, scope, allow_copy, tid, status_str) =
-                    if let Some(ref ip) = lan_ip {
-                        (
-                            "0.0.0.0",
-                            Some(ip.as_str()),
-                            "lan".to_string(),
-                            true,
-                            "lan_local_network".to_string(),
-                            "Same Wi-Fi only — teammates outside your network cannot open this link"
-                                .to_string(),
-                        )
-                    } else {
-                        (
-                            "127.0.0.1",
-                            Some("127.0.0.1"),
-                            "loopback".to_string(),
-                            false,
-                            "loopback_this_mac_only".to_string(),
-                            "This Mac only — connect internet relay to share remotely".to_string(),
-                        )
-                    };
-                match spawn_ephemeral_signal_server(&discovery_roots, bind_host, pub_host) {
+                // A page on this Mac only. Browsers refuse encryption on a plain http:// address of any other machine,
+                // so a link over the Wi-Fi could never open.
+                match spawn_ephemeral_signal_server(&discovery_roots) {
                     Ok((child, local_url)) => {
                         spawned_child = Some(child);
-                        (local_url, tid, scope, allow_copy, status_str)
+                        (
+                            local_url,
+                            "loopback_this_mac_only".to_string(),
+                            "loopback".to_string(),
+                            false,
+                            "This Mac only — connect internet relay to share remotely".to_string(),
+                        )
                     }
                     Err(_) => (
                         String::new(),
@@ -4480,17 +4438,6 @@ fn default_share_transports() -> Value {
                 "label": "Custom self-hosted HTTPS relay"
             },
             {
-                "id": "lan_local_network",
-                "priority": 80,
-                "enabled": true,
-                "default_visible": false,
-                "reach_scope": "lan",
-                "kind": "local_lan",
-                "origin": null,
-                "origin_env": "XDIVE_LAN_SIGNAL_URL",
-                "label": "Same Wi-Fi network"
-            },
-            {
                 "id": "loopback_this_mac_only",
                 "priority": 99,
                 "enabled": true,
@@ -4774,7 +4721,7 @@ mod tests {
         }
 
         let (mut child, server_url) =
-            spawn_ephemeral_signal_server(&[root.clone()], "127.0.0.1", Some("127.0.0.1"))
+            spawn_ephemeral_signal_server(&[root.clone()])
                 .expect("spawn ephemeral signal_server.mjs");
 
         let state = test_state(&dir);
@@ -5016,7 +4963,7 @@ mod tests {
         let dir = temp_test_dir("remove-one");
         let state = test_state(&dir);
         let store = SurfacesPartyStore::new(&dir, &[repo_root()]);
-        let (mut relay, origin) = spawn_ephemeral_signal_server(&[repo_root()], "127.0.0.1", Some("127.0.0.1")).unwrap();
+        let (mut relay, origin) = spawn_ephemeral_signal_server(&[repo_root()]).unwrap();
         assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
         let ask = |op: &str, req: Value| store.dispatch_surface_op(&state, op, req.as_object().unwrap(), None);
         let opens = |token: &Value, room: &Value| {

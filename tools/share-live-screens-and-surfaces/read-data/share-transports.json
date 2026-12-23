@@ -205,19 +205,6 @@
       "description": "Optional app-to-app direct channel."
     },
     {
-      "id": "lan_local_network",
-      "priority": 80,
-      "enabled": true,
-      "default_visible": false,
-      "reach_scope": "lan",
-      "kind": "local_lan",
-      "origin": null,
-      "origin_env": "XDIVE_LAN_SIGNAL_URL",
-      "ice_profile": "lan_host_only_ice",
-      "label": "Same Wi-Fi network",
-      "description": "Local Wi-Fi sharing when no internet relay is reachable."
-    },
-    {
       "id": "loopback_this_mac_only",
       "priority": 99,
       "enabled": true,
