@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The one list of tool data the packaged app reads at runtime, copied from tools/ into
 # APP/Contents/Resources/brain/tools. The local install and the release DMG both run it,
-# and check_dmg.sh compares a DMG against it. A missing source stops the build.
+# and check_dmg.sh compares a DMG against it. A missing source stops the build, and so does a file
+# the app or daemon names at runtime that is not in the list.
 #   scripts/stage-tool-data.sh APP
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -36,9 +37,33 @@ for item in \
   let-an-ai-write-a-guided-tour-for-the-moment/read-data/tutor-preset.json \
   tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json \
   tell-our-own-voice-from-what-was-heard/read-data/heard-echo.mjs \
-  place-stickers-and-gifs-on-a-layer/read-data
+  place-stickers-and-gifs-on-a-layer/read-data \
+  route-model-calls/read-data/agent-harnesses.json \
+  capture-and-play-live-audio/read-data/{chimes,sound-design-catalog,sound-gestures}.json \
+  capture-and-play-live-audio/read-data/sound-packs \
+  capture-the-screen/read-data/surface-providers.json \
+  act-on-what-any-device-sees/read-data/camera-bus.json \
+  agent-cursor/read-data/cursor-collection.json \
+  bootstrap-a-workspace-in-one-step/read-data/bootstrap-manifest.json \
+  keep-a-space-board/read-data/item-kinds.json \
+  screens/read-data/screen-layer-kinds.json \
+  say-which-device-has-attention/read-data/{remote-computer-reach-policy,reply-follow-policy}.json \
+  share-cursors-between-people-and-computers/read-data/space-layer-policy.json \
+  share-live-screens-and-surfaces/do-work/*.mjs \
+  share-live-screens-and-surfaces/read-data \
+  share-live-screens-and-surfaces/show/viewer.{html,js} \
+  talk-to-my-ais-by-voice/read-data/{live-desk,modality-routing-policy}.json \
+  read-the-newest-seeds-about-a-subject/read-data/seed_citations.py
 do
   [ -e "$item" ] || { echo "FATAL: missing tool data tools/$item" >&2; exit 1; }
   mkdir -p "$DEST/$(dirname "$item")"
   cp -R "$item" "$DEST/$item"
 done
+
+# Compiled libraries ship in Contents/Frameworks, so build outputs are left out here.
+unlisted="$(grep -rhoE '"(Contents/Resources/brain/)?tools/[A-Za-z0-9_./-]+"' "$ROOT/crates/xdive-daemon/src" "$ROOT/app/Sources" \
+    --include='*.rs' --include='*.swift' | sed -E 's#"##g; s#^(Contents/Resources/brain/)?tools/##' | grep -vE '\.dylib$' | sort -u |
+  while read -r path; do
+    if [ -e "$path" ] && [ ! -e "$DEST/$path" ]; then echo "tools/$path"; fi
+  done)"
+[ -z "$unlisted" ] || { printf 'FATAL: read at runtime but not packaged:\n%s\n' "$unlisted" >&2; exit 1; }
