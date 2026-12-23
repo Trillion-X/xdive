@@ -100,17 +100,81 @@ struct GazePointerAndEyeCursorTests {
         #expect(state.activeSkin.id == "halo_ring")
         state.activeSkinID = "custom_neon_crosshair"
         #expect(state.activeSkin.id == "custom_neon_crosshair")
+    }
 
-        // 5-point calibration saves strict JSON-only receipt (zero pickle!)
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-gaze-cal-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        let receipt = state.finishCalibrationAndSaveJSON(to: tmp, meanErrorPx: 38.5, meanErrorDeg: 1.2)
-        #expect(receipt.pointCount == 5)
-        #expect(receipt.calibratorKind == "ridge_poly2_headpose")
+    /// Walks through all five dots with eyes that seem to point at `seen(dot)`.
+    @MainActor
+    private func calibrate(_ state: GazeCursorState, to file: URL, seen: (CGPoint) -> CGPoint?) -> GazeCalibrationReceipt?? {
+        var result: GazeCalibrationReceipt??
+        let timing = GazeCalibrationTiming.default
+        state.startFivePointCalibration(calibrationFileURL: file, installEscapeMonitors: false, startTimer: false) { result = .some($0) }
+        for (n, dot) in GazeCursorState.fivePointNormalizedTargets.enumerated() {
+            let at = CGPoint(x: dot.x * 1600, y: dot.y * 1000)
+            // Still travelling from the dot before: must not count.
+            state.ingestGazeSample(rawPoint: CGPoint(x: -900, y: 4000), atMs: Double(n) * 3000)
+            state.advanceCalibrationTick(dt: timing.settleGraceSeconds)
+            for i in 0..<20 {
+                guard let p = seen(at) else { continue }
+                let jitter = CGFloat(i % 5 - 2) * 3
+                state.ingestGazeSample(rawPoint: CGPoint(x: p.x + jitter, y: p.y - jitter), atMs: Double(n) * 3000 + 600 + Double(i) * 33)
+            }
+            state.advanceCalibrationTick(dt: timing.lockOnDwellSeconds)
+            state.advanceCalibrationTick(dt: timing.confirmPulseSeconds)
+        }
+        return result
+    }
 
-        let reloaded = GazeCursorState()
-        reloaded.loadSavedCalibrationReceipt(from: tmp)
-        #expect(reloaded.lastCalibrationReceipt == receipt)
+    @MainActor
+    @Test func calibrationMeasuresTheEyesAndCorrectsThem() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("gaze-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let state = GazeCursorState()
+        state.lastCalibrationReceipt = nil
+        state.screenBounds = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+        // Eyes that seem to move half as far as they do, tilted, and off to one side.
+        let skewed: (CGPoint) -> CGPoint = { CGPoint(x: 0.5 * $0.x + 0.1 * $0.y + 700, y: 0.4 * $0.y - 0.05 * $0.x - 90) }
+
+        let finished = try #require(calibrate(state, to: file, seen: skewed))
+        let receipt = try #require(finished)
+        #expect(receipt.meanErrorPx < 10)
+        #expect(state.calibrationPhase == GazeCalibrationStage.completed)
+        state.advanceCalibrationTick(dt: 5)
+        let looked = CGPoint(x: 1200, y: 300)
+        let at = try #require(state.ingestGazeSample(rawPoint: skewed(looked), atMs: 90_000))
+        #expect(hypot(at.x - looked.x, at.y - looked.y) < 10)
+        #expect(state.clickPoint == at)
+
+        let again = GazeCursorState()
+        again.loadSavedCalibrationReceipt(from: file)
+        #expect(again.lastCalibrationReceipt == receipt)
+
+        // The error is what it really is, not a fixed number.
+        let uneven = calibrate(state, to: file) { CGPoint(x: skewed($0).x + ($0.x > 800 && $0.y > 500 ? 220 : 0), y: skewed($0).y) }
+        let measured = try #require(uneven)
+        let shaky = try #require(measured)
+        #expect(shaky.meanErrorPx > GazeCalibrationReceipt.clickErrorLimitPx)
+        #expect(state.clickPoint == nil)
+    }
+
+    @MainActor
+    @Test func calibrationFailsWhenTheEyesAreNotSeenOrDoNotMove() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("gaze-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        for eyes: (CGPoint) -> CGPoint? in [{ _ in nil }, { _ in CGPoint(x: 800, y: 500) }] {
+            let state = GazeCursorState()
+            state.lastCalibrationReceipt = nil
+            state.screenBounds = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+            let result = try #require(calibrate(state, to: file, seen: eyes))
+            #expect(result == nil)
+            #expect(state.calibrationPhase == GazeCalibrationStage.failed)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+        }
+        // What older versions saved without measuring anything is not a calibration.
+        try Data(#"{"schema":"trillion.gaze-calibration.v1","calibrator_kind":"ridge_poly2_headpose","pattern":"5pt_quick","point_count":5,"mean_error_px":42,"mean_error_deg":1.35,"calibrated_at":"2026-12-21T00:00:00Z"}"#.utf8).write(to: file)
+        let old = GazeCursorState()
+        old.lastCalibrationReceipt = nil
+        old.loadSavedCalibrationReceipt(from: file)
+        #expect(old.lastCalibrationReceipt == nil)
     }
 
     @Test("Item #16 Guided 5-point calibration enforces settle grace (>=0.4s), lock-on dwell (>=1.4s), per-point confirmation, completion banner, and clean Esc cancel")
@@ -137,6 +201,12 @@ struct GazePointerAndEyeCursorTests {
             completedReceipt = receipt
         }
 
+        state.screenBounds = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+        func look() {
+            let dot = state.activeCalibrationTarget.normalizedPoint
+            for i in 0..<6 { state.ingestGazeSample(rawPoint: CGPoint(x: dot.x * 1600, y: dot.y * 1000), atMs: Double(i)) }
+        }
+
         // Starts at Point 0 in settle grace (progress stays 0 while settling!)
         #expect(state.calibrationActive == true)
         #expect(state.calibrationStepIndex == 0)
@@ -158,6 +228,7 @@ struct GazePointerAndEyeCursorTests {
         state.advanceCalibrationTick(dt: 0.80)
         #expect(state.calibrationStepIndex == 0)
         #expect(state.calibrationPhase == GazeCalibrationStage.locking)
+        look()
         #expect(state.calibrationStepProgress >= 0.45 && state.calibrationStepProgress <= 0.55)
 
         // Finish remaining 0.80s of lock-on -> enters per-point confirmation (green checkmark pulse)
@@ -184,6 +255,7 @@ struct GazePointerAndEyeCursorTests {
             #expect(state.calibrationPhase == GazeCalibrationStage.settling)
             state.advanceCalibrationTick(dt: timing.settleGraceSeconds)
             #expect(state.calibrationPhase == GazeCalibrationStage.locking)
+            look()
             state.advanceCalibrationTick(dt: timing.lockOnDwellSeconds)
             #expect(state.calibrationPhase == GazeCalibrationStage.confirmed)
             #expect(state.calibrationCompletedPoints == expectedPoint + 1)

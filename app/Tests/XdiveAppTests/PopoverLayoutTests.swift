@@ -2,7 +2,7 @@ import AppKit
 import ScreenLookMacChrome
 import SwiftUI
 import Testing
-import XdiveClient
+@testable import XdiveClient
 import XdiveCore
 @testable import XdiveApp
 
@@ -323,6 +323,7 @@ private final class StubLoginItemService: LoginItemService {
     // When a live BuddyModel confirmation is open (past settle time), approvePendingAction answers it true.
     var confirmed: (String, Bool)?
     state.overlay.model.onConfirm = { id, approved in confirmed = (id, approved) }
+    state.overlay.model.injectedReason = { nil }  // not whatever another program is clicking on this Mac
     state.overlay.model.requestConfirm(id: "confirm-42", summary: "Press Search", countdown: 60)
     state.overlay.model.confirm?.start -= 2.0
     #expect(state.hasPendingApproval == true)

@@ -99,13 +99,8 @@ enum MultimodalGazeLabels {
     }
 
     static func calibrationSummary(for receipt: GazeCalibrationReceipt) -> String {
-        let unit = receipt.pointCount == 1 ? "point" : "points"
-        return String(
-            format: "Calibrated · %d %@ (%.1f° accuracy)",
-            receipt.pointCount,
-            unit,
-            receipt.meanErrorDeg
-        )
+        let off = "Calibrated · off by about \(Int(receipt.meanErrorPx.rounded())) px"
+        return receipt.canClick ? off : off + ", too far to click with your eyes"
     }
 
     private static func sentenceCase(_ raw: String) -> String {
@@ -145,6 +140,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     @Published var customBlinkAction: String = ""
     @Published var customSkinIDDraft: String = ""
     @Published var statusNote: String = ""
+    @Published var calibrationFailed = false
     @Published var handGesturesEnabled: Bool = false
 
     let gazeState: GazeCursorState
@@ -287,10 +283,13 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     }
 
     func startQuickCalibration() {
+        calibrationFailed = false
+        if !gazeState.gazeEnabled { setGazeEnabled(true) }  // the camera has to see the eyes
         statusNote = "Look at each dot as it appears…"
         gazeState.startFivePointCalibration { [weak self] receipt in
             Task { @MainActor [weak self] in
-                self?.statusNote = MultimodalGazeLabels.calibrationSummary(for: receipt)
+                self?.calibrationFailed = receipt == nil
+                self?.statusNote = receipt.map(MultimodalGazeLabels.calibrationSummary) ?? "Couldn't follow your eyes. Face the camera in good light and try again."
             }
         }
     }
@@ -492,7 +491,7 @@ struct MultimodalGazeGesturesSection: View {
     }
 
     private var calibrationSubtitle: String {
-        if gaze.calibrationActive && !store.statusNote.isEmpty {
+        if !store.statusNote.isEmpty, gaze.calibrationActive || store.calibrationFailed {
             return store.statusNote
         }
         if let receipt = gaze.lastCalibrationReceipt {
@@ -501,7 +500,7 @@ struct MultimodalGazeGesturesSection: View {
         if !store.statusNote.isEmpty {
             return store.statusNote
         }
-        return "Look at 5 dots on screen to improve accuracy"
+        return "Look at 5 dots on screen. Clicking with your eyes works after this."
     }
 
     var body: some View {

@@ -98,6 +98,7 @@ final class FakeInputs: AudioInputListing {
         #expect(pb.items.count == 1)
     }
 
+    @MainActor  // the session is used from one thread, as in the app
     @Test func insertGoesToTheBrainThenRunsInTheDryRunExecutor() async throws {
         var config = SessionConfig()
         config.mode = .dryRun

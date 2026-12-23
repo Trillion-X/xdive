@@ -54,26 +54,46 @@ import XdiveClient
     // MARK: - 2. Plain-English Calibration Formatting
 
     @Test func calibrationFormatterEmitsCleanPlainEnglishCopy() {
-        let fivePt = GazeCalibrationReceipt(
-            calibratorKind: "ridge_poly2_headpose",
-            pattern: "5pt_quick",
-            pointCount: 5,
-            meanErrorPx: 42.0,
-            meanErrorDeg: 1.4,
-            calibratedAtISO: "2026-12-21T00:00:00Z"
-        )
-        let summary = MultimodalGazeLabels.calibrationSummary(for: fivePt)
-        #expect(summary == "Calibrated · 5 points (1.4° accuracy)")
-        #expect(!summary.localizedCaseInsensitiveContains("json"))
-        #expect(!summary.localizedCaseInsensitiveContains("ridge"))
+        func measured(_ px: Double) -> GazeCalibrationReceipt {
+            GazeCalibrationReceipt(pointCount: 5, meanErrorPx: px, correction: GazeCorrection(x: [1, 0, 0], y: [0, 1, 0]),
+                                   calibratedAtISO: "2026-12-21T00:00:00Z")
+        }
+        #expect(MultimodalGazeLabels.calibrationSummary(for: measured(41.6)) == "Calibrated · off by about 42 px")
+        #expect(MultimodalGazeLabels.calibrationSummary(for: measured(210)) == "Calibrated · off by about 210 px, too far to click with your eyes")
+    }
 
-        let onePt = GazeCalibrationReceipt(
-            pointCount: 1,
-            meanErrorPx: 18.0,
-            meanErrorDeg: 0.8,
-            calibratedAtISO: "2026-12-21T00:00:00Z"
-        )
-        #expect(MultimodalGazeLabels.calibrationSummary(for: onePt) == "Calibrated · 1 point (0.8° accuracy)")
+    @MainActor
+    @Test func aClickByEyeWaitsForACalibrationThatIsCloseEnough() throws {
+        let gaze = GazeCursorState.shared
+        let before = (gaze.gazeEnabled, gaze.lastCalibrationReceipt, gaze.livePoint)
+        defer { (gaze.gazeEnabled, gaze.lastCalibrationReceipt, gaze.livePoint) = before }
+        let state = AppState(store: try #require(UserDefaults(suiteName: "gaze-\(UUID().uuidString)")))
+        let clicks = try #require(state.gazeClicks as? RecordingPoster, "a test never clicks on the real screen")
+        func calibrated(_ px: Double) -> GazeCalibrationReceipt {
+            GazeCalibrationReceipt(pointCount: 5, meanErrorPx: px, correction: GazeCorrection(x: [1, 0, 0], y: [0, 1, 0]), calibratedAtISO: "")
+        }
+        gaze.gazeEnabled = true
+        gaze.livePoint = CGPoint(x: 300, y: 200)
+        for notReady in [nil, calibrated(400)] {
+            gaze.lastCalibrationReceipt = notReady
+            state.runTrigger("pointer.click_at_gaze")
+        }
+        #expect(clicks.log.isEmpty)
+
+        gaze.lastCalibrationReceipt = calibrated(60)
+        state.runTrigger("pointer.click_at_gaze")
+        #expect(clicks.log.map(\.0.kind) == [.mouseMove, .mouseDown, .mouseUp])
+        #expect(clicks.log.allSatisfy { $0.0.x == 300 && $0.0.y == 200 })
+        clicks.clear()
+        state.runTrigger("pointer.double_click_at_gaze")
+        #expect(clicks.log.last?.0.clickState == 2)
+        clicks.clear()
+        state.runTrigger("pointer.secondary_click_at_gaze")
+        #expect(clicks.log.last?.0.button == .right)
+        gaze.gazeEnabled = false
+        clicks.clear()
+        state.runTrigger("pointer.click_at_gaze")
+        #expect(clicks.log.isEmpty)
     }
 
     // MARK: - 3. Item #20 P0: Tactile Slider Prevents Window Background Drag & Focus Trap

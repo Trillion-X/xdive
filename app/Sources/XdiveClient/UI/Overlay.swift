@@ -225,7 +225,7 @@ struct GazeCalibrationOverlayLeaf: View {
     }
 
     static func completionBannerOpacity(phase: String, elapsed: Double, duration: Double) -> Double {
-        guard phase == GazeCalibrationStage.completed else { return 0.0 }
+        guard phase == GazeCalibrationStage.completed || phase == GazeCalibrationStage.failed else { return 0.0 }
         let fadeWindow = min(0.25, max(0.05, duration * 0.35))
         let fadeStart = max(0.0, duration - fadeWindow)
         if elapsed <= fadeStart { return 1.0 }
@@ -416,18 +416,18 @@ struct GazeCalibrationOverlayLeaf: View {
             }
 
             // 4. Sleek centered Screen Look "Calibrated" completion banner (0.80s fade-out).
-            if isCompleted {
+            if isCompleted || phase == GazeCalibrationStage.failed {
                 let cardShape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
                 HStack(spacing: 10) {
                     ZStack {
                         Circle()
                             .fill(Theme.Palette.landed.opacity(0.18))
                             .frame(width: 24, height: 24)
-                        Image(systemName: "checkmark")
+                        Image(systemName: isCompleted ? "checkmark" : "eye.slash")
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(Theme.Palette.landed)
                     }
-                    Text("Calibrated")
+                    Text(isCompleted ? "Calibrated" : "Couldn't follow your eyes")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Theme.Palette.ink)
                 }
@@ -454,7 +454,6 @@ struct GazeCalibrationOverlayLeaf: View {
                 .opacity(completedOpacity)
                 .scaleEffect(reduceMotion ? 1.0 : (0.96 + 0.04 * completedOpacity))
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("Calibrated")
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
@@ -1065,7 +1064,7 @@ struct OverlayRootView: View {
 
             // Guided 5-point spotlight Eye Gaze Calibration overlay (top layer when active,
             // zero dim layer and zero hit-test interference when inactive).
-            if !model.hideForCapture {
+            if !model.hideForCapture, origin == .zero {  // the screen whose corners the eyes are measured against
                 GazeCalibrationOverlayLeaf(gaze: model.gazeCursor, size: size)
             }
         }

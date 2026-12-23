@@ -5196,9 +5196,7 @@ impl DaemonState {
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
         for key in [
-            "voice_transport_mode",
             "livestream_camera_quiet_mode",
-            "enabled_nuance_scorers",
             "long_horizon_fts5_enabled",
             "remember_quiet_turns",
             "coordinator_voice_engine_id",

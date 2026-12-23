@@ -41,3 +41,17 @@ import Testing
     state.connect()
     #expect(state.status == .unreachable("The brain could not start.") && !state.live)
 }
+
+/// On a busy Mac a test took the user's service for another program, started a second one and renamed its log.
+@MainActor
+@Test func aTestCopyOfTheAppNeverStartsOrFindsTheRealService() async throws {
+    let suite = "ai.xdive.tests.no-service.\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    state.brain.install = nil
+    let outcome = await withCheckedContinuation { answer in
+        state.ensureBrain("ws://127.0.0.1:8765/v1/session") { answer.resume(returning: $0) }
+    }
+    #expect(outcome == .failed("Only the app starts the service."))
+}

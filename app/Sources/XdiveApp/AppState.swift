@@ -931,6 +931,7 @@ final class AppState: ObservableObject {
     @Published var momentTourNote: String?
 
     /// Shared Space Layers (V80-2), Live Screen Sharing (V80-22), and Phase S2 Isolated Actor Surface Streaming Hub.
+    lazy var gazeClicks: EventPoster = reachesDaemon ? CGEventPoster() : RecordingPoster()
     @MainActor lazy var spaceLayers: SpaceLayersController = SpaceLayersController(appState: self)
     @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self)
     @MainActor lazy var actorSurfaceHub: ActorSurfaceStreamHub = .shared
@@ -1939,6 +1940,10 @@ final class AppState: ObservableObject {
     /// Starts the brain we own (or finds one running), then calls `done` on
     /// the main queue; replaced in tests so no real brain starts.
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
+        guard self.reachesDaemon else {
+            DispatchQueue.main.async { done(.failed("Only the app starts the service.")) }
+            return
+        }
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
@@ -2492,8 +2497,8 @@ final class AppState: ObservableObject {
         Task { @MainActor in
             ctx.dndActive = chimesAndSchedules.isQuiet()
             let chime = chimesAndSchedules.chime(for: event, actor: names)
-            // Sound packs have nothing for these two; only a chime does.
-            if chime == nil, [.partyKnock, .dropArrived].contains(event) { return }
+            // Sound packs have nothing for these two or for an event an AI names; only a chime does.
+            if chime == nil, [.partyKnock, .dropArrived].contains(event) || !SoundCueEvent.allCases.contains(event) { return }
             SoundCuePlayer.shared.context = ctx
             if let actorID, !actorID.isEmpty {
                 let actorAudio = ActorAudioPreferencesStore.shared.levels(for: actorID)
@@ -2652,6 +2657,9 @@ final class AppState: ObservableObject {
             let hm = matchedActor.map { ActiveActors.harnessAndModel(for: $0) }
             let sessionTitle = matchedActor.flatMap { ActiveActors.cleanedSessionTitle(for: $0) }
             onPeerMessageToast?(speakerId, displayName, provider, hm?.harness, hm?.model, sessionTitle, text)
+
+        case "chime:event":
+            triggerSoundCue(SoundCueEvent((payload["event"] as? String) ?? ""), forActorID: payload["actor_id"] as? String)
 
         case "party:knock":
             let from = (payload["from_actor_id"] as? String) ?? ""
@@ -4853,8 +4861,23 @@ final class AppState: ObservableObject {
         case "toggle_live": setLive(!live)
         case "pause_mic": setMicMuted(true)
         case "gaze_cursor.toggle_visibility": GazeCursorState.shared.showGazeCursor.toggle()
+        case "pointer.click_at_gaze": clickAtGaze()
+        case "pointer.double_click_at_gaze": clickAtGaze(count: 2)
+        case "pointer.secondary_click_at_gaze": clickAtGaze(.right)
         default: onChromeTrigger?(operation, args)
         }
+    }
+
+    /// Clicks where the person looks. Does nothing until calibration shows the click would land there.
+    @MainActor
+    private func clickAtGaze(_ button: MouseButton = .left, count: Int = 1) {
+        guard let at = GazeCursorState.shared.clickPoint else { return }
+        var events = [OSEvent(.mouseMove, x: at.x, y: at.y)]
+        for n in 1...count {
+            events.append(OSEvent(.mouseDown, x: at.x, y: at.y, button: button, clickState: n))
+            events.append(OSEvent(.mouseUp, x: at.x, y: at.y, button: button, clickState: n))
+        }
+        for event in events { try? gazeClicks.post(event, to: .system) }
     }
 
     /// Asks the service to do what a gesture or word is bound to. True when something was bound.

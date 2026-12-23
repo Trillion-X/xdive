@@ -137,8 +137,9 @@ public enum EyeLandmarkGeometry {
         let centeredPupilY = (avgY - 0.5) * pupilSensitivity
 
         // Combine subtle eye-in-head gaze with natural head pose
-        let normX = min(1.0, max(0.0, 0.5 + centeredPupilX + (headYawRad * yawSensitivity)))
-        let normY = min(1.0, max(0.0, 0.5 - centeredPupilY - (headPitchRad * pitchSensitivity)))
+        // Not held to the screen here: calibration needs to see how far past the edge it lands.
+        let normX = 0.5 + centeredPupilX + (headYawRad * yawSensitivity)
+        let normY = 0.5 - centeredPupilY - (headPitchRad * pitchSensitivity)
 
         return CGPoint(
             x: screenBounds.minX + CGFloat(normX) * screenBounds.width,
@@ -698,7 +699,9 @@ public final class VisionMultimodalTracker: ObservableObject {
             return set
         }()
 
-        let screenBounds = NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        // The screen with the menu bar, which is where the calibration dots are. `main` changes with the active window.
+        let screenBounds = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        gazeState.screenBounds = screenBounds
         do {
             let token = try cameraBus.subscribe(consumerId: "xdive.vision-multimodal", modalities: modalities) { [weak self] packet in
                 guard let self else { return }

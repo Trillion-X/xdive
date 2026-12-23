@@ -421,6 +421,7 @@ fn dispatch_tool_call(
         "xdive_mode" | "xdive_set_mode" => ctx.call_control("mode", args),
         "xdive_cancel" | "xdive_stop" => ctx.call_control("cancel", args),
         "xdive_say" => ctx.call_control("say", args),
+        "xdive_chime" => ctx.call_control("chime", args),
         "xdive_listen" => {
             let background = args
                 .get("background")
@@ -508,7 +509,7 @@ fn default_tool_schema() -> Value {
     json!({ "type": "object", "properties": {} })
 }
 
-/// Single DATA authority for all 34 MCP tool schemas (`read-data/daemon-tools.json`).
+/// Single DATA authority for the MCP tool schemas (`read-data/daemon-tools.json`).
 /// Loaded directly via `include_str!` with zero dependency on any embedded LLM harness.
 pub fn tool_definitions() -> Vec<Value> {
     let manifest: DaemonToolsManifest =

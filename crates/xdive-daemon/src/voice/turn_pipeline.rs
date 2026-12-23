@@ -294,6 +294,13 @@ pub struct StayQuietPolicy {
     pub backchannel_phrases: Vec<String>,
     #[serde(default = "default_direct_engagement_cues")]
     pub direct_engagement_cues: Vec<String>,
+    /// Stay quiet while the person talks to viewers, a camera or themselves ("Livestream & camera quiet mode").
+    #[serde(default = "default_quiet_for_viewers")]
+    pub quiet_for_viewers: bool,
+}
+
+fn default_quiet_for_viewers() -> bool {
+    true
 }
 
 fn default_min_engaged_words() -> usize {
@@ -338,6 +345,7 @@ impl Default for StayQuietPolicy {
             potion_audience_min_confidence: default_potion_audience_min_confidence(),
             backchannel_phrases: default_backchannel_phrases(),
             direct_engagement_cues: default_direct_engagement_cues(),
+            quiet_for_viewers: default_quiet_for_viewers(),
         }
     }
 }
@@ -1685,7 +1693,7 @@ pub fn route_voice_turn(
     let is_engaged_sentence = has_direct_cue
         || (words.len() >= sq.min_engaged_words && aud_cnt < 2.0);
     let is_clear_livestream_audience =
-        !has_direct_cue && target_actors.is_empty() && aud_cnt >= 2.0;
+        sq.quiet_for_viewers && !has_direct_cue && target_actors.is_empty() && aud_cnt >= 2.0;
 
     let (action, ack_mode, fast_spoke, wake_actors, cancel_speech) = if is_end_call {
         (
@@ -1733,7 +1741,7 @@ pub fn route_voice_turn(
             }
             _ => false,
         };
-        if potion_says_stay_quiet {
+        if sq.quiet_for_viewers && potion_says_stay_quiet {
             (
                 "stay_quiet".to_string(),
                 "silent_ack".to_string(),
@@ -1744,7 +1752,8 @@ pub fn route_voice_turn(
         } else {
             classify_addressed_turn(&profile.fast_tier_policy, &router_res, trimmed, !target_actors.is_empty())
         }
-    } else if !is_engaged_sentence
+    } else if sq.quiet_for_viewers
+        && !is_engaged_sentence
         && target_actors.is_empty()
         && mono_cnt >= 1.0
         && words.len() < sq.min_engaged_words
@@ -2094,6 +2103,18 @@ mod tests {
             "Welcome back chat, drop a like everybody watching the livestream",
         );
         assert_eq!(aud.action, "stay_quiet");
+
+        // Settings > Voice > "Livestream & camera quiet mode" turned off.
+        let mut answering = profile.clone();
+        answering.stay_quiet_policy.quiet_for_viewers = false;
+        let aud = route_voice_turn(
+            &state,
+            None,
+            &answering,
+            "Welcome back chat, drop a like everybody watching the livestream",
+        );
+        assert_ne!(aud.action, "stay_quiet");
+        assert_eq!(route_voice_turn(&state, None, &answering, "uh huh").action, "stay_quiet");
     }
 
     #[test]

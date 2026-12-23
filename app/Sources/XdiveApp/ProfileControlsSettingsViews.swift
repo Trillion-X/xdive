@@ -757,12 +757,9 @@ struct ChimesAndSchedulesSettingsSection: View {
     @ObservedObject var engine: SoundFeedbackEngine = .shared
 
     @ViewState private var presets: [ChimePresetDescriptor] = ChimeAudioCatalog.loadPresets()
-    @ViewState private var generators: [SoundGeneratorDescriptor] = ChimeAudioCatalog.loadGenerators()
     @ViewState private var localSoundFiles: [DiscoveredSoundFile] = ChimeAudioCatalog.discoverLocalSoundFiles()
     @ViewState private var previewingRuleID: String? = nil
     @ViewState private var soundPickerRuleID: String? = nil
-    @ViewState private var generatorPromptDraft = ""
-    @ViewState private var selectedGeneratorID = "diffusers-audio"
 
     @ViewState private var showingAddChime = false
     @ViewState private var chimeEventDraft = ""
@@ -845,9 +842,6 @@ struct ChimesAndSchedulesSettingsSection: View {
 
     private func displayAssetLabel(for rule: ChimeRuleItem) -> String {
         if rule.sound_mode == "silent" { return "Silent" }
-        if rule.sound_asset.hasPrefix("generate:") {
-            return "Generated SFX"
-        }
         let canonical = ChimeAudioCatalog.canonicalPresetID(for: rule.sound_asset)
         if let preset = presets.first(where: { $0.id == canonical }) {
             return preset.label
@@ -1018,11 +1012,10 @@ struct ChimesAndSchedulesSettingsSection: View {
                                     symbol: rule.sound_mode == "custom_file" ? "folder" : "music.note.list",
                                     variant: .secondary,
                                     isActive: soundPickerRuleID == rule.id,
-                                    tooltip: "Choose chime, local sound file, or generate sound effect",
+                                    tooltip: "Choose a chime or a sound file",
                                     accessibilityLabelText: "Choose sound for \(rule.event_kind)"
                                 ) {
                                     localSoundFiles = ChimeAudioCatalog.discoverLocalSoundFiles()
-                                    generatorPromptDraft = ""
                                     soundPickerRuleID = (soundPickerRuleID == rule.id) ? nil : rule.id
                                 }
                                 .popover(
@@ -1097,7 +1090,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                 } else {
                     ScreenLookSettingsRow(
                         title: "Custom event chime",
-                        subtitle: "Play a chime, your own audio file, or a generated sound effect"
+                        subtitle: "Play a sound when your AIs say something happened, such as \"Build failed\""
                     ) {
                         ScreenLookTactileButton(
                             title: "Add chime",
@@ -1335,35 +1328,6 @@ struct ChimesAndSchedulesSettingsSection: View {
                 }
             }
             .frame(maxHeight: 210)
-
-            Rectangle()
-                .fill(P.hairline)
-                .frame(height: 0.5)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Generate sound effect")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(P.ink3)
-                HStack(spacing: 6) {
-                    ScreenLookTextField(
-                        placeholder: "Describe a sound (e.g. crisp bamboo tap)",
-                        text: $generatorPromptDraft,
-                        height: 28
-                    )
-                    ScreenLookTactileButton(title: "Bind", symbol: "sparkles", variant: .primary) {
-                        let prompt = generatorPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !prompt.isEmpty else { return }
-                        let encoded = prompt.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? prompt
-                        let engine = generators.first(where: { $0.id == selectedGeneratorID })?.id ?? "diffusers-audio"
-                        var updated = rule
-                        updated.sound_mode = "preconfigured"
-                        updated.sound_asset = "generate:\(engine)?prompt=\(encoded)"
-                        store.updateChime(updated)
-                        soundPickerRuleID = nil
-                    }
-                    .disabled(generatorPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
         }
         .padding(12)
         .frame(width: 312)
