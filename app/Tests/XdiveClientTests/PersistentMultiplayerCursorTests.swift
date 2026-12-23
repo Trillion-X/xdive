@@ -15,8 +15,12 @@ struct PersistentMultiplayerCursorTests {
         return (defaults, suite)
     }
 
-    @Test("Zero legacy red dot trail or water-droplet ripple; smooth glide + crisp pointer press bounce + persistent parking")
-    func smoothGlideCrispPressBounceAndPersistentParking() throws {
+    @Test("Zero legacy red dot trail or water-droplet ripple; smooth glide + crisp pointer press bounce + persistent parking", arguments: [false, true])
+    func smoothGlideCrispPressBounceAndPersistentParking(reduceMotion: Bool) throws {
+        try Theme.Motion.$reduceInTest.withValue(reduceMotion) { try glideAndPark(reduceMotion: reduceMotion) }
+    }
+
+    private func glideAndPark(reduceMotion: Bool) throws {
         let (defaults, suite) = try Self.makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -53,10 +57,14 @@ struct PersistentMultiplayerCursorTests {
         let clickTarget = CGPoint(x: 820, y: 460)
         model.glideActorCursor(actorID: neon.id, to: clickTarget, at: t0, triggerPressOnArrival: true)
 
-        // Mid-flight: smoothly interpolated between start and target (never instant teleport).
+        // Mid-flight: smoothly interpolated between start and target. With Reduce Motion on it is there at once.
         model.advance(pointer: .zero, now: t0 + 0.30)
         let mid = try #require(model.renderedActorCursors[neon.id])
-        #expect(mid.point.x > 210 && mid.point.x < 810)
+        if reduceMotion {
+            #expect(mid.point == clickTarget)
+        } else {
+            #expect(mid.point.x > 210 && mid.point.x < 810)
+        }
 
         // Arrival + press bounce window: pointer lands at clickTarget and executes subtle press scale dip.
         model.advance(pointer: .zero, now: t0 + 1.40)
@@ -65,7 +73,7 @@ struct PersistentMultiplayerCursorTests {
         #expect(abs(arrived.point.y - clickTarget.y) < 1.0)
 
         // Well after clicking (+10s): cursor STAYS visibly parked at clickTarget instead of disappearing!
-        model.advance(pointer: .zero, now: t0 + 11.40)
+        for later in [11.40, 11.45, 13.0] { model.advance(pointer: .zero, now: t0 + later) }
         let parked = try #require(model.renderedActorCursors[neon.id])
         #expect(abs(parked.point.x - clickTarget.x) < 0.5)
         #expect(abs(parked.point.y - clickTarget.y) < 0.5)
