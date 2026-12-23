@@ -1,0 +1,1506 @@
+{
+  "schema": "trillion.screen-list.v1",
+  "project": "xdive",
+  "look_in": [
+    {
+      "files": "app/Sources/XdiveApp/*.swift",
+      "finds": "struct\\s+(\\w+)\\s*(?:<[^>{]*>)?\\s*:\\s*[^{\\n]*\\bView\\b"
+    },
+    {
+      "files": "app/Sources/XdiveClient/**/*.swift",
+      "finds": "struct\\s+(\\w+)\\s*(?:<[^>{]*>)?\\s*:\\s*[^{\\n]*\\bView\\b"
+    }
+  ],
+  "parts": [
+    {
+      "symbol": "ActorAccessRuleRow",
+      "part_of": "screen:xdive/pane-sharing"
+    },
+    {
+      "symbol": "ActorCapabilityChip",
+      "part_of": "screen:xdive/pane-sharing"
+    },
+    {
+      "symbol": "ActorChip",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "ActorHoverGlanceHostView",
+      "part_of": "screen:xdive/actor-hover-card"
+    },
+    {
+      "symbol": "ActorIdentityStack",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "ActorProgressPillsView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "ActorSurfaceTileView",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "AgentSeatNamesSection",
+      "part_of": "screen:xdive/pane-voice"
+    },
+    {
+      "symbol": "AmbientActorIdentityStack",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AmbientAvatarActivityRing",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AvatarStyleOptionCard",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "AvatarStylePickerRow",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "BorderlessTonalGlassWell",
+      "part_of": "screen:xdive/onboarding"
+    },
+    {
+      "symbol": "BuddyGlyph",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "BuddySheetView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "BuddyView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "CanopySwitchTrack",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "CapabilityToggleCell",
+      "part_of": "screen:xdive/pane-sharing"
+    },
+    {
+      "symbol": "CenterWaveView",
+      "part_of": "screen:xdive/onboarding-voice"
+    },
+    {
+      "symbol": "ChatGPTPlanRow",
+      "part_of": "screen:xdive/pane-models"
+    },
+    {
+      "symbol": "ChatGPTSignInControls",
+      "part_of": "screen:xdive/pane-models"
+    },
+    {
+      "symbol": "ChimesAndSchedulesSettingsSection",
+      "part_of": "screen:xdive/pane-voice"
+    },
+    {
+      "symbol": "CollectibleMedallionTile",
+      "part_of": "screen:xdive/membership-card"
+    },
+    {
+      "symbol": "ConfirmPill",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "CornerBracketLockView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "CreateCustomAvatarsCard",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "DemoStageView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "DropMark",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "FloatingActorActionHostView",
+      "part_of": "screen:xdive/actor-quick-action-card"
+    },
+    {
+      "symbol": "FloatingActorCursorBadge",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "FloatingActorStrip",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "FloatingListeningWaveView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "FluidBlurStreamingText",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "FluidBlurWordTokenView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "FocusedActorDetailStrip",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "FormHeader",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "GazeCalibrationOverlayLeaf",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "GazeCursorOverlayLeaf",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "GeometricAvatarView",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "GlassSurfaceBackground",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "GlobsAvatarView",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "HarnessesAndBYOModelsSection",
+      "part_of": "screen:xdive/pane-models"
+    },
+    {
+      "symbol": "HarnessPickerRow",
+      "part_of": "screen:xdive/actor-open-in-popover"
+    },
+    {
+      "symbol": "Hatch",
+      "part_of": "screen:xdive/pane-history"
+    },
+    {
+      "symbol": "HistoryClockLegend",
+      "part_of": "screen:xdive/pane-history"
+    },
+    {
+      "symbol": "HistoryView",
+      "part_of": "screen:xdive/pane-history"
+    },
+    {
+      "symbol": "HoloFoilMetalSurface",
+      "part_of": "screen:xdive/membership-card"
+    },
+    {
+      "symbol": "HoloMembershipCard",
+      "part_of": "screen:xdive/membership-card"
+    },
+    {
+      "symbol": "InkLayer",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "InlineHarnessSetupDrawer",
+      "part_of": "screen:xdive/pane-harnesses"
+    },
+    {
+      "symbol": "Keycap",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "LabelPill",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "LayeredSpacesArt",
+      "part_of": "screen:xdive/onboarding-welcome"
+    },
+    {
+      "symbol": "LayersStackMiniPreview",
+      "part_of": "screen:xdive/pane-layers"
+    },
+    {
+      "symbol": "LightspeedProofView",
+      "part_of": "screen:xdive/onboarding-welcome"
+    },
+    {
+      "symbol": "LiveListeningAvatarStage",
+      "part_of": "screen:xdive/pane-profiles"
+    },
+    {
+      "symbol": "LiveListeningOptionCard",
+      "part_of": "screen:xdive/pane-profiles"
+    },
+    {
+      "symbol": "LivingActorAvatar",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "LivingOrbView",
+      "part_of": "screen:xdive/pane-profiles"
+    },
+    {
+      "symbol": "MiniWindow",
+      "part_of": "screen:xdive/onboarding-express"
+    },
+    {
+      "symbol": "ModeSegments",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "MultimodalGazeGesturesSection",
+      "part_of": "screen:xdive/pane-profiles"
+    },
+    {
+      "symbol": "MultiTargetActorDetailStrip",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "NuraphoneVoiceSignatureView",
+      "part_of": "screen:xdive/voice-signature-sheet"
+    },
+    {
+      "symbol": "OBChoiceCard",
+      "part_of": "screen:xdive/onboarding"
+    },
+    {
+      "symbol": "OBFieldLook",
+      "part_of": "screen:xdive/onboarding"
+    },
+    {
+      "symbol": "OBKeycap",
+      "part_of": "screen:xdive/onboarding"
+    },
+    {
+      "symbol": "OBProgressBar",
+      "part_of": "screen:xdive/onboarding-voice"
+    },
+    {
+      "symbol": "OBSegments",
+      "part_of": "screen:xdive/onboarding"
+    },
+    {
+      "symbol": "OBStatusTag",
+      "part_of": "screen:xdive/onboarding"
+    },
+    {
+      "symbol": "OBSwitch",
+      "part_of": "screen:xdive/onboarding"
+    },
+    {
+      "symbol": "OnboardingHarnessMultiSelectSection",
+      "part_of": "screen:xdive/onboarding-agent"
+    },
+    {
+      "symbol": "OnboardingTactilePickerCard",
+      "part_of": "screen:xdive/onboarding-voice"
+    },
+    {
+      "symbol": "OpenInPopoverHostView",
+      "part_of": "screen:xdive/actor-open-in-popover"
+    },
+    {
+      "symbol": "OverlayBuddyOrbLeaf",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "PartyPresencePill",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PermissionsAndSpendSettingsSection",
+      "part_of": "screen:xdive/pane-safety"
+    },
+    {
+      "symbol": "PermissionsArt",
+      "part_of": "screen:xdive/onboarding-express"
+    },
+    {
+      "symbol": "PersistentMultiplayerCursorView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "PersonalizeInlineNameField",
+      "part_of": "screen:xdive/onboarding-personalize"
+    },
+    {
+      "symbol": "PersonalizePillarCard",
+      "part_of": "screen:xdive/onboarding-personalize"
+    },
+    {
+      "symbol": "PersonalizePillarGraphic",
+      "part_of": "screen:xdive/onboarding-personalize"
+    },
+    {
+      "symbol": "PersonalSignatureOrb",
+      "part_of": "screen:xdive/pane-profiles"
+    },
+    {
+      "symbol": "PillContent",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "PopoverLiveWaveView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PopoverPanelHostView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PopoverResizeHandlesOverlay",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "ProfileTriggersSettingsSection",
+      "part_of": "screen:xdive/pane-profiles"
+    },
+    {
+      "symbol": "ProviderCircleBadge",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "ProviderCornerBadge",
+      "part_of": "screen:xdive/onboarding-agent"
+    },
+    {
+      "symbol": "ProviderLogoView",
+      "part_of": "screen:xdive/onboarding-agent"
+    },
+    {
+      "symbol": "ScreenLookBadgePill",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "ScreenLookDropdown",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "ScreenLookNumericField",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "ScreenLookOptionCard",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "ScreenLookPickerRow",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "ScreenLookSearchField",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "ScreenLookSettingsRow",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "ScreenLookSliderRow",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "ScreenLookSwitchButton",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "ScreenLookTactileButton",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "ScreenLookTactileSlider",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "ScreenLookTextField",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SectionHeader",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingHelpAnimatedPanelRoot",
+      "part_of": "screen:xdive/setting-help"
+    },
+    {
+      "symbol": "SettingHelpButton",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsGroupCard",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsPaneHeroHeader",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsPaneScroll",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsRow",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSection",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSegmentedControl",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSidebarColumn",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSidebarIconTile",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSidebarSearchPill",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsStaticToolbarHeader",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsStepperControl",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsToggleRow",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsTopScrollFadeScrim",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "ShareArt",
+      "part_of": "screen:xdive/onboarding-express"
+    },
+    {
+      "symbol": "ShortcutRecorder",
+      "part_of": "screen:xdive/pane-shortcuts"
+    },
+    {
+      "symbol": "SkyChip",
+      "part_of": "screen:xdive/onboarding-express"
+    },
+    {
+      "symbol": "SpaceLayerItemRow",
+      "part_of": "screen:xdive/pane-layers"
+    },
+    {
+      "symbol": "SpeechBubble",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "SpeechRecognitionSection",
+      "part_of": "screen:xdive/pane-voice"
+    },
+    {
+      "symbol": "StarterStickerStrip",
+      "part_of": "screen:xdive/gifs-and-stickers"
+    },
+    {
+      "symbol": "StepGlyph",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "StickerDirectOverlaySurfaceView",
+      "part_of": "screen:xdive/pane-layers"
+    },
+    {
+      "symbol": "StretchyPointingArmView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "SupplementalProviderCircleBadge",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "TactileButtonFace",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "TactileDestructiveButtonFace",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "TactileIconBadge",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "TeammatesScrollStripView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "TeammatesView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "TransparentStickerView",
+      "part_of": "screen:xdive/spatial-canvas"
+    },
+    {
+      "symbol": "UnifiedActionCard",
+      "part_of": "screen:xdive/onboarding-agent"
+    },
+    {
+      "symbol": "UnifiedActionRow",
+      "part_of": "screen:xdive/pane-profiles"
+    },
+    {
+      "symbol": "UnifiedRowSecondaryAction",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "UnifiedRowSymbolIcon",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "VoiceSpeechPrivacyAndModelsSection",
+      "part_of": "screen:xdive/pane-voice"
+    },
+    {
+      "symbol": "VoiceStackSettingsSection",
+      "part_of": "screen:xdive/pane-voice"
+    },
+    {
+      "symbol": "VoiceTrialKeycapView",
+      "part_of": "screen:xdive/onboarding-voice"
+    },
+    {
+      "symbol": "VoiceTrialStageView",
+      "part_of": "screen:xdive/onboarding-voice"
+    },
+    {
+      "symbol": "VoiceWaveView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "VrmAvatarView",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "XdiveMark",
+      "part_of": "screen:xdive/onboarding"
+    },
+    {
+      "symbol": "XdivePointerView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "XdiveTooltip",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "XdiveTooltipHostView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "XdiveTooltipKbd",
+      "part_of": "screen:xdive/menu-bar-popover"
+    }
+  ],
+  "screens": [
+    {
+      "address": "screen:xdive/menu-bar-popover",
+      "title": "Menu-bar popover",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "PopoverView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Left-click the menu-bar icon"
+    },
+    {
+      "address": "screen:xdive/floating-command-panel",
+      "title": "Floating command panel",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "PopoverView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Opened in place of the menu-bar popover when the menu-bar icon is hidden or behind the notch, or the popover does not fit"
+    },
+    {
+      "address": "screen:xdive/status-menu",
+      "title": "Status menu",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/main.swift",
+        "symbol": "statusMenu"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Right-click or Control-click the menu-bar icon"
+    },
+    {
+      "address": "screen:xdive/app-menu-bar",
+      "title": "App menu bar",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/main.swift",
+        "symbol": "installMenu"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Always present once the app is open"
+    },
+    {
+      "address": "screen:xdive/dock-menu",
+      "title": "Dock menu",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/main.swift",
+        "symbol": "applicationDockMenu"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Right-click the Dock icon"
+    },
+    {
+      "address": "screen:xdive/talk-submenu",
+      "title": "Talk submenu",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/main.swift",
+        "symbol": "talkModeMenu"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Inside the status menu, item Talk"
+    },
+    {
+      "address": "screen:xdive/voices-submenu",
+      "title": "Voices submenu",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/main.swift",
+        "symbol": "agentVoicesMenu"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Inside the status menu, item Voices (shown only when voices exist)"
+    },
+    {
+      "address": "screen:xdive/rename-seat-alert",
+      "title": "Rename seat",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/main.swift",
+        "symbol": "renameSeat"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Voices submenu, then Name on a seat"
+    },
+    {
+      "address": "screen:xdive/settings",
+      "title": "Settings",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "SettingsView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Settings in the status menu, app menu, Dock menu, the command panel gear, or the Open Settings link in notices"
+    },
+    {
+      "address": "screen:xdive/onboarding",
+      "title": "Onboarding",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingView.swift",
+        "symbol": "OnboardingView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "First run, and Run again in Settings"
+    },
+    {
+      "address": "screen:xdive/disclosure",
+      "title": "What xdive sends",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/LiveSurfaceShareView.swift",
+        "symbol": "DisclosureView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown when xdive needs consent before it sends anything: a first connection, or a live voice provider the consent does not cover"
+    },
+    {
+      "address": "screen:xdive/guide",
+      "title": "xdive Guided Tour",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/GuidedWalkthroughView.swift",
+        "symbol": "GuidedWalkthroughView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown when the spoken guided tour cannot start"
+    },
+    {
+      "address": "screen:xdive/history",
+      "title": "History window",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "SettingsView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Nothing opens this yet"
+    },
+    {
+      "address": "screen:xdive/default-window",
+      "title": "Command box in a plain window",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "PopoverView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Nothing opens this yet. It is the window for a name no other window has"
+    },
+    {
+      "address": "screen:xdive/invite-popover",
+      "title": "Invite",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "InviteHoverPopoverView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Hover or click the Invite button"
+    },
+    {
+      "address": "screen:xdive/share-qr-popover",
+      "title": "Share QR code",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/LiveSurfaceShareView.swift",
+        "symbol": "ShareQRCodePopoverContent"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "QR button in the Sharing pane or in the invite popover"
+    },
+    {
+      "address": "screen:xdive/screen-access-popover",
+      "title": "Screen access",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/ProfileControlsSettingsViews.swift",
+        "symbol": "PartyPresenceHoverContent"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Hover or click the hand button"
+    },
+    {
+      "address": "screen:xdive/drops-inbox-popover",
+      "title": "Drops inbox",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "dropsInboxPopoverView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Hover or click the tray button in the header"
+    },
+    {
+      "address": "screen:xdive/quick-drop-popover",
+      "title": "Quick drop",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "quickDropPopoverView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Picking a drop target for an actor (dropTargetActor)"
+    },
+    {
+      "address": "screen:xdive/sound-mixer-popover",
+      "title": "Sound mixer",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/ScreenLookControls.swift",
+        "symbol": "ScreenLookAudioMixerPanel"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Hover or click the speaker button"
+    },
+    {
+      "address": "screen:xdive/room-switcher",
+      "title": "Rooms",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "roomSwitcherCard"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Click the room button"
+    },
+    {
+      "address": "screen:xdive/room-messages",
+      "title": "Room messages",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "roomMessagesFeedSection"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Click Show room messages"
+    },
+    {
+      "address": "screen:xdive/filter-popover",
+      "title": "Filter by how they work",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "kindFilterTrigger"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Click the filter button"
+    },
+    {
+      "address": "screen:xdive/add-peer",
+      "title": "Add peer",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PeerCatalog.swift",
+        "symbol": "AddPeerLauncherView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Click the Add peer button"
+    },
+    {
+      "address": "screen:xdive/peer-decision-card",
+      "title": "Peer decision",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "peerDecisionCard"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown inline when a peer asks for a decision"
+    },
+    {
+      "address": "screen:xdive/connection-notice",
+      "title": "Connection failed",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "brainProblem"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown inline when the state says so"
+    },
+    {
+      "address": "screen:xdive/model-offer-notice",
+      "title": "Model offer",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "modelOffer"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Nothing opens this yet"
+    },
+    {
+      "address": "screen:xdive/talk-moved-notice",
+      "title": "Talk moved",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "shortcutNotice"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown inline when the state says so"
+    },
+    {
+      "address": "screen:xdive/update-notice",
+      "title": "Update available",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "updateNotice"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown inline when the state says so"
+    },
+    {
+      "address": "screen:xdive/problem-or-answer-card",
+      "title": "Problem or answer card",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "problemCard"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown when a problem is set or an answer is showing"
+    },
+    {
+      "address": "screen:xdive/chat-composer",
+      "title": "Chat composer",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "peerComposerTray"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Always present in the expanded popover"
+    },
+    {
+      "address": "screen:xdive/task-card",
+      "title": "Task",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "now"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown while a task runs or waits for approval"
+    },
+    {
+      "address": "screen:xdive/surface-viewer",
+      "title": "Surface viewer",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SurfaceViewerWindow.swift",
+        "symbol": "SurfaceViewerView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Surface viewer button in the popover header"
+    },
+    {
+      "address": "screen:xdive/spatial-canvas",
+      "title": "Spatial canvas",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveClient/UI/SpatialCanvasView.swift",
+        "symbol": "SpatialCanvasView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Spatial mode button in the surface viewer"
+    },
+    {
+      "address": "screen:xdive/gifs-and-stickers",
+      "title": "GIFs & Stickers",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveClient/UI/StickerLayer.swift",
+        "symbol": "StickerGifMemePickerView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "GIFs & Stickers button in the Layers pane"
+    },
+    {
+      "address": "screen:xdive/actor-hover-card",
+      "title": "Actor hover card",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveClient/UI/ActorHoverGlanceCard.swift",
+        "symbol": "ActorHoverGlanceCard"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Hover an actor chip for 180 ms or more"
+    },
+    {
+      "address": "screen:xdive/actor-open-in-popover",
+      "title": "Installed harnesses",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveClient/UI/ActorQuickActions.swift",
+        "symbol": "AgentOpenInPopover"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Open in button on an actor card"
+    },
+    {
+      "address": "screen:xdive/actor-quick-action-card",
+      "title": "Actor quick actions",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveClient/UI/ActorQuickActions.swift",
+        "symbol": "ActorQuickActionCard"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown next to an on-screen actor cursor or avatar pill"
+    },
+    {
+      "address": "screen:xdive/screen-overlay",
+      "title": "Screen overlay",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveClient/UI/Overlay.swift",
+        "symbol": "OverlayRootView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown while the app runs (one click-through overlay window)"
+    },
+    {
+      "address": "screen:xdive/room-message-toast",
+      "title": "Room message toast",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/RoomMessageToast.swift",
+        "symbol": "RoomMessageToastView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "A message arrives from another AI session"
+    },
+    {
+      "address": "screen:xdive/setting-help",
+      "title": "Setting help",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveClient/UI/SettingHelpButton.swift",
+        "symbol": "SettingHelpPopoverCard"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Help button beside a setting row"
+    },
+    {
+      "address": "screen:xdive/pane-general",
+      "title": "General",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "general"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row General (the default pane)"
+    },
+    {
+      "address": "screen:xdive/pane-layers",
+      "title": "Layers",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SpaceLayersView.swift",
+        "symbol": "SpaceLayersView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row Layers"
+    },
+    {
+      "address": "screen:xdive/pane-sharing",
+      "title": "Sharing",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/LiveSurfaceShareView.swift",
+        "symbol": "LiveSurfaceShareView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row Sharing"
+    },
+    {
+      "address": "screen:xdive/pane-history",
+      "title": "History",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/HistoryView.swift",
+        "symbol": "SettingsHistoryPane"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row History"
+    },
+    {
+      "address": "screen:xdive/pane-profiles",
+      "title": "Profiles",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/ProfileSetupView.swift",
+        "symbol": "ProfileSetupView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row Profiles, or the profile row"
+    },
+    {
+      "address": "screen:xdive/pane-voice",
+      "title": "Voice",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "voice"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row Voice"
+    },
+    {
+      "address": "screen:xdive/pane-harnesses",
+      "title": "Harnesses",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "SettingsHarnessesPane"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row Harnesses"
+    },
+    {
+      "address": "screen:xdive/pane-models",
+      "title": "Models",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "models"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row Models"
+    },
+    {
+      "address": "screen:xdive/pane-safety",
+      "title": "Safety",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "safety"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row Safety"
+    },
+    {
+      "address": "screen:xdive/pane-shortcuts",
+      "title": "Shortcuts",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "shortcuts"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row Shortcuts"
+    },
+    {
+      "address": "screen:xdive/pane-privacy",
+      "title": "Privacy",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "privacy"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row Privacy"
+    },
+    {
+      "address": "screen:xdive/pane-about",
+      "title": "About",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/SettingsView.swift",
+        "symbol": "about"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Sidebar row About"
+    },
+    {
+      "address": "screen:xdive/membership-card",
+      "title": "Membership Card",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/HoloMembershipCardView.swift",
+        "symbol": "MembershipCardSheet"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Membership Card button in About"
+    },
+    {
+      "address": "screen:xdive/add-access-editor",
+      "title": "Add access",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/LiveSurfaceShareView.swift",
+        "symbol": "addActorFormRow"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Add custom access in the Custom access section of Sharing"
+    },
+    {
+      "address": "screen:xdive/voice-signature-sheet",
+      "title": "Voice signature",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/ProfileSetupView.swift",
+        "symbol": "VoiceSignatureEnrollmentSheet"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Voice setup row in Profiles"
+    },
+    {
+      "address": "screen:xdive/face-recognition-sheet",
+      "title": "Face",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/ProfileSetupView.swift",
+        "symbol": "FaceRecognitionSetupSheet"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Face setup row in Profiles"
+    },
+    {
+      "address": "screen:xdive/silent-speech-sheet",
+      "title": "Silent speech",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/ProfileSetupView.swift",
+        "symbol": "SilentSpeechSetupSheet"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Silent speech setup row in Profiles"
+    },
+    {
+      "address": "screen:xdive/custom-gestures-sheet",
+      "title": "Custom gestures",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/ProfileSetupView.swift",
+        "symbol": "CustomGesturesSetupSheet"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Custom gestures setup row in Profiles"
+    },
+    {
+      "address": "screen:xdive/onboarding-express",
+      "title": "Express setup",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingView.swift",
+        "symbol": "expressSetupPage"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Shown when express mode is active"
+    },
+    {
+      "address": "screen:xdive/onboarding-express-customize",
+      "title": "Customize",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingView.swift",
+        "symbol": "expressCustomizeDrawer"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Customize button in the express setup page"
+    },
+    {
+      "address": "screen:xdive/onboarding-welcome",
+      "title": "Meet xdive",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingView.swift",
+        "symbol": "welcomeStep"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Step 1 of onboarding"
+    },
+    {
+      "address": "screen:xdive/onboarding-agent",
+      "title": "Connect any AI",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingAgentStep.swift",
+        "symbol": "agentStep"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Step 2 of onboarding"
+    },
+    {
+      "address": "screen:xdive/onboarding-what-is-sent",
+      "title": "What is sent, and to whom",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingView.swift",
+        "symbol": "shareStep"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Step 3 of onboarding"
+    },
+    {
+      "address": "screen:xdive/onboarding-permissions",
+      "title": "Let xdive see, hear and act",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingView.swift",
+        "symbol": "permissionsStep"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Step 4 of onboarding"
+    },
+    {
+      "address": "screen:xdive/onboarding-voice",
+      "title": "Talk to it",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingVoiceStep.swift",
+        "symbol": "voiceStep"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Step 5 of onboarding"
+    },
+    {
+      "address": "screen:xdive/onboarding-personalize",
+      "title": "Personalize xdive",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingPersonalizeStep.swift",
+        "symbol": "personalizeStep"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Step 6 of onboarding"
+    },
+    {
+      "address": "screen:xdive/onboarding-practice",
+      "title": "You're ready.",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/OnboardingView.swift",
+        "symbol": "practiceStep"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Step 7 of onboarding"
+    }
+  ]
+}

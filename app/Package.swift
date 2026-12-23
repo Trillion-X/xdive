@@ -108,8 +108,10 @@ let package = Package(
                 "XdiveCore",
                 "XdiveClient",
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
+                .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
             ],
-            resources: [.copy("Resources/HoloFoil.metal")],
+            // The screen list stays at the project root, and the app ships that same file.
+            resources: [.copy("Resources/HoloFoil.metal"), .copy("../../../screens-in-this-project.json")],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security"), .linkedFramework("Metal"), .linkedFramework("WebKit")]
         ),
@@ -127,6 +129,7 @@ let package = Package(
             dependencies: [
                 "XdiveApp",
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
+                .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
             ],
             swiftSettings: testSwift,
             linkerSettings: testLink

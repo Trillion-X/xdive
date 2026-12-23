@@ -9,6 +9,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "ScreenLookMacChrome", targets: ["ScreenLookMacChrome"]),
+        .library(name: "TrillionScreens", targets: ["TrillionScreens"]),
     ],
     targets: [
         .target(
@@ -20,6 +21,10 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("Speech"),
             ]
+        ),
+        .target(
+            name: "TrillionScreens",
+            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "ScreenLookMacChromeTests",

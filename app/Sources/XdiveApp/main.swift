@@ -5,6 +5,7 @@ import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
+import TrillionScreens
 
 // xdive: menu-bar app. The companion lives on screen; this shell is the quiet
 // utility around it (popover, onboarding, settings, history).
@@ -112,7 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem?
     /// Borderless transparent menu-bar popover panel (replaces AppKit `NSPopover`).
     var popoverPanel: PopoverPanel?
-    private var popoverHostController: NSHostingController<PopoverPanelHostView>?
+    private var popoverHostController: NSHostingController<AnyView>?
     private let popoverAnchor = PopoverAnchorState()
     private var popoverMonitors: [Any] = []
     private var popoverSpaceObserver: NSObjectProtocol?
@@ -415,7 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.repositionPopover(bubbleSize: newSize)
             }
         )
-        let host = NSHostingController(rootView: hostView)
+        let host = AppWindows.host("screen:xdive/menu-bar-popover") { hostView }
         // Single-writer sizing: unconditionally disable AppKit's `.preferredContentSize` constraint writer.
         host.sizingOptions = []
         host.view.wantsLayer = true
@@ -1085,7 +1086,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let screens = NSScreen.screens
         let pointer = CommandBox.visibleFrame(at: NSEvent.mouseLocation, screens: screens.map { ($0.frame, $0.visibleFrame) })
         guard let screen = screen ?? screens.first(where: { $0.visibleFrame == pointer }) ?? NSScreen.main else { return }
-        let host = NSHostingController(rootView: commandView(on: screen, showArrow: false).background(P.surface))
+        let command = commandView(on: screen, showArrow: false).background(P.surface)
+        let host = AppWindows.host("screen:xdive/floating-command-panel") { command }
         host.sizingOptions = [.preferredContentSize]
         host.view.setFrameSize(host.preferredContentSize)  // placed from its real size, as the popover
         let p = NSPanel(contentViewController: host)
@@ -1323,22 +1325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             settingsNavigation.navigate(to: pane, harnessKindFilter: harnessKindFilter)
         }
-        if let existing = windows["settings"] {
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        let w = AppWindows.make(
-            "settings",
-            state: state,
-            initialSettingsPane: pane,
-            settingsNavigation: settingsNavigation
-        )
-        w.isReleasedWhenClosed = false
-        w.center()
-        windows["settings"] = w
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        openWindow("settings", initialSettingsPane: pane)
     }
 
     /// Active brain control socket path, reading the live bound port first,
@@ -1378,25 +1365,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showGuidedWalkthroughWindow() {
-        if let existing = windows["guide"] {
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        let view = GuidedWalkthroughView(onClose: { [weak self] in
+        openWindow("guide") { [weak self] in
             self?.windows["guide"]?.close()
             self?.windows["guide"] = nil
-        })
-        let host = NSHostingController(rootView: view)
-        let w = NSWindow(contentViewController: host)
-        w.title = "xdive Guided Tour"
-        w.styleMask = [.titled, .closable]
-        w.isReleasedWhenClosed = false
-        w.appearance = state.appearanceMode.nsAppearance
-        w.center()
-        windows["guide"] = w
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     /// "Watch live": the live-watch page of the newest running job, in the default browser (this Mac only).
@@ -1497,74 +1469,141 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func show(_ name: String) {
         closePopover()
-        if name == "settings" {
-            if let existing = windows["settings"] {
-                existing.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
-                return
-            }
-            let w = AppWindows.make("settings", state: state, settingsNavigation: settingsNavigation)
-            w.isReleasedWhenClosed = false
-            w.center()
-            windows["settings"] = w
-            w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        if let w = windows[name] {
-            w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        let w = AppWindows.make(name, state: state) { [weak self] in
+        openWindow(name) { [weak self] in
             self?.windows[name]?.close()
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
-        w.isReleasedWhenClosed = false
-        w.center()
-        windows[name] = w
+    }
+
+    /// Brings a window forward, or makes it in the middle of the screen the first time.
+    private func openWindow(
+        _ name: String,
+        initialSettingsPane: SettingsView.Pane = .general,
+        done: @escaping () -> Void = {}
+    ) {
+        let w: NSWindow
+        if let existing = windows[name] {
+            w = existing
+        } else {
+            w = AppWindows.make(
+                name,
+                state: state,
+                initialSettingsPane: initialSettingsPane,
+                settingsNavigation: settingsNavigation,
+                done: done
+            )
+            w.isReleasedWhenClosed = false
+            w.center()
+            windows[name] = w
+        }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 }
 
+extension ScreenOpener {
+    /// An opener for one window, which then keeps the values it was opened with.
+    convenience init() {
+        self.init(list: Self.shippedList, host: "mac")
+    }
+
+    private static let shippedList: ScreenList = {
+        // The second folder holds the resource bundle when `swift test` runs this code.
+        let folders = [Bundle.main.resourceURL, Bundle(for: AppDelegate.self).bundleURL.deletingLastPathComponent()]
+        let files = folders.compactMap { folder in
+            folder.flatMap { Bundle(url: $0.appendingPathComponent("xdive_XdiveApp.bundle")) }?
+                .url(forResource: "screens-in-this-project", withExtension: "json")
+        }
+        return xdiveList(from: files.first)
+    }()
+
+    /// The list in this file. When it is missing or damaged, a list of just this app's windows: they are built into
+    /// the app, so they open all the same.
+    static func xdiveList(from file: URL?) -> ScreenList {
+        let windows = ["screen:xdive/menu-bar-popover", "screen:xdive/floating-command-panel"] + AppWindows.frames.keys
+        do {
+            guard let file else { throw CocoaError(.fileNoSuchFile) }
+            let list = try ScreenList.load(from: file)
+            let opening = Set(list.screens.filter { $0.level == 1 && $0.opensOn.contains("mac") }.map(\.address))
+            let lost = windows.filter { !opening.contains($0) }
+            if lost.isEmpty { return list }
+            NSLog("xdive: the screen list cannot open %@, so xdive uses its built-in list", lost.joined(separator: ", "))
+        } catch {
+            NSLog("xdive: the screen list could not be read, so xdive uses its built-in list: %@", error.localizedDescription)
+        }
+        let rows = windows.map {
+            #"{"address":"\#($0)","title":"xdive","level":1,"made_from":{"file":"xdive","symbol":"xdive"},"opens_on":["mac"]}"#
+        }
+        return try! ScreenList(json: Data(#"{"schema":"\#(ScreenList.schema)","screens":[\#(rows.joined(separator: ","))]}"#.utf8))
+    }
+}
+
 enum AppWindows {
+    /// The window around a screen.
+    struct Frame {
+        enum Chrome { case plain, onboarding, settings }
+
+        var title = "xdive"
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        var chrome = Chrome.plain
+
+        static let settings = Frame(title: "", style: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                                    chrome: .settings)
+    }
+
+    static let frames: [String: Frame] = [
+        "screen:xdive/onboarding": Frame(style: [.titled, .closable, .miniaturizable, .fullSizeContentView], chrome: .onboarding),
+        "screen:xdive/settings": .settings,
+        "screen:xdive/history": .settings,
+        "screen:xdive/disclosure": Frame(title: "What xdive sends"),
+        "screen:xdive/guide": Frame(title: "xdive Guided Tour", style: [.titled, .closable]),
+        "screen:xdive/default-window": Frame(),
+    ]
+
+    /// One screen, opened by its address. The caller makes the window around it.
+    static func host<Screen: View>(
+        _ address: String,
+        @ViewBuilder _ screen: @escaping @MainActor () -> Screen
+    ) -> NSHostingController<AnyView> {
+        MainActor.assumeIsolated {
+            let screens = ScreenOpener()
+            screens.finished(address, screen)
+            return NSHostingController(rootView: screens.view(address))
+        }
+    }
+
+    /// The window for the screen at `screen:xdive/<name>`, or the default window when no window has that name.
     static func make(
         _ name: String,
         state: AppState,
         initialSettingsPane: SettingsView.Pane = .general,
         settingsNavigation: SettingsNavigationState? = nil,
-        onboardingDone: @escaping () -> Void = {}
+        done: @escaping () -> Void = {}
     ) -> NSWindow {
-        let view: AnyView
-        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        var title = "xdive"
-        switch name {
-        case "onboarding":
-            // Full multi-step OnboardingFlow wizard by default, with Quick Express Setup available as an optional 1-click choice.
-            let flow = state.onboarded ? OnboardingFlow()
-                : OnboardingFlow.resume(saved: state.onboardingResumeStep,
-                                        .init(consentCovered: state.disclosureAccepted,
-                                              permissionsGranted: PermissionsModel.allGranted))
-            view = AnyView(OnboardingView(state: state, flow: flow, finish: onboardingDone))
-            style.insert(.fullSizeContentView)
-        case "settings":
-            view = AnyView(SettingsView(state: state, initialPane: initialSettingsPane, navigation: settingsNavigation))
-            title = ""
-            style = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        case "history":
-            view = AnyView(SettingsView(state: state, initialPane: .history))
-            title = ""
-            style = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        case "disclosure":
-            view = AnyView(DisclosureView(state: state, done: onboardingDone))
-            title = "What xdive sends"
-        default:
-            view = AnyView(PopoverView(state: state, showArrow: false).background(P.surface))
+        let named = "screen:xdive/\(name)"
+        let address = frames[named] == nil ? "screen:xdive/default-window" : named
+        let frame = frames[address] ?? Frame()
+        let host = MainActor.assumeIsolated {
+            let screens = ScreenOpener()
+            screens.finished("screen:xdive/onboarding") {
+                // Full multi-step OnboardingFlow wizard by default, with Quick Express Setup available as an optional 1-click choice.
+                let flow = state.onboarded ? OnboardingFlow()
+                    : OnboardingFlow.resume(saved: state.onboardingResumeStep,
+                                            .init(consentCovered: state.disclosureAccepted,
+                                                  permissionsGranted: PermissionsModel.allGranted))
+                OnboardingView(state: state, flow: flow, finish: done)
+            }
+            screens.finished("screen:xdive/settings") {
+                SettingsView(state: state, initialPane: initialSettingsPane, navigation: settingsNavigation)
+            }
+            screens.finished("screen:xdive/history") { SettingsView(state: state, initialPane: .history) }
+            screens.finished("screen:xdive/disclosure") { DisclosureView(state: state, done: done) }
+            screens.finished("screen:xdive/guide") { GuidedWalkthroughView(onClose: done) }
+            screens.finished("screen:xdive/default-window") { PopoverView(state: state, showArrow: false).background(P.surface) }
+            return NSHostingController(rootView: screens.view(address))
         }
-        let host = NSHostingController(rootView: view)
         let w: NSWindow
-        if name == "settings" || name == "history" {
+        if frame.chrome == .settings {
             // TRUE native macOS 26 Tahoe unified split-view toolbar + floating Liquid Glass sidebar:
             // `.fullSizeContentView` and `toolbarStyle = .unified` MUST be configured on the NSWindow
             // BEFORE attaching `contentViewController`. Calling `NSWindow(contentViewController:)`
@@ -1574,11 +1613,11 @@ enum AppWindows {
             let initialSize = NSSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)
             w = NSWindow(
                 contentRect: NSRect(origin: .zero, size: initialSize),
-                styleMask: style,
+                styleMask: frame.style,
                 backing: .buffered,
                 defer: false
             )
-            w.title = ""
+            w.title = frame.title
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
             w.titlebarSeparatorStyle = .none
@@ -1590,10 +1629,10 @@ enum AppWindows {
             w.setContentSize(initialSize)
         } else {
             w = NSWindow(contentViewController: host)
-            w.styleMask = style
-            w.title = title
+            w.styleMask = frame.style
+            w.title = frame.title
             w.appearance = state.appearanceMode.nsAppearance
-            if name == "onboarding" {
+            if frame.chrome == .onboarding {
                 w.titlebarAppearsTransparent = true
                 w.titleVisibility = .hidden
                 w.isMovableByWindowBackground = true
