@@ -786,7 +786,9 @@ public enum Theme {
     }
 
     public enum Motion {
-        public static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        /// Set by a test, so both answers are tested whatever this Mac is set to.
+        @TaskLocal static var reduceInTest: Bool?
+        public static var reduce: Bool { reduceInTest ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
         public static var reducedDuration: Double { Theme.tokens.motion?.reducedDuration ?? 0.15 }
 
         /// Canonical transitions-ds curves loaded from bundled DATA (`screen-look-palette.json`).

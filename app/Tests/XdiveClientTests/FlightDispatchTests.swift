@@ -146,7 +146,11 @@ import Testing
 
     /// Every way the previewed line ends without running takes the Drop back
     /// from the target, with no ripple, and posts nothing.
-    @MainActor @Test func aPreviewThatWillNotRunGoesBack() async throws {
+    @MainActor @Test(arguments: [false, true]) func aPreviewThatWillNotRunGoesBack(reduceMotion: Bool) throws {
+        try Theme.Motion.$reduceInTest.withValue(reduceMotion) { try previewsGoBack() }
+    }
+
+    @MainActor private func previewsGoBack() throws {
         let cases: [(String, (ClientSession, BuddyModel) -> Void)] = [
             ("blocked", { s, _ in
                 s.handle(Self.safety(EventType.safetyFinished, ["cmd_id": "c1", "outcome": "block", "reason": "risky"]))

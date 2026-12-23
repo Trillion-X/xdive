@@ -355,6 +355,8 @@ public final class BuddyModel: ObservableObject {
         )
         glide.glide(to: target, at: time, triggerPressOnArrival: triggerPressOnArrival)
         actorCursorGlides[actorID] = glide
+        // The cursor works at `target` now. An older fixed spot would pull it back.
+        if actorCursorAnchors[actorID] != nil { actorCursorAnchors[actorID] = nil }
         hasActiveActorCursorGlides = true
         actorCursorsDirty = true
         renderedActorCursors[actorID] = RenderedActorCursor(
@@ -903,6 +905,8 @@ public final class BuddyModel: ObservableObject {
     public func advance(pointer: CGPoint, now t: Double = BuddyModel.now) {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
+        // Time-out means no. It can move the companion back, so it comes before this step's copy of the pose.
+        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }
         var p = pose
         p.time = t
         // Ultra-snappy dual-stage mic envelope (16 ms attack / 90 ms release -> 14 ms / 28 ms velocity follow):
@@ -1001,7 +1005,6 @@ public final class BuddyModel: ObservableObject {
             set(state: target, text: target == .idle ? "" : target.word)
         }
         if let b = bubble, b.expired(at: t) { bubble = nil }
-        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let press = clickPress {
