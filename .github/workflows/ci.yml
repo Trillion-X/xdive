@@ -94,23 +94,21 @@ jobs:
       - name: swift build and swift test
         run: make ci-swift
 
-  # A clean Mac, the way a user starts: one command, then the doctor. CI only:
-  # it writes the app's settings, so `make ci` never runs it on a dev machine.
+  # A clean Mac, the way a user starts: one command, then the app's own service answers.
   install:
     name: install
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: One-command install (brain and Freefall.app, debug build)
+      - name: One-command install (debug build of the Swift part)
         run: scripts/install.sh --debug
-      - name: Doctor runs
-        run: make doctor
+      - name: The built app's service starts and answers
+        run: |
+          app/build/xdive.app/Contents/MacOS/xdive-daemon --socket "$RUNNER_TEMP/x.sock" --http-port 8799 &
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8799/health
 
   gitleaks:
     name: gitleaks

@@ -1,0 +1,247 @@
+//! `xdive-daemon speech-model status|install ID|remove ID`: the files this Mac needs to hear
+//! (`voice-model-files.json`). The app runs it and reads one line at a time: `ID ready|missing` for status;
+//! `progress 0.42`, then `ready` or `error <plain words>` for install.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+const FILES: &str = include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/voice-model-files.json");
+
+/// Where installed models live. The service looks here first.
+pub fn models_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
+    home.join("Library/Application Support/xdive/models")
+}
+
+/// Whether the service already finds something for this group, wherever it came from.
+fn have(gives: &str) -> bool {
+    match gives {
+        "speech to text" => {
+            super::ParakeetSttEngine::discover_dir().is_some()
+                || super::FluidAudioCoreMlAdapter::discover_parakeet_ultra_dir().is_some()
+        }
+        "when speech starts" => super::discover_silero_onnx().is_some(),
+        "when a turn ends" => super::SmartTurnOnnxScorer::discover_model_path().is_some(),
+        "who is speaking" => super::discover_wespeaker_path().is_some(),
+        _ => false,
+    }
+}
+
+struct File {
+    url: String,
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
+}
+
+fn missing_files(model: &Value, dir: &Path, have: impl Fn(&str) -> bool) -> Vec<File> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let mut files = Vec::new();
+    for group in model["groups"].as_array().into_iter().flatten() {
+        if have(group["gives"].as_str().unwrap_or_default()) {
+            continue;
+        }
+        for file in group["files"].as_array().into_iter().flatten() {
+            files.push(File {
+                url: text(&group["from"]) + file[0].as_str().unwrap_or_default(),
+                path: dir.join(text(&group["to"])).join(text(&file[0])),
+                bytes: file[1].as_u64().unwrap_or(0),
+                sha256: text(&file[2]),
+            });
+        }
+    }
+    files
+}
+
+fn sha256(path: &Path) -> Option<String> {
+    let out = Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(path).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).split_whitespace().next().map(str::to_string)
+}
+
+fn save(mut from: impl Read, to: &Path, mut progress: impl FnMut(u64)) -> std::io::Result<u64> {
+    let mut file = fs::File::create(to)?;
+    let mut chunk = vec![0; 256 * 1024];
+    let mut saved = 0;
+    loop {
+        let n = from.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(saved);
+        }
+        file.write_all(&chunk[..n])?;
+        saved += n as u64;
+        progress(saved);
+    }
+}
+
+/// Downloads what is missing. A file counts only once its hash matches, and only then gets its real name,
+/// so a stopped download never looks installed. Finished files are kept for the next try.
+fn install(files: &[File], mut progress: impl FnMut(f64)) -> Result<(), String> {
+    let total = files.iter().map(|f| f.bytes).sum::<u64>().max(1);
+    let mut done = 0;
+    for f in files {
+        let name = f.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if fs::metadata(&f.path).is_ok_and(|m| m.len() == f.bytes) && sha256(&f.path).as_deref() == Some(&f.sha256) {
+            done += f.bytes;
+            continue;
+        }
+        let folder = f.path.parent().ok_or("That file has no folder.")?;
+        fs::create_dir_all(folder).map_err(|e| format!("Could not make the folder for {name}: {e}"))?;
+        let part = folder.join(format!("{name}.part"));
+        // curl hands the bytes over instead of writing the file, so it stops when this process does (Cancel).
+        let mut curl = Command::new("/usr/bin/curl")
+            .args(["-fsSL", "--proto", "=https,file", "--connect-timeout", "20", &f.url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Could not start the download: {e}"))?;
+        let copied = curl.stdout.take().map(|from| save(from, &part, |n| progress((done + n) as f64 / total as f64)));
+        let _ = curl.wait();
+        match copied {
+            Some(Ok(n)) if n == f.bytes => {}
+            Some(Err(e)) => {
+                let _ = fs::remove_file(&part);
+                return Err(match e.raw_os_error() {
+                    Some(28) => "There is not enough space on this Mac. The download needs about 700 MB.".into(),
+                    _ => format!("Could not save {name}: {e}"),
+                });
+            }
+            _ => {
+                let _ = fs::remove_file(&part);
+                return Err("The download stopped. Check your connection and try again.".into());
+            }
+        }
+        if sha256(&part).as_deref() != Some(&f.sha256) {
+            let _ = fs::remove_file(&part);
+            return Err(format!("The downloaded file {name} is not the expected one. Try again."));
+        }
+        fs::rename(&part, &f.path).map_err(|e| format!("Could not save {name}: {e}"))?;
+        done += f.bytes;
+        progress(done as f64 / total as f64);
+    }
+    Ok(())
+}
+
+/// Runs the subcommand and returns the exit code.
+pub fn run(args: &[String]) -> i32 {
+    let all: Value = serde_json::from_str(FILES).expect("voice-model-files.json is checked by a test");
+    let say = |line: String| {
+        let mut out = std::io::stdout();
+        // A closed pipe means nobody is reading any more.
+        if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+            std::process::exit(1);
+        }
+    };
+    let model = args.get(1).and_then(|id| all["models"].get(id));
+    match (args.first().map(String::as_str), model) {
+        (Some("status"), _) => {
+            for (id, model) in all["models"].as_object().into_iter().flatten() {
+                let ready = missing_files(model, &models_dir(), have).is_empty();
+                say(format!("{id} {}", if ready { "ready" } else { "missing" }));
+            }
+            0
+        }
+        (Some("install"), Some(model)) => {
+            let mut last = -1;
+            let result = install(&missing_files(model, &models_dir(), have), |p| {
+                let percent = (p * 100.0) as i32;
+                if percent > last {
+                    last = percent;
+                    say(format!("progress {p:.2}"));
+                }
+            });
+            match result {
+                Ok(()) => say("ready".into()),
+                Err(why) => {
+                    say(format!("error {why}"));
+                    return 1;
+                }
+            }
+            0
+        }
+        (Some("remove"), Some(model)) => {
+            let folder = models_dir().join(model["remove"].as_str().expect("checked by a test"));
+            match fs::remove_dir_all(&folder) {
+                Ok(()) => 0,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(e) => {
+                    say(format!("error Could not remove the model: {e}"));
+                    1
+                }
+            }
+        }
+        (Some("install" | "remove"), None) => {
+            say("error xdive does not know that model.".into());
+            2
+        }
+        _ => {
+            eprintln!("usage: xdive-daemon speech-model status | install ID | remove ID");
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xdive-model-files-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn every_listed_file_is_pinned_and_stays_in_the_models_folder() {
+        let all: Value = serde_json::from_str(FILES).unwrap();
+        for (id, model) in all["models"].as_object().unwrap() {
+            let files = missing_files(model, Path::new("/m"), |_| false);
+            assert_eq!(files.len(), 8, "{id}");
+            for f in &files {
+                assert!(f.url.starts_with("https://huggingface.co/") && !f.url.contains("/main/"), "{}", f.url);
+                assert!(f.path.starts_with("/m") && !f.path.to_string_lossy().contains(".."), "{:?}", f.path);
+                assert!(f.bytes > 0 && f.sha256.len() == 64, "{}", f.url);
+            }
+            let remove = model["remove"].as_str().unwrap();
+            assert!(!remove.is_empty() && files.iter().any(|f| f.path.starts_with(Path::new("/m").join(remove))));
+            // What this Mac already has is not fetched again.
+            assert_eq!(missing_files(model, Path::new("/m"), |g| g != "when speech starts").len(), 1);
+            assert!(missing_files(model, Path::new("/m"), |_| true).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_file_counts_only_when_its_hash_matches() {
+        let dir = scratch("hash");
+        fs::write(dir.join("from"), b"hello").unwrap();
+        let file = |sha: &str| File {
+            url: format!("file://{}", dir.join("from").display()),
+            path: dir.join("m/model.onnx"),
+            bytes: 5,
+            sha256: sha.into(),
+        };
+        let right = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        let why = install(&[file(&"0".repeat(64))], |_| {}).unwrap_err();
+        assert_eq!(why, "The downloaded file model.onnx is not the expected one. Try again.");
+        assert_eq!(fs::read_dir(dir.join("m")).unwrap().count(), 0, "nothing is left behind");
+
+        let mut seen = Vec::new();
+        install(&[file(right)], |p| seen.push(p)).unwrap();
+        assert_eq!(fs::read(dir.join("m/model.onnx")).unwrap(), b"hello");
+        assert_eq!(seen.last(), Some(&1.0));
+
+        // It is here, so the source is not needed again.
+        fs::remove_file(dir.join("from")).unwrap();
+        install(&[file(right)], |_| {}).unwrap();
+        // A damaged copy is not trusted, and a source that is gone is said plainly.
+        fs::write(dir.join("m/model.onnx"), b"jello").unwrap();
+        let why = install(&[file(right)], |_| {}).unwrap_err();
+        assert!(why.starts_with("The download stopped."), "{why}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

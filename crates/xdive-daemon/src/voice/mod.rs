@@ -17,6 +17,7 @@ pub mod audio_capture;
 pub mod clause_fsm;
 pub mod fast_reply;
 pub mod kaldi_fbank;
+pub mod model_files;
 pub mod own_voice_echo;
 pub mod parakeet_stt;
 pub mod ring_buffer;
@@ -137,6 +138,10 @@ pub fn discover_silero_onnx() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let installed = model_files::models_dir().join("silero-vad/model.onnx");
+    if installed.is_file() {
+        return Some(installed);
+    }
     let snaps = home
         .join(".cache")
         .join("huggingface")

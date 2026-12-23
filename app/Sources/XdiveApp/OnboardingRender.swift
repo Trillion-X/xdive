@@ -75,7 +75,7 @@ enum OnboardingRender {
         Shot(name: "3-permissions-all", step: .permissions, grants: [true, true, true]),
         Shot(name: "4-voice", step: .voice),
         Shot(name: "4-voice-downloading", step: .voice,
-             speech: speech(ready: ["whisper:small"], downloading: LocalSpeechModel.defaultID, progress: 0.68)),
+             speech: speech(ready: [], downloading: LocalSpeechModel.defaultID, progress: 0.68)),
         Shot(name: "4-voice-ready", step: .voice, speech: speech(ready: [LocalSpeechModel.defaultID])) { s in
             s.speechModel = LocalSpeechModel.defaultID
             s.voiceOn = true

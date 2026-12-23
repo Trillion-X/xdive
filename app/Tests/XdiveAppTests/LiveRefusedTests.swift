@@ -39,7 +39,7 @@ import Testing
 
     @Test func aSpeechModelRunsLocalCascadedDuplexWithoutCloudDisclosure() throws {
         for brain in [nil, false, true] as [Bool?] {
-            let (state, mic, store, suite) = try makeState(model: "whisper:small", brain: brain)
+            let (state, mic, store, suite) = try makeState(model: "parakeet:v3", brain: brain)
             defer { store.removePersistentDomain(forName: suite) }
             state.consent = Disclosure.Consent(accepted: [])
             state.setLive(true)
@@ -102,7 +102,7 @@ import Testing
     @Test func onboardingSaysASpeechModelKeepsLiveOff() {
         let state = onboardingState()
         #expect(!OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live"))
-        state.speechModel = "whisper:small"
+        state.speechModel = "parakeet:v3"
         #expect(OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live mode stays off"))
     }
 }

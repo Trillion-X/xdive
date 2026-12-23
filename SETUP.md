@@ -13,7 +13,7 @@ This document is written so **any Steward AI** (Claude Code, Codex, Cursor, Anti
 2. **Never lock the user into one vendor.** Every database, sync layer, file store, model provider, and host below is a replaceable DATA recipe. If the user already has a preferred DB, host, or model provider, use theirs.
 3. **Never write secrets into files, git history, logs, or chat.** Keys live in environment variables or the user's OS Keychain / secret store.
 4. **Do every step you can execute yourself; hand back only human-only steps** (macOS TCC privacy toggles, creating a third-party cloud account if they chose Path 3, pasting an API key).
-5. **Prove live health before declaring done.** Every setup ends with real command output (`make demo`, `make doctor`, `readiness.json`, `xdive attach-all --dry-run --json`, and `trillion check` when Trillion is installed).
+5. **Prove live health before declaring done.** Every setup ends with real command output (`make doctor`, `xdive-daemon bootstrap --verify`, and `trillion check` when Trillion is installed).
 
 ---
 
@@ -31,7 +31,7 @@ Before installing or provisioning anything, ask the user these questions (keep i
 
 ### Recommendation Rule
 
-- If the user is unsure, **recommend Path 1 (Local-Only, `$0/mo`)** with on-device speech (`parakeet:v3` on Apple Silicon / Python 3.12–3.13). They can promote the exact same `xdive` + `trillion` setup to Path 2 or Path 3 later without rewriting anything.
+- If the user is unsure, **recommend Path 1 (Local-Only, `$0/mo`)** with on-device speech (`parakeet:v3` on Apple Silicon). They can promote the exact same `xdive` + `trillion` setup to Path 2 or Path 3 later without rewriting anything.
 - Only recommend **Path 2** if they explicitly need a second device or live peer sharing today.
 - Only recommend **Path 3** if they explicitly need 24/7 cloud uptime, public webhooks, or remote schedules today.
 
@@ -66,7 +66,7 @@ paths:
         network: "Private encrypted mesh between your own computers; reach xdive brain or MCP over private IP/SSH tunnel"
         when: "You own 2+ machines and want zero public internet exposure"
       - name: "Direct WebRTC P2P Shared Surface (built into xdive)"
-        command: ".venv/bin/xdive share-surface --host 0.0.0.0 --port 8788 --peer-acl view|draw|control --bridge"
+        command: "Click Invite in xdive and send the link"
         when: "You want FaceTime-simple peer screen sharing and pixel-locked drawing without a SaaS relay"
       - name: "Self-Hosted Meeting Point / PGSync"
         storage: "User-hosted Postgres + PGSync or logical replication, paired with a self-hosted Trillion computer"
@@ -105,14 +105,14 @@ paths:
 
 ## Step 3 — Install `xdive` (Voice + Screen Agent + MCP Bridge)
 
-**Prerequisites (macOS):** macOS 14+ on Apple Silicon, Command Line Tools (`xcode-select --install`, no full Xcode needed), and Python 3.11+ (Python 3.12 or 3.13 recommended for on-device speech wheels) or [`uv`](https://docs.astral.sh/uv/).
+**Prerequisites (macOS):** macOS 14+ on Apple Silicon, Command Line Tools with Swift 6 (`xcode-select --install`), and [Rust](https://rustup.rs). For speech on your Mac, also run `brew install onnxruntime` before you build.
 
 ### 3A. Build and Install From Source (Recommended for Steward AIs)
 
 ```bash
 git clone https://github.com/Trillion-X/xdive.git
 cd xdive
-make app          # builds .venv Python brain (with local-stt on Py 3.12–3.13) + stable-signed app/build/xdive.app
+make app          # builds app/build/xdive.app with its service inside, stable-signed
 make open         # opens app/build/xdive.app
 ```
 
@@ -121,16 +121,7 @@ Alternative verified build targets (all in `Makefile` / `scripts/install.sh`):
 ```bash
 make app-debug    # faster debug Swift build (still stable-signed)
 make app-adhoc    # ad-hoc signed build (macOS resets permissions after each rebuild)
-make brain-only   # Python .venv brain only, skips Swift app (scripts/install.sh --brain)
 scripts/install.sh --open   # build and open app/build/xdive.app in one command
-```
-
-Manual Python virtual environment (if not using `make`):
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev,voice]"      # add ,local-stt on Python 3.12–3.13 for on-device STT
 ```
 
 ### 3B. Human-Only Step — Grant macOS Permissions to `xdive.app`
@@ -150,47 +141,41 @@ Keys are read from environment variables at call time (or stored in the user's m
 - Local LLM servers (no key required): `ollama:<model>` (`http://localhost:11434/v1`), `lmstudio:<model>` (`http://localhost:1234/v1`), `vllm:<model>` (`http://localhost:8000/v1`), or offline `fake:demo`.
 - Optional config file: `~/.config/xdive/config.toml` (or `./xdive.toml`). Environment overrides use the `XDIVE_*` prefix (`XDIVE_PROVIDER`, `XDIVE_DECIDER`, `XDIVE_STT`, `XDIVE_STT_LANGUAGE`, `XDIVE_PORT`).
 
-Browse public model catalogs without sending any key:
-
-```bash
-.venv/bin/xdive models --provider openrouter --vision
-.venv/bin/xdive models --provider vercel --vision
-```
-
 ---
 
 ## Step 4 — Wire MCP Across All Installed AI Harnesses
 
 `xdive` includes an idempotent, DATA-driven installer (`tools/route-model-calls/read-data/agent-harnesses.json`) covering **22 agent harnesses** (`claude-code`, `codex`, `antigravity`, `t3-code`, `opencode`, `pi`, `hermes`, `cursor`, `windsurf`, `claude-desktop`, `cline`, `roo-code`, `aider`, `goose`, `zed-acp`, `mastra`, `gemini-cli`, `amp`, `qwen-code`, `github-copilot-cli`, `custom-mcp`, `custom-acp`).
 
+`xdive-daemon` is inside the app. Set its path once (`/Applications/xdive.app` if you used the download):
+
+```bash
+XDIVE="$PWD/app/build/xdive.app/Contents/MacOS/xdive-daemon"
+```
+
 Preview first, then attach:
 
 ```bash
-.venv/bin/xdive attach-all --dry-run --json
-.venv/bin/xdive attach-all --json
+"$XDIVE" bootstrap --plan
+"$XDIVE" bootstrap --apply
 ```
 
 Target specific harnesses only:
 
 ```bash
-.venv/bin/xdive attach-all --harness claude-code --harness codex --json
+"$XDIVE" bootstrap --apply --harnesses claude-code,codex
 ```
+
+Undo it with `"$XDIVE" bootstrap --rollback`.
 
 Run the MCP server directly over stdio (what each harness launches):
 
 ```bash
-.venv/bin/xdive mcp
-```
-
-Or expose authenticated local HTTP MCP (`127.0.0.1` only; requires a 32+ char token in `XDIVE_MCP_TOKEN`):
-
-```bash
-export XDIVE_MCP_TOKEN="$(openssl rand -hex 32)"
-.venv/bin/xdive mcp --http 127.0.0.1:8766
+"$XDIVE" mcp
 ```
 
 **Verified MCP surface exposed to Steward AIs:**
-- **Tools:** `xdive_observe`, `xdive_run_task`, `xdive_task_status`, `xdive_tasks`, `xdive_act`, `xdive_point`, `xdive_decide`, `xdive_stop`, `xdive_listen`, `xdive_set_mode`
+- **Tools:** `xdive_observe`, `xdive_run_task`, `xdive_task_status`, `xdive_tasks`, `xdive_act`, `xdive_point`, `xdive_decide`, `xdive_cancel`, `xdive_listen`, `xdive_mode`, `xdive_say` and more
 - **Resource:** `xdive://agent` (returns `{id, name, given, kind}`)
 
 ---
@@ -199,32 +184,13 @@ export XDIVE_MCP_TOKEN="$(openssl rand -hex 32)"
 
 ### 5A. On-Device Speech-to-Text (`$0`, Audio Never Leaves Your Mac)
 
-Available models (`xdive speech-model`): `parakeet:v3` (recommended, 670 MB), `canary:180m-flash` (580 MB), `whisper:small` (250 MB), `whisper:turbo` (1.1 GB).
+Pick and download a model in xdive, in Settings > Voice: `parakeet:v3` (recommended, 670 MB), `canary:180m-flash` (580 MB), `whisper:small` (250 MB) or `whisper:turbo` (1.1 GB).
 
-```bash
-.venv/bin/xdive speech-model install parakeet:v3
-.venv/bin/xdive speech-model status
-.venv/bin/xdive serve --stt parakeet:v3
-```
+### 5B. Your Voice
 
-### 5B. On-Device Voice-Gate Model (Speaker / Turn Gate)
+Record your voice in Profiles > Add voice, so xdive can tell you from other people.
 
-Downloads the SHA-256 verified WeSpeaker ResNet34 ONNX model (`src/xdive/voice-model.json`):
-
-```bash
-.venv/bin/xdive voice-model install
-.venv/bin/xdive voice-model status
-```
-
-### 5C. Alternative: Loopback `whisper.cpp` Server (`--stt whisper-local`)
-
-If you run your own `whisper-server` on loopback (`127.0.0.1:8178`, or set `XDIVE_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:PORT/v1`), verify it with:
-
-```bash
-.venv/bin/xdive doctor --stt whisper-local
-```
-
-### 5D. Optional: Local Spoken Replies & Multi-AI Voice Routing
+### 5C. Optional: Local Spoken Replies & Multi-AI Voice Routing
 
 - **Local TTS server** (`tools/voice-local-server/serve.mjs`, Node 22+, listens on `127.0.0.1:8179`):
   ```bash
@@ -308,17 +274,12 @@ What this guarantees:
 ### Path 1 — Local-Only (`$0/mo`)
 - **State:** `~/.xdive/tasks.sqlite` (mode `0700`, created automatically by `xdive`) + any local SQLite database files you create for your own tools.
 - **Files:** Local folders; nothing uploaded anywhere.
-- **Offline dry-run (no API key):** `make demo`.
-- **Brain daemon:** `xdive.app` starts its own brain on `ws://127.0.0.1:8765`, or run manually with `make brain` (`.venv/bin/python -m xdive.cli serve`).
+- **Service:** `xdive.app` starts its own service on `127.0.0.1:8765`. To run it by hand: `make brain`.
 
 ### Path 2 — Multi-Device Sync (Pick One Open Recipe)
 - **SQLite Sync (LiteFS / Turso / cr-sqlite):** Point your app/tool SQLite path at a LiteFS mount, a Turso/libSQL replica URL, or a `cr-sqlite` synced DB file. Keep `xdive`'s local ephemeral state (`~/.xdive/tasks.sqlite`) local per Mac and sync only your own user data DB.
-- **Tailscale / WireGuard Mesh:** Connect your Mac and remote computer over Tailscale. Keep `xdive mcp --http 127.0.0.1:8766` bound to loopback and forward over SSH (`ssh -L 8766:127.0.0.1:8766 <your-host>`) with `XDIVE_MCP_TOKEN`.
-- **Direct WebRTC P2P Shared Surface (`xdive share-surface`):**
-  ```bash
-  .venv/bin/xdive share-surface --host 0.0.0.0 --port 8788 --peer-acl draw --bridge
-  ```
-  Pass `--public-url https://your-signal-domain.example.com` if putting your own HTTPS reverse proxy in front.
+- **Tailscale / WireGuard Mesh:** Connect your Mac and remote computer over Tailscale. Keep xdive bound to loopback on each Mac.
+- **Direct WebRTC P2P Shared Surface:** click Invite in xdive and send the link. Your friend opens it in any browser.
 - **PGSync / Self-Hosted Meeting Point:** Connect your tools to your own Postgres database via standard `DATABASE_URL` / `.pg_service.conf` (`tools/run-sql-in-my-database/do-work/with-the-held-password.py` passes passwords via environment/stdin rather than argv).
 
 ### Path 3 — Always-On Cloud (Your Own Account)
@@ -335,30 +296,14 @@ What this guarantees:
 Run these checks and report exact results back to the user:
 
 ```bash
-# 1. Offline scripted dry-run (proves xdive brain works with $0 and no API key)
-make demo
-
-# 2. Full system diagnostics (permissions, displays, key names, local LLMs, ~/.xdive/tasks.sqlite)
+# 1. Is xdive running, and which permissions does it have? "problems" should be empty.
 make doctor
 
-# 3. Check xdive.app's own readiness file (problems array should be empty when ready)
-cat ~/Library/Application\ Support/xdive/readiness.json
+# 2. Are your AIs connected?
+"$XDIVE" bootstrap --verify
 
-# 4. Verify on-device speech & voice-gate models (if installed)
-.venv/bin/xdive speech-model status
-.venv/bin/xdive voice-model status
-
-# 5. Verify MCP harness registration (dry-run shows already_attached harnesses)
-.venv/bin/xdive attach-all --dry-run --json
-
-# 6. Verify active local AI sessions visible to xdive
-.venv/bin/xdive actors --json
-
-# 7. Optional: live provider ping (sends a tiny request, may incur minor provider usage)
-# .venv/bin/xdive doctor --ping
-
-# 8. Optional: run full Python + Swift test suite
-# make test
+# 3. Which AIs does xdive see?
+curl -s http://127.0.0.1:8765/api/actors
 ```
 
 If `trillion-rust` was installed, also run:

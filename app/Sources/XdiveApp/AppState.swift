@@ -709,14 +709,12 @@ final class AppState: ObservableObject {
     var showDisclosure: () -> Void = {}
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
-    /// Settings > Startup: check GitHub for a signed newer release once a day.
+    /// Settings > Startup: check GitHub for a newer release once a day.
     /// Off by default: until it is on, or the user clicks "Check for Updates...",
     /// xdive makes no update request. It only tells; it never downloads by itself.
     @Published var updateDaily: Bool { didSet { defaults.set(updateDaily, forKey: "updateDailyCheck") } }
     /// Set by the update controller: one line in the popover when the daily check found a release.
     @Published var updateNote: String?
-    /// Told after each brain start (updates: two failures in a row offer the previous version).
-    var brainHealth: (Bool) -> Void = { _ in }
     /// The popover's "Download…" on the update note (set by the app delegate).
     var openUpdate: () -> Void = {}
     /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
@@ -1919,7 +1917,6 @@ final class AppState: ObservableObject {
         ensureBrain(url.absoluteString) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
-            if case .failed = outcome { self.brainHealth(false) } else if outcome == .started { self.brainHealth(true) }
             switch outcome {
             case .started:
                 self.brainNote = self.brain.movedNote  // nil unless another program held the port

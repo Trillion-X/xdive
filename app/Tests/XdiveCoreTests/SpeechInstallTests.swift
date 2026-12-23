@@ -17,7 +17,7 @@ private func ended(_ s: inout SpeechInstall) -> String? { s.ended() }
 
         #expect(begin(&s, "parakeet:v3"))
         #expect(s.progress("parakeet:v3") == 0)
-        #expect(!begin(&s, "whisper:small"))  // one at a time
+        #expect(!begin(&s, "parakeet:v3"))  // one at a time
         s.install(line: "progress 0.25")
         s.install(line: "progress 0.68")
         s.install(line: "progress 0.5")  // never goes back
@@ -33,33 +33,33 @@ private func ended(_ s: inout SpeechInstall) -> String? { s.ended() }
 
     @Test func aHashMismatchFailsAndCanBeRetried() {
         var s = SpeechInstall()
-        #expect(begin(&s, "whisper:small"))
+        #expect(begin(&s, "parakeet:v3"))
         s.install(line: "progress 0.4")
         s.install(line: "error The downloaded file encoder_model_quantized.onnx is not the expected one. Try again.")
         #expect(ended(&s) == nil)
-        #expect(s.state("whisper:small") == .failed("The downloaded file encoder_model_quantized.onnx is not the expected one. Try again."))
-        #expect(begin(&s, "whisper:small"))  // Try again
+        #expect(s.state("parakeet:v3") == .failed("The downloaded file encoder_model_quantized.onnx is not the expected one. Try again."))
+        #expect(begin(&s, "parakeet:v3"))  // Try again
     }
 
     @Test func aDownloadThatStopsEarlyIsAFailure() {
         var s = SpeechInstall()
-        #expect(begin(&s, "canary:180m-flash"))
+        #expect(begin(&s, "parakeet:v3"))
         s.install(line: "progress 0.1")
         #expect(ended(&s) == nil)  // the tool exited without "ready"
-        #expect(s.state("canary:180m-flash") == .failed("The download stopped. Try again."))
+        #expect(s.state("parakeet:v3") == .failed("The download stopped. Try again."))
     }
 
     @Test func cancelLeavesTheModelMissing() {
         var s = SpeechInstall()
-        #expect(begin(&s, "whisper:turbo"))
+        #expect(begin(&s, "parakeet:v3"))
         s.install(line: "progress 0.3")
         s.cancel()
         #expect(s.working == nil)
-        #expect(s.state("whisper:turbo") == .missing)
+        #expect(s.state("parakeet:v3") == .missing)
         #expect(ended(&s) == nil)  // a late end after cancel changes nothing
-        #expect(s.state("whisper:turbo") == .missing)
+        #expect(s.state("parakeet:v3") == .missing)
         s.install(line: "ready")  // nor a late line
-        #expect(s.state("whisper:turbo") == .missing)
+        #expect(s.state("parakeet:v3") == .missing)
     }
 
     @Test func unknownModelsAndLinesAreIgnored() {
