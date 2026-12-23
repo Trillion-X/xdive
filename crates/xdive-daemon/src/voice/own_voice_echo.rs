@@ -8,6 +8,7 @@ use crate::state::now_epoch_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
+use crate::voice::speaker_gate::STICKY_OWNER_CACHE_SCORE;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -200,6 +201,9 @@ pub struct SpokenUtterance {
     pub raw_text: String,
     pub tokens: Vec<String>,
     pub content_tokens: Vec<String>,
+    /// Spoken in a copy of the owner's voice, which their voiceprint also matches.
+    #[serde(default)]
+    pub in_owners_voice: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -315,7 +319,16 @@ impl TtsEchoTracker {
         self.mark_tts_started_at(now_epoch_ms(), text, est_duration_ms);
     }
 
+    /// The same, for a line whose voice is known.
+    pub fn mark_tts_started_in_voice(&self, voice: &str, text: &str, est_duration_ms: u64) {
+        self.mark_started(now_epoch_ms(), text, est_duration_ms, is_owners_voice(voice));
+    }
+
     pub fn mark_tts_started_at(&self, now_ms: i64, text: &str, est_duration_ms: u64) {
+        self.mark_started(now_ms, text, est_duration_ms, false);
+    }
+
+    fn mark_started(&self, now_ms: i64, text: &str, est_duration_ms: u64, in_owners_voice: bool) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
@@ -341,6 +354,7 @@ impl TtsEchoTracker {
                 raw_text: trimmed.to_string(),
                 tokens,
                 content_tokens,
+                in_owners_voice,
             });
         }
     }
@@ -386,6 +400,25 @@ impl TtsEchoTracker {
                     .any(|u| u.ended_ms + RECENT_SPOKEN_WINDOW_MS >= now_ms)
             })
             .unwrap_or(false)
+    }
+
+    /// Whether a clip is the owner speaking, so its words are theirs even when the last reply used the same ones.
+    /// Not when a recent line was spoken in a copy of their voice: then its echo matches the voiceprint too.
+    pub fn is_owner_speaking(&self, voiceprint_matched: bool, score: Option<f64>) -> bool {
+        voiceprint_matched
+            && score.is_some_and(|s| s >= STICKY_OWNER_CACHE_SCORE)
+            && !self.spoke_in_owners_voice_at(now_epoch_ms())
+    }
+
+    fn spoke_in_owners_voice_at(&self, now_ms: i64) -> bool {
+        self.inner
+            .lock()
+            .map(|g| {
+                g.recent_spoken
+                    .iter()
+                    .any(|u| u.in_owners_voice && u.ended_ms + RECENT_SPOKEN_WINDOW_MS >= now_ms)
+            })
+            .unwrap_or(true)
     }
 
     /// Check if `transcript` lexically echoes anything spoken by TTS in the last 15s.
@@ -758,6 +791,11 @@ fn is_stopword(word: &str) -> bool {
 
 /// Tokenize text matching `heard-echo.mjs::wordsOf`:
 /// lowercase Unicode alphanumeric runs, omitting any token containing an ASCII digit.
+/// `generate-speech` names a copy of the owner's own voice `record:voice:own-…`.
+fn is_owners_voice(voice: &str) -> bool {
+    voice.trim().starts_with("record:voice:own-")
+}
+
 pub fn words_of(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -930,5 +968,20 @@ mod tests {
             !vqe_barge_in.is_echo && vqe_barge_in.allow_barge_in,
             "genuine owner interruption under VPIO with incidental word overlap must be admitted: {vqe_barge_in:?}"
         );
+    }
+
+    #[test]
+    fn a_repeated_question_is_the_owners_unless_xdive_spoke_in_their_voice() {
+        let line = "Yes, I can see the screen. Tell me what to read first.";
+        let other = TtsEchoTracker::from_roots(&[]);
+        other.mark_tts_started_in_voice("record:voice:clive", line, 2_000);
+        assert!(other.is_owner_speaking(true, Some(0.92)));
+        assert!(!other.is_owner_speaking(true, None), "let through without a voiceprint check");
+        assert!(!other.is_owner_speaking(true, Some(0.30)), "a weak match");
+        assert!(!other.is_owner_speaking(false, Some(0.92)));
+
+        let copy = TtsEchoTracker::from_roots(&[]);
+        copy.mark_tts_started_in_voice("record:voice:own-abc123", line, 2_000);
+        assert!(!copy.is_owner_speaking(true, Some(0.92)), "its own echo would match");
     }
 }

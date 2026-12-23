@@ -2998,7 +2998,8 @@ fn spawn_early_pause_worker(
                 Some(tick.clip_rms),
                 None,
             );
-            let echo_detected = echo_eval.is_echo;
+            let echo_detected = echo_eval.is_echo
+                && !state.tts_echo().is_owner_speaking(gate_enabled && owner_verified, owner_score);
 
             // Drop stale hypothesis if FinalCommit / Start already happened while STT ran.
             if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch {
@@ -3325,7 +3326,11 @@ fn spawn_audio_turn_worker(
 
             // 1. Run lexical + acoustic own-voice echo suppression FIRST before emitting
             //    any chat bubble, coordinator turn, or speaker-rejection toast!
-            if !raw_transcript.trim().is_empty() {
+            //    Words the owner's voiceprint matched are theirs, even when the last reply used the same words.
+            let owner_speaking = gate_res
+                .as_ref()
+                .is_some_and(|g| state.tts_echo().is_owner_speaking(g.admitted && g.is_me, g.score));
+            if !owner_speaking && !raw_transcript.trim().is_empty() {
                 let echo_eval = state.tts_echo().evaluate_transcript(
                     &raw_transcript,
                     during_tts,

@@ -662,7 +662,7 @@ impl FastReplyClient {
         if plays_aloud {
             if let Some(ref echo) = self.tts_echo {
                 let est_ms = TtsEchoTracker::estimate_duration_ms(trimmed, speed);
-                echo.mark_tts_started(trimmed, est_ms);
+                echo.mark_tts_started_in_voice(chosen_voice, trimmed, est_ms);
             }
         }
         let mut resp = http_request_bytes(&parsed, "POST", &body, req_timeout);
