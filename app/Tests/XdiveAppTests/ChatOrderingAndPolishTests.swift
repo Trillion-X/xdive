@@ -7,7 +7,7 @@ import Testing
 @Suite("Chat ordering, markdown, internal transport IDs, and camera/resize polish", .serialized)
 struct ChatOrderingAndPolishTests {
 
-    private func makeIsolatedState() -> AppState {
+    @MainActor private func makeIsolatedState() -> AppState {
         let suiteName = "ai.xdive.test.chat-ordering.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)

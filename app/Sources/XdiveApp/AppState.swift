@@ -516,7 +516,7 @@ final class AppState: ObservableObject {
     static var store = UserDefaults.standard
     /// Where task memory lives; `--self-test` points it at its own folder.
     static var memoryDirectory = MemoryStore.defaultDirectory
-    static let shared = AppState(memory: MemoryStore(directory: memoryDirectory))
+    @MainActor static let shared = AppState(memory: MemoryStore(directory: memoryDirectory))
 
     @Published var mode: InputMode {
         didSet {
@@ -1234,7 +1234,7 @@ final class AppState: ObservableObject {
     var brainSession: String?
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
-    init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
+    @MainActor init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
          mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store

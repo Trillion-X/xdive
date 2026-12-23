@@ -1359,7 +1359,7 @@ public final class OverlayController {
     var timer: Timer?
     var observer: NSObjectProtocol?
 
-    public init(model: BuddyModel = BuddyModel()) {
+    @MainActor public init(model: BuddyModel = BuddyModel()) {
         self.model = model
         self.model.onActorBadgeInteract = { [weak self] actor, anchorRect, expandMessage in
             Task { @MainActor [weak self] in

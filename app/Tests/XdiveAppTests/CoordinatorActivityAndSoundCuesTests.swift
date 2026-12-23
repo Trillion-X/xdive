@@ -9,7 +9,7 @@ import Testing
 @Suite(.serialized)
 struct CoordinatorActivityAndSoundCuesTests {
 
-    private func makeIsolatedState() -> AppState {
+    @MainActor private func makeIsolatedState() -> AppState {
         let suiteName = "ai.xdive.test.coord-sound.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)

@@ -554,7 +554,7 @@ private final class RecordedControlCall: @unchecked Sendable {
         }
     }
 
-    @Test func floatingVoiceOrbDefaultsHiddenPersistsToggleAndControlsOverlay() throws {
+    @MainActor @Test func floatingVoiceOrbDefaultsHiddenPersistsToggleAndControlsOverlay() throws {
         let suite = "ai.xdive.floating-orb-setting-tests.\(UUID().uuidString)"
         let store = try #require(UserDefaults(suiteName: suite))
         store.removePersistentDomain(forName: suite)
@@ -583,7 +583,7 @@ private final class RecordedControlCall: @unchecked Sendable {
         #expect(SettingsView.Pane.matching("floating voice orb").contains(.general))
     }
 
-    @Test func fetchInstalledHarnessesDecodesLiveNineItemEnvelope() async throws {
+    @MainActor @Test func fetchInstalledHarnessesDecodesLiveNineItemEnvelope() async throws {
         let suite = "ai.xdive.live-harnesses-envelope.\(UUID().uuidString)"
         let store = try #require(UserDefaults(suiteName: suite))
         store.removePersistentDomain(forName: suite)

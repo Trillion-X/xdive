@@ -16,7 +16,7 @@ import Testing
         while !cond() && Date() < end { try? await Task.sleep(nanoseconds: 5_000_000) }
     }
 
-    func session() -> (ClientSession, OverlayController) {
+    @MainActor func session() -> (ClientSession, OverlayController) {
         var cfg = SessionConfig()
         cfg.mode = .dryRun
         cfg.captureEnabled = false

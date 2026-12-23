@@ -49,7 +49,7 @@ enum Connect {
         case let t?: fail("unknown --tts '\(t)' (system|openai|off)")
         }
         if args.flags.contains("overlay") {
-            let o = OverlayController()
+            let o = MainActor.assumeIsolated { OverlayController() }
             o.show()
             overlay = o
         }

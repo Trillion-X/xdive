@@ -242,7 +242,7 @@ import XdiveCore
         #expect(fromRoot["XDIVE_WORKSPACE_DIR"] == "/srv/test-home/.xdive/workspace")
     }
 
-    @Test func sendMemorySkipsEmptyPayloadUnlessExplicitlyAllowed() throws {
+    @MainActor @Test func sendMemorySkipsEmptyPayloadUnlessExplicitlyAllowed() throws {
         let suite = "ai.xdive.urgent-memory-guard-tests"
         let store = try #require(UserDefaults(suiteName: suite))
         store.removePersistentDomain(forName: suite)

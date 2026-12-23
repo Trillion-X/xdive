@@ -46,7 +46,7 @@ enum OverlayDemo {
         keep.append(stage)
         writeFrame(stage, args)
 
-        let overlay = OverlayController()
+        let overlay = MainActor.assumeIsolated { OverlayController() }
         overlay.show()
         overlay.setVisibleToCapture(true)  // demo only: let screencapture see it
         keep.append(overlay)

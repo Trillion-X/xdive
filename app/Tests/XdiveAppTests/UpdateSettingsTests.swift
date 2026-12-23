@@ -11,7 +11,7 @@ import XdiveCore
         let state: AppState, suite: String
         var updates: UpdateController!
 
-        init(_ name: String, status: Int = 200, answer: String?, commit: String = "14608d6") throws {
+        @MainActor init(_ name: String, status: Int = 200, answer: String?, commit: String = "14608d6") throws {
             suite = "ai.xdive.app.updates.\(name)"
             let store = try #require(UserDefaults(suiteName: suite))
             store.removePersistentDomain(forName: suite)

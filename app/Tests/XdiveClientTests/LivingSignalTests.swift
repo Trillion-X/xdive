@@ -173,7 +173,7 @@ import Testing
         #expect(locked.corners[3].vertex == CGPoint(x: 320, y: 200))
     }
 
-    @Test func overlayControllerTogglesHideForCaptureCleanly() {
+    @MainActor @Test func overlayControllerTogglesHideForCaptureCleanly() {
         let controller = OverlayController()
         #expect(controller.model.hideForCapture == false)
         controller.setVisibleToCapture(true)
