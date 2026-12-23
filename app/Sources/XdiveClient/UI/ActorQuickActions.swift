@@ -312,7 +312,8 @@ public enum ActiveActors {
         if isInternalTransportID(trimmed) {
             return "Agent"
         }
-        if let range = trimmed.range(of: " in ") {
+        // Only "<Harness> in <folder>" is condensed to the folder; a real title keeps its words.
+        if let range = trimmed.range(of: " in "), isBareProviderName(String(trimmed[..<range.lowerBound])) {
             let folder = trimmed[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
             if !folder.isEmpty && !isInternalTransportID(folder) { return folder }
         }
@@ -510,6 +511,43 @@ public enum ActiveActors {
             return (harnessSlug, nil)
         }
         return (harnessSlug, resolvedModel)
+    }
+
+    /// The room as people see it. A session nobody named goes by its session title instead of being
+    /// dropped as an unnamed connection, and one chat connected twice is one peer (its newest connection).
+    public static func presentable(
+        _ actors: [ActorSeen],
+        metadata: [String: HarnessSessionMetadata]
+    ) -> [ActorSeen] {
+        let unnamed = actors.map { actor -> ActorSeen in
+            guard isInternalTransportID(actor.id), actor.name == actor.sessionTitle else { return actor }
+            var next = actor
+            next.name = actor.id
+            return next
+        }
+        let titled = HarnessSessionMetadataResolver.enrich(unnamed, using: metadata).map { actor -> ActorSeen in
+            guard isInternalTransportID(actor.name),
+                  let title = actor.sessionTitle, !title.isEmpty, !isInternalTransportID(title) else { return actor }
+            var next = actor
+            next.name = title
+            return next
+        }
+        var newest: [String: Int] = [:]
+        for (index, actor) in titled.enumerated() {
+            if let session = actor.sessionId, isInternalTransportID(actor.id) { newest[session] = index }
+        }
+        return titled.enumerated().filter { index, actor in
+            guard let session = actor.sessionId, isInternalTransportID(actor.id) else { return true }
+            return newest[session] == index
+        }.map(\.element)
+    }
+
+    /// The two rows of a room tile: the name beside the icons, and the session title under them.
+    /// A session that goes by its title shows it once, in the title row.
+    public static func tileRows(for actor: ActorSeen) -> (label: String?, title: String?) {
+        if let title = cleanedSessionTitle(for: actor) { return (chipLabel(for: actor), title) }
+        if let title = actor.sessionTitle, !title.isEmpty, title == actor.name { return (nil, title) }
+        return (chipLabel(for: actor), nil)
     }
 
     /// Clean, human-readable session thread title (never raw UUIDs, empty strings, or duplicate display names).

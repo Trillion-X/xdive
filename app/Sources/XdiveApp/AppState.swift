@@ -2862,13 +2862,13 @@ final class AppState: ObservableObject {
         let snapshot = HarnessSessionMetadataResolver.shared.currentSnapshotAndRefreshIfNeeded { [weak self] fresh in
             Task { @MainActor [weak self] in
                 guard let self, !self.actors.isEmpty else { return }
-                let updated = HarnessSessionMetadataResolver.enrich(self.actors, using: fresh)
+                let updated = ActiveActors.presentable(self.actors, metadata: fresh)
                 if self.actors != updated {
                     self.actors = updated
                 }
             }
         }
-        let enriched = HarnessSessionMetadataResolver.enrich(parsed, using: snapshot)
+        let enriched = ActiveActors.presentable(parsed, metadata: snapshot)
         observeActorWorkTransitions(enriched)
         if self.actors != enriched {
             self.actors = enriched

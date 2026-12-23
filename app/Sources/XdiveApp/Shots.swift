@@ -39,12 +39,15 @@ enum Shots {
         ]
         if let outPath, popoverChatShots.contains(name) {
             configurePopoverShot(name: name, state: state)
+            let live = argv.contains("--live")
+            if live { useLiveRoom(state) }
             let expandChat = name.hasPrefix("popover-chat-")
             let draft = (name == "popover-chat-typing") ? "Check on @Neon and @Robbie" : ""
             let cgImage: CGImage? = MainActor.assumeIsolated {
                 let canvas = popoverPreviewCanvas(
                     state: state,
                     isDark: isDark,
+                    isSample: !live,
                     coordinatorChatExpanded: expandChat,
                     initialInlineChatDraft: draft
                 )
@@ -402,7 +405,6 @@ enum Shots {
         if name == "popover-demo" {
             state.provider = "Demo"
             state.model = "demo"
-            state.status = .off
             state.tasks = []
             state.chatgptSignIn = .chatgpt
             state.keyIsSaved = { _ in false }
@@ -468,6 +470,7 @@ enum Shots {
     private static func popoverPreviewCanvas(
         state: AppState,
         isDark: Bool,
+        isSample: Bool = true,
         coordinatorChatExpanded: Bool = false,
         initialInlineChatDraft: String = ""
     ) -> some View {
@@ -506,15 +509,43 @@ enum Shots {
             PopoverView(
                 state: state,
                 initialRoomChatExpanded: coordinatorChatExpanded,
-                initialInlineChatDraft: initialInlineChatDraft
+                initialInlineChatDraft: initialInlineChatDraft,
+                onToggleDock: {}
             )
                 .shadow(color: srgb(0x000000, opacity: isDark ? 0.65 : 0.16), radius: 24, y: 12)
                 .shadow(color: srgb(0x000000, opacity: isDark ? 0.34 : 0.07), radius: 3, y: 1)
                 .padding(.top, 28)
                 .padding(.horizontal, 34)
                 .padding(.bottom, 38)
+                .overlay(alignment: .bottom) {
+                    if isSample {
+                        Text("Sample room. Add --live for the one on this Mac.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(isDark ? Color.white.opacity(0.6) : Color.black.opacity(0.6))
+                            .padding(.bottom, 10)
+                    }
+                }
         }
         .fixedSize()
+    }
+
+    /// Fills the state with the peers connected to this Mac's running daemon, through the same
+    /// parser and naming the app uses. Exits when the daemon does not answer: never falls back to samples.
+    private static func useLiveRoom(_ state: AppState) {
+        let url = ScreenLayerHostController.daemonURL().appendingPathComponent("api/actors")
+        guard let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = root["actors"] as? [[String: Any]] else {
+            fputs("--live: no answer from \(url)\n", stderr)
+            exit(1)
+        }
+        let metadata = HarnessSessionMetadataResolver.shared.refreshSync()
+        state.actors = ActiveActors.presentable(AppState.parseActors(from: rows), metadata: metadata)
+        state.status = .connected
+        state.label = .idle
+        state.tasks = []
+        state.answer = nil
+        state.overlay.model.micLevel = 0
     }
 
     /// High-resolution 3x close-up of the top-center popover region:
@@ -979,10 +1010,9 @@ enum Shots {
         let t4 = TaskRecord(id: "5", title: "Book Thursday 3 pm with Sam", state: "stopped", started: now.addingTimeInterval(-90000), ended: now.addingTimeInterval(-89991), mode: "background")
         s.tasks = [current, t1, t2, t3, t4]
         s.actors = [
-            ActorSeen(id: "ai:antigravity:neon", name: "Neon", voice: "am_michael", working_on: "Reviewing the actor stack", speaking: true, provider: "antigravity"),
-            ActorSeen(id: "live:claude:1", name: "Claude Code · ai-command-center", voice: "af_heart", working_on: "Cutting the forehand edit", speaking: false, provider: "claude"),
-            ActorSeen(id: "live:t3:2", name: "T3 Code", voice: "af_bella", working_on: "Verifying the release build", speaking: false, provider: "t3-code"),
-            ActorSeen(id: "live:codex:3", name: "Codex", voice: "am_adam", working_on: nil, speaking: false, provider: "openai"),
+            ActorSeen(id: "live:1", name: "Ada", voice: "am_michael", working_on: "Cutting the edit", speaking: true, provider: "t3-code", on_call: true, model: "claude-opus-5-6", sessionTitle: "Cut the forehand edit", harnessId: "t3-code"),
+            ActorSeen(id: "live:2", name: "Theo", voice: "af_heart", working_on: nil, speaking: false, provider: "t3-code", on_call: true, model: "gpt-6-luna", sessionTitle: "Check the release build", harnessId: "t3-code"),
+            ActorSeen(id: "live:3", name: "Mina", voice: "af_bella", working_on: nil, speaking: false, provider: "t3-code", on_call: true, model: "gemini-4-pro", sessionTitle: "Plan the launch week", harnessId: "t3-code"),
         ] + (1...24).map { i in
             ActorSeen(id: "actor:claude:hist-\(i)", name: i.isMultiple(of: 2) ? "Claude Code in pf-work" : "Claude Code in brianakhtar",
                       voice: nil, working_on: "Historical transcript snippet #\(i)", speaking: false)

@@ -437,7 +437,7 @@ struct TeammatesScrollStripView: View, Equatable {
     }
 
     private var stripHeight: CGFloat {
-        visible.contains { ActiveActors.cleanedSessionTitle(for: $0) != nil } ? 44 : 28
+        visible.contains { ActiveActors.tileRows(for: $0).title != nil } ? 44 : 28
     }
 
     private var chipRow: some View {
@@ -562,7 +562,6 @@ private struct ActorChip: View {
 
     private var displayName: String { ActiveActors.shortName(for: actor.name) }
     private var resolvedAvatarKey: String { avatarKey ?? PopoverView.avatarIdentityKey(for: actor) }
-    private var chipLabel: String? { ActiveActors.chipLabel(for: actor) }
     private var resolvedProvider: String? { ActiveActors.provider(for: actor) }
     private var actorStatus: ActorAvatarStatus {
         ActiveActors.status(for: actor, needsAttention: needsAttention)
@@ -571,7 +570,7 @@ private struct ActorChip: View {
     var body: some View {
         let isRaised = selected || actor.speaking || needsAttention || isOnCall
         let hm = ActiveActors.harnessAndModel(for: actor)
-        let sessionTitle = ActiveActors.cleanedSessionTitle(for: actor)
+        let (chipLabel, sessionTitle) = ActiveActors.tileRows(for: actor)
         let tileHeight: CGFloat = tallTile ? 44 : 28
         return Button(action: onTap) {
             Group {

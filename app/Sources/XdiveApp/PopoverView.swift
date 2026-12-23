@@ -1235,7 +1235,8 @@ struct PopoverView: View {
 
     var header: some View {
         let status = statusText
-        let showProblem = (state.status != .connected) || (state.menuBarActivity.displayLabel == .error)
+        // The status only speaks up when something is wrong; "Ready" is never news.
+        let showProblem = status.word != "Ready" && (state.status != .connected || state.menuBarActivity.displayLabel == .error)
         let partyDesc = state.partyPresence.currentDescriptor
         let partyTint: Color? = {
             switch state.partyPresence.effectiveMode {
