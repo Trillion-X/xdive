@@ -440,12 +440,8 @@ fn wave_b_potion32m_onnx_turn_router_sub1ms_and_snappy_defaults() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// One test below points `XDIVE_VOICE_LOCAL_URL` at its own server for the whole process, so tests that speak take turns.
-static VOICE_SERVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
-    let _turn = VOICE_SERVER.lock().unwrap_or_else(|e| e.into_inner());
     let (dir, cfg) = temp_config("live-e2e", None);
     let mut handle = DaemonHandle::start(cfg).expect("start daemon");
     let state = Arc::clone(handle.state());
@@ -594,7 +590,6 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
 
 #[test]
 fn l101_vad_start_during_active_tts_never_kills_kokoro_and_session_sets_vqe_backend() {
-    let _turn = VOICE_SERVER.lock().unwrap_or_else(|e| e.into_inner());
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -629,13 +624,16 @@ fn l101_vad_start_during_active_tts_never_kills_kokoro_and_session_sets_vqe_back
         }
     });
 
-    // Point daemon's Kokoro client at the mock server for this test process (restored at end).
-    let prev_url = std::env::var("XDIVE_VOICE_LOCAL_URL").ok();
-    std::env::set_var("XDIVE_VOICE_LOCAL_URL", format!("http://{mock_addr}/v1"));
-
+    // Only this daemon speaks to the mock server: other tests run beside it.
     let (dir, cfg) = temp_config("l101-no-self-kill", None);
+    std::fs::write(
+        dir.join("voice-config.json"),
+        json!({ "tts_url": format!("http://{mock_addr}/v1") }).to_string(),
+    )
+    .unwrap();
     let mut handle = DaemonHandle::start(cfg).expect("start daemon");
     let state = Arc::clone(handle.state());
+    assert_eq!(state.voice_runtime().fast_reply().config.kokoro_url, format!("http://{mock_addr}/v1"));
 
     // 1. Connect WS and declare `vqe_backend: "software-ducking-only"` in `session.create`.
     let mut ws = ws_connect(handle.http_addr(), "/v1/session");
@@ -714,11 +712,6 @@ fn l101_vad_start_during_active_tts_never_kills_kokoro_and_session_sets_vqe_back
     stop_srv.store(true, Ordering::Release);
     let _ = srv_handle.join();
     handle.stop();
-    if let Some(prev) = prev_url {
-        std::env::set_var("XDIVE_VOICE_LOCAL_URL", prev);
-    } else {
-        std::env::remove_var("XDIVE_VOICE_LOCAL_URL");
-    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
