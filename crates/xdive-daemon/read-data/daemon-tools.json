@@ -1,5 +1,5 @@
 {
-  "_what": "Single DATA source of truth for all 34 xdive-daemon MCP tool schemas + Tier-0 Coordinator core tools. Read by both mcp_stdio.rs and CoordinatorToolCatalog.",
+  "_what": "Single DATA source of truth for the xdive-daemon MCP tool schemas + Tier-0 Coordinator core tools. Read by both mcp_stdio.rs and CoordinatorToolCatalog.",
   "version": 1,
   "tools": [
     {
@@ -1732,6 +1732,41 @@
             "type": "string"
           },
           "actor_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_chime",
+      "canonical_uri": "xdive://mcp/xdive_chime",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "chime",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Say that something happened, such as \"Build failed\". Plays the chime the user picked for that event. The reply lists the events that have a chime; with none for yours, nothing plays.",
+      "progress_label_template": "Playing a chime…",
+      "tags": [
+        "chime",
+        "sound",
+        "notify"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "xdive_chime",
+        "verb": "notify",
+        "mutating": false,
+        "estimated_cost_usd": 0.0,
+        "scope": "workspace_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "event"
+        ],
+        "properties": {
+          "event": {
             "type": "string"
           }
         }

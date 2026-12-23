@@ -464,42 +464,84 @@ public struct GazeCursorSkinOption: Identifiable, Codable, Equatable, Hashable, 
     ]
 }
 
+/// Turns where the eyes seem to point into where they do: x' and y' are each `a*x + b*y + c`.
+public struct GazeCorrection: Codable, Equatable, Sendable {
+    public var x: [Double]
+    public var y: [Double]
+
+    public init(x: [Double], y: [Double]) {
+        self.x = x
+        self.y = y
+    }
+
+    public func apply(_ p: CGPoint) -> CGPoint {
+        func line(_ k: [Double]) -> Double { k[0] * p.x + k[1] * p.y + k[2] }
+        return CGPoint(x: line(x), y: line(y))
+    }
+
+    /// The best fit for these pairs; nil when the eyes didn't move enough with the dots to tell.
+    public static func fit(_ pairs: [(seen: CGPoint, target: CGPoint)]) -> GazeCorrection? {
+        guard pairs.count >= 3 else { return nil }
+        let n = Double(pairs.count)
+        let mx = pairs.reduce(0) { $0 + $1.seen.x } / n, my = pairs.reduce(0) { $0 + $1.seen.y } / n
+        var xx = 0.0, xy = 0.0, yy = 0.0
+        for p in pairs {
+            let dx = p.seen.x - mx, dy = p.seen.y - my
+            xx += dx * dx
+            xy += dx * dy
+            yy += dy * dy
+        }
+        let det = xx * yy - xy * xy
+        guard xx / n > 25, yy / n > 25, det > 0.01 * xx * yy else { return nil }
+        func solve(_ want: (CGPoint) -> Double) -> [Double] {
+            let mean = pairs.reduce(0) { $0 + want($1.target) } / n
+            let sx = pairs.reduce(0) { $0 + ($1.seen.x - mx) * (want($1.target) - mean) }
+            let sy = pairs.reduce(0) { $0 + ($1.seen.y - my) * (want($1.target) - mean) }
+            let a = (sx * yy - sy * xy) / det, b = (sy * xx - sx * xy) / det
+            return [a, b, mean - a * mx - b * my]
+        }
+        return GazeCorrection(x: solve { $0.x }, y: solve { $0.y })
+    }
+
+    /// How far off it is on a dot it wasn't fitted to, averaged over the dots.
+    public static func meanError(_ pairs: [(seen: CGPoint, target: CGPoint)]) -> Double? {
+        var total = 0.0
+        for i in pairs.indices {
+            var others = pairs
+            let left = others.remove(at: i)
+            guard let fit = fit(others) else { return nil }
+            let at = fit.apply(left.seen)
+            total += hypot(at.x - left.target.x, at.y - left.target.y)
+        }
+        return pairs.isEmpty ? nil : total / Double(pairs.count)
+    }
+}
+
+/// A finished calibration. Files from before it was measured have no `correction` and don't load.
 public struct GazeCalibrationReceipt: Codable, Equatable, Sendable {
-    public let schema: String
-    public let calibratorKind: String
-    public let pattern: String
+    public var schema = "trillion.gaze-calibration.v2"
     public let pointCount: Int
     public let meanErrorPx: Double
-    public let meanErrorDeg: Double
+    public let correction: GazeCorrection
     public let calibratedAtISO: String
 
     private enum CodingKeys: String, CodingKey {
-        case schema
-        case calibratorKind = "calibrator_kind"
-        case pattern
+        case schema, correction
         case pointCount = "point_count"
         case meanErrorPx = "mean_error_px"
-        case meanErrorDeg = "mean_error_deg"
         case calibratedAtISO = "calibrated_at"
     }
 
-    public init(
-        schema: String = "trillion.gaze-calibration.v1",
-        calibratorKind: String = "ridge_poly2_headpose",
-        pattern: String = "5pt_quick",
-        pointCount: Int = 5,
-        meanErrorPx: Double,
-        meanErrorDeg: Double,
-        calibratedAtISO: String
-    ) {
-        self.schema = schema
-        self.calibratorKind = calibratorKind
-        self.pattern = pattern
+    public init(pointCount: Int, meanErrorPx: Double, correction: GazeCorrection, calibratedAtISO: String) {
         self.pointCount = pointCount
         self.meanErrorPx = meanErrorPx
-        self.meanErrorDeg = meanErrorDeg
+        self.correction = correction
         self.calibratedAtISO = calibratedAtISO
     }
+
+    /// Farther off than this and a click would land on something else.
+    public static let clickErrorLimitPx = 120.0
+    public var canClick: Bool { meanErrorPx <= Self.clickErrorLimitPx }
 }
 
 public struct GazeCalibrationStage {
@@ -508,6 +550,8 @@ public struct GazeCalibrationStage {
     public static let locking = "locking"
     public static let confirmed = "confirmed"
     public static let completed = "completed"
+    /// The eyes weren't seen well enough to measure; the last calibration stays.
+    public static let failed = "failed"
 }
 
 public struct GazeCalibrationTarget: Identifiable, Equatable, Sendable {
@@ -603,6 +647,9 @@ public final class GazeCursorState: ObservableObject {
     @Published public var calibrationCompletedPoints: Int = 0
     @Published public var calibrationTiming: GazeCalibrationTiming = .default
     @Published public var lastCalibrationReceipt: GazeCalibrationReceipt?
+    /// The screen the eyes are followed on, from its top left corner.
+    public var screenBounds = CGRect.null
+    private var seenAtDots: [[CGPoint]] = []
 
     public var filter = GazeOneEuroFilter2D()
     public var history = GazeTargetHistory()
@@ -610,7 +657,7 @@ public final class GazeCursorState: ObservableObject {
 
     private var calibrationTimer: Timer?
     private var calibrationTargetFileURL: URL = GazeCursorState.defaultCalibrationFileURL()
-    private var calibrationOnComplete: ((GazeCalibrationReceipt) -> Void)?
+    private var calibrationOnComplete: ((GazeCalibrationReceipt?) -> Void)?
     private var escapeLocalMonitor: Any?
     private var escapeGlobalMonitor: Any?
 
@@ -639,6 +686,14 @@ public final class GazeCursorState: ObservableObject {
         blinkLevel: Double = 0.0
     ) -> CGPoint? {
         guard gazeEnabled else { return nil }
+        if calibrationActive, calibrationPhase == GazeCalibrationStage.locking, blinkLevel < 0.35, seenAtDots.indices.contains(calibrationStepIndex) {
+            seenAtDots[calibrationStepIndex].append(rawPoint)
+        }
+        var rawPoint = lastCalibrationReceipt?.correction.apply(rawPoint) ?? rawPoint
+        if !screenBounds.isNull {
+            rawPoint.x = min(max(rawPoint.x, screenBounds.minX), screenBounds.maxX)
+            rawPoint.y = min(max(rawPoint.y, screenBounds.minY), screenBounds.maxY)
+        }
         let smoothed: CGPoint
         if blinkLevel >= 0.35, let held = livePoint {
             smoothed = held
@@ -669,6 +724,12 @@ public final class GazeCursorState: ObservableObject {
         isFrozenForOnset = false
     }
 
+    /// Where a click by eye goes; nil until calibration shows it would land where the person looks.
+    public var clickPoint: CGPoint? {
+        guard gazeEnabled, !calibrationActive, lastCalibrationReceipt?.canClick == true else { return nil }
+        return livePoint
+    }
+
     /// Start the guided 5-point spotlight calibration flow directly inside the existing `OverlayPanel`.
     /// Each point enforces a `0.5s` settle grace period, `1.6s` circular lock-on dwell, and `0.35s` checkmark
     /// confirmation before gliding smoothly to the next point, finishing with a `0.8s` `"Calibrated"` banner.
@@ -678,7 +739,7 @@ public final class GazeCursorState: ObservableObject {
         timing: GazeCalibrationTiming = .default,
         installEscapeMonitors: Bool = true,
         startTimer: Bool = true,
-        onComplete: ((GazeCalibrationReceipt) -> Void)? = nil
+        onComplete: ((GazeCalibrationReceipt?) -> Void)? = nil
     ) {
         cancelCalibration()
         gazeEnabled = true
@@ -691,6 +752,7 @@ public final class GazeCursorState: ObservableObject {
         calibrationStepProgress = 0.0
         calibrationPhaseElapsed = 0.0
         calibrationCompletedPoints = 0
+        seenAtDots = Array(repeating: [], count: Self.fivePointTargets.count)
 
         if installEscapeMonitors {
             attachEscapeMonitors()
@@ -737,8 +799,14 @@ public final class GazeCursorState: ObservableObject {
                 calibrationPhaseElapsed = 0.0
                 let next = calibrationStepIndex + 1
                 if next >= Self.fivePointTargets.count {
-                    let receipt = persistCalibrationReceipt(to: calibrationTargetFileURL)
-                    calibrationPhase = GazeCalibrationStage.completed
+                    let receipt = measureCalibration()
+                    if let receipt {
+                        lastCalibrationReceipt = receipt
+                        filter = GazeOneEuroFilter2D()
+                        history = GazeTargetHistory()
+                        saveCalibrationJSON(receipt, to: calibrationTargetFileURL)
+                    }
+                    calibrationPhase = receipt == nil ? GazeCalibrationStage.failed : GazeCalibrationStage.completed
                     let handler = calibrationOnComplete
                     calibrationOnComplete = nil
                     handler?(receipt)
@@ -749,7 +817,7 @@ public final class GazeCursorState: ObservableObject {
                 }
             }
 
-        case GazeCalibrationStage.completed:
+        case GazeCalibrationStage.completed, GazeCalibrationStage.failed:
             if calibrationPhaseElapsed + 1e-9 >= calibrationTiming.completeBannerSeconds {
                 cancelCalibration()
             }
@@ -804,35 +872,16 @@ public final class GazeCursorState: ObservableObject {
         }
     }
 
-    @discardableResult
-    private func persistCalibrationReceipt(
-        to fileURL: URL,
-        meanErrorPx: Double = 42.0,
-        meanErrorDeg: Double = 1.35
-    ) -> GazeCalibrationReceipt {
-        let iso = ISO8601DateFormatter().string(from: Date())
-        let receipt = GazeCalibrationReceipt(
-            schema: "trillion.gaze-calibration.v1",
-            calibratorKind: "ridge_poly2_headpose",
-            pattern: "5pt_quick",
-            pointCount: Self.fivePointNormalizedTargets.count,
-            meanErrorPx: meanErrorPx,
-            meanErrorDeg: meanErrorDeg,
-            calibratedAtISO: iso
-        )
-        lastCalibrationReceipt = receipt
-        saveCalibrationJSON(receipt, to: fileURL)
-        return receipt
-    }
-
-    @discardableResult
-    public func finishCalibrationAndSaveJSON(
-        to fileURL: URL = GazeCursorState.defaultCalibrationFileURL(),
-        meanErrorPx: Double = 42.0,
-        meanErrorDeg: Double = 1.35
-    ) -> GazeCalibrationReceipt {
-        cancelCalibration()
-        return persistCalibrationReceipt(to: fileURL, meanErrorPx: meanErrorPx, meanErrorDeg: meanErrorDeg)
+    private func measureCalibration() -> GazeCalibrationReceipt? {
+        guard !screenBounds.isNull, seenAtDots.allSatisfy({ $0.count >= 5 }) else { return nil }
+        func middle(_ values: [CGFloat]) -> CGFloat { values.sorted()[values.count / 2] }
+        let pairs = zip(seenAtDots, Self.fivePointNormalizedTargets).map { seen, dot in
+            (seen: CGPoint(x: middle(seen.map(\.x)), y: middle(seen.map(\.y))),
+             target: CGPoint(x: screenBounds.minX + dot.x * screenBounds.width, y: screenBounds.minY + dot.y * screenBounds.height))
+        }
+        guard let correction = GazeCorrection.fit(pairs), let error = GazeCorrection.meanError(pairs) else { return nil }
+        return GazeCalibrationReceipt(pointCount: pairs.count, meanErrorPx: error, correction: correction,
+                                      calibratedAtISO: ISO8601DateFormatter().string(from: Date()))
     }
 
     public nonisolated static func defaultCalibrationFileURL() -> URL {

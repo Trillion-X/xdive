@@ -2570,14 +2570,14 @@ mod context_http_tests {
         assert_eq!(notif_code, 202);
         assert!(notif_body.is_empty(), "notification must return empty 202 body");
 
-        // 6. tools/list returns all 36 pure-Rust MCP tools
+        // 6. tools/list returns every tool
         let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let (list_code, _, list_body) =
             raw_http_call(addr, "POST", "/mcp", &[], &list_req.to_string());
         assert_eq!(list_code, 200);
         let list_val: Value = serde_json::from_str(&list_body).unwrap();
         let tools = list_val["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 37, "expected all 37 pure-Rust MCP tools");
+        assert_eq!(tools.len(), 38);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())

@@ -737,6 +737,32 @@ pub fn dispatch_op(
             let fired = crate::sound_gestures::dispatch_sound_gesture_operation(state, &operation, &params);
             Ok(json!({ "ok": true, "fired": fired, "operation": operation }))
         }
+        // An AI says something happened ("Build failed"); the app plays the chime picked for it, if there is one.
+        "chime" => {
+            let event = req.get("event").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+            if event.is_empty() {
+                return Err(DaemonError::BadRequest("chime needs an event, such as \"Build failed\"".to_string()));
+            }
+            let plain = crate::voice::turn_pipeline::normalize_command_phrase;
+            let saved: Value = std::fs::read_to_string(state.data_dir_resolved().join("chimes-schedules.json"))
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            let events: Vec<&str> = saved["chimes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["enabled"] == true)
+                .filter_map(|c| c["event_kind"].as_str())
+                .collect();
+            let sent = events.iter().any(|e| plain(e) == plain(event))
+                && !state.is_kicked_request(client, req)
+                && !state.is_actor_muted(client);
+            if sent {
+                state.broadcast_ws(&json!({ "type": "chime:event", "event": event, "actor_id": client.unwrap_or("") }));
+            }
+            Ok(json!({ "ok": true, "sent": sent, "events": events }))
+        }
         // The app names the person; only tools that hold a whole profile pass it in.
         "profile_set_gesture" if !req.contains_key("profile") => state.profile_stateful_op("set_gesture", req, kind),
         "profile_validate" | "profile_tts_config" | "profile_update_calibration" | "profile_set_gesture" | "profile_list_setups" => {
@@ -1493,6 +1519,38 @@ mod tests {
         drop(rejoin_reader);
         let _ = srv_thread.join();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_event_an_ai_names_plays_the_chime_picked_for_it() {
+        let (state, dir) = temp_state("named-chime");
+        fs::create_dir_all(state.data_dir_resolved()).unwrap();
+        fs::write(
+            state.data_dir_resolved().join("chimes-schedules.json"),
+            json!({ "chimes": [
+                { "event_kind": "Build failed", "enabled": true }, { "event_kind": "Deployed", "enabled": false },
+            ] }).to_string(),
+        )
+        .unwrap();
+        state.register_present("builder", json!({ "name": "Builder" }).as_object().unwrap()).unwrap();
+        let (_, heard) = state.subscribe_ws();
+        let chime = |event: &str| dispatch_op(&state, "chime", json!({ "event": event }).as_object().unwrap(), Some("builder"), None);
+
+        assert_eq!(chime("build_failed").unwrap()["sent"], true);
+        let told = || -> Vec<Value> {
+            heard.try_iter().filter_map(|m| serde_json::from_str::<Value>(&m).ok()).filter(|m| m["type"] == "chime:event").collect()
+        };
+        assert_eq!(told(), [json!({ "type": "chime:event", "event": "build_failed", "actor_id": "builder" })]);
+
+        for unheard in ["Deployed", "tests passed"] {
+            let reply = chime(unheard).unwrap();
+            assert_eq!((&reply["sent"], &reply["events"]), (&json!(false), &json!(["Build failed"])), "{unheard}");
+        }
+        assert!(chime(" ").is_err());
+        state.kick_actor(json!({ "actor_id": "builder" }).as_object().unwrap());
+        assert_eq!(chime("build failed").unwrap()["sent"], false, "someone removed from the room");
+        assert!(told().is_empty());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

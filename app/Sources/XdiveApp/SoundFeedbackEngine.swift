@@ -255,12 +255,6 @@ struct ChimePresetDescriptor: Identifiable, Equatable, Sendable {
     }
 }
 
-struct SoundGeneratorDescriptor: Identifiable, Equatable, Sendable {
-    let id: String
-    let label: String
-    let fallbackSound: String
-}
-
 struct DiscoveredSoundFile: Identifiable, Equatable, Sendable {
     var id: String { path }
     let name: String
@@ -730,35 +724,6 @@ enum ChimeAudioCatalog {
             result.append(ChimePresetDescriptor(id: id, label: label, description: description, kind: kind, notes: notes))
         }
         return result.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
-    }
-
-    static func loadGenerators() -> [SoundGeneratorDescriptor] {
-        if let root = SoundFeedbackCatalog.loadCatalogRoot(),
-           let gens = root["generator_protocols"] as? [String: [String: Any]],
-           !gens.isEmpty {
-            return parseGenerators(gens)
-        }
-        if let data = OpenToolDataLocator.discoverJSON(relativePath: SoundFeedbackCatalog.legacyChimesRelativePath),
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let gens = root["generator_protocols"] as? [String: [String: Any]],
-           !gens.isEmpty {
-            return parseGenerators(gens)
-        }
-        return [
-            SoundGeneratorDescriptor(id: "diffusers-audio", label: "Local Diffusers.js Audio Generator", fallbackSound: "chime:soft-marimba"),
-            SoundGeneratorDescriptor(id: "ace-step", label: "ACE-Step Local Audio Synthesizer", fallbackSound: "chime:gentle-bell"),
-        ]
-    }
-
-    private static func parseGenerators(_ gens: [String: [String: Any]]) -> [SoundGeneratorDescriptor] {
-        gens.map { id, row in
-            SoundGeneratorDescriptor(
-                id: id,
-                label: (row["label"] as? String) ?? id,
-                fallbackSound: (row["fallback_sound"] as? String) ?? "chime:soft-marimba"
-            )
-        }
-        .sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
     }
 
     /// Discovers real local audio files from `~/.xdive/sounds` and bundled tool sound-packs (zero HOME path leaks).

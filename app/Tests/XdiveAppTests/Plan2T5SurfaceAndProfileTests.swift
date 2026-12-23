@@ -297,6 +297,23 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(!engine.trigger(.partyKnock, chime: knock, contextOverride: quiet), "quiet time")
     }
 
+    @MainActor
+    @Test func aChimeForAnEventAnAINamesPlaysWhenItHappens() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("chimes-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = ChimesAndSchedulesStore(fileURL: file)
+        store.addChime(eventKind: "Build failed", actorScope: "*", soundMode: "preconfigured", soundAsset: "chime:water-drop")
+        #expect(store.chime(for: "build_failed")?.sound_asset == "chime:water-drop")
+        #expect(store.chime(for: "build-failed ")?.sound_asset == "chime:water-drop")
+        #expect(store.chime(for: "build passed") == nil)
+
+        let state = AppState(store: try #require(UserDefaults(suiteName: "chime-\(UUID().uuidString)")))
+        var cues: [SoundCueEvent] = []
+        state.onSoundCue = { cues.append($0) }
+        state.handleCoordinatorActivityEvent(type: "chime:event", payload: ["event": "Build failed", "actor_id": "actor:builder"])
+        #expect(cues == ["Build failed"])
+    }
+
     // MARK: - 4. Open-DATA Profile Triggers, Chimes & Schedules, and 3-State Gate & Spend
 
     @MainActor

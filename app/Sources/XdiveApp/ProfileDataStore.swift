@@ -569,9 +569,14 @@ final class ChimesAndSchedulesStore: ObservableObject {
         schedules.contains { $0.asksForQuiet && $0.isActive(at: date, calendar: calendar) }
     }
 
+    /// "Build failed", "build_failed" and "build-failed" are the same event.
+    private static func plain(_ name: String) -> String {
+        name.lowercased().split { $0 == " " || $0 == "_" || $0 == "-" }.joined(separator: " ")
+    }
+
     /// The chime chosen for an event: one for this actor first, then one for everyone. The newest wins.
     func chime(for event: SoundCueEventID, actor: [String] = []) -> ChimeRuleItem? {
-        let forEvent = chimes.filter { [event.rawValue, event.chimeKind].contains($0.event_kind.lowercased()) }
+        let forEvent = chimes.filter { [event.rawValue, event.chimeKind].map(Self.plain).contains(Self.plain($0.event_kind)) }
         let names = Set(actor.map { $0.lowercased() })
         return forEvent.last { names.contains($0.actor_scope.lowercased()) }
             ?? forEvent.last { ["*", "all"].contains($0.actor_scope.lowercased()) }
