@@ -153,7 +153,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func toggleListening() {
         guard let session = state.session else { return }
         session.setMicPaused(!session.micPaused)
-        listenItem.title = session.micPaused ? "Resume listening" : "Pause listening"
     }
 
     @objc func openCommandBoxAction() {
@@ -1215,6 +1214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         b.title = ""
         b.imagePosition = .imageOnly
         b.image = StatusIcon.image(activity: activity, status: state.status, pendingDecisionsCount: pendingCount)
+        listenItem.title = state.listeningOff ? "Resume listening" : "Pause listening"
         let snapshot = state.sixSurfaceSnapshot
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
@@ -1232,6 +1232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             b.setAccessibilityLabel("xdive\(word). \(summary)")
         } else if state.status == .connected {
             let liveStatus: String = {
+                if state.listeningOff { return "Listening paused" }
                 if state.listening || state.live { return "Live voice active" }
                 if state.voiceStaysLocal { return "Local voice ready" }
                 return "Ready"

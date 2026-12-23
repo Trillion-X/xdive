@@ -1429,7 +1429,8 @@ public final class ClientSession {
         case EventType.micState:
             if let m = try? env.payload(MicState.self) {
                 micResumePhrases = m.resume_phrases ?? micResumePhrases
-                applyMicPaused(m.state == "paused")
+                // Every new session starts "open" at the service; that never undoes a pause made here.
+                if m.state == "paused" || m.how != "session.create" { applyMicPaused(m.state == "paused") }
             }
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session

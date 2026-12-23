@@ -645,6 +645,9 @@ final class AppState: ObservableObject {
             overlay.model.visible = showFloatingVoiceOrb
         }
     }
+    /// The person switched listening off (paused, muted, or stopped it with the shortcut). Saved, so a talk mode
+    /// that always listens stays closed after a restart, a reconnect or a wake, until they switch it on.
+    @Published private(set) var listeningOff: Bool { didSet { defaults.set(listeningOff, forKey: "listeningOff") } }
     /// Source-compatible alias for `showFloatingVoiceOrb`.
     var showBuddy: Bool {
         get { showFloatingVoiceOrb }
@@ -964,6 +967,7 @@ final class AppState: ObservableObject {
     }
 
     private func talkModeChanged(from old: TalkMode) {
+        listeningOff = false
         if listening { stopListening() }
         // The brain's silence ending is set when its session opens; the new session opens the mic itself if it should.
         if talkMode.end_on_silence_ms != old.end_on_silence_ms || talkMode.addressed_only != old.addressed_only {
@@ -986,7 +990,9 @@ final class AppState: ObservableObject {
     func talk(_ event: TalkMode.Event) {
         switch TalkModes.action(event, mode: talkMode, listening: listening) {
         case .start: startListening()
-        case .stop: stopListening()
+        case .stop:
+            if handsFree { listeningOff = true }
+            stopListening()
         case .none: if event == .keyDown { session?.stopSpeaking() }  // the talk shortcut still silences xdive
         }
     }
@@ -1056,13 +1062,13 @@ final class AppState: ObservableObject {
     func sendAgentVoices() { session?.setVoices(companion.agentVoices ?? [:]) }
 
     private func startIfAlwaysListening() {
-        if status == .connected, !listening { talk(.connected) }
+        if status == .connected, !listening, !listeningOff { talk(.connected) }
     }
 
     /// The Mac woke, its default microphone changed, or the open microphone stopped delivering sound: a talk mode
     /// that opens on `woke` opens the microphone again, so hands-free never stays closed without the person asking.
     func microphoneMayWorkAgain() {
-        if status == .connected, !live { talk(.woke) }
+        if status == .connected, !live, !listeningOff { talk(.woke) }
     }
     /// Set by the app delegate: re-register the global shortcuts.
     var shortcutsChanged: (() -> Void)?
@@ -1306,6 +1312,7 @@ final class AppState: ObservableObject {
         let storedLook = d.string(forKey: "screenLookID") ?? ScreenLookCatalog.defaultLookID
         screenLookID = Theme.preset(id: storedLook)?.id ?? ScreenLookCatalog.defaultLookID
         showFloatingVoiceOrb = d.object(forKey: "showFloatingVoiceOrb") as? Bool ?? false
+        listeningOff = d.bool(forKey: "listeningOff")
         followCursor = d.object(forKey: "followCursor") as? Bool ?? false
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeXdive = d.object(forKey: "seeXdive") as? Bool ?? d.bool(forKey: "seeOwnWindows")
@@ -1687,7 +1694,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        let effectiveLabel: BuddyState = status == .connected ? label : .idle
+        let effectiveLabel: BuddyState = status == .connected && !(listeningOff && label == .listening) ? label : .idle
         return MenuBarActivity(label: effectiveLabel, microphoneOpen: listening || live)
     }
 
@@ -1695,6 +1702,7 @@ final class AppState: ObservableObject {
     var sixSurfaceSnapshot: SixSurfaceCoordinatorSnapshot {
         let mba = menuBarActivity
         let settingsStatus: String = {
+            if listeningOff { return "Listening paused" }
             if listening || live {
                 return "Listening"
             }
@@ -2159,6 +2167,11 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.onMicState = { [weak self, weak s] paused in
+            guard let self, let s, self.session === s, paused != self.listeningOff else { return }
+            self.listeningOff = paused
+            self.startIfAlwaysListening()
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -2191,6 +2204,7 @@ final class AppState: ObservableObject {
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             self.voices = created.speaks == true ? created.voices ?? [] : []
             self.sendAgentVoices()
+            if self.listeningOff { s.setMicPaused(true) }
             self.startIfAlwaysListening()
             let queued = self.pendingText
             self.pendingText.removeAll()
@@ -3588,7 +3602,9 @@ final class AppState: ObservableObject {
     /// Mutes or unmutes YOUR microphone input independently of AI voice & sound effects output.
     func setMicMuted(_ muted: Bool) {
         isMicMuted = muted
+        listeningOff = muted
         session?.setMicPaused(muted)
+        startIfAlwaysListening()
         if muted {
             overlay.model.setMicLevel(0)
             overlay.model.setMicBands(Array(repeating: 0.0, count: AudioSignalMeter.bandCount))
@@ -3900,6 +3916,7 @@ final class AppState: ObservableObject {
             }
         }
         if stoppedByPermission(.spoken) { return }
+        listeningOff = false
         if listening { stopListening() }
         if session?.micPaused == true {
             session?.setMicPaused(false)
@@ -3956,9 +3973,12 @@ final class AppState: ObservableObject {
             cancelListening()
         }
         if stoppedByPermission(.spoken) { return }
+        let off = listeningOff
+        listeningOff = false
         if session?.micPaused == true {
             session?.setMicPaused(false)
         }
+        listeningOff = off  // one dictated message does not switch always-listening back on
         session?.resumeInput()
         handsFreeEndpointTracker.reset()
         dictationAutoSendRequested = false
@@ -4080,6 +4100,7 @@ final class AppState: ObservableObject {
                 closeMicrophone()
             }
         } else if listening {
+            if handsFree { listeningOff = true }
             stopListening()
         }
     }
@@ -4133,7 +4154,7 @@ final class AppState: ObservableObject {
     /// Ensures the microphone actively opens (with live `mic.onLevel` + `mic.onBands` metering)
     /// when hands-free always-listening mode is active and connected (never overriding explicit pause).
     func ensureHandsFreeMicActive() {
-        guard handsFree, status == .connected, !listening, !live, session?.micPaused != true else { return }
+        guard handsFree, status == .connected, !listening, !live, !listeningOff else { return }
         startListening()
     }
 
@@ -4183,6 +4204,7 @@ final class AppState: ObservableObject {
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         // A denied microphone records silence: say so instead of showing Listening.
         if stoppedByPermission(.spoken) { return }
+        listeningOff = false
         if session == nil || status != .connected { connect() }
         if session?.micPaused == true {
             session?.setMicPaused(false)
