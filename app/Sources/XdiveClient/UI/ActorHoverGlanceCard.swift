@@ -2841,6 +2841,9 @@ public final class ActorHoverGlanceController: ObservableObject {
 
     public var isPresented: Bool { state.isPresented }
     public var windowNumber: Int? { panel?.windowNumber }
+    /// Tests place real panels without putting them on the person's screen.
+    var ordersPanelFront = true
+    var panelFrame: CGRect? { panel?.frame }
 
     public func setVisibleToCapture(_ on: Bool) {
         _ = on
@@ -2906,8 +2909,8 @@ public final class ActorHoverGlanceController: ObservableObject {
         }
     }
 
-    /// Starts the `>= 180ms` hover dwell timer for `actor`. If another hover card is already visible,
-    /// switches seamlessly without flashing closed.
+    /// Starts the `>= 180ms` hover dwell timer for `actor`. If another agent's card is already
+    /// visible, it closes and this agent's own card opens at this agent, with no second dwell.
     public func beginHover(
         actor: ActorSeen,
         avatarKey: String? = nil,
@@ -3091,14 +3094,18 @@ public final class ActorHoverGlanceController: ObservableObject {
         captureTask?.cancel()
         captureTask = nil
 
-        if let p = panel {
-            p.orderOut(nil)
-            panel = nil
-        }
-        hostingViewRef = nil
+        closePanel()
         anchorRect = nil
-        lastFlippedAbove = false
         state.reset()
+    }
+
+    /// A card belongs to one agent: its panel never outlives a move to another agent.
+    private func closePanel() {
+        panel?.orderOut(nil)
+        panel = nil
+        hostingViewRef = nil
+        lastFlippedAbove = false
+        isPointerInsideCard = false
     }
 
     private func presentNow(
@@ -3111,6 +3118,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         openPanelWindow: Bool
     ) {
         let switchedActor = state.actor?.id != actor.id
+        if switchedActor { closePanel() }
         self.anchorRect = anchorRect
         state.actor = actor
         state.avatarKey = avatarKey
@@ -3126,6 +3134,7 @@ public final class ActorHoverGlanceController: ObservableObject {
             state.messageExpanded = false
             state.audioMixerExpanded = false
             state.isDraggingAudioSlider = false
+            state.renamingExpanded = false
             onLoadHarnesses?(actor)
         }
         state.isPresented = true
@@ -3175,14 +3184,18 @@ public final class ActorHoverGlanceController: ObservableObject {
             height: vf.height
         )
 
-        let placement = ActorHoverGlancePlacement.compute(
-            cardSize: lastCardSize,
-            anchorQuartzRect: anchorRect,
-            visibleFrameQuartz: visibleQuartz,
-            mainDisplayHeight: mainH
-        )
+        func place() -> ActorHoverGlancePlacement {
+            ActorHoverGlancePlacement.compute(
+                cardSize: lastCardSize,
+                anchorQuartzRect: anchorRect,
+                visibleFrameQuartz: visibleQuartz,
+                mainDisplayHeight: mainH
+            )
+        }
 
+        // Same agent, card grew or shrank: keep its near edge still.
         if let existing = panel {
+            let placement = place()
             let panelSize = placement.panelFrameAppKit.size
             let targetFrame: CGRect
             if placement.flippedAbove == lastFlippedAbove {
@@ -3196,12 +3209,10 @@ public final class ActorHoverGlanceController: ObservableObject {
                 targetFrame = placement.panelFrameAppKit
             }
             existing.setFrame(targetFrame, display: true)
-            existing.orderFront(nil)
+            if ordersPanelFront { existing.orderFront(nil) }
             return
         }
-        lastFlippedAbove = placement.flippedAbove
 
-        let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
         let hostView = ActorHoverGlanceHostView(
             state: state,
             registry: registry,
@@ -3252,10 +3263,21 @@ public final class ActorHoverGlanceController: ObservableObject {
             }
         )
         let hosting = NSHostingView(rootView: hostView)
+        // Measured before it is placed, so the card opens centred on its agent at its own size.
+        let fitted = hosting.fittingSize
+        if fitted.width > 10, fitted.height > 10 {
+            lastCardSize = CGSize(
+                width: fitted.width - ActorHoverGlancePlacement.shadowHorizontal * 2,
+                height: fitted.height - ActorHoverGlancePlacement.shadowTop - ActorHoverGlancePlacement.shadowBottom
+            )
+        }
+        let placement = place()
+        lastFlippedAbove = placement.flippedAbove
+        let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
         hosting.frame = CGRect(origin: .zero, size: placement.panelFrameAppKit.size)
         hosting.autoresizingMask = [.width, .height]
         p.contentView = hosting
-        p.orderFront(nil)
+        if ordersPanelFront { p.orderFront(nil) }
         self.hostingViewRef = hosting
         self.panel = p
     }
