@@ -124,6 +124,37 @@ public struct VoiceTranscriptAccumulator: Equatable, Sendable {
     }
 }
 
+/// How loud a microphone buffer sounds, on a decibel scale (-58 dBFS is silence, -16 is full).
+/// Another part of the app can hold the microphone in voice-processing mode, which hands this
+/// engine several raw, quiet channels: the loudest one counts, and quiet speech still reads.
+public enum DictationLevel {
+    public static let bandCount = 12
+
+    public static func perceptual(rms: Double) -> Double {
+        guard rms.isFinite, rms > 0 else { return 0 }
+        let norm = min(1, max(0, (20 * log10(rms) + 58) / 42))
+        return pow(norm, 0.72)
+    }
+
+    public static func measure(_ buffer: AVAudioPCMBuffer) -> (level: Double, bands: [Double])? {
+        let n = Int(buffer.frameLength)
+        guard let data = buffer.floatChannelData, n >= bandCount else { return nil }
+        // Interleaved audio keeps every channel in the first pointer, `stride` samples apart.
+        let stride = buffer.stride
+        func rms(_ channel: Int, _ range: Range<Int>) -> Double {
+            let samples = buffer.format.isInterleaved ? data[0] + channel : data[channel]
+            var sum = 0.0
+            for i in range { let v = Double(samples[i * stride]); sum += v * v }
+            return (sum / Double(max(1, range.count))).squareRoot()
+        }
+        let levels = (0..<Int(buffer.format.channelCount)).map { rms($0, 0..<n) }
+        guard let loudest = levels.indices.max(by: { levels[$0] < levels[$1] }) else { return nil }
+        let chunk = n / bandCount
+        let bands = (0..<bandCount).map { perceptual(rms: rms(loudest, ($0 * chunk)..<(($0 + 1) * chunk))) }
+        return (perceptual(rms: levels[loudest]), bands)
+    }
+}
+
 /// ONE canonical lossless on-device voice dictation controller shared across macOS apps.
 /// Features: continuous `AVAudioEngine` tap + 12-band real-time voice spectrum + lossless
 /// `VoiceTranscriptAccumulator` + proactive 45-second segment rotation + `onAutoCommit` rescue.
@@ -189,41 +220,14 @@ public final class LosslessVoiceDictationController: ObservableObject {
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             box.append(buffer)
-            if let ch = buffer.floatChannelData?[0] {
-                let n = Int(buffer.frameLength)
-                if n >= 12 {
-                    var sum: Float = 0
-                    var nextBands = [Double](repeating: 0, count: 12)
-                    let chunk = max(1, n / 12)
-                    for b in 0..<12 {
-                        let start = b * chunk
-                        let end = min(n, start + chunk)
-                        var bSum: Float = 0
-                        var diffSum: Float = 0
-                        var prev: Float = ch[start]
-                        for i in start..<end {
-                            let s = ch[i]
-                            bSum += s * s
-                            diffSum += abs(s - prev)
-                            prev = s
-                            sum += s * s
-                        }
-                        let cnt = Float(max(1, end - start))
-                        let bRms = sqrt(bSum / cnt)
-                        let zcrBoost = min(0.35, Double(diffSum / cnt) * 1.4)
-                        nextBands[b] = min(1.0, max(0.0, Double(bRms) * 10.5 + zcrBoost * Double(b) / 12.0))
-                    }
-                    let rms = sqrt(sum / Float(n))
-                    let scaled = min(1.0, max(0.0, Double(rms) * 10.0))
-                    Task { @MainActor [weak self] in
-                        guard let self, self.isListening else { return }
-                        let atk: Double = scaled > self.audioLevel ? 0.52 : 0.22
-                        self.audioLevel = self.audioLevel * (1.0 - atk) + scaled * atk
-                        for i in 0..<12 {
-                            let bAtk: Double = nextBands[i] > self.audioBands[i] ? 0.55 : 0.24
-                            self.audioBands[i] = self.audioBands[i] * (1.0 - bAtk) + nextBands[i] * bAtk
-                        }
-                    }
+            guard let heard = DictationLevel.measure(buffer) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isListening else { return }
+                let atk: Double = heard.level > self.audioLevel ? 0.52 : 0.22
+                self.audioLevel = self.audioLevel * (1.0 - atk) + heard.level * atk
+                self.audioBands = zip(self.audioBands, heard.bands).map { old, new in
+                    let bAtk: Double = new > old ? 0.55 : 0.24
+                    return old * (1.0 - bAtk) + new * bAtk
                 }
             }
         }
