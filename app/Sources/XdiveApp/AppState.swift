@@ -3593,12 +3593,7 @@ final class AppState: ObservableObject {
                 mutedActorIDs.remove(key)
                 mutedActorIDs.remove(actor.name.lowercased())
             }
-            let op = wantsVoiceMuted ? "actor_mute" : "actor_unmute"
-            let socketPath = controlSocketPath
-            let send = controlSocketSend
-            Task {
-                _ = try? await send(socketPath, ["op": op, "actor_id": key], 4.0)
-            }
+            syncMute(wantsVoiceMuted, for: actor)
         }
         syncVoiceVolume()
     }
@@ -4462,6 +4457,16 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Asks the daemon to do something the person clicked; a click that did not work says so.
+    @MainActor
+    @discardableResult
+    func ask(_ payload: [String: Any], failed: String) async -> Bool {
+        let reply = try? await controlSocketSend(controlSocketPath, payload, 4.0)
+        let worked = reply != nil && reply?["ok"] as? Bool != false
+        if !worked { showOpenInToast(failed) }
+        return worked
+    }
+
     /// Displays a subtle non-reflowing overlay toast (auto-clears after 3.5s).
     func showOpenInToast(_ message: String?) {
         openInToastTask?.cancel()
@@ -4744,10 +4749,7 @@ final class AppState: ObservableObject {
             "drop_id": trimmed,
             "actor_id": "actor:local",
         ]
-        guard let reply = try? await controlSocketSend(controlSocketPath, req, 4.0),
-              (reply["ok"] as? Bool) == true else {
-            return false
-        }
+        guard await ask(req, failed: "Couldn't clear that drop. Try again.") else { return false }
         dropsInbox.removeAll { $0.id == trimmed }
         unreadDropsCount = dropsInbox.filter { !$0.acked }.count
         return true
@@ -4848,20 +4850,12 @@ final class AppState: ObservableObject {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(line, forType: .string)
-        let socketPath = controlSocketPath
-        let send = controlSocketSend
-        Task {
-            _ = try? await send(socketPath, ["op": "attach_all_harnesses"], 4.0)
-        }
+        Task { await ask(["op": "attach_all_harnesses"], failed: "Invite copied, but xdive couldn't connect your installed apps.") }
     }
 
     /// Disconnects `actor` from the live call (`actor_leave`).
     func leaveCall(for actor: ActorSeen) {
-        let socketPath = controlSocketPath
-        let send = controlSocketSend
-        Task {
-            _ = try? await send(socketPath, ["op": "actor_leave", "actor_id": actor.id], 4.0)
-        }
+        Task { await ask(["op": "actor_leave", "actor_id": actor.id], failed: "Couldn't remove \(actor.name). Try again.") }
     }
 
     private static var mutedActorsFileURL: URL {
@@ -4887,11 +4881,19 @@ final class AppState: ObservableObject {
             mutedActorIDs.remove(actor.name.lowercased())
         }
         ActorAudioPreferencesStore.shared.syncVoiceMuted(nextMuted, for: key)
-        let op = nextMuted ? "actor_mute" : "actor_unmute"
-        let socketPath = controlSocketPath
-        let send = controlSocketSend
-        Task {
-            _ = try? await send(socketPath, ["op": op, "actor_id": key], 4.0)
+        syncMute(nextMuted, for: actor)
+    }
+
+    /// The daemon silences the agent; when it could not, the button goes back to what is true.
+    private func syncMute(_ muted: Bool, for actor: ActorSeen) {
+        Task { @MainActor in
+            let worked = await ask(
+                ["op": muted ? "actor_mute" : "actor_unmute", "actor_id": actor.id],
+                failed: "Couldn't \(muted ? "mute" : "unmute") \(actor.name). Try again."
+            )
+            guard !worked, mutedActorIDs.contains(actor.id) == muted else { return }
+            if muted { mutedActorIDs.remove(actor.id) } else { mutedActorIDs.insert(actor.id) }
+            ActorAudioPreferencesStore.shared.syncVoiceMuted(!muted, for: actor.id)
         }
     }
 

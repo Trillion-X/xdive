@@ -410,6 +410,26 @@ struct CoordinatorActivityAndSoundCuesTests {
     // MARK: - 4. Separate Mic Mute vs AI Voice+SFX Mixer & Non-Jargon Live Tooltip (Phase 2.4)
 
     @MainActor
+    @Test func aMuteThatDidNotReachTheDaemonSaysSoAndGoesBack() async throws {
+        let suite = "ai.xdive.test.failed-mute"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = AppState(store: defaults, memory: MemoryStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(suite)))
+        let bot = ActorSeen(id: "agent:test-failed-mute", name: "Bo", voice: nil, working_on: nil, speaking: false)
+        state.toggleMute(for: bot)
+        #expect(state.mutedActorIDs.contains(bot.id))
+        try await Task.sleep(for: .milliseconds(100))  // a test's state cannot reach the daemon
+        #expect(!state.mutedActorIDs.contains(bot.id))
+        #expect(state.openInToast == "Couldn't mute Bo. Try again.")
+
+        state.controlSocketSend = { _, _, _ in ["ok": true] }
+        state.showOpenInToast(nil)
+        state.toggleMute(for: bot)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(state.mutedActorIDs.contains(bot.id) && state.openInToast == nil)
+    }
+
+    @MainActor
     @Test func micMuteSpeakerMixerSeparationAndNonJargonLiveTooltipWorkCleanly() async throws {
         let suiteName = "ai.xdive.test.audio-mixer.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))

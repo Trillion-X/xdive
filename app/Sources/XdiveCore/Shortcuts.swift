@@ -362,7 +362,9 @@ public enum SystemShortcuts {
 /// "Is a key saved" answers, remembered for a few seconds. The popover asks
 /// for every provider on each redraw while its model card shows, and each
 /// answer is a Keychain query. `clear()` after a key is saved or removed.
+/// Asked from more than one thread.
 public final class KeyPresence {
+    private let lock = NSLock()
     private var seen: [String: (saved: Bool, at: Date)] = [:]
     private let lookup: (String) -> Bool
     private let now: () -> Date
@@ -378,13 +380,13 @@ public final class KeyPresence {
         let t = now()
         // Compare with `<` only: on the macOS 27.3 SDK `Date >=` is back-deployed and
         // weakly imported, and macOS 27.2 does not export it (#1167).
-        if let hit = seen[account], t.timeIntervalSince(hit.at) < ttl, !(t < hit.at) { return hit.saved }
+        if let hit = lock.withLock({ seen[account] }), t.timeIntervalSince(hit.at) < ttl, !(t < hit.at) { return hit.saved }
         let saved = lookup(account)
-        seen[account] = (saved, t)
+        lock.withLock { seen[account] = (saved, t) }
         return saved
     }
 
-    public func clear() { seen.removeAll() }
+    public func clear() { lock.withLock { seen.removeAll() } }
 }
 
 /// Which talk and stop shortcuts are safe to use. A `blocking` conflict is

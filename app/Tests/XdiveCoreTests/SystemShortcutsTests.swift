@@ -135,6 +135,15 @@ final class MemoryDefaults: UserDefaults {
         }
     }
 
+    @Test func keyPresenceIsAskedFromManyThreadsAtOnce() {
+        let cache = KeyPresence(ttl: 0, lookup: { $0 == "saved" })
+        DispatchQueue.concurrentPerform(iterations: 2_000) { i in
+            _ = cache.has("key \(i % 50)")
+            if i % 97 == 0 { cache.clear() }
+        }
+        #expect(cache.has("saved") && !cache.has("other"))
+    }
+
     @Test func keyAnswersAreRememberedBrieflyAndClearedOnSave() {
         var calls = 0
         var clock = Date(timeIntervalSince1970: 1000)
