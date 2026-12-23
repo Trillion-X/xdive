@@ -397,7 +397,7 @@ struct SettingsView: View {
             switch self {
             case .general: return "Appearance, avatars, and how xdive behaves on this computer."
             case .layers: return "Switch, solo, and organize live layers on screen."
-            case .sharing: return "Share your screen, displays, apps, or layers with granular access."
+            case .sharing: return "Share your screen, a display, or one app, and choose who can join."
             case .history: return "Recent tasks, steps, and timings from this computer."
             case .profiles: return "Voiceprint, face, silent speech, and custom gestures."
             case .voice: return "Microphone, on-device speech, and spoken replies."
