@@ -73,6 +73,9 @@ import XdiveCore
 }
 
 @MainActor func hidden(_ view: some View, size: CGSize) -> NSWindow {
+    // A focused text field makes macOS prepare its AutoFill list in another process. When that answers after the last test,
+    // AppKit ends the whole run ("already on an AppKit thread").
+    UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
     let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentViewController = NSHostingController(rootView: view)
