@@ -2,7 +2,7 @@
 PY := .venv/bin/python
 CLI := $(PY) -m xdive.cli
 
-.PHONY: app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
+.PHONY: app app-debug app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
 
 help:
 	@echo "make app         Python brain + xdive.app in one go (scripts/install.sh), signed with a"
@@ -25,22 +25,18 @@ help:
 	@echo "make clean       remove .venv and build output"
 
 app:
-	FREEFALL_SIGNING=stable scripts/install.sh
+	XDIVE_SIGNING=stable scripts/install.sh
 
 app-debug:
-	FREEFALL_SIGNING=stable scripts/install.sh --debug
-
-# The old name: make app is stable now (public #831).
-app-stable: app
+	XDIVE_SIGNING=stable scripts/install.sh --debug
 
 app-adhoc:
-	FREEFALL_SIGNING=adhoc scripts/install.sh
+	XDIVE_SIGNING=adhoc scripts/install.sh
 
 # Removes only what app/scripts/local-identity.sh made. macOS then asks for
 # the permissions again after the next build.
 forget-signing:
-	-security delete-keychain "$(HOME)/Library/Keychains/freefall-signing.keychain-db"
-	rm -f "$(HOME)/Library/Application Support/Freefall/signing-keychain.pass"
+	. app/scripts/local-identity.sh && forget_local_identity
 	@echo "Removed the local signing identity. The next make app creates a new one, or use make app-adhoc."
 
 brain-only:

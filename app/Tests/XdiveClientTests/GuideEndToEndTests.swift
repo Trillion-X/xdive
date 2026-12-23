@@ -19,7 +19,7 @@ import UniformTypeIdentifiers
 /// app/scripts/e2e_guide.sh runs the same flow with real screen capture.
 /// Opt in (it opens FixtureApp in the background, never activated):
 ///
-///   FREEFALL_CONFIG=debug app/scripts/bundle.sh
+///   XDIVE_CONFIG=debug app/scripts/bundle.sh
 ///   FREEFALL_E2E_GUIDE=1 app/scripts/test.sh --filter GuideEndToEndTests
 @Suite(.serialized) struct GuideEndToEndTests {
     static let env = ProcessInfo.processInfo.environment

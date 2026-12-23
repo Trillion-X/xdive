@@ -5,7 +5,7 @@
 #   scripts/install.sh --debug    faster debug build of the app
 #   scripts/install.sh --brain    only the Python brain (no Swift build)
 #   scripts/install.sh --open     open xdive.app when done
-#   FREEFALL_SIGNING=adhoc scripts/install.sh
+#   XDIVE_SIGNING=adhoc scripts/install.sh
 #                                 ad-hoc signature (make app-adhoc)
 #
 # The app is signed with a stable identity by default, so macOS keeps its
@@ -25,7 +25,7 @@ APP_BUILD=1
 OPEN=0
 for arg in "$@"; do
   case "$arg" in
-    --debug) FREEFALL_CONFIG=debug; export FREEFALL_CONFIG ;;
+    --debug) XDIVE_CONFIG=debug; export XDIVE_CONFIG ;;
     --brain) APP_BUILD=0 ;;
     --open) OPEN=1 ;;
     -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
@@ -96,7 +96,7 @@ if [ "$APP_BUILD" = 1 ]; then
   SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
   [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
   # A source build keeps its permissions across rebuilds unless told otherwise.
-  FREEFALL_SIGNING="${FREEFALL_SIGNING:-stable}" "$ROOT/app/scripts/bundle.sh"
+  XDIVE_SIGNING="${XDIVE_SIGNING:-stable}" "$ROOT/app/scripts/bundle.sh"
 fi
 
 # ---------------------------------------------------------------- done

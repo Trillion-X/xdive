@@ -10,7 +10,7 @@
 # Uses only tools every Mac has (hdiutil, codesign, plutil, grep). Without
 # --self-test, nothing is launched with audio, microphone, or UI side effects.
 # With --self-test, writes result.json, brain.log, and onboarding PNGs to a new
-# run directory under build/dmg/check/ (FREEFALL_CHECK_OUT to move it).
+# run directory under build/dmg/check/ (XDIVE_CHECK_OUT to move it).
 set -eu
 # Resolved (pwd -P), as dmg_brain.py resolves the paths it builds from, so a
 # checkout reached through a symlink is still found by the leak check below.
@@ -28,7 +28,7 @@ for arg in "$@"; do
   esac
 done
 DMG="${DMG:-$ROOT/dist/xdive.dmg}"
-OUTPUT_ROOT="${FREEFALL_CHECK_OUT:-$ROOT/build/dmg/check}"
+OUTPUT_ROOT="${XDIVE_CHECK_OUT:-$ROOT/build/dmg/check}"
 MNT="$ROOT/build/dmg/mnt"
 CLEAN_PATH=/bin:/sbin
 

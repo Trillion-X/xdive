@@ -13,19 +13,19 @@
 # and the pinned wheels. Signing and notarization are driven by environment
 # variables (names only below, values never printed):
 #
-#   FREEFALL_SIGN_ID          "Developer ID Application: Name (TEAMID)", in the login keychain
-#   FREEFALL_LOCAL_SIGN=1     no Developer ID: this Mac's own identity (as make app-stable), for this Mac only
-#   FREEFALL_NOTARY_PROFILE   notarytool keychain profile (xcrun notarytool store-credentials NAME)
-#     or FREEFALL_NOTARY_KEY + FREEFALL_NOTARY_KEY_ID + FREEFALL_NOTARY_ISSUER (App Store Connect API key)
+#   XDIVE_SIGN_ID             "Developer ID Application: Name (TEAMID)", in the login keychain
+#   XDIVE_SIGNING=stable      no Developer ID: this Mac's own identity (as make app), for this Mac only
+#   XDIVE_NOTARY_PROFILE      notarytool keychain profile (xcrun notarytool store-credentials NAME)
+#     or XDIVE_NOTARY_KEY + XDIVE_NOTARY_KEY_ID + XDIVE_NOTARY_ISSUER (App Store Connect API key)
 #
 # Output: dist/xdive.dmg, dist/SHA256SUMS.
-# Intermediate files: build/dmg/ (FREEFALL_DMG_WORK to move it).
+# Intermediate files: build/dmg/ (XDIVE_DMG_WORK to move it).
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT_P="$(cd "$ROOT" && pwd -P)"
 HOME_P="$(cd "$HOME" && pwd -P)"
-WORK="${FREEFALL_DMG_WORK:-$ROOT/build/dmg}"
-DIST="${FREEFALL_DMG_DIST:-$ROOT/dist}"
+WORK="${XDIVE_DMG_WORK:-$ROOT/build/dmg}"
+DIST="${XDIVE_DMG_DIST:-$ROOT/dist}"
 DMG="$DIST/xdive.dmg"
 CHECK=0
 for arg in "$@"; do
@@ -64,24 +64,17 @@ DMG_HELPER_SRC="$BOOTSTRAP_TOOL/do-work/dmg-helper"
 [ -f "$MANIFEST_JSON" ] || fail "missing canonical bootstrap manifest at $MANIFEST_JSON"
 [ -d "$DMG_HELPER_SRC" ] || fail "missing pure-Swift DMG helper source at $DMG_HELPER_SRC"
 
-# FREEFALL_LOCAL_SIGN=1 without FREEFALL_SIGN_ID: sign with this Mac's own identity (app/scripts/local-identity.sh,
-# as `make app-stable` does), so an install from this DMG keeps its macOS permissions across rebuilds. Its keychain
+# XDIVE_SIGNING=stable without XDIVE_SIGN_ID: sign with this Mac's own identity (app/scripts/local-identity.sh,
+# as `make app` does), so an install from this DMG keeps its macOS permissions across rebuilds. Its keychain
 # is on the search list only while this script runs.
-if [ -z "${FREEFALL_SIGN_ID:-}${XDIVE_SIGN_ID:-}" ] && { [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ] || [ "${XDIVE_LOCAL_SIGN:-0}" = 1 ]; }; then
-  keychains() { security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//'; }
-  set_keychains() {
-    set --
-    while IFS= read -r kc; do [ -n "$kc" ] && set -- "$@" "$kc"; done
-    security list-keychains -d user -s "$@"
-  }
-  OLD_KCS="$(keychains)"
-  trap 'printf "%s\n" "$OLD_KCS" | set_keychains' EXIT
-  FREEFALL_LOCAL_IDENTITY="$(cd "$ROOT/app" && scripts/local-identity.sh)"
-  XDIVE_LOCAL_IDENTITY="$FREEFALL_LOCAL_IDENTITY"
-  export FREEFALL_LOCAL_IDENTITY XDIVE_LOCAL_IDENTITY
-  LOCAL_KC="$HOME/Library/Keychains/xdive-signing.keychain-db"
-  [ -f "$LOCAL_KC" ] || [ ! -f "$HOME/Library/Keychains/freefall-signing.keychain-db" ] || LOCAL_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
-  printf '%s\n%s\n' "$OLD_KCS" "$LOCAL_KC" | set_keychains
+case "${XDIVE_SIGNING:-adhoc}" in
+  adhoc|stable) ;;
+  *) fail "XDIVE_SIGNING must be adhoc or stable, not $XDIVE_SIGNING" ;;
+esac
+if [ -z "${XDIVE_SIGN_ID:-}" ] && [ "${XDIVE_SIGNING:-adhoc}" = stable ]; then
+  . "$ROOT/app/scripts/local-identity.sh"
+  use_local_identity
+  export XDIVE_LOCAL_IDENTITY="$LOCAL_ID"
 fi
 
 MODE="$("$HOST_PY" "$HELPER" plan --field mode)"
@@ -92,8 +85,8 @@ step "Release plan: $MODE ($WHY)"
 
 # ---------------------------------------------------------------- app
 step "xdive.app (release build)"
-# Never a local identity in a DMG for other Macs: ad hoc, or FREEFALL_SIGN_ID.
-FREEFALL_CONFIG=release FREEFALL_SIGNING=adhoc FREEFALL_LOCAL_SIGN=0 "$ROOT/app/scripts/bundle.sh"
+# Built ad hoc here; the signing step below signs everything with the planned identity.
+XDIVE_CONFIG=release XDIVE_SIGNING=adhoc "$ROOT/app/scripts/bundle.sh"
 mkdir -p "$WORK" "$DIST"
 STAGE="$WORK/stage"
 rm -rf "$STAGE"

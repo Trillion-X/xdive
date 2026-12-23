@@ -1,36 +1,17 @@
 #!/usr/bin/env bash
 # Permanent, TCC-safe local staging & strict-signing script for /Applications/xdive.app.
 # ALWAYS signs with the stable local certificate (`app/scripts/local-identity.sh` ->
-# Freefall Local Signing in freefall-signing.keychain-db) and FAILS HARD instead of
+# "xdive Local Signing" in its own keychain) and FAILS HARD instead of
 # ever falling back to ad-hoc (`--sign -`), so macOS TCC Screen Recording, Accessibility,
 # and Microphone grants NEVER reset on rebuild.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="${1:-/Applications/xdive.app}"
-LOCAL_KC="$HOME/Library/Keychains/xdive-signing.keychain-db"
-[ -f "$LOCAL_KC" ] || LOCAL_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
 
-if [ ! -f "$LOCAL_KC" ]; then
-  echo "FATAL: stable signing keychain not found at $LOCAL_KC — refusing ad-hoc fallback (which resets macOS TCC grants)." >&2
-  exit 1
-fi
-
-OLD_KCS="$(security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"[[:space:]]*$//')"
-restore_kcs() {
-  # shellcheck disable=SC2086
-  security list-keychains -d user -s $OLD_KCS 2>/dev/null || true
-}
-trap restore_kcs EXIT
-
-SIGN_ID="$(cd "$ROOT/app" && bash scripts/local-identity.sh)"
-if [ -z "$SIGN_ID" ] || [ "$SIGN_ID" = "-" ]; then
-  echo "FATAL: local-identity.sh returned empty/ad-hoc identity — refusing to wipe TCC grants." >&2
-  exit 1
-fi
-
-# shellcheck disable=SC2086
-security list-keychains -d user -s $OLD_KCS "$LOCAL_KC"
+. "$ROOT/app/scripts/local-identity.sh"
+use_local_identity
+SIGN_ID="$LOCAL_ID"
 
 echo "==> Building release Swift app..."
 swift build -c release --package-path "$ROOT/app"
@@ -85,6 +66,9 @@ cp -f "$ROOT/tools/route-model-calls/read-data/target-resolver-policy.json" "$AP
 cp -f "$ROOT/tools/route-model-calls/read-data/check-verifier-policy.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
 cp -f "$ROOT/tools/route-model-calls/read-data/multimodal-endpoints.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
 cp -f "$ROOT/tools/route-model-calls/read-data/byo-providers.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
+cp -f "$ROOT/tools/route-model-calls/read-data/vendors.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
+cp -f "$ROOT/tools/route-model-calls/read-data/model-picks.json" "$APP/Contents/Resources/brain/tools/route-model-calls/read-data/"
+cp -f "$ROOT/tools/talk-to-my-ais-by-voice/read-data/peer-presets.json" "$APP/Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/" 2>/dev/null || true
 cp -f "$ROOT/tools/share-cursors-between-people-and-computers/read-data/default-gestures.json" "$APP/Contents/Resources/brain/tools/share-cursors-between-people-and-computers/read-data/" 2>/dev/null || true
 cp -f "$ROOT/tools/operate-a-computer-screen/read-data/escalation-policy.json" "$APP/Contents/Resources/brain/tools/operate-a-computer-screen/read-data/" 2>/dev/null || true
 cp -f "$ROOT/tools/let-an-ai-write-a-guided-tour-for-the-moment/read-data/tutor-preset.json" "$APP/Contents/Resources/brain/tools/let-an-ai-write-a-guided-tour-for-the-moment/read-data/" 2>/dev/null || true

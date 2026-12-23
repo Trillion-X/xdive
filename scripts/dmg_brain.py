@@ -889,7 +889,7 @@ def plan(env: dict[str, str]) -> dict:
             "mode": "local",
             "identity": local,
             "notary": [],
-            "why": "XDIVE_LOCAL_SIGN: this Mac's own signing identity, so macOS permissions survive rebuilds; "
+            "why": "XDIVE_SIGNING=stable: this Mac's own signing identity, so macOS permissions survive rebuilds; "
             "not notarized, for this Mac only",
         }
     if not identity:

@@ -12,7 +12,7 @@ import Testing
 /// nothing but FixtureApp.
 /// Opt in:
 ///
-///   FREEFALL_CONFIG=debug app/scripts/bundle.sh
+///   XDIVE_CONFIG=debug app/scripts/bundle.sh
 ///   FREEFALL_E2E_TRANSIENT=1 app/scripts/test.sh --filter TransientTargetsEndToEndTests
 @Suite(.serialized) struct TransientTargetsEndToEndTests {
     static let env = ProcessInfo.processInfo.environment
