@@ -362,7 +362,8 @@ extension AppState {
             let decoded = CoordinatorDecisionCodec.decodePending(from: data)
                 .filter { !respondingDecisionIDs.contains($0.id) }
             let previousIDs = Set(pendingDecisions.map(\.id))
-            let newlyArrived = decoded.filter { !previousIDs.contains($0.id) }
+            // A knock has its own chime.
+            let newlyArrived = decoded.filter { !previousIDs.contains($0.id) && !$0.id.hasPrefix("knock:") }
             if pendingDecisions != decoded {
                 pendingDecisions = decoded
             }

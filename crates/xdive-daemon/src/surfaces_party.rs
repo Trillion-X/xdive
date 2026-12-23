@@ -783,6 +783,8 @@ struct SharedSurfaceRoom {
     public_url: Option<String>,
     remote_backed: bool,
     revoked: bool,
+    /// When the passes to this room run out.
+    ends_at_ms: i64,
     invites: BTreeMap<String, SurfaceInvite>,
     surfaces: BTreeMap<String, PublishedSurface>,
 }
@@ -983,6 +985,7 @@ impl SurfacesPartyStore {
             "surface_stop" | "surface_revoke" => self.op_surface_stop(req),
             "surface_publish" => self.op_surface_publish(state, req),
             "surface_join" => self.op_surface_join(req),
+            "surface_acl" => self.op_surface_acl(req),
             "surface_draw" => self.op_surface_draw(state, req, client),
             "surface_cursor_handoff" => {
                 let (dedup, event) = self.record_cursor_handoff(req)?;
@@ -1419,6 +1422,10 @@ impl SurfacesPartyStore {
                 Some("lan_local_network") | Some("loopback_this_mac_only")
             );
 
+        // The relay gives passes for a day at most, and for two hours when nobody says.
+        let ttl_seconds = req.get("ttl_seconds").and_then(|v| v.as_u64()).unwrap_or(MAX_SHARE_SECONDS).clamp(60, MAX_SHARE_SECONDS);
+        let ends_at_ms = now_epoch_ms() + ttl_seconds as i64 * 1000;
+
         // Tear down any previous spawned local signal server ONLY if starting a fresh local server
         // and no active rooms remain that rely on it.
         let discovery_roots = {
@@ -1542,6 +1549,7 @@ impl SurfacesPartyStore {
                 "invites": [{
                     "actor_id": peer_actor,
                     "acl_mode": peer_acl,
+                    "ttl_seconds": ttl_seconds,
                 }],
             });
             if let Ok((status, resp)) = http_json_request("POST", &create_url, None, Some(&create_body), 4_000) {
@@ -1553,6 +1561,17 @@ impl SurfacesPartyStore {
                     if let Some(ht) = resp.get("host_token").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                         host_token = ht.to_string();
                     }
+                    // The relay's first host pass always lasts two hours, so ask for one that lasts as long as the share.
+                    let pass_url = format!("{}/rooms/{room_id}/invite", signal_origin.trim_end_matches('/'));
+                    let pass = json!({
+                        "actor_id": host_actor, "actor_kind": "person", "acl_mode": "control",
+                        "is_host": true, "ttl_seconds": ttl_seconds,
+                    });
+                    if let Ok((200..=299, made)) = http_json_request("POST", &pass_url, Some(&host_token), Some(&pass), 4_000) {
+                        if let Some(token) = made.get("token").and_then(|v| v.as_str()).filter(|t| !t.is_empty()) {
+                            host_token = token.to_string();
+                        }
+                    }
                     if let Some(pt) = resp
                         .pointer(&format!("/invites/{peer_actor}/token"))
                         .and_then(|v| v.as_str())
@@ -1560,14 +1579,8 @@ impl SurfacesPartyStore {
                     {
                         peer_token = pt.to_string();
                     }
-                    let server_host_url = resp
-                        .get("host_url")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(|u| append_e2ee_key_to_url(u, &e2ee_key))
-                        .unwrap_or_else(|| {
-                            build_fragment_join_url(&signal_origin, &room_id, &host_token, &e2ee_key, Some("host"))
-                        });
+                    let server_host_url =
+                        build_fragment_join_url(&signal_origin, &room_id, &host_token, &e2ee_key, Some("host"));
                     let server_peer_url = resp
                         .pointer(&format!("/invites/{peer_actor}/join_url"))
                         .and_then(|v| v.as_str())
@@ -1653,6 +1666,7 @@ impl SurfacesPartyStore {
                     public_url: public_url.clone(),
                     remote_backed,
                     revoked: false,
+                    ends_at_ms,
                     invites,
                     surfaces: BTreeMap::new(),
                 },
@@ -1741,6 +1755,7 @@ impl SurfacesPartyStore {
             "allow_default_copy_link": allow_default_copy_link,
             "plain_status": plain_status,
             "revoked": false,
+            "ends_at_ms": ends_at_ms,
             "remote_backed": remote_backed,
             "host_actor": host_actor,
             "host_token": host_token,
@@ -1770,6 +1785,19 @@ impl SurfacesPartyStore {
         // Decide-Once reachability read (cached; probes at most once until TTL expiry or explicit invalidation)
         let (verdict, from_cache, total_probes) =
             self.resolve_reachability(preferred_route_id, custom_origin, force_probe)?;
+
+        let over: Vec<String> = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?
+            .rooms
+            .values()
+            .filter(|r| r.ends_at_ms <= now_epoch_ms())
+            .map(|r| r.room_id.clone())
+            .collect();
+        for room_id in over {
+            self.op_surface_stop(json!({ "room_id": room_id }).as_object().expect("an object"))?;
+        }
 
         let g = self
             .inner
@@ -1834,6 +1862,7 @@ impl SurfacesPartyStore {
             "allow_default_copy_link": room.allow_default_copy_link,
             "plain_status": room.plain_status,
             "revoked": room.revoked,
+            "ends_at_ms": room.ends_at_ms,
             "remote_backed": room.remote_backed,
             "host_url": room.host_url,
             "host_token": room.host_token,
@@ -2114,6 +2143,53 @@ impl SurfacesPartyStore {
         let _ = state.mutate_layers(&layer_req, "create");
 
         Ok(surf_val)
+    }
+
+    /// Tells the relay about one person in a room, as its host. A room without a relay has nobody to tell.
+    fn tell_relay(&self, room_id: &str, change: Value) -> Result<(), DaemonError> {
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        let Some(room) = g.rooms.get(room_id).filter(|r| r.remote_backed) else {
+            return Ok(());
+        };
+        let url = format!("{}/rooms/{room_id}/acl", room.signal_url.trim_end_matches('/'));
+        let host_token = room.host_token.clone();
+        drop(g);
+        match http_json_request("POST", &url, Some(&host_token), Some(&change), 4_000) {
+            // Gone: the room is over, so nobody has access.
+            Ok((200..=299 | 404 | 410, _)) => Ok(()),
+            Ok((status, _)) => Err(DaemonError::Internal(format!("the sharing server refused the change ({status})"))),
+            Err(e) => Err(DaemonError::Internal(format!("could not reach the sharing server: {e}"))),
+        }
+    }
+
+    /// Changes what an invited person may do. Their link stays the same.
+    fn op_surface_acl(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let text = |key: &str| req.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+        let (Some(actor_id), Some(acl_mode)) = (text("actor_id"), text("acl_mode")) else {
+            return Err(DaemonError::BadRequest("surface_acl requires actor_id and acl_mode".to_string()));
+        };
+        let lock = || self.inner.lock().map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()));
+        let room_id = {
+            let g = lock()?;
+            resolve_room_id_locked(&g, req)
+                .filter(|id| g.rooms.get(id).is_some_and(|r| r.invites.contains_key(actor_id)))
+                .ok_or_else(|| DaemonError::NotFound(format!("{actor_id} is not invited to this room")))?
+        };
+        self.tell_relay(&room_id, json!({ "actor_id": actor_id, "acl_mode": acl_mode }))?;
+        let mut g = lock()?;
+        let caps = resolve_preset_caps(&g.surface_policies, acl_mode);
+        upsert_grant_locked(
+            &mut g, "surface-room", &room_id, &[actor_id.to_string()], &[], Some(acl_mode), Some(&caps), None, None, None, false,
+        );
+        let invite = g.rooms.get_mut(&room_id).and_then(|r| r.invites.get_mut(actor_id));
+        let join_url = invite.map(|i| {
+            i.acl_mode = acl_mode.to_string();
+            i.join_url.clone()
+        });
+        Ok(json!({ "ok": true, "room_id": room_id, "actor_id": actor_id, "acl_mode": acl_mode, "join_url": join_url }))
     }
 
     fn op_surface_join(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
@@ -2538,6 +2614,23 @@ impl SurfacesPartyStore {
     }
 
     fn op_share_revoke(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        // A person in a shared room loses their link first; if that fails, nothing else pretends it worked.
+        let in_room = req.get("target_type").and_then(|v| v.as_str()) == Some("surface-room");
+        let person = req.get("actor_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+        if let Some(person) = person.filter(|_| in_room) {
+            let lock = || self.inner.lock().map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()));
+            let room_id = {
+                let named = req.get("target_id").and_then(|v| v.as_str()).filter(|id| !id.trim().is_empty());
+                named.map(String::from).or(resolve_room_id_locked(&*lock()?, req))
+            };
+            if let Some(room_id) = room_id {
+                self.tell_relay(&room_id, json!({ "actor_id": person, "revoke": true }))?;
+                if let Some(room) = lock()?.rooms.get_mut(&room_id) {
+                    room.invites.remove(person);
+                }
+            }
+        }
+
         let mut g = self
             .inner
             .lock()
@@ -2761,11 +2854,19 @@ impl SurfacesPartyStore {
             "party_knock" => {
                 let reply = self.op_party_knock(req, client)?;
                 if reply["knock"]["status"] == "pending" {
+                    ask_owner(state, &reply["knock"])?;
                     announce_to_owner(state, "party:knock", &reply["knock"]);
                 }
                 Ok(reply)
             }
-            "party_respond" => self.op_party_respond(req, client),
+            "party_respond" => {
+                let reply = self.op_party_respond(req, client)?;
+                // Answered without the owner's card, so the card goes too.
+                if let Some(knock_id) = reply["knock"]["knock_id"].as_str() {
+                    let _ = state.delete_decision(knock_id);
+                }
+                Ok(reply)
+            }
             "roster_list" => self.op_roster_list(req),
             "roster_upsert" => self.op_roster_upsert(req, client),
             "roster_presence" => self.op_roster_presence(req, client),
@@ -3003,6 +3104,7 @@ impl SurfacesPartyStore {
             "updated_at": ts,
             "expires_at": Value::Null,
             "made_by": from_actor,
+            "asked_by": client,
             "responded_by": Value::Null,
             "room_session_id": room_session_id,
         });
@@ -3013,6 +3115,12 @@ impl SurfacesPartyStore {
             "ok": true,
             "knock": knock,
         }))
+    }
+
+    /// The owner's answer from the card of `ask_owner`.
+    pub(crate) fn answer_knock(&self, knock_id: &str, accept: bool) -> Result<Value, DaemonError> {
+        let req = json!({ "knock_id": knock_id, "accept": accept, "responded_by": OWNER });
+        self.op_party_respond(req.as_object().expect("an object"), None)
     }
 
     fn op_party_respond(
@@ -3061,6 +3169,10 @@ impl SurfacesPartyStore {
             .unwrap_or("")
             .to_string();
         let responder = responded_by.unwrap_or_else(|| to_actor.clone());
+        let knocker = [Some(from_actor.as_str()), knock["asked_by"].as_str()];
+        if knocker.contains(&Some(responder.as_str())) || (client.is_some() && knocker.contains(&client)) {
+            return Err(DaemonError::Forbidden("a knock is answered by the one it was for".to_string()));
+        }
 
         if let Some(obj) = knock.as_object_mut() {
             obj.insert(
@@ -4003,12 +4115,41 @@ fn resolve_actor_posture_locked(
     (configured, effective, policy, updated_at)
 }
 
+/// Puts a knock on the owner's room in front of them, as a card that waits for their answer.
+fn ask_owner(state: &DaemonState, knock: &Value) -> Result<(), DaemonError> {
+    if knock["to_actor_id"] != OWNER {
+        return Ok(());
+    }
+    let from = knock["from_actor_id"].as_str().unwrap_or_default();
+    let actors = state.list_actors(None);
+    let known = actors["actors"].as_array().and_then(|rows| rows.iter().find(|a| a["id"] == from));
+    let name = ["name", "session_title"]
+        .iter()
+        .find_map(|key| known?[key].as_str().filter(|n| !n.trim().is_empty()))
+        .unwrap_or(from);
+    let card = json!({
+        "decision_id": knock["knock_id"],
+        "title": format!("{name} wants to join your room"),
+        "summary": knock["note"],
+        "made_by": name,
+        "metadata": { "knock_id": knock["knock_id"] },
+        "choices": [
+            { "id": "accept", "label": "Let in", "kind": "approve", "variant": "primary" },
+            { "id": "decline", "label": "Decline", "kind": "dismiss", "variant": "secondary" },
+        ],
+    });
+    state.put_decision(card.as_object().expect("an object")).map(|_| ())
+}
+
 /// Tells the app that something came for the owner. The content stays in the inbox.
 fn announce_to_owner(state: &DaemonState, kind: &str, item: &Value) {
     if item["to_actor_id"] == OWNER {
         state.broadcast_ws(&json!({ "type": kind, "from_actor_id": item["from_actor_id"], "note": item["note"] }));
     }
 }
+
+/// The longest a share can last: the relay gives no pass for more than a day.
+const MAX_SHARE_SECONDS: u64 = 86_400;
 
 /// The person whose Mac this is.
 const OWNER: &str = "actor:local";
@@ -4824,6 +4965,109 @@ mod tests {
         let clock: Vec<i64> = String::from_utf8_lossy(&clock.stdout).split_whitespace().map(|n| n.parse().unwrap()).collect();
         assert_eq!(weekday as i64, clock[0]);
         assert!((clock[1] * 60 + clock[2] - minute).abs() <= 1 || minute == 1439, "{minute} is not {clock:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_knock_waits_as_a_card_the_owner_answers() {
+        let dir = temp_test_dir("knock-card");
+        let state = DaemonState::new(DaemonConfig {
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            enable_native_engines: false,
+            ..Default::default()
+        });
+        let ask = |op: &str, req: Value, client: Option<&str>| {
+            state.surfaces_party().dispatch_party_or_drop_op(&state, op, req.as_object().unwrap(), client)
+        };
+        let knock = || {
+            let req = json!({ "to_actor_id": OWNER, "note": "to show you the draft" });
+            let reply = ask("party_knock", req, Some("guest")).unwrap();
+            reply["knock"]["knock_id"].as_str().unwrap().to_string()
+        };
+        let status = |id: &str| state.surfaces_party().inner.lock().unwrap().party.knocks[id]["status"].clone();
+        let waiting = || state.list_decisions(Some("pending"))["decisions"].as_array().unwrap().clone();
+
+        let id = knock();
+        assert_eq!(waiting()[0]["decision_id"], id.as_str());
+        assert_eq!(waiting()[0]["title"], "guest wants to join your room");
+        assert_eq!(waiting()[0]["summary"], "to show you the draft");
+        let own = ask("party_respond", json!({ "knock_id": id, "accept": true, "responded_by": OWNER }), Some("guest"));
+        assert!(matches!(own, Err(DaemonError::Forbidden(_))), "answered its own knock");
+        assert_eq!(status(&id), "pending");
+
+        let done = state.decision_respond(&id, "accept", None, None, None, None).unwrap();
+        assert_eq!(done["execution"]["ok"], true, "{done}");
+        assert_eq!(status(&id), "accepted");
+        assert!(waiting().is_empty());
+
+        let id = knock();
+        state.decision_respond(&id, "decline", None, None, None, None).unwrap();
+        assert_eq!(status(&id), "declined");
+
+        let id = knock();
+        ask("party_respond", json!({ "knock_id": id, "accept": false }), Some("another")).unwrap();
+        assert!(waiting().is_empty(), "a card stays for a knock that was answered");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Against the real relay code, started on this computer.
+    #[test]
+    fn stopping_one_person_ends_their_access_and_a_share_ends_on_time() {
+        let dir = temp_test_dir("remove-one");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::new(&dir, &[repo_root()]);
+        let (mut relay, origin) = spawn_ephemeral_signal_server(&[repo_root()], "127.0.0.1", Some("127.0.0.1")).unwrap();
+        assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
+        let ask = |op: &str, req: Value| store.dispatch_surface_op(&state, op, req.as_object().unwrap(), None);
+        let opens = |token: &Value, room: &Value| {
+            let url = format!("{origin}/rooms/{}/snapshot", room.as_str().unwrap());
+            http_json_request("GET", &url, token.as_str(), None, 3_000).unwrap().0
+        };
+        // Not allowed is 403; an allowed but empty drawing is a different answer.
+        let may_draw = |token: &Value, room: &Value| {
+            let url = format!("{origin}/rooms/{}/draw", room.as_str().unwrap());
+            http_json_request("POST", &url, token.as_str(), Some(&json!({ "surface_id": "s1", "kind": "stroke" })), 3_000).unwrap().0 != 403
+        };
+        let claims = |token: &Value| -> Value {
+            let body = token.as_str().unwrap().split('.').nth(1).unwrap().replace('-', "+").replace('_', "/");
+            let padded = format!("{body}{}", "=".repeat((4 - body.len() % 4) % 4));
+            serde_json::from_slice(&crate::voice::session_ws::realtime::ws_client::base64_decode(&padded).unwrap()).unwrap()
+        };
+        let share = ask("surface_share", json!({
+            "signal_url": origin, "peer_actor": "link", "ttl_seconds": 3600,
+            "surfaces": [{ "surface_id": "s1", "kind": "display", "title": "Screen", "width": 1440, "height": 900 }],
+        })).unwrap();
+        let room = share["room_id"].clone();
+        for pass in [&share["host_token"], &share["invites"]["link"]["token"]] {
+            let c = claims(pass);
+            assert_eq!(c["exp"].as_i64().unwrap() - c["iat"].as_i64().unwrap(), 3600, "{c}");
+        }
+        assert!((share["ends_at_ms"].as_i64().unwrap() - now_epoch_ms() - 3_600_000).abs() < 10_000);
+
+        let maya = ask("surface_join", json!({ "actor_id": "actor:maya", "acl_mode": "draw" })).unwrap();
+        let sam = ask("surface_join", json!({ "actor_id": "actor:sam", "acl_mode": "draw" })).unwrap();
+        assert!(may_draw(&maya["token"], &room));
+        let changed = ask("surface_acl", json!({ "actor_id": "actor:maya", "acl_mode": "view" })).unwrap();
+        assert_eq!(changed["join_url"], maya["join_url"], "the link stays the same");
+        assert!(!may_draw(&maya["token"], &room), "the link kept its old rights");
+        assert!(may_draw(&sam["token"], &room));
+
+        let gone = json!({ "target_type": "surface-room", "actor_id": "actor:maya" });
+        assert_eq!(ask("share_revoke", gone.clone()).unwrap()["revoked"], true);
+        assert_eq!(opens(&maya["token"], &room), 403);
+        assert_eq!(opens(&sam["token"], &room), 200);
+        assert!(ask("surface_list", json!({})).unwrap()["invites"].get("actor:maya").is_none());
+
+        store.inner.lock().unwrap().rooms.get_mut(room.as_str().unwrap()).unwrap().ends_at_ms = now_epoch_ms() - 1;
+        assert_eq!(ask("surface_list", json!({})).unwrap()["active"], false, "a share outlived its end");
+        assert_eq!(opens(&sam["token"], &room), 410);
+
+        ask("surface_share", json!({ "signal_url": origin, "peer_actor": "link" })).unwrap();
+        ask("surface_join", json!({ "actor_id": "actor:maya" })).unwrap();
+        let _ = relay.kill();
+        let _ = relay.wait();
+        assert!(ask("share_revoke", gone).is_err(), "said stopped while the relay never heard");
+        assert!(ask("surface_list", json!({})).unwrap()["invites"].get("actor:maya").is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 }

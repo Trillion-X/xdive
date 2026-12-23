@@ -50,6 +50,23 @@ function requireNonEmptyString(value, field) {
   return value.trim();
 }
 
+/**
+ * The name shown beside a person's pointer and in the presence strip. Control characters are
+ * stripped, length is capped, and anything that looks like an email address is dropped (null), so
+ * the room never carries an email as a display name.
+ */
+export function sanitizeDisplayName(value) {
+  if (typeof value !== 'string') return null;
+  const clean = value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 48);
+  if (!clean || clean.includes('@')) return null;
+  return clean;
+}
+
+/** A fresh id for each page that joins; a reloaded page gets a new one, so its old connection is replaced. */
+function newSessionId() {
+  return crypto.randomBytes(8).toString('hex');
+}
+
 function b64urlEncode(bufOrStr) {
   const buf = Buffer.isBuffer(bufOrStr) ? bufOrStr : Buffer.from(String(bufOrStr), 'utf8');
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
@@ -121,6 +138,7 @@ export function mintCapabilityToken(
     computer_id = 'unknown-computer',
     acl_mode = 'view',
     is_host = false,
+    display_name = null,
     allowed_surfaces = null,
     ttl_seconds = DEFAULT_POLICIES.token_defaults.ttl_seconds,
     now_ms = Date.now(),
@@ -159,6 +177,7 @@ export function mintCapabilityToken(
     computer_id: computerId,
     acl_mode,
     is_host: Boolean(is_host),
+    display_name: sanitizeDisplayName(display_name),
     allowed_surfaces: surfaceScope,
     iat,
     exp,
@@ -225,11 +244,11 @@ export function verifyCapabilityToken(
   if (expected_room_id && claims.room_id !== expected_room_id) {
     throw new SurfaceAccessError('capability token does not match this room', 'TOKEN_WRONG_ROOM');
   }
-  if (revoked_jtis && revoked_jtis.has(claims.jti)) {
-    throw new SurfaceAccessError('capability token has been revoked', 'TOKEN_REVOKED');
-  }
   if (revoked_actors && revoked_actors.has(claims.actor_id)) {
     throw new SurfaceAccessError(`actor ${claims.actor_id} has been revoked from this room`, 'ACTOR_REVOKED');
+  }
+  if (revoked_jtis && revoked_jtis.has(claims.jti)) {
+    throw new SurfaceAccessError('capability token has been revoked', 'TOKEN_REVOKED');
   }
   if (surface_id && Array.isArray(claims.allowed_surfaces) && !claims.allowed_surfaces.includes(surface_id)) {
     throw new SurfaceAccessError(
@@ -419,6 +438,7 @@ export class SurfaceRoom {
     signaling_origin = null,
     extra_ice_servers = [],
     turn_servers = [],
+    host_display_name = null,
     policy = DEFAULT_POLICIES,
     now_ms = Date.now(),
   }) {
@@ -456,6 +476,8 @@ export class SurfaceRoom {
     this.revoked_jtis = new Set();
     /** @type {Set<string>} */
     this.revoked_actors = new Set();
+    /** Every pass given to an actor, so removing them ends all of them for good. */
+    this.minted_jtis = new Map();
 
     // Per-surface isolated layers: surface_id -> Map<actor_id, { visible, cursor, items: Map<item_id, item> }>
     /** @type {Map<string, Map<string, { visible: boolean, cursor: object | null, items: Map<string, object> }>>} */
@@ -476,6 +498,8 @@ export class SurfaceRoom {
       actor_id: this.host_actor,
       actor_kind: this.host_actor_kind,
       computer_id: this.host_computer_id,
+      display_name: sanitizeDisplayName(host_display_name),
+      session_id: newSessionId(),
       acl_mode: 'control',
       is_host: true,
       active_surface_id: null,
@@ -515,6 +539,7 @@ export class SurfaceRoom {
     computer_id = 'remote-mac',
     acl_mode = 'draw',
     is_host = false,
+    display_name = null,
     allowed_surfaces = null,
     ttl_seconds = this.policy.token_defaults.ttl_seconds,
     now_ms = Date.now(),
@@ -523,17 +548,20 @@ export class SurfaceRoom {
       throw new SurfaceAccessError('room has been revoked', 'ROOM_REVOKED');
     }
     this.revoked_actors.delete(actor_id);
-    return mintCapabilityToken(this.secret, {
+    const minted = mintCapabilityToken(this.secret, {
       room_id: this.room_id,
       actor_id,
       actor_kind,
       computer_id,
       acl_mode,
       is_host,
+      display_name,
       allowed_surfaces,
       ttl_seconds,
       now_ms,
     });
+    this.minted_jtis.set(actor_id, [...(this.minted_jtis.get(actor_id) ?? []), minted.claims.jti]);
+    return minted;
   }
 
   verifyToken(token, { surface_id = null, now_ms = Date.now() } = {}) {
@@ -635,6 +663,8 @@ export class SurfaceRoom {
       actor_id: claims.actor_id,
       actor_kind: claims.actor_kind,
       computer_id: claims.computer_id,
+      display_name: claims.display_name ?? null,
+      session_id: newSessionId(),
       acl_mode: effectiveAcl,
       is_host: claims.is_host || claims.actor_id === this.host_actor,
       allowed_surfaces: claims.allowed_surfaces,
@@ -648,7 +678,7 @@ export class SurfaceRoom {
   publishSurface(token, spec, { now_ms = Date.now() } = {}) {
     const claims = this.verifyToken(token, { now_ms });
     const isHost = claims.is_host || claims.actor_id === this.host_actor;
-    if (!isHost && claims.acl_mode === 'view') {
+    if (!isHost && (this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode) === 'view') {
       throw new SurfaceAccessError('view-only peers cannot publish shared surfaces', 'ACL_PUBLISH_REFUSED');
     }
     const maxSurfaces = this.policy.token_defaults.max_surfaces_per_room;
@@ -728,6 +758,9 @@ export class SurfaceRoom {
     const target = requireNonEmptyString(actor_id, 'actor_id');
     if (revoke) {
       this.revoked_actors.add(target);
+      for (const jti of this.minted_jtis.get(target) ?? []) this.revoked_jtis.add(jti);
+      this.minted_jtis.delete(target);
+      this.acl_overrides.delete(target);
       this.control_approvals.delete(target);
       this.peers.delete(target);
       for (const layerMap of this.surface_layers.values()) {
@@ -850,6 +883,7 @@ export class SurfaceRoom {
         acl_mode: acl.effective_mode,
         operation: op,
         kind,
+        display_name: claims.display_name ?? null,
         encrypted: true,
         e2ee_envelope: event.e2ee_envelope,
         ts: now_ms,
@@ -873,6 +907,7 @@ export class SurfaceRoom {
       acl_mode: acl.effective_mode,
       operation: op,
       kind,
+      display_name: claims.display_name ?? null,
       color: String(event.color || '#00E5FF'),
       width: Number(event.width || 4),
       label: event.label ? String(event.label).slice(0, 120) : undefined,

@@ -1698,7 +1698,7 @@ public final class URLSessionLiveShareFrameUploader: LiveShareFrameUploader, @un
     }
 }
 
-/// Captures the user's selected screen/display/app/layer via `ScreenCaptureKitSurfaceBackend`
+/// Captures the user's selected screen, display or app via `ScreenCaptureKitSurfaceBackend`
 /// (with `CGDisplayCreateImage` fallback when headless/testing), encodes JPEG frames,
 /// encrypts each frame with `k_data` (AES-256-GCM), and publishes to `POST /rooms/:id/frames/:surfaceId`.
 public final class LiveShareFrameProducer: @unchecked Sendable {
@@ -1749,6 +1749,7 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
     private let fallbackCapture: DisplayFallbackCapture
 
     private let lock = NSLock()
+    private var activeRun: UUID?
     private var activeTarget: PublishTarget?
     private var streamToken: ActorSurfaceStreamToken?
     private var fallbackTask: Task<Void, Never>?
@@ -1789,16 +1790,19 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
     }
 
     /// Starts live capture and encrypted frame publication for `target`.
-    /// Tries `ScreenCaptureKitSurfaceBackend` first; seamlessly falls back to `CGDisplayCreateImage`
-    /// polling in headless/CI environments so remote viewers always receive real live pixels.
+    /// Sends only what was chosen: when that app or display is not there it sends nothing and returns false,
+    /// and when the app's window closes it stops and calls `onStopped`.
     @discardableResult
     public func start(
         target: PublishTarget,
+        onStopped: (@Sendable (String) -> Void)? = nil,
         onFramePublished: (@Sendable (Int) -> Void)? = nil
     ) async -> Bool {
         stop()
 
+        let run = UUID()
         lock.lock()
+        activeRun = run
         activeTarget = target
         seqCounter = 0
         uploadInFlight = false
@@ -1807,71 +1811,82 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         _usingFallback = false
         lock.unlock()
 
-        let resolvedDisplayID = Self.resolveDisplayID(scopeID: target.scopeID, scopeTarget: target.scopeTarget, defaultDisplayID: target.displayID)
-        let label = target.scopeTarget ?? "Shared Screen"
+        let onFrame: @Sendable (ActorSurfaceFrame) -> Void = { [weak self] frame in
+            self?.handleCapturedImage(frame.image, onFramePublished: onFramePublished)
+        }
+        let chosen = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let token: ActorSurfaceStreamToken?
+        var display: CGDirectDisplayID?
 
-        var token: ActorSurfaceStreamToken?
-        if target.scopeID == "window",
-           let wantedApp = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !wantedApp.isEmpty {
-            let candidates = await captureBackend.listWindowCandidates()
-            if let matched = candidates.first(where: {
-                $0.appName.localizedCaseInsensitiveContains(wantedApp)
-                    || $0.title.localizedCaseInsensitiveContains(wantedApp)
-            }) {
+        if target.scopeID == "window" {
+            let window = await captureBackend.listWindowCandidates().first {
+                !chosen.isEmpty && $0.appName.localizedCaseInsensitiveCompare(chosen) == .orderedSame
+            }
+            if let window {
                 token = await captureBackend.startWindowStream(
                     actorID: target.actorID,
-                    candidate: matched,
+                    candidate: window,
                     maxEdgePx: target.maxEdgePx,
                     maxFPS: target.maxFPS,
-                    onFrame: { [weak self] frame in
-                        self?.handleCapturedImage(frame.image, onFramePublished: onFramePublished)
-                    },
-                    onEnded: { [weak self] _ in
-                        self?.startFallbackPolling(displayID: resolvedDisplayID, onFramePublished: onFramePublished)
+                    onFrame: onFrame,
+                    onEnded: { [weak self] why in
+                        if self?.stop(run) == true { onStopped?(why) }
                     }
                 )
+            } else {
+                token = nil
+            }
+        } else {
+            display = Self.displayID(for: target)
+            if let display {
+                token = await captureBackend.startDisplayStream(
+                    actorID: target.actorID,
+                    displayID: display,
+                    label: chosen.isEmpty ? "Shared Screen" : chosen,
+                    maxEdgePx: target.maxEdgePx,
+                    maxFPS: target.maxFPS,
+                    onFrame: onFrame,
+                    onEnded: { [weak self] _ in
+                        self?.startFallbackPolling(run, displayID: display, onFramePublished: onFramePublished)
+                    }
+                )
+            } else {
+                token = nil
             }
         }
 
-        if token == nil {
-            token = await captureBackend.startDisplayStream(
-                actorID: target.actorID,
-                displayID: resolvedDisplayID,
-                label: label,
-                maxEdgePx: target.maxEdgePx,
-                maxFPS: target.maxFPS,
-                onFrame: { [weak self] frame in
-                    self?.handleCapturedImage(frame.image, onFramePublished: onFramePublished)
-                },
-                onEnded: { [weak self] _ in
-                    self?.startFallbackPolling(displayID: resolvedDisplayID, onFramePublished: onFramePublished)
-                }
-            )
-        }
-
-        // Check if stop() was called while awaiting startStream
+        // `stop()` may have been called while the stream was starting.
         lock.lock()
-        let stillRunning = _isRunning
-        if stillRunning {
-            streamToken = token
-        }
+        let stillRunning = activeRun == run
+        if stillRunning { streamToken = token }
         lock.unlock()
-
-        if !stillRunning {
+        guard stillRunning else {
             token?.stop()
             return false
         }
-
         if token == nil {
-            startFallbackPolling(displayID: resolvedDisplayID, onFramePublished: onFramePublished)
+            guard let display else {
+                stop()
+                return false
+            }
+            startFallbackPolling(run, displayID: display, onFramePublished: onFramePublished)
         }
         return true
+    }
+
+    /// Stops only if `run` is still the current one; an old stream can end after a new one started.
+    private func stop(_ run: UUID) -> Bool {
+        lock.lock()
+        let current = activeRun == run
+        lock.unlock()
+        if current { stop() }
+        return current
     }
 
     /// Immediately stops capture, cancels fallback polling, and wipes in-memory target secrets.
     public func stop() {
         lock.lock()
+        activeRun = nil
         _isRunning = false
         _usingFallback = false
         let token = streamToken
@@ -1887,11 +1902,12 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
     }
 
     private func startFallbackPolling(
+        _ run: UUID,
         displayID: CGDirectDisplayID,
         onFramePublished: (@Sendable (Int) -> Void)?
     ) {
         lock.lock()
-        guard _isRunning else {
+        guard activeRun == run else {
             lock.unlock()
             return
         }
@@ -2026,21 +2042,15 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         return mutableData as Data
     }
 
-    private static func resolveDisplayID(
-        scopeID: String,
-        scopeTarget: String?,
-        defaultDisplayID: CGDirectDisplayID
-    ) -> CGDirectDisplayID {
-        guard scopeID == "display",
-              let wanted = scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !wanted.isEmpty else {
-            return defaultDisplayID
+    /// The display to send, or nil when the choice is not a display or that display is not connected.
+    private static func displayID(for target: PublishTarget) -> CGDirectDisplayID? {
+        guard target.scopeID == "display" else {
+            return target.scopeID == "entire_screen" ? target.displayID : nil
         }
-        for screen in NSScreen.screens where screen.localizedName.localizedCaseInsensitiveCompare(wanted) == .orderedSame {
-            if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
-                return CGDirectDisplayID(num.uint32Value)
-            }
+        let screen = NSScreen.screens.first { screen in
+            target.scopeTarget.map { screen.localizedName.localizedCaseInsensitiveCompare($0) == .orderedSame } ?? false
         }
-        return defaultDisplayID
+        let number = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        return number.map { CGDirectDisplayID($0.uint32Value) }
     }
 }

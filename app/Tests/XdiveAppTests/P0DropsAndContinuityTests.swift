@@ -62,6 +62,51 @@ struct P0DropsAndContinuityTests {
         #expect((dropPayload?["image_size_bytes"] as? Int) == fakePNG.count)
     }
 
+    /// The service refuses a drop to an AI (no grant), so the message is what the AI gets.
+    @Test @MainActor
+    func aPhotoDroppedOnAnAIReachesItAsAFileItCanOpen() async throws {
+        let (state, store, suite) = makeTestAppState()
+        defer { store.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-photos-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        state.droppedPhotosFolder = folder
+
+        let recorder = DropSocketRecorder()
+        state.controlSocketSend = { _, payload, _ in
+            recorder.record(payload)
+            if payload["op"] as? String == "drop_send" { throw BrainControlSocketError.serverError("no valid grant") }
+            return ["ok": true]
+        }
+        let ada = ActorSeen(id: "bot-a#ada", name: "Ada", voice: nil, working_on: nil, speaking: false)
+        let photo = Data([0x89, 0x50, 0x4E, 0x47])
+        #expect(await state.sendQuickDrop(to: ada, text: "Fix this", imageData: photo))
+
+        let saved = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        #expect(try Data(contentsOf: saved) == photo)
+        let text = recorder.last?["text"] as? String ?? ""
+        #expect(text.contains("Fix this"))
+        #expect(text.contains(saved.resolvingSymlinksInPath().path) || text.contains(saved.path))
+
+        // A photo that can't be saved is a failed drop, not a message about a photo nobody can see.
+        state.droppedPhotosFolder = URL(fileURLWithPath: "/dev/null/photos")
+        #expect(await state.sendQuickDrop(to: ada, text: "Fix this", imageData: photo) == false)
+    }
+
+    @Test func savingInSettingsKeepsHarnessesWrittenByHand() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("harness-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(#"{"harnesses":[{"id":"mine","name":"Mine"}]}"#.utf8).write(to: file)
+        #expect(HarnessOverridesStore.upsert(harnessID: "codex", entry: HarnessOverrideEntry(endpointURL: "http://127.0.0.1:1"), url: file))
+        let after = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect((after["harnesses"] as? [[String: Any]])?.first?["id"] as? String == "mine")
+        #expect(HarnessOverridesStore.override(for: "codex", url: file).endpointURL == "http://127.0.0.1:1")
+
+        // A file that can't be read is left alone.
+        try Data("{ broken".utf8).write(to: file)
+        #expect(!HarnessOverridesStore.upsert(harnessID: "codex", entry: HarnessOverrideEntry(), url: file))
+        #expect(try String(contentsOf: file, encoding: .utf8) == "{ broken")
+    }
+
     @Test("refreshDropsInbox and acknowledgeDrop manage DND-diverted drop_list and drop_ack state")
     @MainActor
     func dropsInboxListAndAck() async {

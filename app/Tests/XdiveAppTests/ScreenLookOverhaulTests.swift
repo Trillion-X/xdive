@@ -132,6 +132,8 @@ import XdiveCore
         #expect(caps.transportAdapters.contains { $0.id == "auto" })
         #expect(caps.nuanceScorers.contains { $0.id == "rules_fastpath" })
 
+        // Changing another setting must not start remembering quiet turns.
+        #expect(caps.rememberQuietTurns == false)
         caps.setTransportMode("cascaded_duplex")
         caps.setLivestreamQuietMode(false)
         caps.setLongHorizonFTS5(false)

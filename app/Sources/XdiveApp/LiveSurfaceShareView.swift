@@ -21,19 +21,15 @@ enum ShareAudienceKind: String, CaseIterable, Equatable, Sendable {
 }
 
 /// One custom access rule: every actor (person, AI, group, script) uses the exact same record shape.
-/// `principal` identifies who; `scopeID`/`scopeTarget` name what they see; `capabilities` is an open
-/// DATA set loaded from `sharing-grants-schema.json`; `endRuleID`/`customEndRule` map to optional end rules.
+/// Everyone sees the same shared screen; `capabilities` and `endRuleID` come from `sharing-grants-schema.json`.
 struct ActorShareGrant: Identifiable, Equatable, Sendable {
     var id: String { principal }
     var principal: String
     var displayName: String
     var audienceKind: ShareAudienceKind = .actor
     var provider: String?
-    var scopeID: String
-    var scopeTarget: String?
     var capabilities: Set<String>
     var endRuleID: String
-    var customEndRule: String? = nil
     var joinURL: String?
 }
 
@@ -44,8 +40,6 @@ final class LiveSurfaceShareController: ObservableObject {
     typealias Transport = (_ payload: [String: Any]) async throws -> [String: Any]
     typealias URLOpener = (_ url: URL) -> Bool
 
-    static let customScopeID = "custom"
-    static let customEndRuleID = "custom"
     static let autoRouteID = "auto"
 
     static let loopbackRefusalCopy = "This Mac only — connect internet relay to share remotely"
@@ -82,23 +76,20 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published var publishedFramesCount: Int = 0
     /// Default permissions for everyone with a link: open set of capability IDs loaded from `sharing-grants-schema.json`.
     @Published var masterCapabilities: Set<String>
-    /// What you share (`entire_screen`, `display`, `window`, `layer`, or `custom`).
-    @Published var selectedScopeID: String
-    /// Contextual target when sharing a specific display, app, layer, or custom combination.
+    /// What you share (`entire_screen`, `display`, or `window`).
+    @Published var selectedScopeID: String {
+        didSet { if selectedScopeID != oldValue { selectedScopeTarget = "" } }
+    }
+    /// The display or app, when one is shared.
     @Published var selectedScopeTarget: String = ""
-    /// When it ends (`never`, `1h`, `24h`, `idle_7d`, or `custom`).
+    /// When it ends (`never`, `1h`, `8h`).
     @Published var selectedEndRuleID: String
-    /// Free-form custom end rule (e.g. "30 minutes", "Tomorrow 5pm", "15m idle").
-    @Published var customEndRuleText: String = ""
     /// Custom per-person, per-group, or everyone rules.
     @Published var actorGrants: [ActorShareGrant] = []
     @Published var isAddingActor: Bool = false
     @Published var draftAudienceKind: ShareAudienceKind = .actor
     @Published var draftActorName: String = ""
-    @Published var draftActorScopeID: String = "entire_screen"
-    @Published var draftActorScopeTarget: String = ""
     @Published var draftActorEndRuleID: String = "never"
-    @Published var draftActorCustomEndRule: String = ""
     @Published var copiedTargetID: String?
     @Published var joinLinkDraft: String = "" {
         didSet {
@@ -123,6 +114,7 @@ final class LiveSurfaceShareController: ObservableObject {
     private var activeHostToken: String?
     private var activeE2EEKey: String?
     private var activeSurfaceID: String = "surf-main-display"
+    private var endTimer: Task<Void, Never>?
 
     init(
         appState: AppState? = nil,
@@ -210,35 +202,17 @@ final class LiveSurfaceShareController: ObservableObject {
         return scheme == "https" ? "global" : "loopback"
     }
 
+    /// Everyone with a link can see the screen, so that is not a choice.
     var availableCapabilities: [SharingCapabilityDefinition] {
-        policyRegistry.capabilities
+        policyRegistry.capabilities.filter { $0.id != "can_view_stream" }
     }
 
-    var availableScopes: [SharingScopeDefinition] {
-        var list = policyRegistry.scopes
-        if !list.contains(where: { $0.id == Self.customScopeID }) {
-            list.append(SharingScopeDefinition(
-                id: Self.customScopeID,
-                surfaceKind: "custom",
-                label: "Custom target",
-                shortLabel: "Custom…",
-                needsTarget: true
-            ))
-        }
-        return list
-    }
+    var availableScopes: [SharingScopeDefinition] { policyRegistry.scopes }
 
-    var availableEndRules: [SharingEndRuleDefinition] {
-        var list = policyRegistry.endRules
-        if !list.contains(where: { $0.id == Self.customEndRuleID }) {
-            list.append(SharingEndRuleDefinition(
-                id: Self.customEndRuleID,
-                label: "Custom end rule",
-                shortLabel: "Custom…"
-            ))
-        }
-        return list
-    }
+    var availableEndRules: [SharingEndRuleDefinition] { policyRegistry.endRules }
+
+    /// False while an app or display still has to be picked.
+    var canStart: Bool { !activeScopeDefinition.needsTarget || !selectedScopeTarget.isEmpty }
 
     var activeScopeDefinition: SharingScopeDefinition {
         availableScopes.first(where: { $0.id == selectedScopeID })
@@ -261,36 +235,9 @@ final class LiveSurfaceShareController: ObservableObject {
         return names.isEmpty ? ["Main Display"] : names
     }
 
-    var availableLayerTargets: [(id: String, title: String)] {
-        let layers = appState?.spaceLayers.layers ?? []
-        return layers.map { ($0.id, $0.title) }
-    }
-
-    func scopeTargetLabel(scopeID: String, target: String?) -> String {
-        if scopeID == Self.customScopeID {
-            let trimmed = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty ? "Custom" : trimmed
-        }
-        let scope = availableScopes.first(where: { $0.id == scopeID })
-        let base = scope?.shortLabel ?? "Screen"
-        guard let target, !target.isEmpty, scope?.needsTarget == true else {
-            return scope?.label ?? "Entire screen"
-        }
-        if scopeID == "layer", let match = availableLayerTargets.first(where: { $0.id == target }) {
-            return "\(base): \(match.title)"
-        }
-        return "\(base): \(target)"
-    }
-
-    func endRuleLabel(for endRuleID: String, customText: String? = nil) -> String {
-        if endRuleID == Self.customEndRuleID {
-            let trimmed = (customText ?? customEndRuleText).trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "Custom" : trimmed
-        }
-        if endRuleID == "never" {
-            return availableEndRules.first(where: { $0.id == "never" })?.label ?? "Until stopped"
-        }
-        return availableEndRules.first(where: { $0.id == endRuleID })?.shortLabel ?? "Until stopped"
+    func endRuleLabel(for endRuleID: String) -> String {
+        let rule = availableEndRules.first { $0.id == endRuleID }
+        return (endRuleID == "never" ? rule?.label : rule?.shortLabel) ?? "Until stopped"
     }
 
     private var hostActorID: String {
@@ -314,33 +261,42 @@ final class LiveSurfaceShareController: ObservableObject {
 
     // MARK: - Default & Custom Access Mutations
 
-    func toggleMasterCapability(_ capabilityID: String) {
-        if masterCapabilities.contains(capabilityID) {
-            masterCapabilities.remove(capabilityID)
-        } else {
-            masterCapabilities.insert(capabilityID)
-        }
+    func toggleMasterCapability(_ capabilityID: String) async {
+        let before = masterCapabilities
+        masterCapabilities.formSymmetricDifference([capabilityID])
+        guard isSharing else { return }
+        if await !changeAccess(of: "link", to: masterCapabilities) { masterCapabilities = before }
     }
 
     func toggleActorCapability(_ capabilityID: String, for principal: String) async {
         guard let idx = actorGrants.firstIndex(where: { $0.principal == principal }) else { return }
-        if actorGrants[idx].capabilities.contains(capabilityID) {
-            actorGrants[idx].capabilities.remove(capabilityID)
-        } else {
-            actorGrants[idx].capabilities.insert(capabilityID)
+        let before = actorGrants[idx].capabilities
+        actorGrants[idx].capabilities.formSymmetricDifference([capabilityID])
+        guard isSharing else { return }
+        if await !changeAccess(of: principal, to: actorGrants[idx].capabilities),
+           let idx = actorGrants.firstIndex(where: { $0.principal == principal }) {
+            actorGrants[idx].capabilities = before
         }
-        let updated = actorGrants[idx]
-        await syncRuleToBackend(updated)
+    }
+
+    /// Changes what a link that is already out may do. The link stays the same.
+    private func changeAccess(of principal: String, to capabilities: Set<String>) async -> Bool {
+        let request: [String: Any] = [
+            "op": "surface_acl",
+            "actor_id": principal,
+            "acl_mode": policyRegistry.wireACLMode(for: capabilities),
+        ]
+        let reply = try? await send(request)
+        let changed = reply?["ok"] as? Bool == true
+        statusNote = changed ? nil : "Couldn't change that. Try again."
+        return changed
     }
 
     @discardableResult
     func addActorGrant(
         name rawName: String,
         audienceKind: ShareAudienceKind = .actor,
-        scopeID: String? = nil,
-        scopeTarget: String? = nil,
         endRuleID: String? = nil,
-        customEndRule: String? = nil,
         capabilities: Set<String>? = nil
     ) async -> ActorShareGrant? {
         let cleaned = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -357,10 +313,7 @@ final class LiveSurfaceShareController: ObservableObject {
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         let prefix = audienceKind == .group ? "group" : (audienceKind == .anyone ? "anyone" : "actor")
         let principal = "\(prefix):\(slug.isEmpty ? UUID().uuidString.prefix(6).lowercased() : slug)"
-        let resolvedScope = scopeID ?? selectedScopeID
-        let resolvedTarget = (scopeTarget?.isEmpty == false) ? scopeTarget : (selectedScopeTarget.isEmpty ? nil : selectedScopeTarget)
         let resolvedEndRule = endRuleID ?? selectedEndRuleID
-        let resolvedCustomEnd = (customEndRule?.isEmpty == false) ? customEndRule : (resolvedEndRule == Self.customEndRuleID ? customEndRuleText : nil)
         let resolvedCaps = capabilities ?? masterCapabilities
 
         var rule = ActorShareGrant(
@@ -368,90 +321,61 @@ final class LiveSurfaceShareController: ObservableObject {
             displayName: display,
             audienceKind: audienceKind,
             provider: nil,
-            scopeID: resolvedScope,
-            scopeTarget: resolvedTarget,
             capabilities: resolvedCaps,
             endRuleID: resolvedEndRule,
-            customEndRule: resolvedCustomEnd,
             joinURL: nil
         )
 
         if isSharing {
-            if let syncedURL = await syncRuleToBackend(rule) {
-                rule.joinURL = syncedURL
+            guard let link = await invite(rule) else {
+                statusNote = "Couldn't add \(display). Try again."
+                return nil
             }
+            rule.joinURL = link
         }
 
         actorGrants.removeAll { $0.principal == rule.principal }
         actorGrants.append(rule)
         draftActorName = ""
-        draftActorScopeTarget = ""
-        draftActorCustomEndRule = ""
         isAddingActor = false
         statusNote = "Added access for \(display)."
         return rule
     }
 
-    /// Instant revocation (`tools/share-live-screens-and-surfaces` + `space_layer_revoke`).
+    /// Ends one person's access. They stay listed when the sharing server did not confirm it.
     func stopActorGrant(_ principal: String) async {
-        let removedName = actorGrants.first(where: { $0.principal == principal })?.displayName
-        actorGrants.removeAll { $0.principal == principal }
-        let spaceID = appState?.spaceLayers.spaceID ?? "space:workspace"
-        _ = try? await send([
-            "op": "space_layer_revoke",
-            "space_id": spaceID,
-            "actor_id": principal,
-        ])
-        if let removedName {
-            statusNote = "Stopped access for \(removedName)."
+        guard let rule = actorGrants.first(where: { $0.principal == principal }) else { return }
+        if isSharing {
+            let request = ["op": "share_revoke", "target_type": "surface-room", "actor_id": principal]
+            guard let reply = try? await send(request), reply["ok"] as? Bool == true else {
+                statusNote = "\(rule.displayName) still has access. Try again, or stop sharing."
+                return
+            }
         }
+        actorGrants.removeAll { $0.principal == principal }
+        statusNote = "Stopped access for \(rule.displayName)."
     }
 
-    @discardableResult
-    private func syncRuleToBackend(_ rule: ActorShareGrant) async -> String? {
-        let aclMode = policyRegistry.wireACLMode(for: rule.capabilities)
-        let spaceID = appState?.spaceLayers.spaceID ?? "space:workspace"
-        let layerRole = (aclMode == "view") ? "read-only" : "member"
-        let endRule = availableEndRules.first(where: { $0.id == rule.endRuleID })
-
-        var layerPayload: [String: Any] = [
-            "op": "space_layer_grant",
-            "space_id": spaceID,
-            "actor_id": rule.principal,
-            "role": layerRole,
-            "actor_kind": rule.audienceKind.rawValue,
-            "held_access": Array(rule.capabilities).sorted(),
-        ]
-        if let ttl = endRule?.ttlSeconds {
-            layerPayload["expires_at"] = Date().timeIntervalSince1970 + Double(ttl)
-        } else if let customEnd = rule.customEndRule, !customEnd.isEmpty {
-            layerPayload["custom_end_rule"] = customEnd
-        }
-        _ = try? await send(layerPayload)
-
-        guard isSharing else { return rule.joinURL }
-        var joinPayload: [String: Any] = [
+    /// Makes a person's own link, or returns nil when that failed.
+    private func invite(_ rule: ActorShareGrant) async -> String? {
+        var request: [String: Any] = [
             "op": "surface_join",
             "actor_id": rule.principal,
             "actor_kind": rule.audienceKind.rawValue,
-            "acl_mode": aclMode,
+            "acl_mode": policyRegistry.wireACLMode(for: rule.capabilities),
         ]
-        if let target = rule.scopeTarget, !target.isEmpty {
-            joinPayload["allowed_surfaces"] = [target]
-        }
-        if let ttl = endRule?.ttlSeconds {
-            joinPayload["ttl_seconds"] = ttl
-        } else if let customEnd = rule.customEndRule, !customEnd.isEmpty {
-            joinPayload["custom_end_rule"] = customEnd
-        }
-        guard let reply = try? await send(joinPayload),
-              let url = reply["join_url"] as? String, !url.isEmpty else {
-            return rule.joinURL
+        request["ttl_seconds"] = seconds(for: rule.endRuleID)
+        guard let reply = try? await send(request), let link = reply["join_url"] as? String, !link.isEmpty else {
+            return nil
         }
         if let idx = actorGrants.firstIndex(where: { $0.principal == rule.principal }) {
-            actorGrants[idx].joinURL = url
+            actorGrants[idx].joinURL = link
         }
-        return url
+        return link
+    }
+
+    private func seconds(for endRuleID: String) -> Int {
+        availableEndRules.first { $0.id == endRuleID }?.ttlSeconds ?? 86_400
     }
 
     // MARK: - Room Lifecycle RPCs (`surface_list`, `surface_routes`, `surface_share`, `surface_stop`)
@@ -496,6 +420,10 @@ final class LiveSurfaceShareController: ObservableObject {
     @discardableResult
     func startSharing(forceProbe: Bool = false) async -> Bool {
         guard !isBusy else { return false }
+        guard canStart else {
+            statusNote = "Pick what to share first."
+            return false
+        }
         isBusy = true
         statusNote = nil
         defer { isBusy = false }
@@ -514,6 +442,7 @@ final class LiveSurfaceShareController: ObservableObject {
             "peer_actor": "link",
             "peer_acl": aclMode,
             "surfaces": [surfaceSpec],
+            "ttl_seconds": seconds(for: selectedEndRuleID),
         ]
         if forceProbe {
             payload["force_probe"] = true
@@ -525,11 +454,6 @@ final class LiveSurfaceShareController: ObservableObject {
         if !trimmedCustom.isEmpty {
             payload["custom_origin"] = trimmedCustom
         }
-        if selectedEndRuleID == Self.customEndRuleID,
-           !customEndRuleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            payload["custom_end_rule"] = customEndRuleText.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
         do {
             let reply = try await send(payload)
             isOffline = false
@@ -540,8 +464,8 @@ final class LiveSurfaceShareController: ObservableObject {
             let grantsToSync = actorGrants
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                for rule in grantsToSync {
-                    _ = await self.syncRuleToBackend(rule)
+                for rule in grantsToSync where await self.invite(rule) == nil {
+                    self.statusNote = "Couldn't make a link for \(rule.displayName)."
                 }
                 await self.startMediaProducerIfReady()
             }
@@ -600,6 +524,7 @@ final class LiveSurfaceShareController: ObservableObject {
         isBusy = true
         defer { isBusy = false }
 
+        endTimer?.cancel()
         // Immediately halt live ScreenCaptureKit / fallback capture and wipe E2EE key in memory (<5 ms)
         frameProducer.stop()
         isStreamingMedia = false
@@ -653,12 +578,36 @@ final class LiveSurfaceShareController: ObservableObject {
             scopeID: selectedScopeID,
             scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget
         )
-        let started = await frameProducer.start(target: target) { [weak self] count in
+        let shared = selectedScopeTarget
+        let started = await frameProducer.start(target: target, onStopped: { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.endSharing("Sharing stopped because \(shared)'s window closed.") }
+        }, onFramePublished: { [weak self] count in
             Task { @MainActor [weak self] in
                 self?.publishedFramesCount = count
             }
-        }
+        })
         isStreamingMedia = started
+        if !started, isSharing, self.roomID == roomID {
+            await endSharing("Nothing was shared. \(shared) isn't open.")
+        }
+    }
+
+    /// Stops a share the person did not stop, and says why.
+    private func endSharing(_ why: String) async {
+        guard isSharing else { return }
+        statusNote = await stopSharing() ? why : "Nothing is being sent, but the link could not be closed. Press Stop sharing."
+    }
+
+    /// The relay's passes run out at this time; stop here too, so the screen says so.
+    private func stopWhenItEnds(_ reply: [String: Any]) {
+        endTimer?.cancel()
+        guard isSharing, let ends = (reply["ends_at_ms"] as? NSNumber)?.doubleValue else { return }
+        let left = max(0, ends / 1000 - Date().timeIntervalSince1970)
+        endTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(left))
+            guard !Task.isCancelled else { return }
+            await self?.endSharing("Sharing ended on time.")
+        }
     }
 
     /// Gate H1: Refuses copying a loopback link through the default `"Copy link"` path.
@@ -814,11 +763,13 @@ final class LiveSurfaceShareController: ObservableObject {
         shareLink = resolvedLink
         applyReachabilityFields(from: reply, resolvedLink: resolvedLink)
         isSharing = (roomID != nil && !(roomID?.isEmpty ?? true))
+        stopWhenItEnds(reply)
     }
 
     private func applyListState(_ reply: [String: Any]) {
         let active = (reply["active"] as? Bool) ?? false
         isSharing = active
+        stopWhenItEnds(reply)
         if active {
             roomID = reply["room_id"] as? String
             hostURL = reply["host_url"] as? String
@@ -852,8 +803,6 @@ final class LiveSurfaceShareController: ObservableObject {
                         principal: principal,
                         displayName: cleanName.isEmpty ? principal : cleanName,
                         provider: nil,
-                        scopeID: selectedScopeID,
-                        scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget,
                         capabilities: policyRegistry.capabilityIDs(forACLMode: acl),
                         endRuleID: selectedEndRuleID,
                         joinURL: url
@@ -908,17 +857,15 @@ final class LiveSurfaceShareController: ObservableObject {
         ctrl.activeTransportID = "managed_goxdive_rendezvous"
         ctrl.selectedScopeID = "entire_screen"
         ctrl.selectedEndRuleID = "never"
-        ctrl.masterCapabilities = ["can_view_stream", "can_draw_own_layer", "can_place_items", "can_send_cursor"]
+        ctrl.masterCapabilities = ["can_view_stream", "can_draw_own_layer"]
         ctrl.actorGrants = [
             ActorShareGrant(
                 principal: "actor:maya",
                 displayName: "Maya",
                 audienceKind: .actor,
                 provider: nil,
-                scopeID: "entire_screen",
-                scopeTarget: nil,
-                capabilities: ["can_view_stream", "can_draw_own_layer", "can_send_cursor", "can_use_voice"],
-                endRuleID: "24h",
+                capabilities: ["can_view_stream", "can_draw_own_layer"],
+                endRuleID: "8h",
                 joinURL: active ? "https://join.goxdive.com/r/room-4821-live#t=maya-cap&k=preview-e2ee-key" : nil
             ),
             ActorShareGrant(
@@ -926,9 +873,7 @@ final class LiveSurfaceShareController: ObservableObject {
                 displayName: "Design team",
                 audienceKind: .group,
                 provider: nil,
-                scopeID: "layer",
-                scopeTarget: "Design review notes",
-                capabilities: ["can_view_stream", "can_draw_own_layer", "can_place_items", "can_send_cursor"],
+                capabilities: ["can_view_stream", "can_draw_own_layer"],
                 endRuleID: "never",
                 joinURL: active ? "https://join.goxdive.com/r/room-4821-live#t=design-cap&k=preview-e2ee-key" : nil
             ),
@@ -937,9 +882,7 @@ final class LiveSurfaceShareController: ObservableObject {
                 displayName: "Ada",
                 audienceKind: .actor,
                 provider: "anthropic",
-                scopeID: "layer",
-                scopeTarget: "Design review notes",
-                capabilities: ["can_view_stream", "can_draw_own_layer", "can_place_items", "can_send_cursor"],
+                capabilities: ["can_view_stream", "can_draw_own_layer"],
                 endRuleID: "never",
                 joinURL: active ? "https://join.goxdive.com/r/room-4821-live#t=ada-cap&k=preview-e2ee-key" : nil
             ),
@@ -969,17 +912,17 @@ private enum LiveShareHelp {
     static let liveShare = SettingHelpContent(
         id: "sharing.live-share",
         title: "Live share",
-        summary: "Creates a live link so anyone with the link can view or collaborate on your chosen screen, display, app, layer, or custom target. Add custom rules below to limit access to specific people, AIs, or groups."
+        summary: "Creates a link that shows your screen, one display, or one app. Anyone with the link can watch until you stop or it ends."
     )
     static let whatYouShare = SettingHelpContent(
         id: "sharing.what-you-share",
         title: "What you share",
-        summary: "Pick your whole screen, one display, one app, one layer, or choose Custom… to name any target or combination."
+        summary: "Pick your whole screen, one display, or one app. With one app, nothing else is sent, and sharing stops when its window closes."
     )
     static let whenItEnds = SettingHelpContent(
         id: "sharing.when-it-ends",
         title: "When it ends",
-        summary: "Choose when this share link expires. \"No end\" keeps the link open until you click Stop; or pick a time limit, idle window, or custom rule."
+        summary: "The link stops working at this time, or when you click Stop. No link lasts longer than 24 hours."
     )
     static let everyoneWithLink = SettingHelpContent(
         id: "sharing.everyone-with-link",
@@ -989,7 +932,7 @@ private enum LiveShareHelp {
     static let customAccess = SettingHelpContent(
         id: "sharing.custom-access",
         title: "Custom access",
-        summary: "Give any person, AI, group, team, or everyone their own exact permissions, target, and end rule. Stop any rule anytime."
+        summary: "Give a person, AI, or group their own link, with its own permissions and end time. Stop ends only their access."
     )
     static let joinShared = SettingHelpContent(
         id: "sharing.join-shared",
@@ -1132,9 +1075,10 @@ struct LiveSurfaceShareView: View {
                 )
                 .frame(width: 316)
             }
+            .disabled(controller.isSharing)
 
             if controller.activeScopeDefinition.needsTarget {
-                targetPickerRow
+                targetPickerRow.disabled(controller.isSharing)
             }
 
             SettingsRow(title: "When it ends", help: LiveShareHelp.whenItEnds) {
@@ -1147,63 +1091,21 @@ struct LiveSurfaceShareView: View {
                 )
                 .frame(width: 316)
             }
-
-            if controller.selectedEndRuleID == LiveSurfaceShareController.customEndRuleID {
-                customEndRuleRow
-            }
+            .disabled(controller.isSharing)
         }
     }
 
     private var targetPickerRow: some View {
-        let isDark = colorScheme == .dark
         let scope = controller.activeScopeDefinition
+        let isDisplay = scope.id == "display"
+        let names = isDisplay ? controller.availableDisplayNames : SettingsView.appChoices(controller.selectedScopeTarget)
         return SettingsRow(title: scope.label) {
-            if scope.id == LiveSurfaceShareController.customScopeID {
-                styledInputField(
-                    placeholder: "e.g. Safari + Notes, Display 2",
-                    text: $controller.selectedScopeTarget,
-                    isDark: isDark
-                )
-                .frame(width: 240)
-            } else if scope.id == "display" {
-                Picker("", selection: $controller.selectedScopeTarget) {
-                    ForEach(controller.availableDisplayNames, id: \.self) { name in
-                        Text(name).tag(name)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 216)
-            } else if scope.id == "layer" {
-                Picker("", selection: $controller.selectedScopeTarget) {
-                    Text("All active layers").tag("")
-                    ForEach(controller.availableLayerTargets, id: \.id) { layer in
-                        Text(layer.title).tag(layer.id)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 216)
-            } else {
-                Picker("", selection: $controller.selectedScopeTarget) {
-                    Text("Pick an app").tag("")
-                    ForEach(SettingsView.appChoices(controller.selectedScopeTarget), id: \.self) { app in
-                        Text(app).tag(app)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 216)
+            Picker("", selection: $controller.selectedScopeTarget) {
+                Text(isDisplay ? "Pick a display" : "Pick an app").tag("")
+                ForEach(names, id: \.self) { Text($0).tag($0) }
             }
-        }
-    }
-
-    private var customEndRuleRow: some View {
-        let isDark = colorScheme == .dark
-        return SettingsRow(title: "Custom end rule") {
-            styledInputField(
-                placeholder: "e.g. 30 minutes, tomorrow 5pm",
-                text: $controller.customEndRuleText,
-                isDark: isDark
-            )
-            .frame(width: 240)
+            .labelsHidden()
+            .frame(width: 216)
         }
     }
 
@@ -1232,7 +1134,7 @@ struct LiveSurfaceShareView: View {
                             capability: cap,
                             enabled: enabled
                         ) {
-                            controller.toggleMasterCapability(cap.id)
+                            Task { await controller.toggleMasterCapability(cap.id) }
                         }
                     }
                 }
@@ -1278,8 +1180,7 @@ struct LiveSurfaceShareView: View {
                     ActorAccessRuleRow(
                         rule: rule,
                         capabilities: controller.availableCapabilities,
-                        targetLabel: controller.scopeTargetLabel(scopeID: rule.scopeID, target: rule.scopeTarget),
-                        endLabel: controller.endRuleLabel(for: rule.endRuleID, customText: rule.customEndRule),
+                        endLabel: controller.endRuleLabel(for: rule.endRuleID),
                         copied: controller.copiedTargetID == rule.principal,
                         allowCopy: !controller.isLoopbackRefused,
                         onToggleCapability: { capID in
@@ -1327,10 +1228,7 @@ struct LiveSurfaceShareView: View {
                         await controller.addActorGrant(
                             name: controller.draftActorName,
                             audienceKind: controller.draftAudienceKind,
-                            scopeID: controller.draftActorScopeID,
-                            scopeTarget: controller.draftActorScopeTarget.isEmpty ? nil : controller.draftActorScopeTarget,
-                            endRuleID: controller.draftActorEndRuleID,
-                            customEndRule: controller.draftActorCustomEndRule.isEmpty ? nil : controller.draftActorCustomEndRule
+                            endRuleID: controller.draftActorEndRuleID
                         )
                     }
                 }
@@ -1339,46 +1237,15 @@ struct LiveSurfaceShareView: View {
                 ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     withAnimation(Theme.Motion.snappy) {
                         controller.draftActorName = ""
-                        controller.draftActorScopeTarget = ""
-                        controller.draftActorCustomEndRule = ""
                         controller.isAddingActor = false
                     }
                 }
             }
 
-            HStack(spacing: 8) {
-                Picker("What they see", selection: $controller.draftActorScopeID) {
-                    ForEach(controller.availableScopes) { s in
-                        Text(s.label).tag(s.id)
-                    }
-                }
-                .frame(width: 170)
-
-                if controller.draftActorScopeID == LiveSurfaceShareController.customScopeID
-                    || controller.draftActorScopeID == "window"
-                    || controller.draftActorScopeID == "layer" {
-                    styledInputField(
-                        placeholder: "Custom target",
-                        text: $controller.draftActorScopeTarget,
-                        isDark: isDark
-                    )
-                }
-
-                Picker("Ends", selection: $controller.draftActorEndRuleID) {
-                    ForEach(controller.availableEndRules) { e in
-                        Text(e.id == "never" ? "Never" : e.shortLabel).tag(e.id)
-                    }
-                }
-                .frame(width: 130)
-
-                if controller.draftActorEndRuleID == LiveSurfaceShareController.customEndRuleID {
-                    styledInputField(
-                        placeholder: "Custom end rule",
-                        text: $controller.draftActorCustomEndRule,
-                        isDark: isDark
-                    )
-                }
+            Picker("Ends", selection: $controller.draftActorEndRuleID) {
+                ForEach(controller.availableEndRules) { Text($0.shortLabel).tag($0.id) }
             }
+            .frame(width: 170)
         }
         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
         .padding(.bottom, 10)
@@ -1624,7 +1491,6 @@ private struct CapabilityToggleCell: View {
 private struct ActorAccessRuleRow: View {
     let rule: ActorShareGrant
     let capabilities: [SharingCapabilityDefinition]
-    let targetLabel: String
     let endLabel: String
     let copied: Bool
     let allowCopy: Bool
@@ -1656,12 +1522,6 @@ private struct ActorAccessRuleRow: View {
                     Text(rule.displayName)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(P.ink)
-                        .lineLimit(1)
-                    Text("·")
-                        .foregroundStyle(P.ink3)
-                    Text(targetLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(P.ink2)
                         .lineLimit(1)
                     Text("·")
                         .foregroundStyle(P.ink3)

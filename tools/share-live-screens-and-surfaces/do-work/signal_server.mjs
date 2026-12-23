@@ -343,6 +343,10 @@ export function createSignalServer({
   }
 
   function createRoomRecord(spec = {}, origin = 'https://join.goxdive.com') {
+    // Everyone with a link knows the room's id, so a live room is never replaced.
+    if (spec.room_id && rooms.has(spec.room_id)) {
+      throw new SurfaceValidationError('a room with this id is already open', 'ROOM_EXISTS');
+    }
     const room = new SurfaceRoom({
       room_id: spec.room_id || `room-${crypto.randomBytes(6).toString('hex')}`,
       host_actor: spec.host_actor || 'host',
@@ -353,6 +357,7 @@ export function createSignalServer({
       signaling_origin: spec.signaling_origin || origin,
       turn_servers: [...turnServers, ...(spec.turn_servers || [])],
       extra_ice_servers: [...extraIceServers, ...(spec.extra_ice_servers || [])],
+      host_display_name: spec.display_name ?? null,
       policy,
     });
     revokedRooms.delete(room.room_id);
@@ -364,6 +369,7 @@ export function createSignalServer({
       computer_id: room.host_computer_id,
       acl_mode: 'control',
       is_host: true,
+      display_name: spec.display_name ?? null,
     });
     const hostJoin = safeJoinUrlForRoom(room, hostMint.token, {
       origin: room.transport.signaling_origin,
@@ -597,6 +603,11 @@ export function createSignalServer({
         };
         set.add(client);
         res.write(`event: room.snapshot\ndata: ${JSON.stringify(room.getSnapshotFor(claims))}\n\n`);
+        // Announce this page to everyone else now that its stream is open. A page that joined
+        // before its stream opened (or that reconnects) misses any offer sent in that gap; the
+        // others answer this announcement with a fresh offer, and this stream receives it.
+        const me = room.peers.get(claims.actor_id);
+        if (me) emitRoomEvent(roomId, 'peer.joined', { peer: me }, { excludeActorId: claims.actor_id });
         client.keepalive = setInterval(() => {
           try {
             res.write(': keepalive\n\n');
@@ -803,6 +814,7 @@ export function createSignalServer({
           sdp_mac: body.sdp_mac || null,
           e2ee_suite: body.e2ee_suite || null,
           candidate: body.candidate,
+          from_session: room.peers.get(claims.actor_id)?.session_id ?? null,
           ts: Date.now(),
         };
         const delivered = emitRoomEvent(roomId, `webrtc.${subPath}`, payload, {
@@ -911,7 +923,14 @@ export function createSignalServer({
         const body = await readJson(req);
         const token = extractToken(req, body);
         const updated = room.updatePeerAcl(token, body);
-        emitRoomEvent(roomId, 'acl.updated', updated);
+        if (updated.revoked) {
+          const ended = { room_id: roomId, revoked: true, reason: 'removed_by_host' };
+          emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: updated.actor_id });
+          for (const client of [...(sseClients.get(roomId) ?? [])]) {
+            if (client.actor_id === updated.actor_id) client.res.end();
+          }
+        }
+        emitRoomEvent(roomId, 'acl.updated', updated, { excludeActorId: updated.revoked ? updated.actor_id : null });
         sendJson(res, 200, { ok: true, ...updated });
         logFinish(200);
         return;

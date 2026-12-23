@@ -557,9 +557,15 @@ enum HarnessOverridesStore {
         let dir = url.deletingLastPathComponent()
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(Document(schemaVersion: 1, overrides: overrides))
+            // The service reads harnesses and terminals people add to this file by hand; keep them.
+            var whole: [String: Any] = [:]
+            if fm.fileExists(atPath: url.path) {
+                guard let kept = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else { return false }
+                whole = kept
+            }
+            let ours = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Document(schemaVersion: 1, overrides: overrides)))
+            whole.merge(ours as? [String: Any] ?? [:]) { _, new in new }
+            let data = try JSONSerialization.data(withJSONObject: whole, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             try data.write(to: url, options: .atomic)
             return true
         } catch {
@@ -1327,16 +1333,6 @@ extension AppState {
             .appendingPathComponent(".xdive/selected-harnesses.json")
     }
 
-    static func customAdaptersFileURL(home: String = NSHomeDirectory()) -> URL {
-        URL(fileURLWithPath: home, isDirectory: true)
-            .appendingPathComponent(".xdive/custom-peer-adapters.json")
-    }
-
-    static func catalogPacksDirectoryURL(home: String = NSHomeDirectory()) -> URL {
-        URL(fileURLWithPath: home, isDirectory: true)
-            .appendingPathComponent(".xdive/catalog-packs", isDirectory: true)
-    }
-
     /// Reads selected harnesses via `GET /api/selected-harnesses` with local `~/.xdive/selected-harnesses.json` fallback.
     @MainActor
     func fetchSelectedHarnesses() async -> SelectedHarnessesPayload {
@@ -1429,55 +1425,31 @@ extension AppState {
             normalized.id = "custom-\(slug.isEmpty ? UUID().uuidString.prefix(8) : Substring(slug))"
         }
 
-        var req = URLRequest(url: makePeerURL(path: "api/custom-adapters"))
-        req.httpMethod = "POST"
-        req.timeoutInterval = 3.0
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
         guard let encoded = try? JSONEncoder().encode(normalized) else {
             return (false, "Could not encode adapter definition.")
         }
-        req.httpBody = encoded
+        if let problem = await addToCatalog(path: "api/custom-adapters", body: encoded) { return (false, problem) }
+        return (true, "Added \(trimmedName).")
+    }
 
-        if let (data, resp) = try? await performPeerHTTPRequest(req),
-           let http = resp as? HTTPURLResponse,
-           (200..<300).contains(http.statusCode) {
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let okFlag = obj["ok"] as? Bool, !okFlag {
-                let err = (obj["error"] as? String) ?? "Daemon refused adapter."
-                return (false, err)
-            }
-            await refreshPeerCatalog()
-            return (true, "Added \(trimmedName).")
+    /// Asks the service to keep an addition to the catalog. Returns what went wrong, or nil when it was kept.
+    @MainActor
+    private func addToCatalog(path: String, body: Data) async -> String? {
+        var req = URLRequest(url: makePeerURL(path: path))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = body
+        guard let (data, resp) = try? await performPeerHTTPRequest(req) else {
+            return "xdive's service isn't answering, so nothing was saved. Try again."
         }
-
-        // Offline / local fallback: persist metadata-only JSON to ~/.xdive/custom-peer-adapters.json.
-        guard peerTransport == nil && decisionsTransport == nil else {
-            return (false, "Could not register custom adapter.")
+        let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? 0), reply?["ok"] as? Bool != false else {
+            return (reply?["error"] as? String) ?? "xdive's service refused this."
         }
-        let localURL = Self.customAdaptersFileURL()
-        do {
-            try FileManager.default.createDirectory(
-                at: localURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            var existing: [CustomAdapterRegistrationRequest] = []
-            if let data = try? Data(contentsOf: localURL) {
-                if let list = try? JSONDecoder().decode([CustomAdapterRegistrationRequest].self, from: data) {
-                    existing = list
-                }
-            }
-            existing.removeAll { $0.id == normalized.id }
-            existing.append(normalized)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let out = try encoder.encode(existing)
-            try out.write(to: localURL, options: .atomic)
-            await refreshPeerCatalog()
-            return (true, "Saved \(trimmedName) locally.")
-        } catch {
-            return (false, "Could not save custom adapter: \(error.localizedDescription)")
-        }
+        await refreshPeerCatalog()
+        return nil
     }
 
     /// Imports an open-DATA catalog pack from raw JSON text or HTTPS URL via `POST /api/peer-catalog/import`.
@@ -1490,74 +1462,38 @@ extension AppState {
             return (false, "Paste catalog pack JSON or enter a pack URL.")
         }
 
-        var rawJSONObject: Any? = nil
-        if !trimmedJSON.isEmpty {
-            guard let parsed = try? JSONSerialization.jsonObject(with: Data(trimmedJSON.utf8)) else {
-                return (false, "Invalid JSON. Check syntax and try again.")
-            }
-            if let secretKey = Self.containsForbiddenSecretKey(parsed) {
-                return (false, "Catalog packs must not contain raw secret field '\(secretKey)'. Use env var names only.")
-            }
-            rawJSONObject = parsed
-        } else if !trimmedURL.isEmpty {
-            guard let parsedURL = URL(string: trimmedURL),
-                  let scheme = parsedURL.scheme?.lowercased(),
-                  scheme == "https" || scheme == "http" || scheme == "file" else {
+        var packData = Data(trimmedJSON.utf8)
+        if trimmedJSON.isEmpty {
+            guard let packURL = URL(string: trimmedURL),
+                  ["https", "http", "file"].contains(packURL.scheme?.lowercased() ?? "") else {
                 return (false, "Enter a valid https://, http://, or file:// catalog pack URL.")
             }
+            guard let (data, response) = try? await URLSession.shared.data(from: packURL),
+                  (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+                  data.count <= 1_000_000 else {
+                return (false, "Could not read a catalog pack from that address.")
+            }
+            packData = data
         }
+        guard let parsed = try? JSONSerialization.jsonObject(with: packData) else {
+            return (false, "Invalid JSON. Check syntax and try again.")
+        }
+        if let secretKey = Self.containsForbiddenSecretKey(parsed) {
+            return (false, "Catalog packs must not contain raw secret field '\(secretKey)'. Use env var names only.")
+        }
+        // The service reads a pack's agents from one of these lists.
+        var pack = parsed as? [String: Any] ?? ["adapters": parsed]
+        guard ["adapters", "harnesses", "items"].contains(where: { (pack[$0] as? [[String: Any]])?.isEmpty == false }) else {
+            return (false, "That catalog pack lists no agents.")
+        }
+        // Without a name of its own, a pack would replace the last unnamed one.
+        if pack["pack_id"] == nil, pack["id"] == nil { pack["pack_id"] = "pack-\(UUID().uuidString.prefix(8))" }
 
-        var req = URLRequest(url: makePeerURL(path: "api/peer-catalog/import"))
-        req.httpMethod = "POST"
-        req.timeoutInterval = 5.0
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        var bodyObj: [String: Any] = [:]
-        if let rawJSONObject {
-            bodyObj["pack"] = rawJSONObject
-            bodyObj["json"] = trimmedJSON
-        }
-        if !trimmedURL.isEmpty {
-            bodyObj["url"] = trimmedURL
-        }
-        guard let body = try? JSONSerialization.data(withJSONObject: bodyObj) else {
+        guard let body = try? JSONSerialization.data(withJSONObject: pack) else {
             return (false, "Could not encode import request.")
         }
-        req.httpBody = body
-
-        if let (data, resp) = try? await performPeerHTTPRequest(req),
-           let http = resp as? HTTPURLResponse,
-           (200..<300).contains(http.statusCode) {
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let okFlag = obj["ok"] as? Bool, !okFlag {
-                return (false, (obj["error"] as? String) ?? "Import rejected.")
-            }
-            await refreshPeerCatalog()
-            return (true, "Catalog pack imported.")
-        }
-
-        // Offline local fallback for raw JSON packs (stores in ~/.xdive/catalog-packs/).
-        guard peerTransport == nil && decisionsTransport == nil, !trimmedJSON.isEmpty else {
-            return (false, "Could not reach daemon to import catalog pack.")
-        }
-        let dir = Self.catalogPacksDirectoryURL()
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let packID: String = {
-                if let dict = rawJSONObject as? [String: Any],
-                   let id = dict["id"] as? String,
-                   !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return id.replacingOccurrences(of: "/", with: "-")
-                }
-                return "pack-\(Int(Date().timeIntervalSince1970))"
-            }()
-            let dest = dir.appendingPathComponent("\(packID).json")
-            try Data(trimmedJSON.utf8).write(to: dest, options: .atomic)
-            await refreshPeerCatalog()
-            return (true, "Saved catalog pack to ~/.xdive/catalog-packs/\(packID).json.")
-        } catch {
-            return (false, "Could not write catalog pack: \(error.localizedDescription)")
-        }
+        if let problem = await addToCatalog(path: "api/peer-catalog/import", body: body) { return (false, problem) }
+        return (true, "Catalog pack imported.")
     }
 
     /// Builds a clean offline fallback catalog from local disk detection when daemon is not running.

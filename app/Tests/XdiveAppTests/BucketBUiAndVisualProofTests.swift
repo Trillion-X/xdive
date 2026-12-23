@@ -133,10 +133,14 @@ import XdiveCore
     @Test func liveSurfaceShareControllerWiresGranularGrantsEndRulesAndStop() async throws {
         var recordedPayloads: [[String: Any]] = []
         var openedURLs: [URL] = []
+        var refused: Set<String> = []
 
         let controller = LiveSurfaceShareController(
             transport: { payload in
                 recordedPayloads.append(payload)
+                if refused.contains(payload["op"] as? String ?? "") {
+                    throw BrainControlSocketError.serverError("could not reach the sharing server")
+                }
                 let op = (payload["op"] as? String) ?? ""
                 switch op {
                 case "surface_share":
@@ -198,9 +202,9 @@ import XdiveCore
         )
 
         // Verify DATA-driven open capability list & Master Default toggle
-        #expect(controller.availableCapabilities.count >= 6)
-        controller.toggleMasterCapability("can_use_voice")
-        #expect(controller.masterCapabilities.contains("can_use_voice"))
+        #expect(controller.availableCapabilities.map(\.id) == ["can_draw_own_layer", "can_control_host_input"])
+        await controller.toggleMasterCapability("can_control_host_input")
+        #expect(controller.masterCapabilities.contains("can_control_host_input"))
 
         // Start sharing
         let started = await controller.startSharing()
@@ -209,51 +213,41 @@ import XdiveCore
         #expect(controller.roomID == "room-live-99")
         #expect(controller.shareLink == "https://join.goxdive.com/r/room-live-99#t=tok-1&k=preview-key")
 
-        // Add per-actor granular grant with specific scope & 24h end rule
+        let share = try #require(recordedPayloads.last { ($0["op"] as? String) == "surface_share" })
+        #expect(share["ttl_seconds"] as? Int == 86_400)
+        #expect(share["peer_acl"] as? String == "control")
+
+        // One person gets their own link and end time.
         let maya = await controller.addActorGrant(
-            name: "Maya",
-            scopeID: "layer",
-            scopeTarget: "Design review notes",
-            endRuleID: "24h",
-            capabilities: ["can_view_stream", "can_draw_own_layer"]
+            name: "Maya", endRuleID: "1h", capabilities: ["can_view_stream", "can_draw_own_layer"]
         )
-        #expect(maya != nil)
         #expect(maya?.principal == "actor:maya")
         #expect(maya?.joinURL == "https://join.goxdive.com/r/room-live-99#t=actor:maya&k=preview-key")
+        let joinCall = try #require(recordedPayloads.last { ($0["op"] as? String) == "surface_join" })
+        #expect(joinCall["ttl_seconds"] as? Int == 3600)
 
-        let joinCall = try #require(recordedPayloads.last(where: { ($0["op"] as? String) == "surface_join" }))
-        #expect(joinCall["ttl_seconds"] as? Int == 86400)
-        #expect((joinCall["allowed_surfaces"] as? [String]) == ["Design review notes"])
-
-        // Toggle single capability on Maya (adds control -> upgrades ACL mode to control)
+        // A change of rights applies to the link that is already out.
         await controller.toggleActorCapability("can_control_host_input", for: "actor:maya")
-        let upgradedJoin = try #require(recordedPayloads.last(where: { ($0["op"] as? String) == "surface_join" }))
-        #expect(upgradedJoin["acl_mode"] as? String == "control")
+        await controller.toggleMasterCapability("can_control_host_input")
+        let changes = recordedPayloads.filter { ($0["op"] as? String) == "surface_acl" }
+        #expect(changes.map { $0["actor_id"] as? String } == ["actor:maya", "link"])
+        #expect(changes.map { $0["acl_mode"] as? String } == ["control", "draw"])
 
-        // Supports Custom… target, Custom… end rule, Group and Anyone audiences!
-        #expect(controller.availableScopes.contains(where: { $0.id == LiveSurfaceShareController.customScopeID }))
-        #expect(controller.availableEndRules.contains(where: { $0.id == LiveSurfaceShareController.customEndRuleID }))
-        let groupRule = await controller.addActorGrant(
-            name: "Design team",
-            audienceKind: .group,
-            scopeID: LiveSurfaceShareController.customScopeID,
-            scopeTarget: "Safari + Notes",
-            endRuleID: LiveSurfaceShareController.customEndRuleID,
-            customEndRule: "30 minutes"
-        )
-        #expect(groupRule?.principal == "group:design-team")
-        #expect(controller.scopeTargetLabel(scopeID: LiveSurfaceShareController.customScopeID, target: "Safari + Notes") == "Safari + Notes")
-        #expect(controller.endRuleLabel(for: LiveSurfaceShareController.customEndRuleID, customText: "30 minutes") == "30 minutes")
-        let anyoneRule = await controller.addActorGrant(name: "", audienceKind: .anyone)
-        #expect(anyoneRule?.displayName == "Anyone")
-        await controller.stopActorGrant("group:design-team")
-        await controller.stopActorGrant("anyone:anyone")
+        // Not confirmed means they still have access, and it says so.
+        refused = ["share_revoke", "surface_acl", "surface_join"]
+        await controller.stopActorGrant("actor:maya")
+        #expect(controller.actorGrants.map(\.principal) == ["actor:maya"])
+        #expect(controller.statusNote?.contains("still has access") == true)
+        await controller.toggleActorCapability("can_control_host_input", for: "actor:maya")
+        #expect(controller.actorGrants[0].capabilities.contains("can_control_host_input"))
+        #expect(await controller.addActorGrant(name: "Sam") == nil)
+        refused = []
 
-        // Instant stop revokes actor via space_layer_revoke
         await controller.stopActorGrant("actor:maya")
         #expect(controller.actorGrants.isEmpty)
-        let revokeCall = try #require(recordedPayloads.last(where: { ($0["op"] as? String) == "space_layer_revoke" }))
+        let revokeCall = try #require(recordedPayloads.last { ($0["op"] as? String) == "share_revoke" })
         #expect(revokeCall["actor_id"] as? String == "actor:maya")
+        #expect(revokeCall["target_type"] as? String == "surface-room")
 
         // Refresh & stop sharing
         await controller.refresh()

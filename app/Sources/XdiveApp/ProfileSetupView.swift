@@ -707,7 +707,6 @@ final class ProfileSetupController: ObservableObject {
         let wav = VoiceSignatureAudio.wavData(fromPCM16: capturedPCM, sampleRate: VoiceSignatureAudio.sampleRate)
         let wavB64 = wav.base64EncodedString()
         let name = activeProfile?.name ?? "Primary Profile"
-        let consent = "\(name) enrolled their voice signature on this computer via xdive Profiles"
         let harmonicBands: [Double]
         if accumulatedBandFrames > 0 {
             harmonicBands = accumulatedBands.prefix(7).map { ($0 / Double(accumulatedBandFrames)) * 12.0 - 6.0 }
@@ -719,7 +718,7 @@ final class ProfileSetupController: ObservableObject {
             "op": "profile_voice_enroll",
             "name": name,
             "wav_b64": wavB64,
-            "consent": consent,
+            "consent": true,
             "me": true,
             "harmonic_bands": harmonicBands,
         ]

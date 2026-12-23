@@ -422,8 +422,8 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
         #expect(wavData.count > 44)
         #expect(String(data: wavData.prefix(4), encoding: .ascii) == "RIFF")
         #expect(String(data: wavData.subdata(in: 8..<12), encoding: .ascii) == "WAVE")
-        let consentText = (enrollOp?["consent"] as? String) ?? ""
-        #expect(!consentText.isEmpty)
+        // The service takes only a plain yes; words were refused.
+        #expect((enrollOp?["consent"] as? Bool) == true)
 
         // Short audio rejection
         controller.startVoiceEnrollment()

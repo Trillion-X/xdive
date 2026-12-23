@@ -411,26 +411,21 @@ public final class SharingPolicyRegistry: @unchecked Sendable {
     )
 
     public static let compiledFallbackEndRules: [SharingEndRuleDefinition] = [
-        SharingEndRuleDefinition(id: "never", label: "Until stopped", shortLabel: "No end"),
+        SharingEndRuleDefinition(id: "never", label: "Until stopped, 24 hours at most", shortLabel: "When I stop"),
         SharingEndRuleDefinition(id: "1h", label: "After 1 hour", shortLabel: "1 hour", ttlSeconds: 3600),
-        SharingEndRuleDefinition(id: "24h", label: "After 24 hours", shortLabel: "24 hours", ttlSeconds: 86400),
-        SharingEndRuleDefinition(id: "unused_7d", label: "After 7 days unused", shortLabel: "7d idle", unusedDays: 7),
+        SharingEndRuleDefinition(id: "8h", label: "After 8 hours", shortLabel: "8 hours", ttlSeconds: 28_800),
     ]
 
     public static let compiledFallbackSchema = SharingGrantsSchema(
         capabilities: [
             SharingCapabilityDefinition(id: "can_view_stream", label: "View screen", shortLabel: "View", description: "Watch the shared surface live.", defaultEnabled: true),
-            SharingCapabilityDefinition(id: "can_draw_own_layer", label: "Draw on own layer", shortLabel: "Draw", description: "Draw on their own toggleable layer.", defaultEnabled: true),
-            SharingCapabilityDefinition(id: "can_place_items", label: "Place items", shortLabel: "Place items", description: "Pin cards and notes on screen.", defaultEnabled: true),
-            SharingCapabilityDefinition(id: "can_send_cursor", label: "See cursors", shortLabel: "Cursors", description: "Show and see live cursors.", defaultEnabled: true),
+            SharingCapabilityDefinition(id: "can_draw_own_layer", label: "Draw and point", shortLabel: "Draw", description: "Show their cursor, sketch, and pin notes on their own layer.", defaultEnabled: true),
             SharingCapabilityDefinition(id: "can_control_host_input", label: "Control", shortLabel: "Control", description: "Click and type only after your approval.", defaultEnabled: false, requiresApproval: true),
-            SharingCapabilityDefinition(id: "can_use_voice", label: "Voice", shortLabel: "Voice", description: "Talk together while sharing.", defaultEnabled: false),
         ],
         scopes: [
             SharingScopeDefinition(id: "entire_screen", surfaceKind: "display", label: "Entire screen", shortLabel: "Screen", needsTarget: false),
             SharingScopeDefinition(id: "display", surfaceKind: "display", label: "Specific display", shortLabel: "Display", needsTarget: true),
             SharingScopeDefinition(id: "window", surfaceKind: "window", label: "Specific app", shortLabel: "App", needsTarget: true),
-            SharingScopeDefinition(id: "layer", surfaceKind: "layer", label: "Specific layer", shortLabel: "Layer", needsTarget: true),
         ]
     )
 
@@ -525,32 +520,15 @@ public final class SharingPolicyRegistry: @unchecked Sendable {
         if grantedCapabilities.contains("can_control_host_input") {
             return "control"
         }
-        if grantedCapabilities.contains("can_draw_own_layer")
-            || grantedCapabilities.contains("can_send_cursor")
-            || grantedCapabilities.contains("can_place_items") {
-            return "draw"
-        }
-        return "view"
+        return grantedCapabilities.contains("can_draw_own_layer") ? "draw" : "view"
     }
 
     /// Maps a backend `acl_mode` row from `surface-policies.json` back into granular capability IDs.
     public func capabilityIDs(forACLMode mode: String) -> Set<String> {
-        if let row = surfacePolicies?.aclModes?[mode] {
-            var out = Set<String>()
-            if row.canViewStream == true { out.insert("can_view_stream") }
-            if row.canDrawOwnLayer == true { out.insert("can_draw_own_layer") }
-            if row.canSendCursor == true { out.insert("can_send_cursor") }
-            if row.canDrawOwnLayer == true { out.insert("can_place_items") }
-            if row.canControlHostInput == true { out.insert("can_control_host_input") }
-            return out
-        }
         switch mode {
-        case "control":
-            return ["can_view_stream", "can_draw_own_layer", "can_place_items", "can_send_cursor", "can_control_host_input"]
-        case "draw":
-            return ["can_view_stream", "can_draw_own_layer", "can_place_items", "can_send_cursor"]
-        default:
-            return ["can_view_stream"]
+        case "control": return ["can_view_stream", "can_draw_own_layer", "can_control_host_input"]
+        case "draw": return ["can_view_stream", "can_draw_own_layer"]
+        default: return ["can_view_stream"]
         }
     }
 }

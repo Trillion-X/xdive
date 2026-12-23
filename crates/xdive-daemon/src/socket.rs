@@ -726,6 +726,8 @@ pub fn dispatch_op(
             .sound_gestures()
             .handle_op(op, req)
             .map_err(DaemonError::BadRequest),
+        // The app names the person; only tools that hold a whole profile pass it in.
+        "profile_set_gesture" if !req.contains_key("profile") => state.profile_stateful_op("set_gesture", req, kind),
         "profile_validate" | "profile_tts_config" | "profile_update_calibration" | "profile_set_gesture" | "profile_list_setups" => {
             let mut enriched = req.clone();
             if op == "profile_update_calibration" && !enriched.contains_key("kind") {
@@ -811,6 +813,7 @@ pub fn dispatch_op(
         | "surface_routes"
         | "surface_publish"
         | "surface_join"
+        | "surface_acl"
         | "surface_draw"
         | "share_grant"
         | "share_revoke"

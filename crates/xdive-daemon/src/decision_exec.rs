@@ -20,7 +20,22 @@ pub fn execute_decision_action(
     actor: &str,
 ) -> Value {
     let action_spec = resolve_action_spec(decision, choice);
+    let knock_id = decision.metadata["knock_id"].as_str();
     let receipt = match action_spec {
+        None if knock_id.is_some() => {
+            let accept = choice_kind == "approve";
+            let answer = state.surfaces_party().answer_knock(knock_id.unwrap_or_default(), accept);
+            json!({
+                "executed": answer.is_ok(),
+                "ok": answer.is_ok(),
+                "kind": "knock",
+                "summary": match answer {
+                    Ok(_) if accept => format!("{} is in your room", decision.made_by),
+                    Ok(_) => format!("Declined {}", decision.made_by),
+                    Err(e) => e.message().to_string(),
+                },
+            })
+        }
         Some(spec) => run_action_spec(state, decision, choice, &spec),
         None => {
             if choice_kind == "jump_to_worker" {

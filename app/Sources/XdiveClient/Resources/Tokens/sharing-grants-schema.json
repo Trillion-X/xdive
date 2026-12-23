@@ -5,7 +5,7 @@
       "tools/share-live-screens-and-surfaces/read-data/surface-policies.json",
       "tools/share-cursors-between-people-and-computers/do-work/space_layer.py"
     ],
-    "note": "Open DATA schema for N x N granular screen/surface/layer sharing grants (Master Default + per-actor, per-surface, per-layer overrides). Add or edit rows here to extend capabilities or scopes without changing UI enums."
+    "note": "What a person can choose when sharing. The relay enforces three levels: view (always), draw, and control. A share ends when stopped, and after a day at most."
   },
   "capabilities": [
     {
@@ -18,25 +18,9 @@
     },
     {
       "id": "can_draw_own_layer",
-      "label": "Draw on own layer",
+      "label": "Draw and point",
       "short_label": "Draw",
-      "description": "Sketch, circle, and highlight on their own toggleable layer.",
-      "default_enabled": true,
-      "requires_approval": false
-    },
-    {
-      "id": "can_place_items",
-      "label": "Place items",
-      "short_label": "Place items",
-      "description": "Pin notes, cards, and callouts on screen.",
-      "default_enabled": true,
-      "requires_approval": false
-    },
-    {
-      "id": "can_send_cursor",
-      "label": "See cursors",
-      "short_label": "Cursors",
-      "description": "Show their live pointer and see other active cursors.",
+      "description": "Show their cursor, sketch, and pin notes on their own layer.",
       "default_enabled": true,
       "requires_approval": false
     },
@@ -47,14 +31,6 @@
       "description": "Click or type on this Mac only after your explicit approval.",
       "default_enabled": false,
       "requires_approval": true
-    },
-    {
-      "id": "can_use_voice",
-      "label": "Voice",
-      "short_label": "Voice",
-      "description": "Talk together while looking at the shared surface.",
-      "default_enabled": false,
-      "requires_approval": false
     }
   ],
   "scopes": [
@@ -78,20 +54,13 @@
       "label": "Specific app",
       "short_label": "App",
       "needs_target": true
-    },
-    {
-      "id": "layer",
-      "surface_kind": "layer",
-      "label": "Specific layer",
-      "short_label": "Layer",
-      "needs_target": true
     }
   ],
   "end_rules": [
     {
       "id": "never",
-      "label": "Until stopped",
-      "short_label": "No end",
+      "label": "Until stopped, 24 hours at most",
+      "short_label": "When I stop",
       "ttl_seconds": null,
       "unused_days": null
     },
@@ -103,18 +72,11 @@
       "unused_days": null
     },
     {
-      "id": "24h",
-      "label": "After 24 hours",
-      "short_label": "24 hours",
-      "ttl_seconds": 86400,
+      "id": "8h",
+      "label": "After 8 hours",
+      "short_label": "8 hours",
+      "ttl_seconds": 28800,
       "unused_days": null
-    },
-    {
-      "id": "unused_7d",
-      "label": "After 7 days unused",
-      "short_label": "7d idle",
-      "ttl_seconds": null,
-      "unused_days": 7
     }
   ]
 }

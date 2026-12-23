@@ -2658,6 +2658,7 @@ final class AppState: ObservableObject {
             let actor = actors.first { $0.id == from }
             let note = (payload["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             triggerSoundCue(.partyKnock, forActorID: from)
+            Task { @MainActor in await refreshPendingDecisions() }
             let text = note.isEmpty ? "Wants to join your room" : "Wants to join your room: \(note)"
             onPeerMessageToast?(from, actor?.name ?? from, actor?.provider, nil, nil, nil, text)
 
@@ -4652,6 +4653,9 @@ final class AppState: ObservableObject {
         return (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
     }
 
+    /// Where a photo dropped on an AI is kept so the AI can open it.
+    var droppedPhotosFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/dropped-photos")
+
     /// Sends a quick Locket note, inline surface drawing, and/or photo attachment drop to `actor` via `drop_send`,
     /// falling back cleanly to `actor_steer` if an older brain rejects `drop_send`.
     func sendQuickDrop(
@@ -4707,10 +4711,15 @@ final class AppState: ObservableObject {
             }
         }
 
-        // Graceful fallback to direct `actor_steer` if the running brain does not accept local `drop_send` yet.
+        // An AI on this Mac takes messages, not drops, so the photo goes as a file it can open.
+        var photoPath: String?
+        if let imageData, hasImage {
+            guard let path = saveDroppedPhoto(imageData, mimeType: imageMimeType) else { return false }
+            photoPath = path
+        }
         let fallbackText: String = {
             var parts: [String] = []
-            if hasImage { parts.append("image") }
+            if let photoPath { parts.append("photo at \(photoPath)") }
             if !strokes.isEmpty { parts.append("\(strokes.count) sketch stroke(s)") }
             let prefix = parts.isEmpty ? "" : "[Surface drop + \(parts.joined(separator: ", "))] "
             return prefix + trimmed
@@ -4730,6 +4739,20 @@ final class AppState: ObservableObject {
         }
         let reply = try? await controlSocketSend(socketPath, steerPayload, 5.0)
         return (reply?["ok"] as? Bool) ?? false
+    }
+
+    private func saveDroppedPhoto(_ data: Data, mimeType: String) -> String? {
+        let ext = mimeType == "image/jpeg" ? "jpg" : (mimeType.split(separator: "/").last.map(String.init) ?? "png")
+        let file = droppedPhotosFolder.appendingPathComponent("\(UUID().uuidString.lowercased()).\(ext)")
+        do {
+            try FileManager.default.createDirectory(
+                at: droppedPhotosFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
+            try data.write(to: file, options: .atomic)
+            return file.path
+        } catch {
+            return nil
+        }
     }
 
     /// Fetches Locket Drops routed to the local user's inbox (e.g. during DND / quiet hours).

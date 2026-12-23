@@ -557,13 +557,18 @@ impl SpeakerGateEngine {
             .map(slugify_person)
             .unwrap_or_else(|| slugify_person(&display_name));
         let me = req.get("me").and_then(|v| v.as_bool()).unwrap_or(true);
-        let sample_rate = req
+        let mut sample_rate = req
             .get("sample_rate")
             .and_then(|v| v.as_u64())
             .unwrap_or(SILERO_RATE as u64) as u32;
 
-        // Decode audio from base64 (`audio_b64` / `pcm_b64` / `audio`) or raw `pcm16` array
-        let pcm_raw: Vec<i16> = if let Some(b64) = req
+        // A WAV file (`wav_b64`, what the app records), base64 PCM16 or a raw `pcm16` array.
+        let pcm_raw: Vec<i16> = if let Some(b64) = req.get("wav_b64").and_then(|v| v.as_str()) {
+            let file = base64_decode(b64.trim()).map_err(|e| DaemonError::BadRequest(format!("invalid base64 audio payload: {e}")))?;
+            let (rate, pcm) = read_wav_pcm16(&file).map_err(|e| DaemonError::BadRequest(e.to_string()))?;
+            sample_rate = rate;
+            pcm
+        } else if let Some(b64) = req
             .get("audio_b64")
             .or_else(|| req.get("pcm_b64"))
             .or_else(|| req.get("audio"))
@@ -589,7 +594,7 @@ impl SpeakerGateEngine {
                 .collect()
         } else {
             return Err(DaemonError::BadRequest(
-                "profile_voice_enroll requires audio_b64, pcm_b64, audio, or pcm16".to_string(),
+                "profile_voice_enroll requires wav_b64, audio_b64, pcm_b64, audio, or pcm16".to_string(),
             ));
         };
 
@@ -705,6 +710,32 @@ impl SpeakerGateEngine {
             "engine": "rust:wespeaker_resnet34_onnx",
         }))
     }
+}
+
+/// The speed and samples of a one-channel, 16-bit WAV file.
+fn read_wav_pcm16(file: &[u8]) -> Result<(u32, Vec<i16>), &'static str> {
+    const BAD: &str = "the recording is not a one-channel, 16-bit WAV file";
+    if file.get(..4) != Some(b"RIFF") || file.get(8..12) != Some(b"WAVE") {
+        return Err(BAD);
+    }
+    let mut rate = None;
+    let mut at = 12;
+    while let Some(head) = file.get(at..at + 8) {
+        let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let body = file.get(at + 8..at.saturating_add(8).saturating_add(size)).ok_or(BAD)?;
+        match &head[..4] {
+            b"fmt " if size >= 16 && body[..4] == [1, 0, 1, 0] && body[14..16] == [16, 0] => {
+                rate = Some(u32::from_le_bytes([body[4], body[5], body[6], body[7]])).filter(|r| *r > 0);
+            }
+            b"data" => {
+                let pcm = body.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+                return Ok((rate.ok_or(BAD)?, pcm));
+            }
+            _ => {}
+        }
+        at += 8 + size + size % 2;
+    }
+    Err(BAD)
 }
 
 fn slugify_person(raw: &str) -> String {
