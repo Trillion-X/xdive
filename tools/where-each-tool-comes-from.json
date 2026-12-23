@@ -37,7 +37,8 @@
         "read-data/settings.json": "d84a0491d32149db5676965f9b05bab3b83ef3116067c42b514b7506853e680f",
         "test/act-on-what-any-device-sees.test.mjs": "0bc7a339de1d7675bcaa0fe7af0dbf0e9ca02766449e47f65a5ec2d7aa8121f4",
         "what-this-tool-does-and-how-to-run-it.json": "1a433249b6d9f34ede441e69ff23b46784d0da87a4028c664d390c4c84946e99"
-      }
+      },
+      "module_requests": "relative"
     },
     "actor-rows-from-ai-sessions": {
       "at": "tools/actor-rows-from-ai-sessions",
@@ -209,7 +210,8 @@
         "read-data/dmg-window-layout.json": "163215a28dcf5c1815d833501177e5384a2e1ce7663fe40c78bac90ce06ab9a5",
         "what-this-tool-does-and-how-to-run-it.json": "ee55a8f867bb7a185e4f09208af3a89a7a41a1d029c0dff1366019b70136e0a6"
       },
-      "closure_blake3": "ec8c227fa26ed2e91224de78fe44019d29ac8e033f3a1440dc1918d7434d0843"
+      "closure_blake3": "ec8c227fa26ed2e91224de78fe44019d29ac8e033f3a1440dc1918d7434d0843",
+      "module_requests": "relative"
     },
     "build-a-screen-from-patches": {
       "at": "tools/build-a-screen-from-patches",
@@ -511,7 +513,8 @@
         "read-data/harness-config.json": "9debf0f3ae00abb4d61ad3d127e540dde3282d6aa4128a757a104da24dc88f8a",
         "what-this-tool-does-and-how-to-run-it.json": "4c7aa1f226d1029e5eca7c20d63cab25974977d52253143bb38c5e75ebf1d0f6"
       },
-      "closure_blake3": "a0d9608f1f608a01063f806704962aaac291af0ec7bb8bc65df6197a5f8366f9"
+      "closure_blake3": "a0d9608f1f608a01063f806704962aaac291af0ec7bb8bc65df6197a5f8366f9",
+      "module_requests": "relative"
     },
     "decide-when-a-person-finished-talking": {
       "at": "tools/decide-when-a-person-finished-talking",
@@ -1239,7 +1242,8 @@
         "read-data/projection-codecs.json": "59372ed4d61149f6cee7709036a936a4d90093469c0f0cf0fc46217ab3a41b07",
         "test/adversarial_gate_tests.rs": "a44b34a5b49fbade5f3ac3579c9a2f80f793f6248276fcb2185a529827d88568",
         "what-this-tool-does-and-how-to-run-it.json": "0845dfea4ab3ea0e919b5f1afb54c65029071a55054a540b0318435dc25b4bfa"
-      }
+      },
+      "module_requests": "relative"
     },
     "operate-a-computer-screen": {
       "at": "tools/operate-a-computer-screen",
@@ -2908,6 +2912,37 @@
       "executable_files": [],
       "module_requests": "relative",
       "tree_blake3": "3c5bf1a46bfc7836ad0eb1444347be69e020c434f662c616fdf11b95d9b153e8"
+    },
+    "screen-list-check": {
+      "at": "tools/screen-list-check",
+      "from": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools",
+        "commit": "91f23cca27f283dc334345d89158c1192086b48a",
+        "paths": [
+          "screens/do-work/check-screen-list.mjs",
+          "screens/read-data/screen-list.schema.json",
+          "screens/show/a2ui-messages.mjs",
+          "screens/show/read-screen-list.mjs"
+        ]
+      },
+      "synced": true,
+      "copied_at_commit": "91f23cca27f283dc334345d89158c1192086b48a",
+      "copied_at_files_blake3": "3fe663be343e7282f27e40c9ac2d0fc1b1d3fee71fd384f2a9226007b3645aeb",
+      "closure_blake3": "c3f6b498863017dba00b2ad03c421afd22e99e7541fd515b46d23e081d31a694",
+      "needs_tools": [],
+      "files": {
+        "screens/do-work/check-screen-list.mjs": "2fab9f7f6a9c2a8908cb2682c99b52fb97a77a1b19d7a30429f07ee6a33ca023",
+        "screens/read-data/screen-list.schema.json": "49c430124710db67a5508bb0596a85d19bc228d3b96b2c0c77bdb4cdd2c198ef",
+        "screens/show/a2ui-messages.mjs": "760bcc3b80bd588b43c48bcacdbd40c7f5064865d9f0a4195318194430b3a9a0",
+        "screens/show/read-screen-list.mjs": "d3681e557b994f9c75ae811eed0d90df5eaff3be054f5f8ea57b2734e3f95851"
+      },
+      "source": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools"
+      },
+      "executable_files": [],
+      "module_requests": "relative"
     }
   },
   "module_requests": "relative",
